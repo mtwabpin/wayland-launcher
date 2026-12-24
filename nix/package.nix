@@ -66,7 +66,10 @@ rustPlatform.buildRustPackage (common // ours // {
     install -Dm755 target/release/launcher-ui $out/bin/${name}-ui
     install -Dm755 target/release/launcher-wallpaper $out/bin/${name}-wallpaper
     install -Dm755 -t $out/bin ${worker}/bin/${name}-worker
+    mkdir -p $out/share/${name}
     install -Dm644 crates/ui/fonts/OFL.txt -t $out/share/licenses/${name}/fonts
+    # The plugins that come with it. It looks for them from its own program on, and the user adds the ones to use.
+    cp -r ${../plugins} $out/share/${name}/plugins
     runHook postInstall
   '';
   # Libraries opened at run time are found through the program itself. A wrapper that sets LD_LIBRARY_PATH would hand it on
