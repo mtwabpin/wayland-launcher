@@ -58,12 +58,11 @@ impl Memory {
         })
     }
 
-    pub fn opened(&mut self, id: &str, now: u64) -> io::Result<()> {
+    pub fn opened(&mut self, id: &str, now: u64) {
         let count = self.use_of(id, now) + 1.0;
         self.used.insert(id.into(), Used { count, at: now });
         let forgotten: Vec<_> = self.used.keys().filter(|id| self.use_of(id, now) < 0.01).cloned().collect();
         self.used.retain(|id, _| !forgotten.contains(id));
-        self.save()
     }
 
     /// All or nothing: a crash or a full disk leaves the old file.
@@ -92,14 +91,15 @@ mod tests {
         let file = t.path("new folder/apps.json");
         let mut m = Memory::load(file.clone());
         let day = 86_400;
-        (0..4).for_each(|_| m.opened("old", 100 * day).unwrap());
-        (0..2).for_each(|_| m.opened("new", 128 * day).unwrap());
+        (0..4).for_each(|_| m.opened("old", 100 * day));
+        (0..2).for_each(|_| m.opened("new", 128 * day));
+        m.save().unwrap();
         let m = Memory::load(file.clone());
         assert!((m.use_of("old", 128 * day) - 1.0).abs() < 1e-9 && m.use_of("new", 128 * day) > 1.9);
         assert_eq!((m.use_of("never", 1), m.use_of("new", 0)), (0.0, 2.0)); // The clock went back.
         assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
         let mut m = Memory::load(file);
-        m.opened("new", 1000 * day).unwrap();
+        m.opened("new", 1000 * day);
         assert_eq!(m.used.len(), 1); // What was used long ago doesn't stay in the file for ever.
     }
 
@@ -109,7 +109,8 @@ mod tests {
         let file = t.file("apps.json", "{\"used\": 3");
         let mut m = Memory::load(file.clone());
         assert_eq!(m.use_of("a", 1), 0.0);
-        m.opened("a", 1).unwrap();
+        m.opened("a", 1);
+        m.save().unwrap();
         assert_eq!(fs::read_to_string(t.path("apps.broken")).unwrap(), "{\"used\": 3");
         assert_eq!(Memory::load(file).use_of("a", 1), 1.0);
     }

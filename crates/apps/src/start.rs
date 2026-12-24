@@ -43,7 +43,7 @@ pub fn environment(ours: &Env, dir: &Path, token: Option<&str>) -> Env {
             || all.iter().any(|(n, _)| after(&prefix, n) == Some(name))
     };
     let mut out: Vec<(OsString, OsString)> = all.iter().filter(|(n, _)| !drop(n) && after(&prefix, n).is_none()).cloned().collect();
-    out.extend(all.iter().filter_map(|(n, v)| Some((after(&prefix, n)?.to_owned(), v.clone())).filter(|_| !v.is_empty())));
+    out.extend(all.iter().filter(|(_, v)| !v.is_empty()).filter_map(|(n, v)| Some((after(&prefix, n)?.to_owned(), v.clone()))));
     out.push(("PWD".into(), dir.into()));
     // A token with odd characters isn't one from a compositor.
     if let Some(token) = token.filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic())) {

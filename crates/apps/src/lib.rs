@@ -38,6 +38,8 @@ struct Inner {
     /// The files the list was made from. Held while loading, so that two loads don't cross.
     found: Mutex<Vec<Found>>,
     memory: Mutex<Memory>,
+    /// Held while writing the file. Searches need `memory`, so that one is never held that long.
+    saving: Mutex<()>,
     terminal: Mutex<Vec<String>>,
     engine: OnceLock<Weak<Engine>>,
 }
@@ -71,6 +73,7 @@ impl Apps {
             apps: RwLock::default(),
             found: Mutex::default(),
             memory: Mutex::new(Memory::load(state)),
+            saving: Mutex::default(),
             terminal: Mutex::default(),
             engine: OnceLock::new(),
         }))
@@ -114,15 +117,18 @@ impl Inner {
     /// Something the user wants to have different. Shown at once, and kept.
     fn change(&self, change: impl FnOnce(&mut Memory)) -> Result<(), String> {
         let _no_loading = self.found.lock().unwrap();
-        let saved = {
-            let mut memory = self.memory.lock().unwrap();
-            change(&mut memory);
-            memory.save()
-        };
+        change(&mut self.memory.lock().unwrap());
+        let saved = self.save();
         let apps = self.apps();
         let icons: HashMap<&str, &Icon> = apps.iter().map(|r| (r.app.icon.as_str(), &r.icon)).collect();
         self.publish(apps.iter().map(|r| r.app.clone()), |name| icons[name].clone());
         saved.map_err(|e| format!("this works until the launcher ends, but it couldn't be saved: {e}"))
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        let _one_at_a_time = self.saving.lock().unwrap();
+        let copy = self.memory.lock().unwrap().clone();
+        copy.save()
     }
 
     /// The apps that fit, best first, each with its score and the letters of its name that matched. All of them for an empty text.
@@ -154,7 +160,7 @@ impl Inner {
     }
 
     /// Starts an app or one of its actions, and remembers that it was used.
-    fn open(&self, ready: &Ready, action: Option<&str>, activation: &Activation) -> Result<(), String> {
+    fn open(self: &Arc<Self>, ready: &Ready, action: Option<&str>, activation: &Activation) -> Result<(), String> {
         let app = &ready.app;
         let (what, exec) = match action {
             None => (ready.title.clone(), &app.exec),
@@ -165,9 +171,13 @@ impl Inner {
         };
         let terminal = self.terminal.lock().unwrap().clone();
         start_app(&self.env, &terminal, app, exec, None, activation.token.as_deref()).map_err(|why| format!("{what} couldn't start: {why}"))?;
-        if let Err(e) = self.memory.lock().unwrap().opened(&app.id, memory::now()) {
-            eprintln!("{NAME}: can't remember that an app was opened: {e}");
-        }
+        self.memory.lock().unwrap().opened(&app.id, memory::now());
+        let me = self.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = me.save() {
+                eprintln!("{NAME}: can't remember that an app was opened: {e}");
+            }
+        });
         Ok(())
     }
 }
@@ -411,6 +421,7 @@ mod tests {
 
         // Used twice now, so it comes first, also after a restart.
         entry(&t, "one/applications/a.desktop", "A", "Exec=a");
+        wait(&t.path("state/apps.json"));
         for apps in [apps, self::apps(&t)] {
             apps.opened();
             assert_eq!(titles(&apps, ""), ["Show \"$HOME\"", "A"]);

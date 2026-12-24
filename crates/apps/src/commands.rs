@@ -2,7 +2,7 @@
 use crate::{Inner, Ready, url};
 use launcher_core::entry::clean;
 use launcher_core::{Activation, Block, Call, CommandInfo, Event, Output};
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 const LONGEST_NAME: usize = 100;
 
@@ -29,7 +29,7 @@ pub fn quoted(id: &str) -> String {
 }
 
 impl Inner {
-    pub fn command(&self, call: &Call, out: &Output) -> Result<(), String> {
+    pub fn command(self: &Arc<Self>, call: &Call, out: &Output) -> Result<(), String> {
         self.refresh(); // The first command may come before the apps are loaded.
         let text = call.args.join(" ");
         let apps = self.apps();
