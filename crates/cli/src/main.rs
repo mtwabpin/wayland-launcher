@@ -1,9 +1,9 @@
 //! The command. It runs on every press of the launcher key, so it does as little as possible: one message over the socket.
 use launcher_core::ipc::{Connection, Failure, Request, Response};
 use launcher_core::{NAME, paths};
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
@@ -85,7 +85,7 @@ fn run() -> Result<(), End> {
             if rest.is_empty() {
                 return Err(Usage("“run” needs a line to run".into()));
             }
-            let request = Request::Run { line: rest.join(" "), wait };
+            let request = Request::Run { line: rest.join(" "), wait, token: token() };
             let answer = connect()?.ask(&request, (!wait).then_some(ANSWER)).map_err(failed).and_then(check)?;
             print(&answer.text)
         }
@@ -183,7 +183,7 @@ fn window_program() -> PathBuf {
 fn start() -> Result<(), End> {
     let program = window_program();
     let log = paths::state().join("output.log");
-    let _ = DirBuilder::new().recursive(true).mode(0o700).create(paths::state());
+    let _ = paths::private(&paths::state());
     let output = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&log);
     let (out, err) = match output.and_then(|f| Ok((f.try_clone()?, f))) {
         Ok((a, b)) => (a.into(), b.into()),

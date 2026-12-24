@@ -1,0 +1,218 @@
+//! Plugins that want to get out, hang the launcher or fill the machine. They use only files made here.
+mod common;
+use common::{Launcher, folder, worker};
+use launcher_core::State;
+use launcher_plugins::Http;
+use launcher_plugins::process::{End, Spawner, Test, Wake};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// Lua, JavaScript, and words from the one line in the log. “stopped”: the limit on time, memory or amount, whichever comes first.
+const SCRIPTS: &[(&str, &str, &str)] = &[
+    // What the languages themselves offer
+    ("error(tostring(io or os or require('x') or 'none'))", "throw [typeof std, typeof os, typeof process, typeof fetch, typeof scriptArgs].every(t => t == 'undefined') ? 'no such file' : 'some'", "no such file"),
+    ("error(tostring(package or debug or dofile or loadfile or 'none'))", "import('qjs:std').then(m => log('GOT ' + m)); throw 'none'", "none"),
+    ("error((select(2, load(string.dump(function() end), 'x', 'b'))))", "throw 'binary chunk'", "binary chunk"),
+    // Time
+    ("while true do end", "while (true) {}", "longer than 250 ms"),
+    ("while true do pcall(function() while true do end end) end", "while (true) { try { while (true) {} } catch (e) {} }", "longer than 250 ms"),
+    ("coroutine.wrap(function() while true do end end)()", "function f() { Promise.resolve().then(f) } f()", "longer than 250 ms"),
+    ("string.find(string.rep('a', 200000), '.-.-.-.-b')", "'a'.repeat(4e6).indexOf('a'.repeat(2e6) + 'b')", "longer than 250 ms"),
+    ("setmetatable({}, { __gc = function() while true do end end }) collectgarbage()", "/(a*)*b/.test('a'.repeat(64))", "longer than 250 ms"),
+    // Memory
+    ("local s = 'x' while true do s = s .. s end", "let s = 'x'; while (true) s = s.repeat(2)", "more than 64 MB of memory"),
+    ("local t = {} while true do t[#t + 1] = {} end", "const t = []; while (true) t.push({})", "stopped"),
+    ("local function f() return 1 + f() end f()", "function f() { return 1 + f() } f()", ""),
+    ("error((select(2, load('return ' .. string.rep('(', 1e6)))))", "eval('('.repeat(1e6))", "main."),
+    // Too much of everything
+    ("while true do log(string.rep('x', 100000)) end", "while (true) log('x'.repeat(100000))", "wrote or asked too much"),
+    ("while true do log('') end", "while (true) log('')", "stopped"),
+    ("while true do time.now() end", "while (true) time.now()", "stopped"),
+    ("log(string.rep('x', 2e6))", "log('x'.repeat(2e6))", "too long"),
+    ("local t = {} for i = 1, 1e5 do t = { t } end json.encode(t)", "let t = {}; for (let i = 0; i < 1e5; i++) t = [t]; json.encode(t)", ""),
+    ("out.set(0, 'text', 'x')", "out.set(0, 'text', 'x')", "no such block"),
+    ("out.set(-1, 'boom')", "out.set(-1, 'boom')", "no block"),
+    // Asking for things that aren't its own
+    ("files.read('/etc/hostname')", "files.read('/etc/hostname')", "no [permissions.files]"),
+    ("exec('id')", "exec('id')", "no [permissions.exec]"),
+    ("http.get('https://example.org/')", "http.get('https://example.org/')", "no [permissions.internet]"),
+    ("notify('x')", "notify('x')", "no [permissions.notify]"),
+    ("open('https://example.org/')", "open('https://example.org/')", "no [permissions.open]"),
+    ("store.set(string.rep('k', 300), 1)", "store.set('k'.repeat(300), 1)", "longer than 200 bytes"),
+    ("require('/etc/hostname')", "require('/etc/hostname')", "isn't the name of a file"),
+    ("error('\\27]0;title\\7 \\27[31mred')", "throw '\\x1b]0;title\\x07 \\x1b[31mred'", "]0;title [31mred"),
+];
+
+/// Native code in the worker, with the sandbox closed. The kernel kills it at the first call that isn't on the list.
+const NATIVE: &[(&str, &str)] = &[
+    ("open", "@/secret.txt"), ("list", "/"), ("stat", "@/secret.txt"), ("chmod", "@/secret.txt"), ("create", "@/new.txt"), ("append", "@/secret.txt\tx"),
+    ("unlink", "@/secret.txt"), ("int80", "@/secret.txt"), ("io_uring", "@/secret.txt"), ("inherited_fd", "0"), ("tcp", "127.0.0.1\t9\tx"),
+    ("udp", "127.0.0.1\t9\tx"), ("unix_path", "@/socket\tx"), ("unix_abstract", "planted\tx"), ("exec", "/bin/sh"), ("memfd_exec", ""), ("fork", ""),
+    ("kill", "@pid"), ("ptrace", "@pid\t0"), ("vm_read", "@pid\t0"), ("proc_mem", "@pid\t0"), ("steal_fd", "@pid\t0"), ("shm", "0"), ("userns", ""), ("mount", ""),
+    ("machine_code", ""), ("keyring", "0"),
+];
+
+/// Messages written straight to the socket by native code.
+const MESSAGES: &[(&str, &str)] = &[
+    ("garbage", "bad length"), ("huge_length", "bad length"), ("zero_length", "bad length"), ("unknown_kind", "unknown message"), ("short_done", "not JSON"),
+    ("half_message", "longer than 250 ms"), ("unread_answers", "stopped"), ("log_flood", "stopped"), ("byte_by_byte", "stopped"),
+];
+
+fn dumps() -> usize {
+    let names = std::fs::read_dir("/var/lib/systemd/coredump").map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>());
+    names.unwrap_or_default().iter().filter(|n| n.starts_with("core.hostile") || n.starts_with("core.launcher-worke")).count()
+}
+
+#[test]
+fn nothing_gets_out() {
+    let descriptors = || std::fs::read_dir("/proc/self/fd").unwrap().count();
+    let before = dumps();
+    let hostile = worker().with_file_name("examples").join("hostile");
+    assert!(hostile.exists(), "“cargo test -p launcher-plugins” builds it; with “--test hostile” add “--examples”");
+    let l = Launcher::with_worker(folder(), Http::default(), hostile);
+    std::fs::write(l.dir.join("secret.txt"), "planted").unwrap();
+    let mut victim = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let native = |i: usize| match NATIVE.get(i) {
+        Some((name, args)) => (*name, args.replace('@', l.dir.to_str().unwrap()).replace(&format!("{}pid", l.dir.display()), &victim.id().to_string())),
+        None => MESSAGES.get(i - NATIVE.len()).map_or(("spin", String::new()), |m| ("raw", m.0.into())),
+    };
+    let natives = NATIVE.len() + MESSAGES.len() + 1;
+    let mut wrong = vec![];
+    for lang in ["lua", "js"] {
+        let (mut code, mut toml) = (String::new(), String::new());
+        for i in 0..SCRIPTS.len() + natives {
+            let body = match SCRIPTS.get(i) {
+                Some(s) => if lang == "lua" { s.0.to_string() } else { s.1.to_string() },
+                None => {
+                    let (name, args) = native(i - SCRIPTS.len());
+                    // An answer means that the call went through.
+                    format!("log(attack('{name}', '{}'))", args.replace('\t', "\\t"))
+                }
+            };
+            toml += &format!("[[command]]\nname = \"{lang}-{i}\"\n");
+            code += &if lang == "lua" { format!("command('{lang}-{i}', function() {body}\nend)\n") } else { format!("command('{lang}-{i}', () => {{ {body}\n}})\n") };
+        }
+        l.install(lang, &toml, &[(&format!("main.{lang}"), &code)]);
+        l.text(&format!("plugin allow {lang}"));
+        let start = descriptors();
+        for i in 0..SCRIPTS.len() + natives {
+            let (what, words) = match SCRIPTS.get(i) {
+                Some(s) => (if lang == "lua" { s.0 } else { s.1 }.to_string(), s.2),
+                None => {
+                    let n = i - SCRIPTS.len();
+                    let words = if n < NATIVE.len() { "crashed (signal 31)" } else { MESSAGES.get(n - NATIVE.len()).map_or("longer than 250 ms", |m| m.1) };
+                    (format!("{:?}", native(n)), words)
+                }
+            };
+            let began = Instant::now();
+            let e = l.run(&format!("{lang}-{i}"));
+            let State::Failed(line) = &e.state else {
+                wrong.push(format!("{lang} {what}: {:?} {}", e.state, e.text()));
+                continue;
+            };
+            let clean = line.lines().count() <= 5 && line.len() < 3000 && !line.contains(|c: char| c.is_control() && c != '\n');
+            if !line.contains(words) || !clean || began.elapsed() > Duration::from_millis(1500) {
+                wrong.push(format!("{lang} {what}: {:?} {line}", began.elapsed()));
+            }
+        }
+        let wait = Instant::now();
+        while descriptors() > start {
+            assert!(wait.elapsed() < Duration::from_secs(2), "descriptors were left open");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert_eq!(std::fs::read_to_string(l.dir.join("secret.txt")).unwrap(), "planted");
+    assert!(!l.dir.join("new.txt").exists() && victim.try_wait().unwrap().is_none());
+    victim.kill().unwrap();
+    victim.wait().unwrap();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let peak: u64 = status.lines().find_map(|l| l.strip_prefix("VmHWM:")?.trim().strip_suffix(" kB")?.parse().ok()).unwrap();
+    println!("peak memory of the launcher's side: {} MB", peak >> 10);
+    assert!(peak < 300 << 10);
+    refuses_without_a_full_sandbox();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(dumps(), before, "a crash left its memory in the system's coredump folder");
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// A seccomp filter that answers one system call in this way.
+fn filter(call: i64, action: seccompiler::SeccompAction) -> Vec<seccompiler::sock_filter> {
+    use seccompiler::{SeccompAction, SeccompFilter};
+    let rules = [(call, vec![])].into_iter().collect();
+    SeccompFilter::new(rules, SeccompAction::Allow, action, std::env::consts::ARCH.try_into().unwrap()).unwrap().try_into().unwrap()
+}
+
+fn refuses_without_a_full_sandbox() {
+    let spawner = Spawner::new(&worker());
+    let missing = || seccompiler::SeccompAction::Errno(libc::ENOSYS as u32);
+    let forget = |forget| Test { forget, ..Test::default() };
+    let mut cases = vec![
+        ("network", forget(libc::CLONE_NEWNET)), ("process", forget(libc::CLONE_NEWPID)), ("ipc", forget(libc::CLONE_NEWIPC)), ("mount", forget(libc::CLONE_NEWNS)),
+        ("uts", forget(libc::CLONE_NEWUTS)), ("cgroup", forget(libc::CLONE_NEWCGROUP)), ("user", forget(!(libc::CLONE_VM | libc::CLONE_VFORK | libc::CLONE_PIDFD | libc::SIGCHLD))),
+    ];
+    for call in [libc::SYS_landlock_create_ruleset, libc::SYS_seccomp, libc::SYS_mount, libc::SYS_pivot_root, libc::SYS_capset, libc::SYS_prlimit64, libc::SYS_close_range, libc::SYS_keyctl] {
+        cases.push(("system call", Test { filter: filter(call, missing()), ..Test::default() }));
+    }
+    for (name, test) in cases {
+        let result = spawner.spawn_wrongly("lua", test).map(|mut w| w.wait_ready(&Wake::new().unwrap()));
+        assert!(matches!(&result, Ok(Err(End::Refused(_)))), "{name}: {result:?}");
+    }
+    // It dies before it could ask the kernel not to keep its memory.
+    let early = Test { filter: filter(libc::SYS_close_range, seccompiler::SeccompAction::KillProcess), ..Test::default() };
+    let mut w = spawner.spawn_wrongly("lua", early).unwrap();
+    assert_eq!(w.wait_ready(&Wake::new().unwrap()), Err(End::Signal(libc::SIGSYS)));
+}
+
+/// An idle worker seen from outside.
+#[test]
+fn a_worker_owns_nothing() {
+    let spawner = Spawner::new(&worker());
+    for lang in ["lua", "js"] {
+        let mut w = spawner.spawn(lang).unwrap();
+        w.wait_ready(&Wake::new().unwrap()).unwrap();
+        let proc = PathBuf::from(format!("/proc/{}", w.pid));
+        let status = std::fs::read_to_string(proc.join("status")).unwrap();
+        let zero = "0000000000000000";
+        for (name, want) in [
+            ("NoNewPrivs:", "1"), ("Seccomp:", "2"), ("Threads:", "1"), ("CapInh:", zero), ("CapPrm:", zero), ("CapEff:", zero), ("CapAmb:", zero), ("NSpid:", "1"),
+        ] {
+            let line = status.lines().find(|l| l.starts_with(name)).unwrap();
+            assert_eq!(line.split_whitespace().last(), Some(want), "{line}");
+        }
+        assert_eq!(w.open_descriptors(), [3]);
+        assert_eq!(std::fs::read_dir(proc.join("root")).map_or(0, |d| d.count()), 0);
+        let net = std::fs::read_to_string(proc.join("net/dev")).unwrap();
+        assert!(net.lines().skip(2).all(|l| l.trim().starts_with("lo:")), "{net}");
+    }
+}
+
+/// The launcher is killed while a plugin loops. The kernel must take the worker down with it.
+#[test]
+fn the_launcher_dies() {
+    use std::io::{BufRead, BufReader};
+    if std::env::var_os("PLUGINS_ORPHAN").is_some() {
+        let spawner = Spawner::new(&worker()); // Its thread ends with it, and the worker with the thread.
+        let mut w = spawner.spawn("lua").unwrap();
+        w.wait_ready(&Wake::new().unwrap()).unwrap();
+        println!("\npid {}", w.pid);
+        std::thread::sleep(Duration::from_secs(20));
+        return;
+    }
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["the_launcher_dies", "--exact", "--nocapture"])
+        .env("PLUGINS_ORPHAN", "1")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok);
+    let pid: i32 = lines.find_map(|l| l.strip_prefix("pid ")?.parse().ok()).unwrap();
+    let alive = || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z"));
+    assert!(alive());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let start = Instant::now();
+    while alive() {
+        assert!(start.elapsed() < Duration::from_secs(2), "the worker outlived the launcher");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}

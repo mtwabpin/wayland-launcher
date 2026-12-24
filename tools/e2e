@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # One short run of the whole launcher in the nested compositor, with planted apps: open, search, start, run a command, hide, quit.
-#   tools/e2e [folder with launcher and launcher-ui]     pictures and what was written stay in $E2E_OUT, if set
+#   tools/e2e [folder with the programs, else those of tools/build]     pictures and what was written stay in $E2E_OUT, if set
 set -uo pipefail
-root=$(dirname "$(readlink -f "$0")")/..; bin=$(readlink -f "${1:-$root/target/debug}")
+root=$(dirname "$(readlink -f "$0")")/..; bin=$(readlink -f "${1:-$root/drops/build}")
 ulimit -c 0
 if [[ -z ${E2E_DIR:-} ]]; then
   export E2E_DIR; E2E_DIR=$(mktemp -d "${TMPDIR:-/tmp}/e2e.XXXXXX"); trap 'rm -rf "$E2E_DIR"' EXIT

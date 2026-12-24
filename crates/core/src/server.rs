@@ -1,6 +1,6 @@
 //! The socket of the running launcher. There is one launcher per Wayland session: whoever holds the lock file next to the socket.
 use crate::ipc::{Request, Response, Timed, same_user};
-use crate::{Engine, Event, NAME, Source, State};
+use crate::{Activation, Engine, Event, NAME, Source, State};
 use serde::de::DeserializeOwned;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
@@ -238,12 +238,16 @@ fn answer(engine: &Arc<Engine>, request: Request, client: &mut Client) -> Respon
             client.after(move || engine.send(Event::Quit));
         }
         Request::Status => {}
-        Request::Reload => return error("there are no settings to load yet"),
-        Request::Run { line, wait } => {
+        Request::Reload => {
+            if let Err(e) = engine.reload() {
+                return error(e);
+            }
+        }
+        Request::Run { line, wait, token } => {
             if wait && let Err(e) = client.wait() {
                 return e;
             }
-            let Some(out) = engine.launch(&line, Source::User) else { return error("there is nothing to run") };
+            let Some(out) = engine.launch(&line, Source::User, Activation { token }) else { return error("there is nothing to run") };
             while wait && !client.gone() {
                 if let Some(entry) = out.0.wait(Duration::from_millis(250)) {
                     text = entry.text();
@@ -262,30 +266,17 @@ fn answer(engine: &Arc<Engine>, request: Request, client: &mut Client) -> Respon
 mod tests {
     use super::*;
     use crate::ipc::{Connection, Failure};
+    use crate::testing::Folder;
     use crate::{Call, CommandInfo, Output, Provider, store::Memory};
     use std::sync::Barrier;
     use std::time::Instant;
 
-    struct Folder(PathBuf);
     impl Folder {
-        fn new() -> Folder {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let name = format!("{NAME}-server-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-            let dir = std::env::temp_dir().join(name);
-            fs::create_dir(&dir).unwrap();
-            fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
-            Folder(dir)
-        }
         fn socket(&self) -> PathBuf {
             self.0.join("test.sock")
         }
         fn ask(&self, request: &Request) -> Response {
             Connection::open_at(&self.socket()).unwrap().ask(request, Some(TIME)).unwrap()
-        }
-    }
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -331,7 +322,7 @@ mod tests {
 
         // Several requests over one connection.
         let mut c = Connection::open_at(&dir.socket()).unwrap();
-        let mut run = |line: &str, wait| c.ask::<_, Response>(&Request::Run { line: line.into(), wait }, Some(TIME)).unwrap();
+        let mut run = |line: &str, wait| c.ask::<_, Response>(&Request::Run { line: line.into(), wait, token: None }, Some(TIME)).unwrap();
         let r = run("echo one two", true);
         assert_eq!((r.ok, r.text.as_str()), (true, "one two"));
         let r = run("nonsense", true);
@@ -342,7 +333,7 @@ mod tests {
 
         // A command that is stopped at the end still gets its answer.
         let waiting = std::thread::scope(|s| {
-            let t = s.spawn(|| dir.ask(&Request::Run { line: "wait x".into(), wait: true }));
+            let t = s.spawn(|| dir.ask(&Request::Run { line: "wait x".into(), wait: true, token: None }));
             while engine.running().len() < 2 {
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -415,7 +406,7 @@ mod tests {
         assert!(!r.ok && r.text.contains("longer"));
 
         // Waiting for a command doesn't take a place away, and ends when the client goes.
-        let line = serde_json::to_vec(&Request::Run { line: "wait".into(), wait: true }).unwrap();
+        let line = serde_json::to_vec(&Request::Run { line: "wait".into(), wait: true, token: None }).unwrap();
         let waiting: Vec<_> = (0..MAX_CLIENTS + 5).map(|_| {
             let (before, s) = (engine.running().len(), raw(&line));
             s.shutdown(std::net::Shutdown::Write).unwrap();

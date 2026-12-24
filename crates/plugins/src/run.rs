@@ -1,0 +1,191 @@
+//! One run of a plugin: its worker, the clock, the limits, and the answers to what it asks.
+use crate::api;
+use crate::host::{Host, Plugin};
+use crate::process::{End, MEMORY, Wake, Worker};
+use crate::proto;
+use crate::screen::{Screen, Target};
+use crate::worker::{Event, Start};
+use launcher_core::entry::clean;
+use serde_json::Value;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How much one event may use.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    /// The plugin's own work, without the time it waits for the launcher or the web.
+    pub work: Duration,
+    /// Everything together.
+    pub total: Duration,
+    /// What it may send, in bytes and in calls.
+    pub bytes: usize,
+    pub calls: usize,
+}
+
+impl Limits {
+    pub const SEARCH: Limits = Limits { work: Duration::from_millis(150), total: Duration::from_millis(1500), bytes: 1 << 20, calls: 1000 };
+}
+
+/// More time for the worker to notice its limit by itself, which gives the same answer without killing it in the middle.
+const GRACE: Duration = Duration::from_millis(50);
+
+/// Why a run ended without a result.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stop {
+    /// The script stopped with an error.
+    Error(String),
+    TimeLimit(Duration),
+    Memory,
+    Flood,
+    Worker(End),
+    /// There was no worker at all.
+    NoStart(String),
+}
+
+impl Stop {
+    /// One clear line for the log. None when the user stopped it.
+    pub fn describe(&self, name: &str) -> Option<String> {
+        let seconds = |d: &Duration| if d.as_secs() == 0 { format!("{} ms", d.as_millis()) } else { format!("{} s", d.as_secs()) };
+        Some(match self {
+            Stop::Error(text) => {
+                let text: Vec<String> = text.lines().take(5).map(|l| clean(l).chars().take(500).collect()).collect();
+                format!("{name}: {}", text.join("\n"))
+            }
+            Stop::TimeLimit(limit) => format!("{name} took longer than {} and was stopped", seconds(limit)),
+            Stop::Memory => format!("{name} needed more than {MEMORY} MB of memory and was stopped"),
+            Stop::Flood => format!("{name} wrote or asked too much and was stopped"),
+            Stop::NoStart(why) => format!("{name} could not start: {why}"),
+            Stop::Worker(End::Stopped) => return None,
+            Stop::Worker(End::Refused(why)) => format!("{name} didn't run, because its sandbox could not be closed: {}", clean(why)),
+            Stop::Worker(end) => format!("{name} crashed ({})", describe(end)),
+        })
+    }
+}
+
+fn describe(end: &End) -> String {
+    match end {
+        End::Signal(n) => format!("signal {n}"),
+        End::Exit(n) => format!("exit code {n}"),
+        End::Protocol(what) => (*what).into(),
+        End::TimeLimit | End::Stopped | End::Refused(_) => "stopped".into(),
+    }
+}
+
+pub struct Run {
+    pub host: Arc<Host>,
+    pub plugin: Arc<Plugin>,
+    pub screen: Screen,
+    pub wake: Arc<Wake>,
+    worker: Worker,
+    /// Counts for the event at hand.
+    pub used: Used,
+    end: Instant,
+}
+
+#[derive(Default)]
+pub struct Used {
+    pub requests: usize,
+    pub loaded: usize,
+    pub notes: usize,
+    pub links: usize,
+    pub programs: usize,
+    /// The web didn't answer: the reason why this run failed may not be the plugin's fault.
+    pub offline: bool,
+}
+
+impl Run {
+    /// Start a worker and let it read the plugin's main file.
+    pub fn new(host: &Arc<Host>, plugin: &Arc<Plugin>, target: Target, wake: Arc<Wake>) -> Result<Run, Stop> {
+        let main = plugin.manifest.as_ref().map_or("", |m| &m.main);
+        let lang = if main.ends_with(".js") { "js" } else { "lua" };
+        let source = api::source(plugin, main).map_err(Stop::Error)?;
+        let mut worker = host.spawner.spawn(lang).map_err(Stop::NoStart)?;
+        worker.wait_ready(&wake).map_err(Stop::Worker)?;
+        let (screen, end) = (Screen::new(target), Instant::now());
+        let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, worker, used: Used::default(), end };
+        let limits = host.limits();
+        let start = Start { file: main.into(), source, settings: host.settings(plugin), ms: limits.work.as_millis() as u64 };
+        run.send(proto::START, &serde_json::to_vec(&start).expect("JSON"), limits)?;
+        Ok(run)
+    }
+
+    /// Call one of its handlers and answer what it asks meanwhile.
+    pub fn event(&mut self, kind: &str, name: &str, args: Vec<Value>, limits: Limits) -> Result<Value, Stop> {
+        let event = Event { kind: kind.into(), name: name.into(), args, ms: limits.work.as_millis() as u64 };
+        self.used = Used::default();
+        let result = self.send(proto::EVENT, &serde_json::to_vec(&event).expect("JSON"), limits);
+        self.screen.flush();
+        result
+    }
+
+    fn send(&mut self, kind: u8, body: &[u8], limits: Limits) -> Result<Value, Stop> {
+        self.end = Instant::now() + limits.total;
+        let mut left = limits.work + GRACE;
+        let (mut bytes, mut calls) = (0, 0);
+        self.worker.write(kind, &[body], Instant::now() + left, &self.wake).map_err(Stop::Worker)?;
+        loop {
+            let start = Instant::now();
+            let end = self.end.min(start + left);
+            let message = self.worker.next(Some(self.screen.due().map_or(end, |d| d.min(end))), &self.wake);
+            left = left.saturating_sub(start.elapsed());
+            let (kind, body) = match message {
+                Ok(Some(m)) => m,
+                Ok(None) => continue,
+                Err(End::TimeLimit) if Instant::now() < end => {
+                    self.screen.flush();
+                    continue;
+                }
+                Err(End::TimeLimit) => return Err(Stop::TimeLimit(if self.end <= Instant::now() { limits.total } else { limits.work })),
+                Err(e) => return Err(Stop::Worker(e)),
+            };
+            bytes += body.len();
+            calls += 1;
+            if bytes > limits.bytes || calls > limits.calls {
+                return Err(Stop::Flood);
+            }
+            match kind {
+                proto::CALL => {
+                    let answer = api::answer(self, &body)?;
+                    // A worker that doesn't read its answers is stopped by the same clock.
+                    let until = self.end.min(Instant::now() + left.max(GRACE));
+                    let sent = match &answer {
+                        Ok(data) if data.len() < proto::MAX_TO_WORKER - 1 => self.worker.write(proto::REPLY, &[&[0], data], until, &self.wake),
+                        Ok(_) => self.worker.write(proto::REPLY, &[&[1], b"the answer is too long"], until, &self.wake),
+                        Err(e) => self.worker.write(proto::REPLY, &[&[1], e.as_bytes()], until, &self.wake),
+                    };
+                    sent.map_err(|e| if e == End::TimeLimit { Stop::TimeLimit(limits.work) } else { Stop::Worker(e) })?;
+                }
+                proto::DONE => {
+                    let (status, rest) = body.split_first().ok_or(Stop::Worker(End::Protocol("short message")))?;
+                    return match *status {
+                        proto::DONE_OK => serde_json::from_slice(rest).map_err(|_| Stop::Worker(End::Protocol("not JSON"))),
+                        proto::DONE_TIMEOUT => Err(Stop::TimeLimit(limits.work)),
+                        proto::DONE_MEMORY => Err(Stop::Memory),
+                        _ => Err(Stop::Error(String::from_utf8_lossy(rest).into())),
+                    };
+                }
+                _ => return Err(Stop::Worker(End::Protocol("unknown message"))),
+            }
+        }
+    }
+
+    /// How long something the plugin asked for may take at most.
+    pub fn left(&self) -> Duration {
+        self.end.saturating_duration_since(Instant::now())
+    }
+
+    /// Do something slow on another thread, so that stopping the run doesn't have to wait for it.
+    pub fn slowly<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Result<T, Stop> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(work()));
+        loop {
+            match rx.recv_timeout(Duration::from_millis(10)) {
+                Ok(v) => return Ok(v),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(Stop::Error("this part of the launcher crashed".into())),
+                Err(_) if self.wake.stopped() => return Err(Stop::Worker(End::Stopped)),
+                Err(_) if self.left().is_zero() => return Err(Stop::TimeLimit(self.host.limits().total)),
+                Err(_) => {}
+            }
+        }
+    }
+}
