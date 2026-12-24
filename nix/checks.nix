@@ -1,4 +1,4 @@
-# `nix flake check`: the module in small systems. A script stands in for the launcher, so this never compiles it.
+# `nix flake check`: the module in small systems. A script stands in for the launcher, except in the last check.
 { self, name, pkgs, otherNixpkgs }:
 let
   lib = pkgs.lib;
@@ -100,6 +100,49 @@ in
           machine.wait_until_succeeds(f"test $(wc -l < /tmp/started) = {n}")
       crash()
       machine.wait_until_succeeds("journalctl _UID=1000 | grep -q '${name}.service: Failed with result .start-limit-hit'")
+    '';
+  };
+
+  # The finished package in a virtual machine with a compositor: it starts with the session, reads its settings, and an app it opens gets a
+  # systemd scope of its own, so that the app outlives it. This one compiles the launcher, if the cache doesn't have it.
+  real = pkgs.testers.runNixOSTest {
+    name = "${name}-real";
+    nodes.machine = {
+      imports = [ self.nixosModules.default ];
+      virtualisation = { cores = 2; memorySize = 2048; };
+      hardware.graphics.enable = true;
+      users.users.somebody = { isNormalUser = true; uid = 1000; linger = true; };
+      environment.systemPackages = [
+        (pkgs.writeShellScriptBin "planted" "exec ${pkgs.coreutils}/bin/sleep 1000")
+        (pkgs.makeDesktopItem { name = "org.example.Planted"; desktopName = "Planted"; exec = "planted"; })
+      ];
+      programs.${name} = { enable = true; settings.aliases.pl = "open Planted"; };
+      systemd.user.targets.compositor.unitConfig = { BindsTo = "graphical-session.target"; Wants = "graphical-session.target"; };
+      systemd.user.services.sway = {
+        path = [ pkgs.bash ];
+        environment = { WLR_BACKENDS = "headless"; WLR_RENDERER = "pixman"; WLR_LIBINPUT_NO_DEVICES = "1"; };
+        serviceConfig.ExecStart = "${pkgs.sway}/bin/sway -c ${pkgs.writeText "sway" "exec systemctl --user import-environment WAYLAND_DISPLAY && systemctl --user start compositor.target\n"}";
+      };
+    };
+    testScript = ''
+      def user(command): return machine.succeed(f"su - somebody -c 'export XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1; {command}'").strip()
+
+      machine.wait_for_unit("user@1000.service")
+      user("systemctl --user start sway")
+      machine.wait_until_succeeds("su - somebody -c 'XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1 ${name} status'", timeout=120)
+      print(user("${name} status; systemctl --user status ${name} --no-pager"))
+
+      # Through an alias from the settings.
+      user("${name} run --wait pl")
+      machine.wait_until_succeeds("pgrep -f '[s]leep 1000'", timeout=30)
+      app = machine.succeed("pgrep -f '[s]leep 1000'").strip()
+      group = machine.succeed(f"cat /proc/{app}/cgroup").strip()
+      print(group)
+      user("systemctl --user restart ${name}")
+      user("systemctl --user stop ${name}")
+      machine.succeed(f"kill -0 {app}")
+      print(machine.succeed("journalctl _UID=1000 --no-pager | grep -i ${name} | tail -20"))
+      assert "/app-${name}-org.example.Planted-" in group, group
     '';
   };
 }
