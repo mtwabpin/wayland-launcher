@@ -1,9 +1,10 @@
-# The launcher, in two steps, because compiling GPUI takes about 20 minutes. The first step compiles GPUI and what it needs, and is done
-# again only when that changes (nix/gpui.nix).
-{ lib, runCommand, writeText, name, makeRustPlatform, newerRust, runtimeLibs, pkg-config, cmake, zstd, libxkbcommon, fontconfig, freetype, wayland }:
+# The launcher, in steps, because compiling GPUI takes about 20 minutes. The first step compiles what others wrote, and is done again only
+# when a dependency changes (nix/dependencies.nix). Then come our crates, and the plugin worker, which is linked in another way.
+{ lib, runCommand, writeText, name, makeRustPlatform, newerRust, runtimeLibs, pkg-config, cmake, zstd, glibc, stdenv
+, libxkbcommon, fontconfig, freetype, wayland }:
 let
-  # Crate and program, all in one folder: `launcher start` looks for launcher-ui beside itself.
-  # Still to come, each with one line here: the wallpaper and the plugin worker.
+  # Crate and program, all in one folder with the worker: they look for each other there.
+  # Still to come, with one line here: launcher-wallpaper = "${name}-wallpaper";
   programs = {
     launcher-cli = name;
     launcher-ui = "${name}-ui";
@@ -12,52 +13,66 @@ let
   # GPUI 0.3 needs Rust 1.100. Everything the programs link or load is from the system's nixpkgs.
   rustPlatform = makeRustPlatform { inherit (newerRust) cargo rustc; };
   workspace = lib.importTOML ../Cargo.toml;
+  inherit (workspace.workspace.package) version;
+  source = crates: lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions ([ ../Cargo.toml ../Cargo.lock ] ++ crates);
+  };
+  # Crates that bring C code, such as SQLite, compile their own copy, like in the dev shell. Tests run there too: cargo test, tools/e2e.
+  settings = { dontCargoUseSystemLibs = true; doCheck = false; };
 
-  # The same in both steps, or Cargo compiles GPUI again.
-  common = {
+  # The same in the first two steps, or Cargo compiles GPUI again.
+  common = settings // {
     nativeBuildInputs = [ pkg-config cmake zstd ];
     buildInputs = [ libxkbcommon fontconfig freetype wayland ];
     dontUseCmakeConfigure = true;
     # Cargo runs a build script again when its files are newer than its last result, and Nix has just copied them.
     prePatch = ''find "$cargoDepsCopy" -exec touch -h -d @1 {} +'';
-    doCheck = false; # tests run in the dev shell: cargo test, tools/e2e
   };
 
-  gpuiStep = import ./gpui.nix { inherit lib runCommand writeText workspace; root = ../.; programs = lib.attrNames programs; };
-  gpui = rustPlatform.buildRustPackage (common // {
-    pname = "${name}-gpui";
+  others = import ./dependencies.nix { inherit lib runCommand writeText workspace; root = ../.; programs = lib.attrNames programs; };
+  dependencies = rustPlatform.buildRustPackage (common // {
+    pname = "${name}-dependencies";
     version = "0";
-    src = gpuiStep.source;
-    cargoLock.lockFileContents = gpuiStep.lock;
+    src = others.source;
+    cargoLock.lockFileContents = others.lock;
     buildPhase = "cargo build --release --offline -j $NIX_BUILD_CORES";
     # Since 1.100 Cargo keeps everything it makes for a package in build/<package>.
     installPhase = ''
       cd target/release/build
-      rm -r gpui-step
+      rm -r ${others.package}
       tar -c . | zstd -T$NIX_BUILD_CORES > $out
     '';
     dontFixup = true;
   });
+
+  # Linked statically, which halves the time it takes to start. It is started for every run of a plugin.
+  worker = rustPlatform.buildRustPackage (settings // {
+    pname = "${name}-worker";
+    inherit version;
+    src = source [ ../crates/core ../crates/plugins ];
+    cargoLock.lockFile = ../Cargo.lock;
+    RUSTFLAGS = "-C target-feature=+crt-static -L native=${glibc.static}/lib";
+    # Offline but not frozen: the other crates of the workspace are not here, and Cargo takes them out of its list.
+    buildPhase = "cargo build --release --offline --target ${stdenv.hostPlatform.rust.rustcTarget} -p launcher-plugins --bin launcher-worker -j $NIX_BUILD_CORES";
+    installPhase = "install -Dm755 target/*/release/launcher-worker $out/bin/${name}-worker";
+  });
 in
 rustPlatform.buildRustPackage (common // {
   pname = name;
-  inherit (workspace.workspace.package) version;
-  src = lib.fileset.toSource {
-    root = ../.;
-    fileset = lib.fileset.unions [ ../Cargo.toml ../Cargo.lock ../crates ];
-  };
+  inherit version;
+  src = source [ ../crates ];
   cargoLock.lockFile = ../Cargo.lock;
-  dontCargoUseSystemLibs = true; # SQLite as the crate brings it, like in the dev shell
   buildPhase = ''
     runHook preBuild
     mkdir -p target/release/build
-    tar -xf ${gpui} -C target/release/build
+    tar -xf ${dependencies} -C target/release/build
     cargo build --release --frozen ${toString (map (p: "-p ${p}") (lib.attrNames programs))} -j $NIX_BUILD_CORES
     runHook postBuild
   '';
   installPhase = ''
     runHook preInstall
-    for p in ${toString (lib.attrValues programs)}; do install -Dm755 -t $out/bin target/release/$p; done
+    install -Dm755 -t $out/bin ${worker}/bin/* ${toString (map (p: "target/release/${p}") (lib.attrValues programs))}
     install -Dm644 crates/ui/fonts/OFL.txt -t $out/share/licenses/${name}/fonts
     runHook postInstall
   '';
@@ -66,7 +81,7 @@ rustPlatform.buildRustPackage (common // {
   postFixup = ''
     patchelf --add-rpath ${lib.makeLibraryPath runtimeLibs} $out/bin/${name}-ui
   '';
-  passthru = { inherit gpui; };
+  passthru = { inherit dependencies worker; };
   meta = {
     description = "Keyboard-first launcher for Wayland: apps, commands and a lasting log";
     license = with lib.licenses; [ gpl3Plus ofl ]; # ours, and the fonts in the window program
