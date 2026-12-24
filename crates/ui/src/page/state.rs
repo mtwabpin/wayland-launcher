@@ -1,5 +1,6 @@
 //! What a page looks like for the user right now: the plugin's page with what was typed and chosen on it, where the focus is, and what a key
 //! does. No drawing here.
+use super::fit;
 use jiff::{ToSpan, civil::Date};
 use launcher_core::Tone;
 use launcher_core::page::{Body, Card, ChartKind, Field as FormField, Input, Page, PageEvent};
@@ -157,6 +158,10 @@ impl State {
 
     /// A new version of the page. What the user typed, chose and focused stays.
     pub fn replace(&mut self, mut page: Page) {
+        // The launcher's question is short, and nothing of it may be missing.
+        if page.by != PERMISSIONS {
+            fit::page(&mut page);
+        }
         page.cards.iter_mut().for_each(|c| self.keep(c));
         page.tab = page.tab.min(page.tabs.len().saturating_sub(1));
         let before = self.whereabouts();
@@ -167,6 +172,10 @@ impl State {
     pub fn card(&mut self, mut card: Card) {
         let before = self.whereabouts();
         if let Some(at) = self.page.cards.iter().position(|c| c.id == card.id) {
+            let others = self.page.cards.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, c)| c);
+            if self.page.by != PERMISSIONS {
+                fit::card(&mut card, others);
+            }
             self.keep(&mut card);
             self.page.cards[at] = card;
             self.settle(before);
@@ -919,6 +928,24 @@ mod tests {
         assert_eq!(s.focus, Some(Submit(0)));
         s.reopened();
         assert_eq!((s.focus, press(&mut s, "down")), (None, Did::Nothing));
+    }
+
+    #[test]
+    fn far_too_much_text_is_left_out() {
+        let code = |n: usize| card("code", 0, Body::Code { text: "x\n".repeat(n), language: String::new() });
+        let lines = |s: &State| match &s.page.cards[0].body {
+            Body::Code { text, .. } => text.lines().count(),
+            _ => unreachable!(),
+        };
+        let mut s = State::new(page(vec![code(5000)]));
+        assert_eq!(lines(&s), 1000);
+        s.card(code(3));
+        assert_eq!(lines(&s), 3);
+        s.card(code(5000));
+        assert_eq!(lines(&s), 1000);
+        // The launcher's own question must not lose a word.
+        let s = State::new(Page { by: PERMISSIONS.into(), ..page(vec![code(5000)]) });
+        assert_eq!(lines(&s), 5000);
     }
 
     #[test]

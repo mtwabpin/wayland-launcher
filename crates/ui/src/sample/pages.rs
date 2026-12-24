@@ -24,8 +24,14 @@ fn text(value: &str, hint: &str, lines: u8) -> Input {
 
 pub fn page(name: &str, folder: &Path) -> Option<Page> {
     let picture = |file: &str| Picture(std::fs::read(folder.join(file)).unwrap_or_default().into());
-    let page =
-        |title: &str, columns: u8, cards: Vec<Card>| Page { id: 1, by: "Lua plugin".into(), title: title.into(), columns, cards, ..Page::default() };
+    let page = |title: &str, columns: u8, cards: Vec<Card>| Page {
+        id: name.bytes().map(u64::from).sum(),
+        by: "Lua plugin: sample".into(),
+        title: title.into(),
+        columns,
+        cards,
+        ..Page::default()
+    };
     Some(match name {
         "permissions" => {
             let about = Line(vec![Span { text: "Weather wants to do things a plugin can't do by itself.".into(), tone: Tone::Normal, bold: false }]);
@@ -182,6 +188,13 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
                     card("bad", "A mistake", 1, shader("void mainImage(out vec4 color, in vec2 p) { color = nonsense; }", &[])),
                 ],
             )
+        }
+        "long" => {
+            let code = Body::Code { text: "x = 1\n".repeat(50_000), language: "Lua".into() };
+            let text = Body::Text(vec![Line::plain(&"words ".repeat(50_000))]);
+            let lines = Body::Text((0..4900).map(|i| Line::plain(&format!("line {i}"))).collect());
+            let keys = vec![("n".into(), "New".into())];
+            Page { keys, ..page(&"long ".repeat(50_000), 1, vec![card("text", "", 0, text), card("code", "", 0, code), card("lines", "", 0, lines)]) }
         }
         "game" => {
             let edge = |l: &str, r: &str| Line::toned(&format!("{l}{}{r}", "─".repeat(40)), Tone::Dim);

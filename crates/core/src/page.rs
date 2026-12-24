@@ -11,7 +11,7 @@ pub struct Page {
     pub id: u64,
     /// Who gets the events. Set by the engine.
     pub provider: String,
-    /// "Lua plugin", "Permissions". Set by the launcher and never by a plugin, so that no plugin can pass itself off as the launcher.
+    /// "Lua plugin: weather", "Permissions". Set by the launcher and never by a plugin, so that no plugin can pass itself off as the launcher.
     pub by: String,
     pub title: String,
     pub tabs: Vec<String>,

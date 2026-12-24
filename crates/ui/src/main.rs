@@ -7,6 +7,7 @@ mod look;
 mod menu;
 mod page;
 mod panel;
+mod queue;
 #[cfg(debug_assertions)]
 mod sample;
 mod wayland;
@@ -195,7 +196,7 @@ fn main() {
         })
         .detach();
         cx.spawn(async move |cx| {
-            while let Ok(first) = events.recv().await {
+            while let Some(first) = events.next().await {
                 // Everything that is waiting, for one frame.
                 let mut next = Some(first);
                 while let Some(event) = next {
@@ -206,7 +207,7 @@ fn main() {
                         leave(0)
                     }
                     cx.update(|cx| panel::event(&panel, event, cx));
-                    next = events.try_recv().ok();
+                    next = events.now();
                 }
             }
             leave(0)
@@ -217,8 +218,8 @@ fn main() {
 
 /// Looks at the events on a thread of its own before the window gets them, so that a busy window can't delay taking the keyboard.
 /// Toggle becomes Show or Hide on the way.
-fn on_time(events: async_channel::Receiver<Event>, wanted: Arc<AtomicBool>, keys: Option<Keys>, icons: Icons) -> async_channel::Receiver<Event> {
-    let (to, out) = async_channel::unbounded();
+fn on_time(events: async_channel::Receiver<Event>, wanted: Arc<AtomicBool>, keys: Option<Keys>, icons: Icons) -> queue::Receiver {
+    let (to, out) = queue::new();
     std::thread::spawn(move || {
         while let Ok(event) = events.recv_blocking() {
             let event = match event {
@@ -249,7 +250,7 @@ fn on_time(events: async_channel::Receiver<Event>, wanted: Arc<AtomicBool>, keys
             if let Event::Results { search, items, .. } = &event {
                 icons.prepare(*search, items);
             }
-            if to.try_send(event).is_err() {
+            if !to.send(event) {
                 return;
             }
         }

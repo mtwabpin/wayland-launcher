@@ -76,6 +76,10 @@ pub struct Panel {
     pub menu: Option<Menu>,
     /// A plugin's page, which takes the place of the prompt and the log. Hiding the window keeps it.
     pub page: Option<crate::page::Open>,
+    /// Another one, which came while the user was busy with the first.
+    pub behind: Option<crate::page::Open>,
+    /// When the user last started something that may open a page. None as soon as something else is typed.
+    pub asked: Option<Instant>,
     loading: bool,
 }
 
@@ -97,8 +101,8 @@ struct Open {
 pub fn event(panel: &Entity<Panel>, event: Event, cx: &mut App) {
     match event {
         Event::Show { text, .. } => {
-            if text.is_some() {
-                panel.update(cx, |p, cx| p.page_end(true, cx)); // It is for the prompt.
+            if text.is_some() && panel.read(cx).awake() {
+                panel.update(cx, |p, cx| p.page_close(true, None, cx)); // It is for the prompt.
             }
             return show(panel, text, cx);
         }
@@ -294,6 +298,8 @@ impl Panel {
             copied: None,
             menu: None,
             page: None,
+            behind: None,
+            asked: None,
             loading: false,
         };
         panel.load_older(cx);
@@ -406,7 +412,7 @@ impl Panel {
     }
 
     fn catch(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page.is_some() {
+        if self.awake() {
             // As if it had been typed into the window, once this one is drawn and can take it.
             let key = key.clone();
             return window.defer(cx, move |window, cx| {
@@ -503,6 +509,9 @@ impl Panel {
         if text == self.text && self.search > 0 && !text.is_empty() {
             return;
         }
+        if !text.is_empty() {
+            self.asked = None;
+        }
         self.ask(&text);
         self.text = text;
         self.picked = false;
@@ -526,10 +535,10 @@ impl Panel {
 
     /// Puts text into the prompt, with the caret at its end.
     pub fn fill(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &self.window else { return };
+        let (Some(open), awake) = (&self.window, self.awake()) else { return };
         open.input.update(cx, |input, cx| {
             input.set_value(text.to_string(), window, cx);
-            if self.page.is_none() {
+            if !awake {
                 input.focus(window, cx);
             }
         });
@@ -631,6 +640,10 @@ impl Panel {
         }
         self.recalled = None;
         self.fill("", window, cx);
+        self.asked = Some(Instant::now());
+        if let Some(page) = &mut self.page {
+            page.aside = true;
+        }
     }
 
     /// Asks the compositor for a token with which a program may take the focus from us. To be called off the window's thread.
@@ -660,6 +673,7 @@ impl Panel {
             Action::Activate(_) if answer => {}
             // The window usually hides now. If not, the prompt is ready for the next line.
             Action::Activate(_) => {
+                self.asked = Some(Instant::now());
                 let text = self.text.clone();
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(400)).await;
@@ -754,7 +768,7 @@ impl Panel {
                 return true;
             }
         }
-        if self.page.is_some() {
+        if self.awake() {
             return self.page_key(key, window, cx);
         }
         let input = open.input.read(cx);
@@ -784,6 +798,9 @@ impl Panel {
             return true;
         }
         self.waiting.clear();
+        if self.page_late_key(key, window, cx) {
+            return true;
+        }
         // The key that opens the launcher may still be held. We have no shortcuts with it, so a letter is a letter.
         let letter = (key.key.chars().count() == 1).then(|| if m.shift { key.key.to_uppercase() } else { key.key.clone() });
         if std::mem::take(&mut m.platform) && !m.control && let Some(typed) = key.key_char.clone().or(letter) {
@@ -972,7 +989,8 @@ impl Panel {
     /// How many results fit.
     fn shown(&self) -> usize {
         let most = self.window.as_ref().map_or(HEIGHT, |w| f32::from(w.size.height));
-        let room = ((most - 65. - 38. - 28.) / ROW) as usize;
+        let page = if self.page.is_some() { 38. } else { 0. }; // The line about it.
+        let room = ((most - 65. - 38. - 28. - page) / ROW) as usize;
         self.engine.config().results.clamp(1, room.max(1))
     }
 
@@ -1235,15 +1253,17 @@ impl Render for Panel {
             .border_1()
             .border_color(look.border)
             .bg(look.glass);
-        let content = match (self.page.is_some(), self.text.trim().is_empty()) {
+        let late = self.page_late(cx);
+        let content = match (self.awake(), self.text.trim().is_empty()) {
             (true, _) => content.child(self.page_view(window, cx)),
+            _ if self.page_below() => content.child(self.bar(&input, &look)).child(self.page_view(window, cx)),
             _ if let Some(menu) = self.menu.take() => {
                 let view = self.menu_view(&menu, self.shown(), window, cx);
                 self.menu = Some(menu);
-                content.child(self.bar(&input, &look)).child(view).child(self.foot(&look))
+                content.child(self.bar(&input, &look)).child(view).children(late).child(self.foot(&look))
             }
-            (_, true) => content.child(self.bar(&input, &look)).child(self.home(cx)).child(self.foot(&look)),
-            (_, false) => content.child(self.bar(&input, &look)).child(self.list(&results, cx)).child(self.foot(&look)),
+            (_, true) => content.child(self.bar(&input, &look)).child(self.home(cx)).children(late).child(self.foot(&look)),
+            (_, false) => content.child(self.bar(&input, &look)).child(self.list(&results, cx)).children(late).child(self.foot(&look)),
         };
         div().size_full().flex().flex_col().items_center().p(px(EDGE)).font_family(SANS).text_size(px(15.)).line_height(relative(1.45)).text_color(look.fg).child(
             div()
