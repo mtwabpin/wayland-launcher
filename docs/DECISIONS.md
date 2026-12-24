@@ -35,6 +35,14 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **The currency plugin fetches all rates at once** and calculates here, so that the service doesn't learn what is converted. The rates are
   Frankfurter's blend of many central banks: about 200 currencies instead of the European Central Bank's 30.
 - **The weather doesn't show up while typing**, only as a command: otherwise the plugin would see everything that is typed.
+- **The web row can be chosen only after it was on the screen for a moment** (0.25 s), so that keys typed in a hurry don't reach it.
+- **Moving in the wallpaper gallery only looks, Enter uses it:** each new wallpaper is seen by everybody in the room. In the mockup a click is enough.
+- **Only shaders that use the pointer get it.** With all others, clicks go past the wallpaper to the compositor, as on an empty desktop.
+- **"Animate" switched off stays off after a restart**, until the user switches it on again. Pauses for other reasons don't last.
+- **An image made on the wallpaper page shows up in the log**, and the page closes for it: that is where all results are.
+- **What a plugin has stored stays when its folder disappears and comes back at the same place**, but it has to ask for its permissions again: a disk
+  that wasn't mounted shouldn't cost anybody their notes. A plugin from any other folder gets nothing.
+- **A plugin that nobody agreed to has no commands**, because their names could be those of apps. `plugin add` asks.
 
 ## How it is built
 - **At most 14 plugin workers at once, 64 MB each**, with separate places for commands, searches and timers: timers that hang can't block a command.
