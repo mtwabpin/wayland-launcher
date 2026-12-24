@@ -33,6 +33,7 @@ pub struct Wayland {
 
 #[derive(Default)]
 struct State {
+    keyboard: Option<wl_keyboard::WlKeyboard>,
     /// The newest key press, or the moment the keyboard came to us: what the compositor wants to see before it gives focus away.
     serial: Option<u32>,
     token: Option<String>,
@@ -45,19 +46,18 @@ impl Wayland {
         // SAFETY: GPUI keeps this connection open until the process ends.
         let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
         let connection = Connection::from_backend(backend);
-        let (globals, queue) = registry_queue_init::<State>(&connection).ok()?;
+        let (globals, mut queue) = registry_queue_init::<State>(&connection).ok()?;
         let handle = queue.handle();
         let seat: Option<wl_seat::WlSeat> = globals.bind(&handle, 1..=5, ()).ok();
-        if let Some(seat) = &seat {
-            seat.get_keyboard(&handle, ());
-        }
+        let mut state = State::default();
+        queue.roundtrip(&mut state).ok()?; // The seat tells what it has.
         let wayland = Wayland {
             compositor: globals.bind(&handle, 1..=5, ()).ok()?,
             activation: globals.bind(&handle, 1..=1, ()).ok(),
             effects: globals.bind(&handle, 1..=1, ()).ok(),
             seat,
             connection,
-            queue: Mutex::new((queue, State::default())),
+            queue: Mutex::new((queue, state)),
             handle,
         };
         Some(Arc::new(wayland))
@@ -149,6 +149,19 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
     }
 }
 
+/// Asking for a keyboard that isn't there ends the connection, and a keyboard may come and go.
+impl Dispatch<wl_seat::WlSeat, ()> for State {
+    fn event(state: &mut State, seat: &wl_seat::WlSeat, event: wl_seat::Event, _: &(), _: &Connection, handle: &QueueHandle<State>) {
+        let wl_seat::Event::Capabilities { capabilities } = event else { return };
+        let there = capabilities.into_result().is_ok_and(|c| c.contains(wl_seat::Capability::Keyboard));
+        if there && state.keyboard.is_none() {
+            state.keyboard = Some(seat.get_keyboard(handle, ()));
+        } else if !there && let Some(keyboard) = state.keyboard.take() && keyboard.version() >= 3 {
+            keyboard.release();
+        }
+    }
+}
+
 impl Dispatch<XdgActivationTokenV1, ()> for State {
     fn event(state: &mut State, _: &XdgActivationTokenV1, event: xdg_activation_token_v1::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
         if let xdg_activation_token_v1::Event::Done { token } = event {
@@ -165,5 +178,4 @@ delegate_noop!(State: WlCompositor);
 delegate_noop!(State: WlRegion);
 delegate_noop!(State: XdgActivationV1);
 delegate_noop!(State: ExtBackgroundEffectSurfaceV1);
-delegate_noop!(State: ignore wl_seat::WlSeat);
 delegate_noop!(State: ignore ExtBackgroundEffectManagerV1);

@@ -57,13 +57,19 @@ fn main() {
             leave()
         });
     }
+    // A token for our first window. No program we start may use it a second time.
+    // SAFETY: no other thread reads the environment yet.
+    unsafe { std::env::remove_var("XDG_ACTIVATION_TOKEN") };
+    let (engine, events) = launcher_app::start().unwrap_or_else(|e| {
+        eprintln!("{NAME}: {e}");
+        std::process::exit(1)
+    });
     let app = gpui_kit::application().with_assets(look::Assets).with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         gpui_kit::init(cx);
         look::fonts(cx);
-        let (engine, events) = launcher_app::start();
         look::apply(&engine.config(), cx);
-        let panel = cx.new(|cx| Panel::new(engine, args.keyboard, cx));
+        let panel = cx.new(|cx| Panel::new(engine.clone(), args.keyboard, cx));
         if args.show {
             panel::show(&panel, None, cx);
         }
@@ -73,6 +79,7 @@ fn main() {
                 let mut next = Some(first);
                 while let Some(event) = next {
                     if let Event::Quit = event {
+                        engine.end();
                         leave()
                     }
                     cx.update(|cx| panel::event(&panel, event, cx));
