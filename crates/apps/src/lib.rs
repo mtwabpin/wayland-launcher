@@ -683,10 +683,9 @@ mod tests {
         // A line that nobody knows is never sent, however it gets here.
         let id = engine.submit("what's new?").unwrap();
         let end = loop {
-            if let Some(e) = engine.log(None, 1).into_iter().find(|e| e.id == id && e.state != launcher_core::State::Running) {
+            if let launcher_core::Event::Entry(e) = events.recv_blocking().unwrap() && e.id == id && e.state != launcher_core::State::Running {
                 break e;
             }
-            std::thread::sleep(Duration::from_millis(5));
         };
         assert!(end.text().contains("isn't a command or an app") && !out.exists(), "{end:?}");
         // By name, with the quotes that search engines know.

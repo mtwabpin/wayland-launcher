@@ -6,6 +6,8 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **Power off, restart and log out ask first**, and a second Enter within 30 seconds does it. Lock and suspend run at once, because nothing is lost by them.
 - **The confirmed form ("poweroff now") isn't kept in the history**, so Up and Enter can't switch the computer off.
 - **A line that starts with a space isn't kept**, neither in the history nor in the log on disk, as in most shells: for lines with something private in them.
+- **A line with a command that nobody knows never reaches the disk**, and neither do its error and the text of a crash: it may be a password that was
+  meant for another window. The open log and the Up key have it until the launcher ends, so that a typo can be corrected.
 - **A private timer or reminder stays in the file of timers**, or a restart would lose it, but nothing about it goes into the saved log. While
   one is pending, listing and stopping timers isn't saved either, because the answer has its name in it.
 - **The clipboard history is off by default**: most desktop shells keep one, and a second one only doubles the copies of private text.
