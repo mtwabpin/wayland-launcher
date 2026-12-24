@@ -149,6 +149,9 @@ impl Inner {
         let all = || apps.iter().chain(helpers.iter());
         let icons: HashMap<&str, &Icon> = all().map(|r| (r.app.icon.as_str(), &r.icon)).collect();
         self.publish(all().map(|r| r.app.clone()), |name| icons[name].clone());
+        if let Some(engine) = self.engine.get().and_then(Weak::upgrade) {
+            engine.search_again(); // The list on the screen is from before.
+        }
         saved.map_err(|e| format!("this works until the launcher ends, but it couldn't be saved: {e}"))
     }
 
@@ -569,7 +572,7 @@ mod tests {
         let t = Folder::new("commands");
         let out = witness(&t, "bin/web");
         entry(&t, "one/applications/web.desktop", "Web", "Exec=web");
-        entry(&t, "one/applications/two.desktop", "Web Two", "Exec=a");
+        entry(&t, "one/applications/odd && \"id\".desktop", "Web Two", "Exec=a");
         entry(&t, "one/applications/mail.desktop", "Mail", "Exec=a");
         let apps = Arc::new(apps(&t));
         let (engine, events) = Engine::new(Config::default(), Arc::new(launcher_core::store::Memory::default()), vec![apps.clone()]);
@@ -615,12 +618,24 @@ mod tests {
         assert!(good(&format!("{}Net Zwei\u{7}", more("web", "Rename…"))).contains("called Net Zwei"));
         assert_eq!((titles(&apps, "zwei"), titles(&apps, "web")), (vec!["Net Zwei".to_string()], vec!["Net Zwei".into()]));
 
+        // The list on the screen follows without another key press.
+        let search = engine.search("mail");
+        let shown = || loop {
+            if let launcher_core::Event::Results { search: number, items } = events.recv_blocking().unwrap() && number == search {
+                return items.into_iter().map(|i| i.title).collect::<Vec<_>>();
+            }
+        };
+        assert_eq!(shown(), ["Mail"]);
+        for (line, after) in [("rename mail Post", vec!["Post"]), ("hide mail", vec![]), ("unhide mail", vec!["Post"]), ("rename mail", vec!["Mail"])] {
+            engine.submit(line).unwrap();
+            assert_eq!(shown(), after, "{line}");
+        }
+
         // Kept after a restart, and undone.
         let again = self::apps(&t);
         again.opened();
         assert_eq!(titles(&again, ""), ["Net Zwei", "Mail"]);
-        good("unhide two");
-        good("rename net zwei");
+        good("unhide two && rename net zwei");
         assert_eq!(titles(&apps, ""), ["Web", "Mail", "Web Two"]);
         for line in ["open", "pin", "hide", "rename"] {
             assert!(bad(line).contains("name an app"), "{line}");

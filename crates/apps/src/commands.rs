@@ -1,7 +1,7 @@
 //! The commands for apps: open, apps, pin, unpin, hide, unhide, rename.
 use crate::{Inner, Ready, url};
 use launcher_core::entry::clean;
-use launcher_core::{Activation, Block, Call, CommandInfo, Event, Output};
+use launcher_core::{Block, Call, CommandInfo, Event, Output};
 use std::sync::{Arc, Weak};
 
 const LONGEST_NAME: usize = 100;
