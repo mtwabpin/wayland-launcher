@@ -1,4 +1,5 @@
 //! Puts the parts together, without a window. New providers are added here and nowhere else.
+#![deny(clippy::print_stderr)] // Use `launcher_core::complain`.
 use launcher_core::{Commands, Database, Engine, Event, Line, Provider, Tone, paths, server};
 use std::sync::Arc;
 
@@ -8,11 +9,14 @@ pub fn outside(event: &Event) {
         Event::Open { url, activation } => {
             // Finding the browser reads files, so it must not hold up the window.
             let (url, token) = (url.clone(), activation.token.clone());
-            std::thread::spawn(move || {
+            let open = move || {
                 if let Err(why) = launcher_apps::open_url(&url, token.as_deref()) {
-                    eprintln!("{why}");
+                    launcher_core::complain(why);
                 }
-            });
+            };
+            if let Err(e) = std::thread::Builder::new().spawn(open) {
+                launcher_core::complain(e);
+            }
         }
         Event::Notify { .. } => {} // The desktop track fills this in.
         _ => {}

@@ -37,7 +37,7 @@ fn search_is_fast() {
                 std::thread::sleep(Duration::from_micros(200));
                 continue;
             };
-            if let Event::Results { search, items } = event
+            if let Event::Results { search, items, .. } = event
                 && search == number
             {
                 last = start.elapsed();

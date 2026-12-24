@@ -1,5 +1,6 @@
 //! The log on disk, in SQLite. One thread does all the work, so nobody waits for the disk except to read old entries.
 //! After damage to the file the newest entries can be missing: they stay in the damaged file, which is kept under another name.
+//! What can't be written, because the disk is full for example, waits in memory and is tried again.
 use crate::{Block, Entry, EntryId, State, Store};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -34,6 +35,9 @@ const MAX_ENTRY: usize = 1 << 20;
 /// Old entries are removed after this long without work, or while there is always work, after `LONGEST`.
 const IDLE: Duration = Duration::from_secs(20);
 const LONGEST: Duration = Duration::from_secs(3600);
+/// When something couldn't be written, try again after this long. Not more than `WAITING` changes are kept until then.
+const AGAIN: Duration = Duration::from_secs(10);
+const WAITING: usize = 1000;
 
 pub struct Database {
     ops: Mutex<Option<Sender<Op>>>,
@@ -50,6 +54,9 @@ enum Op {
     Load(Option<EntryId>, usize, Sender<Vec<Entry>>),
     History(usize, Sender<Vec<String>>),
     Flush(Sender<()>),
+    OnProblem(Box<dyn Fn(String) + Send>),
+    #[cfg(test)]
+    With(Box<dyn FnOnce(&Connection) + Send>),
 }
 
 impl Database {
@@ -113,6 +120,9 @@ impl Store for Database {
     fn flush(&self) {
         self.ask(Op::Flush, Duration::from_secs(2))
     }
+    fn on_problem(&self, tell: Box<dyn Fn(String) + Send>) {
+        self.send(Op::OnProblem(tell));
+    }
 }
 
 struct Work {
@@ -122,6 +132,12 @@ struct Work {
     lock: Option<File>,
     db: Connection,
     replaced: usize,
+    /// Changes that couldn't be written yet, oldest first, and when that was tried last.
+    waiting: Vec<Op>,
+    tried: Instant,
+    tell: Option<Box<dyn Fn(String) + Send>>,
+    /// When the user was last told that nothing can be saved.
+    told: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -148,7 +164,7 @@ impl From<io::Error> for Problem {
 
 impl Work {
     fn new(folder: &Path, limits: Limits) -> (Work, Option<String>) {
-        let mut work = Work { folder: folder.into(), limits, lock: None, db: memory(), replaced: 0 };
+        let mut work = Work { folder: folder.into(), limits, lock: None, db: memory(), replaced: 0, waiting: vec![], tried: Instant::now(), tell: None, told: None };
         let problem = match lock(folder) {
             Err(e) => Some(work.give_up(&e.to_string())),
             Ok(None) => Some("A launcher in another session is using the log. This one starts empty and is lost at the end.".into()),
@@ -203,16 +219,20 @@ impl Work {
         let mut since = Instant::now();
         loop {
             // Without a time limit when there is nothing to do, so that an idle launcher doesn't wake up.
-            let first = if dirty { inbox.recv_timeout(IDLE) } else { inbox.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+            let first = match (self.waiting.is_empty(), dirty) {
+                (true, false) => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                (empty, _) => inbox.recv_timeout(if empty { IDLE } else { AGAIN }),
+            };
             let end = matches!(first, Err(RecvTimeoutError::Disconnected));
-            if let Ok(op) = first {
+            let busy = first.is_ok();
+            if busy || !self.waiting.is_empty() {
                 if !dirty {
                     since = Instant::now();
                 }
-                let batch: Vec<Op> = std::iter::once(op).chain(inbox.try_iter().take(500)).collect();
-                dirty |= self.batch(&batch);
+                let batch: Vec<Op> = first.into_iter().chain(inbox.try_iter().take(500)).collect();
+                dirty |= self.batch(batch, end);
                 // A command that runs for days is saved so often that there is never a quiet moment.
-                if since.elapsed() < LONGEST {
+                if !end && since.elapsed() < LONGEST {
                     continue;
                 }
             }
@@ -228,37 +248,65 @@ impl Work {
     }
 
     /// Do them all in one transaction, because each one costs a wait for the disk. True when something was written.
-    fn batch(&mut self, ops: &[Op]) -> bool {
-        let result = write(&self.db, ops);
-        if self.check(result) {
-            // The new file doesn't have yet what this batch wanted to write.
-            let result = write(&self.db, ops);
+    fn batch(&mut self, ops: Vec<Op>, now: bool) -> bool {
+        let (changes, others): (Vec<Op>, Vec<Op>) = ops.into_iter().partition(Op::changes);
+        let now = now || others.iter().any(|o| matches!(o, Op::Flush(_)));
+        let before = self.waiting.len();
+        self.waiting.extend(changes);
+        let mut written = false;
+        if !self.waiting.is_empty() && (now || before == 0 || self.tried.elapsed() >= AGAIN) {
+            let mut result = write(&self.db, &self.waiting);
+            if let Err(Damaged(_)) = &result {
+                self.check(result);
+                // The new file doesn't have yet what this batch wanted to write.
+                result = write(&self.db, &self.waiting);
+            }
+            written = result.is_ok();
+            self.tried = Instant::now();
+            // What was deleted would stay readable in the write-ahead log.
+            if written && self.waiting.iter().any(|o| matches!(o, Op::Clear | Op::Remove(_) | Op::Forget(_))) {
+                let _ = self.db.execute_batch(CHECKPOINT);
+            }
+            if written {
+                self.waiting.clear();
+            }
             self.check(result);
         }
-        let mut written = false;
-        for op in ops {
+        if !self.waiting.is_empty() {
+            self.shorten();
+        }
+        for op in others {
             match op {
                 Op::Load(before, limit, answer) => {
-                    let result = load(&self.db, *before, *limit);
-                    let _ = answer.send(self.found(result));
+                    let result = load(&self.db, before, limit + self.waiting.len());
+                    let _ = answer.send(with_entries(self.found(result), &self.waiting, before, limit));
                 }
                 Op::History(limit, answer) => {
-                    let result = history(&self.db, *limit);
-                    let _ = answer.send(self.found(result));
-                }
-                Op::Save(_) | Op::Typed(_) => written = true,
-                // What was deleted would stay readable in the write-ahead log.
-                Op::Clear | Op::Remove(_) | Op::Forget(_) => {
-                    written = true;
-                    let _ = self.db.execute_batch(CHECKPOINT);
+                    let result = history(&self.db, limit + self.waiting.len());
+                    let _ = answer.send(with_lines(self.found(result), &self.waiting, limit));
                 }
                 Op::Flush(answer) => {
                     let _ = self.db.execute_batch(CHECKPOINT);
                     let _ = answer.send(());
                 }
+                Op::OnProblem(tell) => self.tell = Some(tell),
+                #[cfg(test)]
+                Op::With(work) => work(&self.db),
+                _ => {}
             }
         }
         written
+    }
+
+    /// Of an entry that waits several times, only the newest version counts.
+    fn shorten(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        let mut kept: Vec<Op> = std::mem::take(&mut self.waiting);
+        kept.reverse();
+        kept.retain(|op| !matches!(op, Op::Save(e) if !seen.insert(e.id)));
+        kept.truncate(WAITING);
+        kept.reverse();
+        self.waiting = kept;
     }
 
     fn found<T: Default>(&mut self, result: Result<T, Problem>) -> T {
@@ -273,15 +321,67 @@ impl Work {
         match result {
             Ok(()) => false,
             Err(Damaged(e)) if self.lock.is_some() => {
-                eprintln!("{}", self.replace(&e));
+                let text = self.replace(&e);
+                self.say(text);
                 true
             }
             Err(Damaged(e) | Other(e)) => {
-                eprintln!("The log can't be used: {e}");
+                crate::complain(format!("the log can't be used: {e}"));
+                // Not for every attempt.
+                if self.told.is_none_or(|t| t.elapsed() > LONGEST) {
+                    self.told = Some(Instant::now());
+                    self.say(format!("The log can't be saved ({e}). It is kept in memory and tried again, but ending the launcher now would lose it."));
+                }
                 false
             }
         }
     }
+
+    fn say(&self, text: String) {
+        match &self.tell {
+            Some(tell) => tell(text),
+            None => crate::complain(text),
+        }
+    }
+}
+
+impl Op {
+    fn changes(&self) -> bool {
+        matches!(self, Op::Save(_) | Op::Typed(_) | Op::Forget(_) | Op::Remove(_) | Op::Clear)
+    }
+}
+
+/// Entries from the file, and the changes to them that wait to be written.
+fn with_entries(mut all: Vec<Entry>, waiting: &[Op], before: Option<EntryId>, limit: usize) -> Vec<Entry> {
+    for op in waiting {
+        match op {
+            Op::Save(e) => {
+                all.retain(|o| o.id != e.id);
+                all.push(e.clone());
+            }
+            Op::Remove(id) => all.retain(|e| e.id != *id),
+            Op::Clear => all.clear(),
+            _ => {}
+        }
+    }
+    all.retain(|e| before.is_none_or(|b| e.id < b));
+    all.sort_by_key(|e| std::cmp::Reverse(e.id));
+    all.truncate(limit);
+    all
+}
+fn with_lines(mut all: Vec<String>, waiting: &[Op], limit: usize) -> Vec<String> {
+    for op in waiting {
+        match op {
+            Op::Typed(line) => {
+                all.retain(|l| l != line);
+                all.insert(0, line.clone());
+            }
+            Op::Forget(line) => all.retain(|l| line.as_ref().is_some_and(|line| l != line)),
+            _ => {}
+        }
+    }
+    all.truncate(limit);
+    all
 }
 
 const CHECKPOINT: &str = "PRAGMA wal_checkpoint(TRUNCATE)";
@@ -352,7 +452,7 @@ fn write(db: &Connection, ops: &[Op]) -> Result<(), Problem> {
             Op::Forget(None) => drop(t.execute("DELETE FROM typed", [])?),
             Op::Remove(id) => drop(t.execute("DELETE FROM entry WHERE id = ?1", [id])?),
             Op::Clear => drop(t.execute("DELETE FROM entry", [])?),
-            Op::Load(..) | Op::History(..) | Op::Flush(_) => {}
+            _ => {}
         }
     }
     Ok(t.commit()?)
@@ -594,6 +694,43 @@ mod tests {
         other.execute_batch("COMMIT").unwrap();
         drop(other);
         assert_eq!(db.load(None, 1000).len(), 500);
+    }
+
+    #[test]
+    fn a_full_disk() {
+        let dir = Folder::new();
+        let db = good(&dir.0);
+        let (tell, told) = channel();
+        db.on_problem(Box::new(move |text| tell.send(text).unwrap()));
+        let pages = |n: i64| {
+            db.send(Op::With(Box::new(move |db| db.pragma_update(None, "max_page_count", n).unwrap())));
+            db.flush();
+        };
+        db.save(&entry(1, State::Done, 1));
+        db.save(&entry(2, State::Done, 1));
+        db.typed("old");
+        db.flush();
+        pages(1); // SQLite takes the size it has now, and from here on it says that the disk is full.
+        db.save(&entry(3, State::Running, 500));
+        db.save(&entry(3, State::Done, 5000));
+        db.typed("new");
+        db.remove(1);
+        assert!(told.recv_timeout(Duration::from_secs(5)).unwrap().contains("full"));
+        let there = |db: &Database| {
+            assert_eq!((ids(&db.load(None, 9)), ids(&db.load(Some(3), 9)), ids(&db.load(None, 1))), (vec![3, 2], vec![2], vec![3]));
+            assert_eq!((db.load(None, 1)[0].text().lines().count(), db.history(9), db.history(1)), (5000, vec!["new".into(), "old".into()], vec!["new".into()]));
+        };
+        there(&db);
+        db.flush();
+        there(&db);
+        pages(1 << 30);
+        db.save(&entry(4, State::Done, 1));
+        db.flush();
+        assert!(told.try_recv().is_err(), "said once");
+        drop(db);
+        let db = good(&dir.0);
+        db.remove(4);
+        there(&db);
     }
 
     /// Not a check, but numbers: `cargo test -p launcher-core -- --ignored --nocapture big_log`
