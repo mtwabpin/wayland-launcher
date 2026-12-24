@@ -1,11 +1,11 @@
 //! The plugins that come with the launcher, with a small server in place of the internet.
 mod common;
-use common::{Launcher, folder, server};
+use common::{Launcher, Web, folder, server, wait};
 use launcher_core::page::{Body, Input, Row};
 use launcher_core::{Event, Page, PageEvent};
 use launcher_plugins::Http;
 use serde_json::json;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering::SeqCst};
 
 fn launcher(id: &str) -> Launcher {
     let l = Launcher::new(folder(), Http::with_server(server().0));
@@ -226,6 +226,31 @@ fn one_bad_website() {
     for _ in 0..2 {
         assert_eq!(l.text("fetch"), "https://good.example.org/feed");
     }
+}
+
+/// The timer reads a website at the moment when the user looks for news. The page waits for it, and shows what it found.
+#[test]
+fn a_website_that_the_timer_reads() {
+    let (web, http) = Web::start("<rss><channel><title>News</title></channel></rss>");
+    let l = Launcher::bare(folder(), http);
+    by_hand("feeds", "main.js", "fetch", &l, |c| c, "");
+    l.text("feeds add news.example.org/feed");
+    *web.answer.lock().unwrap() = common::FEED;
+    l.engine.opened();
+    let p = open(&l, "feeds");
+    assert_eq!(rows(&p).len(), 0);
+    let before = web.count("/feed");
+    web.hold.store(true, SeqCst);
+    l.engine.submit("fetch");
+    wait("the timer asks nobody", || web.count("/feed") > before);
+    let p = send(&l, &p, PageEvent::Button("fetch".into()));
+    assert_eq!((p.buttons[0].id.as_str(), p.buttons[0].label.as_str()), ("busy", "Looking at website 1 of 1"));
+    // The page answers meanwhile.
+    assert_eq!(send(&l, &p, PageEvent::Tab(1)).tab, 1);
+    assert_eq!(send(&l, &p, PageEvent::Tab(0)).tab, 0);
+    web.hold.store(false, SeqCst);
+    let p = l.wait(|e| if let Event::Page(p) = e && p.buttons[0].id == "fetch" { Some(p.clone()) } else { None });
+    assert_eq!((rows(&p).len(), web.count("/feed")), (2, before + 1));
 }
 
 #[test]
