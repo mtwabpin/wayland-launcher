@@ -29,6 +29,8 @@ pub struct Header {
     pub still: Option<f64>,
     /// It takes a photo: the label for the choice.
     pub photo: Option<String>,
+    /// Without the photo there is nothing to see.
+    pub needs_photo: bool,
     pub params: Vec<Param>,
     /// Lines that look like a setting but can't be read, with their line number.
     pub problems: Vec<(usize, String)>,
@@ -51,6 +53,7 @@ impl Header {
                 "license" | "licence" => h.license = text(),
                 "tags" => h.tags = value.split(',').map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect(),
                 "animated" => h.animated = true,
+                "needs" if value.trim() == "photo" => h.needs_photo = true,
                 "image" => h.photo = Some(value.split_once(' ').map_or("Photo", |v| v.1).trim().into()),
                 "fps" => match value.parse::<f64>() {
                     Ok(f) if f > 0.0 && f <= 1000.0 => h.fps = Some(f),

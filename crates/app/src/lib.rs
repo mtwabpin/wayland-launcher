@@ -1,4 +1,5 @@
 //! Puts the parts together, without a window. New providers are added here and nowhere else.
+#![deny(clippy::print_stderr)] // Use `launcher_core::complain`.
 use launcher_core::{Commands, Database, Engine, Event, Line, Provider, Tone, paths, server};
 use std::sync::Arc;
 
@@ -8,11 +9,14 @@ pub fn outside(event: &Event) {
         Event::Open { url, activation } => {
             // Finding the browser reads files, so it must not hold up the window.
             let (url, token) = (url.clone(), activation.token.clone());
-            std::thread::spawn(move || {
+            let open = move || {
                 if let Err(why) = launcher_apps::open_url(&url, token.as_deref()) {
-                    eprintln!("{why}");
+                    launcher_desktop::notify("The link didn't open", &why);
                 }
-            });
+            };
+            if let Err(e) = std::thread::Builder::new().spawn(open) {
+                launcher_core::complain(e);
+            }
         }
         Event::Notify { title, text } => launcher_desktop::notify(title, text),
         _ => {}
@@ -25,12 +29,19 @@ pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::
     let claim = server::claim("")?;
     let commands = Commands::default();
     let config = commands.config();
-    let providers: Vec<Arc<dyn Provider>> =
-        vec![Arc::new(commands), Arc::new(launcher_tools::Tools::default()), Arc::new(launcher_apps::Apps::new())];
+    let apps = Arc::new(launcher_apps::Apps::new());
+    let mut providers: Vec<Arc<dyn Provider>> = vec![Arc::new(commands), Arc::new(launcher_tools::Tools::default()), apps.clone()];
+    providers.extend(launcher_desktop::providers(Box::new(move |id| apps.of_window(id))));
+    providers.push(Arc::new(launcher_shader::Shaders::default()));
+    // Last, so that no plugin can take the name of a command of our own.
+    let plugins = launcher_plugins::Plugins::new(launcher_plugins::Options::default()).map(|p| providers.push(Arc::new(p)));
     let (log, problem) = Database::open(&paths::state());
     let (engine, events) = Engine::new(config, Arc::new(log), providers);
     if let Some(p) = problem {
         engine.notice("log", vec![Line::toned(&p, Tone::Warn)]);
+    }
+    if let Err(why) = plugins {
+        engine.notice("plugins", vec![Line::toned(&format!("Plugins are off: {why}"), Tone::Warn)]);
     }
     server::start(claim, &engine)?;
     Ok((engine, events))

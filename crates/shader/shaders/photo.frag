@@ -3,6 +3,7 @@
 // @license GPL-3.0-or-later
 // @tags photo
 // @image photo Photo
+// @needs photo
 // @param fit fill|edges|whole = edges How it fits
 // @param soft 0.0..1.0 = 0.0 Blur
 // @param shade 0.0..1.0 = 0.0 Darker

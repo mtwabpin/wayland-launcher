@@ -32,11 +32,11 @@ pub fn folder() -> PathBuf {
 
 impl Launcher {
     pub fn new(dir: PathBuf, http: Http) -> Launcher {
-        Launcher::with_worker(dir, http, worker())
+        Launcher::with(dir, http, worker(), Duration::from_secs(5))
     }
-    pub fn with_worker(dir: PathBuf, http: Http, worker: PathBuf) -> Launcher {
+    /// `work`: how long a command may work.
+    pub fn with(dir: PathBuf, http: Http, worker: PathBuf, work: Duration) -> Launcher {
         let home = dir.join("launcher");
-        let work = Duration::from_millis(250);
         let options = Options { folder: home.join("plugins"), database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
         let plugins = Arc::new(Plugins::new(options).unwrap());
         let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![plugins]);
@@ -94,7 +94,7 @@ impl Launcher {
     pub fn search(&self, text: &str) -> Vec<Item> {
         let n = self.engine.search(text);
         self.wait(|e| match e {
-            Event::Results { search, items } if *search == n && !items.is_empty() => Some(items.clone()),
+            Event::Results { search, items, .. } if *search == n && !items.is_empty() => Some(items.clone()),
             _ => None,
         })
     }
@@ -193,6 +193,26 @@ fn answer(mut out: impl Write, head: &str, body: &[u8]) -> Option<()> {
             None
         }
         ("/broken", _) => out.write_all(b"\xff\x00 nonsense\r\n\r\n").ok().and(None),
+        ("/chunked", _) => {
+            write!(out, "HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n").ok()?;
+            std::thread::sleep(Duration::from_millis(20));
+            write!(out, "7;x=y\r\n, world\r\n0\r\n\r\n").ok()
+        }
+        ("/until-close", _) => write!(out, "HTTP/1.1 200 OK\r\n\r\nall of it").ok().and(None),
+        ("/cut", _) => write!(out, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly this").ok().and(None),
+        ("/cut-chunk", _) => write!(out, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n50\r\nonly this").ok().and(None),
+        ("/endless-chunk", _) => {
+            write!(out, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;").ok()?;
+            while out.write_all(&[b'x'; 1000]).is_ok() {}
+            None
+        }
+        ("/headers", _) => {
+            write!(out, "HTTP/1.1 200 OK\r\n").ok()?;
+            while write!(out, "A: {}\r\n", "x".repeat(1000)).is_ok() {}
+            None
+        }
+        ("/packed", _) => reply("200 OK", "Content-Encoding: gzip\r\n", b"\x1f\x8b"),
+        ("/empty", _) => write!(out, "HTTP/1.1 204 No Content\r\n\r\n").ok(),
         ("/feed", _) => reply("200 OK", "", FEED.as_bytes()),
         _ => reply("404 Not Found", "", b"nothing here"),
     }

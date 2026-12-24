@@ -1,6 +1,24 @@
 //! Reads the user's photos.
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, imageops::FilterType};
-use std::path::Path;
+use crate::{Photo, Renderer, Shader};
+use std::path::{Path, PathBuf};
+
+/// The photo a shader is to show: named after "photo:", or chosen beside it.
+pub fn chosen(shader: &str, photo: Option<&Path>) -> Option<PathBuf> {
+    shader.strip_prefix("photo:").map(PathBuf::from).or(photo.map(PathBuf::from))
+}
+
+/// Brings the photo to the graphics card, if the shader shows one. `longest` in pixels is as good as it has to be.
+pub fn load_for(r: &Renderer, shader: &Shader, photo: Option<&Path>, longest: u32) -> Result<Option<Photo>, String> {
+    if !shader.uses_photo {
+        return Ok(None);
+    }
+    match photo {
+        Some(path) => load(path, longest.clamp(2048, r.max_size().min(8192))).and_then(|p| r.photo(&p.rgba, p.size)).map(Some),
+        None if shader.header.needs_photo => Err(format!("“{}” needs a picture: photo:/path/to/picture.jpg", shader.name)),
+        None => Ok(None),
+    }
+}
 
 /// Pixels as RGBA, top row first.
 pub struct Pixels {

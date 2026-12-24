@@ -75,10 +75,51 @@ pub enum Tone {
     Info,
 }
 
-/// No control characters except tab, which becomes spaces. Also drops the marks that reverse the direction of text.
+/// Text as it is shown. Tabs become spaces, and what can't be seen goes, so that two names that look the same are the same: control
+/// characters, marks for the direction of text, characters without width. Those that emoji and some scripts need stay where they are needed.
 pub fn clean(text: &str) -> String {
-    let bidi = |c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    text.replace('\t', "    ").chars().filter(|c| !c.is_control() && !bidi(*c)).collect()
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        let before = out.chars().next_back().unwrap_or(' ');
+        let keep = match c {
+            '\t' => {
+                out.push_str("    ");
+                false
+            }
+            // Joiners change how letters of Persian or Hindi connect, and make one emoji of several.
+            '\u{200c}' | '\u{200d}' => {
+                let after = rest.peek().copied().unwrap_or(' ');
+                (joining(before) && joining(after)) || (c == '\u{200d}' && emoji(before) && emoji(after))
+            }
+            // The coloured or plain form of an emoji, and the number keys.
+            '\u{fe0e}' | '\u{fe0f}' => (emoji(before) && !matches!(before, '\u{fe0e}' | '\u{fe0f}')) || rest.peek() == Some(&'\u{20e3}'),
+            // The flags of England, Scotland and Wales are a black flag with invisible letters.
+            '\u{e0020}'..='\u{e007f}' => matches!(before, '\u{1f3f4}' | '\u{e0020}'..='\u{e007e}'),
+            c => !c.is_control() && !invisible(c),
+        };
+        if keep {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Unicode's Default_Ignorable_Code_Point, as far as `clean` doesn't look at them one by one, with the line and paragraph separators.
+fn invisible(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+        | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+/// Letters and vowel signs from Arabic to Tibetan, Burmese and Khmer, and the older forms of Arabic letters.
+fn joining(c: char) -> bool {
+    matches!(c, '\u{620}'..='\u{fff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{18af}' | '\u{a840}'..='\u{abff}' | '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}')
+}
+fn emoji(c: char) -> bool {
+    matches!(c,
+        '©' | '®' | '‼' | '⁉' | '™' | 'ℹ' | '\u{2190}'..='\u{21ff}' | '\u{2300}'..='\u{23ff}' | 'Ⓜ' | '\u{25a0}'..='\u{27bf}' | '\u{2934}' | '\u{2935}'
+        | '\u{2b00}'..='\u{2bff}' | '〰' | '〽' | '㊗' | '㊙' | '\u{fe0e}' | '\u{fe0f}' | '\u{1f000}'..='\u{1faff}')
 }
 
 impl Line {

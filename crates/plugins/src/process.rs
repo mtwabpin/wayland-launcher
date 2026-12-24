@@ -1,9 +1,9 @@
 //! The launcher's side of a worker process: start it, exchange messages, and always clean up. It trusts nothing that comes over
 //! the socket.
-use crate::{proto, worker::sandbox};
+use launcher_wire as wire;
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::io::Error;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::null;
@@ -53,7 +53,11 @@ impl Wake {
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
     }
-    fn calm(&self) {
+    /// Readable after a ring, until `calm`.
+    pub fn fd(&self) -> RawFd {
+        self.fd.as_raw_fd()
+    }
+    pub fn calm(&self) {
         let mut n = 0u64;
         unsafe { libc::read(self.fd.as_raw_fd(), (&raw mut n).cast(), 8) };
     }
@@ -72,7 +76,7 @@ pub struct Test {
     /// Namespace flags to forget.
     pub forget: c_int,
     /// A seccomp filter that is there before the worker starts, to imitate a kernel without some feature.
-    pub filter: Vec<seccompiler::sock_filter>,
+    pub filter: Vec<libc::sock_filter>,
 }
 
 impl Spawner {
@@ -138,10 +142,10 @@ extern "C" fn child_main(arg: *mut c_void) -> c_int {
         let caps = [ADMIN, ADMIN, ADMIN, 0, 0, 0];
         libc::syscall(libc::SYS_capset, &head, &caps);
         libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_RAISE, 21, 0, 0);
-        if c.sock == proto::FD {
+        if c.sock == wire::FD {
             libc::fcntl(c.sock, libc::F_SETFD, 0);
         } else {
-            libc::dup2(c.sock, proto::FD);
+            libc::dup2(c.sock, wire::FD);
         }
         let mut none: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut none);
@@ -163,7 +167,7 @@ impl Worker {
         check(unsafe { libc::socketpair(libc::AF_UNIX, kind, 0, pair.as_mut_ptr()) }, "socketpair")?;
         let [ours, theirs] = pair.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
 
-        let ids: Vec<String> = sandbox::namespace_ids()?.iter().map(u64::to_string).collect();
+        let ids: Vec<String> = wire::namespace_ids()?.iter().map(u64::to_string).collect();
         let args = [lang.to_string(), MEMORY.to_string(), ids.join(",")].map(|s| CString::new(s).expect("no zero bytes"));
         let argv: Vec<*const c_char> = [exe].into_iter().chain(&args).map(|s| s.as_ptr()).chain([null()]).collect();
         let envp = [null()];
@@ -215,13 +219,21 @@ impl Worker {
             return Ok(());
         }
         match self.next(Some(Instant::now() + Duration::from_secs(5)), wake)? {
-            Some((proto::READY, _)) => {
+            Some((wire::READY, _)) => {
                 self.ready = true;
                 Ok(())
             }
-            Some((proto::REFUSED, b)) => Err(End::Refused(String::from_utf8_lossy(&b).into())),
+            Some((wire::REFUSED, b)) => Err(End::Refused(String::from_utf8_lossy(&b).into())),
             _ => Err(End::Protocol("unexpected message")),
         }
+    }
+
+    /// The processor time it has used so far.
+    pub fn used(&self) -> Duration {
+        let (mut clock, mut t) = (0, libc::timespec { tv_sec: 0, tv_nsec: 0 });
+        // The number of a process that ended stays taken until `how_it_died` asks about it.
+        let good = unsafe { libc::clock_getcpuclockid(self.pid, &mut clock) == 0 && libc::clock_gettime(clock, &mut t) == 0 };
+        if good { Duration::new(t.tv_sec as u64, t.tv_nsec as u32) } else { Duration::ZERO }
     }
 
     /// The next message. None when someone rang `wake` without stopping it. Without a deadline it waits as long as the worker lives.
@@ -229,7 +241,7 @@ impl Worker {
         loop {
             if self.buf.len() >= 4 {
                 let len = u32::from_le_bytes(self.buf[..4].try_into().unwrap()) as usize;
-                if len == 0 || len > proto::MAX_TO_HOST {
+                if len == 0 || len > wire::MAX_TO_HOST {
                     return Err(End::Protocol("bad length"));
                 }
                 if self.buf.len() >= 4 + len {
@@ -254,7 +266,7 @@ impl Worker {
 
     /// Never blocks past the deadline, so a worker that stops reading cannot hang the launcher.
     pub fn write(&mut self, kind: u8, parts: &[&[u8]], deadline: Instant, wake: &Wake) -> Result<(), End> {
-        let frame = proto::frame(kind, parts, proto::MAX_TO_WORKER).map_err(|_| End::Protocol("message too long"))?;
+        let frame = wire::frame(kind, parts, wire::MAX_TO_WORKER).map_err(|_| End::Protocol("message too long"))?;
         let mut data = frame.as_slice();
         while !data.is_empty() {
             if self.poll(libc::POLLOUT, Some(deadline), wake)? {

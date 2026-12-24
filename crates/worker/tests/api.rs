@@ -31,7 +31,7 @@ const CASES: &[(&str, &str, Want)] = &[
     ("out.list({ 'plain', { title = 'row', subtitle = 'x' } })", "out.list(['plain', { title: 'row', subtitle: 'x' }])", Text("plain\nrow")),
     ("out.text('x', 'loud')", "out.text('x', 'loud')", Error("a tone is")),
     ("out.table({ 'x' }, { 1 })", "out.table(['x'], [1])", Error("the rows must be a list")),
-    ("out.list({ { titel = 'x' } })", "out.list([{ titel: 'x' }])", Error("unknown field `titel`")),
+    ("out.list({ { titel = 'x' } })", "out.list([{ titel: 'x' }])", Error("“titel” isn't known here. Known are: title, subtitle")),
     ("out.progress('much')", "out.progress('much')", Error("the value must be a number")),
     ("for i = 1, 201 do out.big(i) end", "for (let i = 0; i < 201; i++) out.big(i)", Error("can make 200 blocks")),
     // Storage
@@ -62,11 +62,26 @@ const CASES: &[(&str, &str, Want)] = &[
     ("local r = http.get('http://api.example.org/nothing') return r.status .. tostring(r.ok) .. r.body",
      "const r = http.get('http://api.example.org/nothing'); return r.status + String(r.ok) + r.body", Text("404falsenothing here")),
     ("return http.get('http://a.b.example.net/echo', { headers = { ['X-Key'] = 5 } }).body", "return http.get('http://a.b.example.net/echo', { headers: { 'X-Key': 5 } }).body",
-     Text("GET\naccept-encoding: gzip\naccept: */*\nhost: a.b.example.net\nuser-agent: launcher/0.1.0\nx-key: 5")),
+     Text("GET\naccept-encoding: identity\naccept: */*\nconnection: close\nhost: a.b.example.net\nuser-agent: launcher/0.1.0\nx-key: 5")),
     ("local r = http.post('http://api.example.org/echo', { a = 1 }) return r.body:match('content%-type: %S+') .. r.body:match('{.*')",
      "const r = http.post('http://api.example.org/echo', { a: 1 }); return r.body.match(/content-type: \\S+/)[0] + r.body.match(/{.*/)[0]", Text("content-type: application/json{\"a\":1}")),
     ("return http.request({ method = 'put', url = 'http://api.example.org/echo', body = 'x' }).body:sub(1, 3)", "return http.request({ method: 'put', url: 'http://api.example.org/echo', body: 'x' }).body.slice(0, 3)", Text("PUT")),
     ("return http.get('http://api.example.org/to?http://x.example.net/json').status", "return String(http.get('http://api.example.org/to?http://x.example.net/json').status)", Text("200")),
+    ("return http.get('http://api.example.org/chunked').body", "return http.get('http://api.example.org/chunked').body", Text("hello, world")),
+    ("return http.get('http://api.example.org/until-close').body", "return http.get('http://api.example.org/until-close').body", Text("all of it")),
+    ("return http.get('http://api.example.org/empty').body", "return http.get('http://api.example.org/empty').body", Text("")),
+    ("http.get('http://api.example.org/cut')", "http.get('http://api.example.org/cut')", Error("in the middle of the answer")),
+    ("http.get('http://api.example.org/cut-chunk')", "http.get('http://api.example.org/cut-chunk')", Error("in the middle of the answer")),
+    ("http.get('http://api.example.org/endless-chunk')", "http.get('http://api.example.org/endless-chunk')", Error("makes no sense")),
+    ("http.get('http://api.example.org/headers')", "http.get('http://api.example.org/headers')", Error("too many headers")),
+    ("http.get('http://api.example.org/packed')", "http.get('http://api.example.org/packed')", Error("compressed answer")),
+    ("local r = http.request({ url = 'http://api.example.org/json', method = 'HEAD' }) return r.status .. r.body .. r.headers['content-type']",
+     "const r = http.request({ url: 'http://api.example.org/json', method: 'HEAD' }); return r.status + r.body + r.headers['content-type']", Text("200application/json")),
+    ("return http.request({ url = 'http://api.example.org/echo', method = 'DELETE', body = 'x' }).body:sub(-1)",
+     "return http.request({ url: 'http://api.example.org/echo', method: 'DELETE', body: 'x' }).body.slice(-1)", Text("x")),
+    ("return http.request({ url = 'http://api.example.org/echo', method = 'POST' }).body:match('content%-length: %d')",
+     "return http.request({ url: 'http://api.example.org/echo', method: 'POST' }).body.match(/content-length: \\d/)[0]", Text("content-length: 0")),
+    ("http.request({ url = 'http://api.example.org/echo', body = 'x' })", "http.request({ url: 'http://api.example.org/echo', body: 'x' })", Error("GET has no body")),
     // A key goes to the host it was meant for, not to where that one points.
     ("return tostring(http.get('http://api.example.org/to?http://x.example.net/echo', { headers = { key = 'secret' } }).body:find('secret'))",
      "return http.get('http://api.example.org/to?http://x.example.net/echo', { headers: { key: 'secret' } }).body.includes('secret') ? 'leaked' : 'nil'", Text("nil")),
@@ -83,7 +98,7 @@ const CASES: &[(&str, &str, Want)] = &[
     ("http.json('http://api.example.org/nothing')", "http.json('http://api.example.org/nothing')", Error("the answer was 404")),
     ("http.get('http://api.example.org/json', { headers = { Host = 'x' } })", "http.get('http://api.example.org/json', { headers: { Host: 'x' } })", Error("not allowed: the header Host")),
     ("http.get('http://api.example.org/json', { headers = { a = 'x\\r\\nb: c' } })", "http.get('http://api.example.org/json', { headers: { a: 'x\\r\\nb: c' } })", Error("api.example.org: ")),
-    ("http.get('http://api.example.org/json', { cash = '1h' })", "http.get('http://api.example.org/json', { cash: '1h' })", Error("unknown field `cash`")),
+    ("http.get('http://api.example.org/json', { cash = '1h' })", "http.get('http://api.example.org/json', { cash: '1h' })", Error("“cash” isn't known here")),
     ("for i = 1, 51 do http.get('http://api.example.org/json') end", "for (let i = 0; i < 51; i++) http.get('http://api.example.org/json')", Error("more than 50 requests")),
     // Files
     ("files.write('a.txt', 'hi') return files.read('a.txt') .. files.list()[1].name", "files.write('a.txt', 'hi'); return files.read('a.txt') + files.list()[0].name", Text("hia.txt")),
@@ -180,7 +195,7 @@ fn the_same_in_both_languages() {
         }
         let others = l.others.lock().unwrap();
         let has = |want: &Event| others.iter().any(|e| format!("{e:?}") == format!("{want:?}"));
-        assert!(has(&Event::Open("https://example.org/".into())) && has(&Event::Copy("text[31m".into())));
+        assert!(has(&Event::Open { url: "https://example.org/".into(), activation: Default::default() }) && has(&Event::Copy("text[31m".into())));
         let name = if lang == "lua" { "Lua" } else { "Js" };
         assert!(has(&Event::Notify { title: format!("{name}: Rain"), text: "at 14:00".into() }));
     }
@@ -263,7 +278,7 @@ fn search_results() {
     l.activate(&items[1]);
     l.wait(|e| matches!(e, Event::Entry(e) if e.text() == "got 1" && e.state == State::Done).then_some(()));
     l.engine.activate(&items[0], 1, Default::default());
-    l.wait(|e| matches!(e, Event::Open(u) if u == "https://example.org/").then_some(()));
+    l.wait(|e| matches!(e, Event::Open { url, .. } if url == "https://example.org/").then_some(()));
 
     let titles: Vec<String> = l.search("m x").into_iter().map(|i| i.title).collect();
     assert_eq!(titles, ["m x!", "data", "x?"]);
@@ -315,6 +330,6 @@ fn managing() {
     }
     // A broken manifest says where, and doesn't hide the others.
     std::fs::write(l.dir.join("launcher/plugins/hello-lua/plugin.toml"), "id = \"hello-lua\"\nnam = 1").unwrap();
-    assert!(l.text("plugin reload").contains("plugin.toml, line 2: unknown field `nam`"));
+    assert!(l.text("plugin reload").contains("plugin.toml, line 2: “nam” isn't known here. Known are: id, name"));
     assert!(l.error("plugin info hello-lua").contains("line 2"));
 }

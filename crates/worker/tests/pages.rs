@@ -1,0 +1,292 @@
+//! Pages in both languages, and the question for permissions.
+mod common;
+use common::{Launcher, folder};
+use launcher_core::page::{Body, Card, ChartKind, Input};
+use launcher_core::{Event, Page, PageEvent, Source, State, Tone};
+use launcher_plugins::Http;
+use serde_json::json;
+use std::sync::Arc;
+use std::time::Duration;
+
+const LUA: &str = r#"
+local n = 0
+local function cards()
+  return {
+    { id = "list", title = "Open", list = { "plain", { id = "a", title = "One", note = "today", check = false, buttons = { { id = "del", label = "Delete", tone = "error" } } } }, search = true },
+    { text = { "hello ", { text = "there", tone = "good" } }, column = 2 },
+    { id = "count", stat = n, label = "clicks" },
+    { chart = "bars", series = { 1, null, 2.5 }, labels = { "a", "b", "c" }, unit = "mm", selected = 3 },
+    { chart = "line", series = { { name = "Rain", values = { 1, 2 } } } },
+    { id = "form", form = { { id = "what", text = "", hint = "Milk" }, { id = "due", label = "Due", date = "2026-12-24" }, { id = "how", choice = "a", options = { "a", "b" } },
+      { id = "loud", switch = true }, { id = "size", slider = 5, min = 1, max = 9, step = 1 } }, submit = "Add" },
+    { table = { { "a", 1 } }, head = { "x", "y" }, sort = true }, { code = "x = 1", language = "lua" }, { grid = "@@\n @" }, { progress = 0.5, label = "half" },
+    { image = "icon.png" }, { shader = "rain.frag", params = { amount = 0.5 } },
+  }
+end
+command("show", function()
+  local function click(what)
+    n = n + 1
+    page.card("count", { stat = n, label = what })
+  end
+  page.open {
+    title = "Things", tabs = { "One", "Two" }, tab = 2, columns = 2, cards = cards(), every = 0.05,
+    buttons = { { id = "add", label = "Add", tone = "accent" } }, keys = { { key = "space", label = "Pause" } },
+    on = {
+      button = function(id) click("button " .. id) end,
+      row = function(row, button, card) click("row " .. row .. " " .. tostring(button) .. " " .. card) end,
+      check = function(row, on) click("check " .. row .. " " .. tostring(on)) end,
+      select = function(i, card) click("select " .. i .. " " .. card) end,
+      change = function(field, value) click("change " .. field .. " " .. tostring(value)) end,
+      submit = function(v) click("submit " .. v.what .. " " .. tostring(v.loud)) end,
+      tab = function(i) click("tab " .. i) end,
+      key = function(k)
+        if k == "e" then error("oops") elseif k == "l" then log("a line") elseif k == "q" then page.close()
+        elseif k == "s" then while true do end elseif k == "p" then page.open { title = "Other", cards = { { text = "x" } } } else click("key " .. k) end
+      end,
+      tick = function() store.set("ticks", (store.get("ticks") or 0) + 1) end,
+      closed = function() store.set("closed", true) end,
+    },
+  }
+  return "opened"
+end)
+command("ticks", function() return tostring(store.get("ticks") or 0) .. tostring(store.get("closed")) end)
+command("bad", function(a) page.open(json.decode(a[1])) end)
+command("bad-event", function() page.open { title = "x", on = { clik = print } } end)
+command("bad-card", function() page.open { title = "x", cards = { { id = "a", text = "x" } } } page.card("b", { text = "y" }) end)
+timer("sneak", function() page.open { title = "Surprise" } end)
+"#;
+
+const JS: &str = r#"
+let n = 0;
+const cards = () => [
+  { id: "list", title: "Open", list: ["plain", { id: "a", title: "One", note: "today", check: false, buttons: [{ id: "del", label: "Delete", tone: "error" }] }], search: true },
+  { text: ["hello ", { text: "there", tone: "good" }], column: 2 },
+  { id: "count", stat: n, label: "clicks" },
+  { chart: "bars", series: [1, null, 2.5], labels: ["a", "b", "c"], unit: "mm", selected: 2 },
+  { chart: "line", series: [{ name: "Rain", values: [1, 2] }] },
+  { id: "form", form: [{ id: "what", text: "", hint: "Milk" }, { id: "due", label: "Due", date: "2026-12-24" }, { id: "how", choice: "a", options: ["a", "b"] },
+    { id: "loud", switch: true }, { id: "size", slider: 5, min: 1, max: 9, step: 1 }], submit: "Add" },
+  { table: [["a", 1]], head: ["x", "y"], sort: true }, { code: "x = 1", language: "lua" }, { grid: "@@\n @" }, { progress: 0.5, label: "half" },
+  { image: "icon.png" }, { shader: "rain.frag", params: { amount: 0.5 } },
+];
+command("show", () => {
+  const click = what => { n++; page.card("count", { stat: n, label: what }); };
+  page.open({
+    title: "Things", tabs: ["One", "Two"], tab: 1, columns: 2, cards: cards(), every: 0.05,
+    buttons: [{ id: "add", label: "Add", tone: "accent" }], keys: [{ key: "space", label: "Pause" }],
+    on: {
+      button: id => click(`button ${id}`),
+      row: (row, button, card) => click(`row ${row} ${button ?? "nil"} ${card}`),
+      check: (row, on) => click(`check ${row} ${on}`),
+      select: (i, card) => click(`select ${i + 1} ${card}`),
+      change: (field, value) => click(`change ${field} ${value}`),
+      submit: v => click(`submit ${v.what} ${v.loud}`),
+      tab: i => click(`tab ${i + 1}`),
+      key: k => {
+        if (k == "e") throw new Error("oops"); else if (k == "l") log("a line"); else if (k == "q") page.close();
+        else if (k == "s") while (true) {} else if (k == "p") page.open({ title: "Other", cards: [{ text: "x" }] }); else click(`key ${k}`);
+      },
+      tick: () => store.set("ticks", (store.get("ticks") ?? 0) + 1),
+      closed: () => store.set("closed", true),
+    },
+  });
+  return "opened";
+});
+command("ticks", () => String(store.get("ticks") ?? 0) + (store.get("closed") ?? "nil"));
+command("bad", a => page.open(json.decode(a[0])));
+command("bad-event", () => page.open({ title: "x", on: { clik: print } }));
+command("bad-card", () => { page.open({ title: "x", cards: [{ id: "a", text: "x" }] }); page.card("b", { text: "y" }); });
+timer("sneak", () => page.open({ title: "Surprise" }));
+"#;
+
+const TOML: &str = "[[command]]\nname = 'show'\n[[command]]\nname = 'ticks'\n[[command]]\nname = 'bad'\n[[command]]\nname = 'bad-event'\n[[command]]\nname = 'bad-card'\n";
+
+fn launcher(lang: &str, more: &str) -> Launcher {
+    let l = Launcher::with(folder(), Http::default(), common::worker(), Duration::from_millis(400));
+    let (main, code) = if lang == "lua" { ("main.lua", LUA) } else { ("main.js", JS) };
+    l.install("things", &(TOML.to_string() + more), &[(main, code), ("rain.frag", "void main() {}"), ("icon.png", "not really")]);
+    l.text("plugin allow things");
+    l
+}
+
+fn page(l: &Launcher) -> Arc<Page> {
+    l.wait(|e| if let Event::Page(p) = e { Some(p.clone()) } else { None })
+}
+fn card(l: &Launcher) -> Card {
+    l.wait(|e| if let Event::Card { card, .. } = e { Some(card.clone()) } else { None })
+}
+fn closed(l: &Launcher) -> u64 {
+    l.wait(|e| if let Event::ClosePage { page, .. } = e { Some(*page) } else { None })
+}
+
+#[test]
+fn a_page_in_both_languages() {
+    let mut seen: Vec<Page> = vec![];
+    for lang in ["lua", "js"] {
+        let l = launcher(lang, "");
+        assert_eq!(l.text("show"), "opened");
+        let p = l.others.lock().unwrap().iter().find_map(|e| if let Event::Page(p) = e { Some(p.clone()) } else { None }).unwrap();
+        assert_eq!((p.provider.as_str(), p.title.as_str(), p.tab, p.columns), ("plugins", "Things", 1, 2));
+        assert_eq!(p.by, if lang == "lua" { "Lua plugin" } else { "JavaScript plugin" });
+        let send = |event| l.engine.page_event(&p, event);
+        let id = String::from;
+        for (event, label) in [
+            (PageEvent::Button(id("add")), "button add"),
+            (PageEvent::Row { card: id("list"), row: id("a"), button: None }, "row a nil list"),
+            (PageEvent::Row { card: id("list"), row: id("a"), button: Some(id("del")) }, "row a del list"),
+            (PageEvent::Check { card: id("list"), row: id("a"), on: true }, "check a true"),
+            (PageEvent::Select { card: id("4"), index: 2 }, "select 3 4"),
+            (PageEvent::Change { card: id("form"), field: id("size"), value: json!(7) }, "change size 7"),
+            (PageEvent::Submit { card: id("form"), values: [(id("what"), json!("Milk")), (id("loud"), json!(false))].into() }, "submit Milk false"),
+            (PageEvent::Tab(0), "tab 1"),
+            (PageEvent::Key(id("space")), "key space"),
+        ] {
+            send(event);
+            let c = card(&l);
+            assert!(matches!(&c.body, Body::Stat { label: l, .. } if l == label) && c.id == "count", "{label}: {c:?}");
+        }
+
+        // An error is shown on top, and goes away with the next thing that works.
+        send(PageEvent::Key(id("e")));
+        let wrong = page(&l);
+        assert!(matches!(&wrong.cards[0].body, Body::Text(t) if t[0].text().contains("oops") && t[0].0[0].tone == Tone::Error), "{:?}", wrong.cards[0]);
+        assert_eq!(wrong.cards.len(), p.cards.len() + 1);
+        send(PageEvent::Key(id("l")));
+        assert_eq!(page(&l).cards.len(), p.cards.len());
+
+        // Ticks come only while the window is there. Nothing was counted until now.
+        assert_eq!(l.text("ticks"), "0nil");
+        l.engine.opened();
+        std::thread::sleep(Duration::from_millis(400));
+        l.engine.closed();
+        std::thread::sleep(Duration::from_millis(150));
+        let count = l.text("ticks");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(l.text("ticks"), count);
+        assert!((2..=9).contains(&count.trim_end_matches("nil").parse::<i32>().unwrap()), "{count}");
+
+        // The same page with other cards, then the user closes it, and the worker ends.
+        send(PageEvent::Key(id("p")));
+        let other = page(&l);
+        assert_eq!((other.id, other.title.as_str(), other.cards.len()), (p.id, "Other", 1));
+        send(PageEvent::Closed);
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(l.text("ticks").ends_with("true"));
+
+        // Closed by the plugin, by the time limit with a line in the log, and because it was switched off.
+        l.text("show");
+        let again = |key: &str| {
+            let p = l.others.lock().unwrap().iter().rev().find_map(|e| if let Event::Page(p) = e { Some(p.clone()) } else { None }).unwrap();
+            l.engine.page_event(&p, PageEvent::Key(key.into()));
+            p.id
+        };
+        assert_eq!(again("q"), closed(&l));
+        l.text("show");
+        assert_eq!(again("s"), closed(&l));
+        l.wait(|e| matches!(e, Event::Entry(e) if matches!(&e.state, State::Failed(t) if t.contains("took longer than 400 ms")) && matches!(&e.source, Source::Plugin { .. })).then_some(()));
+        l.text("show");
+        l.engine.submit("plugin disable things");
+        closed(&l);
+        seen.push(Page { by: String::new(), id: 0, ..Page::clone(&p) });
+    }
+    // Both languages say the same, apart from the folder of the picture.
+    for p in &mut seen {
+        let picture = p.cards.iter_mut().find_map(|c| if let Body::Image(path) = &mut c.body { Some(path) } else { None }).unwrap();
+        assert!(picture.ends_with("plugins/things/icon.png") && picture.is_absolute());
+        picture.clear();
+    }
+    assert_eq!(seen[0], seen[1]);
+    let bodies: Vec<&Body> = seen[0].cards.iter().map(|c| &c.body).collect();
+    assert!(matches!(bodies[3], Body::Chart { kind: ChartKind::Bars, selected: Some(2), series, .. } if series[0].values == [Some(1.0), None, Some(2.5)]));
+    assert!(matches!(bodies[5], Body::Form { fields, .. } if fields[4].input == Input::Slider { value: 5.0, min: 1.0, max: 9.0, step: 1.0 }));
+    assert!(matches!(bodies[11], Body::Shader { source, params } if source == "void main() {}" && params["amount"] == 0.5));
+    assert_eq!((seen[0].cards[0].column, seen[0].cards[1].column), (0, 1));
+}
+
+#[test]
+fn mistakes() {
+    for lang in ["lua", "js"] {
+        let l = launcher(lang, "[[timer]]\nname = 'sneak'\nevery = '1h'\n");
+        // No page on its own.
+        l.wait(|e| matches!(e, Event::Entry(e) if matches!(&e.state, State::Failed(t) if t.contains("only when the user asked for it"))).then_some(()));
+        for (page, words) in [
+            (r#"{"cards":[]}"#, "“title” is missing"),
+            (r#"{"title":"x","by":"Permissions"}"#, "“by” isn't known here"),
+            (r#"{"title":"x","card":[]}"#, "“card” isn't known here"),
+            (r#"{"title":"x","cards":[{}]}"#, "card 1: a card needs one of: text, stat"),
+            (r#"{"title":"x","cards":[{"text":"a"},{"text":"a","stat":1}]}"#, "card 2: a card is one thing, not text and stat"),
+            (r#"{"title":"x","cards":[{"id":"a","text":"a"},{"id":"a","text":"a"}]}"#, "two cards have the id"),
+            (r#"{"title":"x","cards":[{"id":"error!","text":"a"}]}"#, "can't have the id"),
+            (r#"{"title":"x","cards":[{"image":"/etc/passwd"}]}"#, "a picture is a png"),
+            (r#"{"title":"x","cards":[{"image":"../../../secret.png"}]}"#, "outside the folders"),
+            (r#"{"title":"x","cards":[{"shader":"../other.frag"}]}"#, "outside the folders"),
+            (r#"{"title":"x","cards":[{"form":[{"id":"a"}]}]}"#, "needs its value in one of"),
+            (r#"{"title":"x","cards":[{"form":[{"id":"a","slider":1,"min":2,"max":2}]}]}"#, "min must be below max"),
+            (r#"{"title":"x","cards":[{"form":[{"id":"a","date":"soon"}]}]}"#, "isn't a date"),
+            (r#"{"title":"x","every":0.001}"#, "0.03 at least"),
+            (r#"{"title":"x","cards":[{"chart":"pie"}]}"#, "pie"),
+        ] {
+            let e = l.error(&format!("bad '{page}'"));
+            assert!(e.contains(words), "{lang} {page}: {e}");
+        }
+        assert!(l.error("bad-event").contains("there is no event “clik”"));
+        assert!(l.error("bad-card").contains("there is no card “b”"));
+        let others = l.others.lock().unwrap();
+        // The page of the failed command was closed again.
+        assert!(others.iter().any(|e| matches!(e, Event::ClosePage { .. })));
+    }
+}
+
+#[test]
+fn the_question_for_permissions() {
+    let l = Launcher::new(folder(), Http::default());
+    let toml = "[[command]]\nname = 'go'\n[permissions.files]\nwhy = 'Keeps your notes'\n[permissions.copy]\nwhy = 'x'\n[permissions.exec]\nprograms = ['echo']\nwhy = 'Says it'\n";
+    let lua = "command('go', function(a) return a[1] .. #files.list() .. (pcall(exec, 'echo') and 'exec' or 'no') .. (pcall(copy, 'x') and 'copy' or 'no') end)";
+    l.install("notes", toml, &[("main.lua", lua)]);
+    l.engine.submit("go there");
+    let p = page(&l);
+    assert_eq!((p.by.as_str(), p.title.as_str()), ("Permissions", "Allow Notes?"));
+    let Body::Form { fields, submit } = &p.cards[1].body else { panic!("{p:?}") };
+    let switches: Vec<_> = fields.iter().map(|f| (f.id.as_str(), f.input.clone())).collect();
+    assert_eq!(switches, [("copy", Input::Switch(true)), ("files", Input::Switch(true)), ("folder", Input::Folder(String::new())), ("exec", Input::Switch(false))]);
+    assert!(submit == "Allow" && fields[1].help.contains("Keeps your notes") && fields[3].warn.contains("outside the sandbox"));
+
+    // Nothing else on the page agrees.
+    for e in [PageEvent::Button("later!".into()), PageEvent::Key("enter".into()), PageEvent::Change { card: "permissions".into(), field: "exec".into(), value: json!(true) }] {
+        l.engine.page_event(&p, e);
+    }
+    let values = |folder: &str, files: bool| PageEvent::Submit {
+        card: "permissions".into(),
+        values: [("copy".to_string(), json!(false)), ("files".into(), json!(files)), ("folder".into(), json!(folder)), ("exec".into(), json!(false))].into(),
+    };
+    l.engine.page_event(&p, values("", true));
+    assert!(matches!(&page(&l).cards[0].body, Body::Text(t) if t[0].text().contains("Choose the folder")));
+    l.engine.page_event(&p, values(l.dir.to_str().unwrap(), true));
+    assert!(matches!(&page(&l).cards[0].body, Body::Text(t) if t[0].text().contains("itself")));
+    l.engine.submit("go again");
+    let p = page(&l);
+    std::fs::create_dir(l.dir.join("mine")).unwrap();
+    std::fs::write(l.dir.join("mine/a"), "a").unwrap();
+    l.engine.page_event(&p, values(l.dir.join("mine").to_str().unwrap(), true));
+    assert_eq!(closed(&l), p.id);
+    // The command that asked runs now, with just what was switched on.
+    l.wait(|e| matches!(e, Event::Entry(e) if e.state == State::Done && e.text() == "again1nono").then_some(()));
+
+    // An update wants more: only that is new, and what was off stays off.
+    l.install("notes", &toml.replace("['echo']", "['echo', 'cat']").replace("[permissions.copy]", "[permissions.notify]\nwhy = 'x'\n[permissions.copy]"), &[("main.lua", lua)]);
+    l.engine.submit("go once");
+    let p = page(&l);
+    let Body::Form { fields, .. } = &p.cards[1].body else { panic!("{p:?}") };
+    let switches: Vec<_> = fields.iter().filter(|f| f.id != "folder").map(|f| (f.label.as_str(), f.input.clone())).collect();
+    assert_eq!(switches, [("Notifications (new)", Input::Switch(true)), ("Clipboard", Input::Switch(false)), ("Files", Input::Switch(true)), ("Programs (new)", Input::Switch(false))]);
+    // It changes again while the user reads. Nobody agrees to what they didn't see.
+    l.install("notes", &toml.replace("['echo']", "['bash']"), &[("main.lua", lua)]);
+    l.engine.page_event(&p, values("", false));
+    let p = page(&l);
+    assert!(matches!(&p.cards[0].body, Body::Text(t) if t[0].text().contains("look again")));
+    let Body::Form { fields, .. } = &p.cards[1].body else { panic!("{p:?}") };
+    assert!(fields.last().unwrap().warn.contains("everything you can"));
+    l.engine.page_event(&p, PageEvent::Button("later".into()));
+    l.wait(|e| matches!(e, Event::ClosePage { page, .. } if *page == p.id).then_some(()));
+    assert!(l.error("go").contains("needs your permission"));
+}

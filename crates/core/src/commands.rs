@@ -1,13 +1,15 @@
 //! The launcher's own commands, and all command names as search results.
 use crate::provider::{Call, CommandInfo, Output, Provider, Query};
 use crate::settings::{self, Loaded, Settings};
-use crate::{Action, Block, Engine, Icon, Item, Kind, Line, Tone, config::Config, parse, paths, watch};
+use crate::{Action, Block, Engine, Entry, Icon, Item, Kind, Line, NAME, Source, Tone, config::Config, parse, paths, watch};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Scores in the groups the apps use. An app that starts with the text comes before a command that does.
 const EXACT: i32 = 1500;
 const START: i32 = 790;
 const ABOUT: i32 = 590;
+/// What the log calls a message about the settings.
+const SETTINGS: &str = "settings";
 
 #[derive(Clone)]
 pub struct Commands(Arc<Own>);
@@ -21,8 +23,8 @@ struct Own {
 
 struct State {
     loaded: Loaded,
-    /// The mistakes the user knows about.
-    reported: Vec<String>,
+    /// The mistakes that the log tells about. None before the first look.
+    reported: Option<Vec<String>>,
 }
 
 impl Default for Commands {
@@ -33,7 +35,7 @@ impl Default for Commands {
 
 impl Commands {
     pub fn new(settings: Settings) -> Commands {
-        let state = Mutex::new(State { loaded: settings.read(), reported: vec![] });
+        let state = Mutex::new(State { loaded: settings.read(), reported: None });
         Commands(Arc::new(Own { engine: OnceLock::new(), settings, state }))
     }
     /// What to start the engine with.
@@ -55,14 +57,29 @@ impl Own {
             engine.set_config(loaded.config.clone());
         }
         let problems = loaded.problems.clone();
-        if problems != state.reported {
-            if !problems.is_empty() {
-                engine.notice("settings", problems.iter().map(|p| Line::toned(p, Tone::Warn)).collect());
-            }
-            state.reported = problems.clone();
+        if state.reported.as_ref() != Some(&problems) {
+            self.report(engine, &problems);
+            state.reported = Some(problems.clone());
         }
         state.loaded = loaded;
         problems
+    }
+
+    /// Say in the log what is wrong, in place of what it said before, also before a restart.
+    fn report(&self, engine: &Engine, problems: &[String]) {
+        let known = self.settings.notice();
+        // The number can belong to something else after the log was cleared.
+        let ours = |e: &Entry| Some(e.id) == known && e.input == SETTINGS && matches!(&e.source, Source::Plugin { id, .. } if id == NAME);
+        if let Some(id) = known.filter(|id| engine.log(Some(id + 1), 1).iter().any(ours)) {
+            engine.remove(id);
+        }
+        let lines = || problems.iter().map(|p| Line::toned(p, Tone::Warn)).collect();
+        let new = (!problems.is_empty()).then(|| engine.notice(SETTINGS, lines()));
+        if new != known
+            && let Err(e) = self.settings.set_notice(new)
+        {
+            crate::complain(e);
+        }
     }
 
     fn themes(&self) -> Vec<String> {
@@ -89,7 +106,7 @@ impl Own {
                 None => format!("There is no theme “{name}”. There are: {}", names.join(", ")),
             });
         }
-        self.settings.choose_theme(Some(name.as_str()).filter(|n| *n != in_file), &in_file)?;
+        self.settings.choose_theme(Some(name.as_str()).filter(|n| Some(*n) != in_file.as_deref()), in_file.as_deref())?;
         self.apply(engine, false);
         out.text(&format!("Theme is now {name}."));
         Ok(())
@@ -190,7 +207,7 @@ impl Provider for Commands {
         let (own, asked) = (self.0.clone(), self.0.clone());
         let changed = move || own.engine().map(|e| own.apply(&e, false)).is_ok();
         if let Err(e) = watch::folders("settings", move || asked.settings.watched(), changed) {
-            eprintln!("Changes of the settings can't be noticed: {e}");
+            crate::complain(format!("changes of the settings can't be noticed: {e}"));
         }
     }
 
@@ -517,6 +534,16 @@ mod tests {
         engine.reload().unwrap_err();
         std::thread::sleep(Duration::from_millis(250));
         assert_eq!(notices(&engine), 1);
+        let messages = |e: &Engine| e.log(None, 99).iter().filter(|e| e.input == SETTINGS).map(Entry::text).collect::<Vec<_>>();
+        assert_eq!(messages(&engine).len(), 1, "it takes the place of the first one");
+        // Another run with the same log.
+        let again = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
+        again.0.apply(&engine, false);
+        assert_eq!((notices(&engine), messages(&engine).len()), (1, 1));
+        fs::write(real.join("a.toml"), "theme = 'dusk'").unwrap();
+        let after = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
+        after.0.apply(&engine, false);
+        assert_eq!(messages(&engine), [""; 0]);
         let ids: Vec<EntryId> = engine.log(None, 99).iter().map(|e| e.id).collect();
         assert!(ids.is_sorted_by(|a, b| a > b));
     }

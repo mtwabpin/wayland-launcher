@@ -460,6 +460,20 @@ pub fn answer(line: &str, now: &ZonedDateTime, asked: bool) -> Option<Answer> {
     }
 }
 
+/// The moment meant by "tomorrow 9:00", "in 2 hours", "1h30m", "24 dec". A day alone means nine in the morning.
+pub fn moment(text: &str, now: &ZonedDateTime) -> Option<ZonedDateTime> {
+    if text.len() > LONGEST {
+        return None;
+    }
+    if let Some(length) = Length::parse(text.strip_prefix("in ").unwrap_or(text)) {
+        return now.checked_add(length.times(1)?).ok();
+    }
+    match (Reader { now, today: now.date(), side: Side::Coming }).point(text)? {
+        Point::Moment(m) => Some(m),
+        Point::Day(d) => d.to_datetime(time(9, 0, 0, 0)).to_zoned_datetime(now.time_zone().clone()).ok(),
+    }
+}
+
 /// For tests here and in other modules: Thursday 24 December 2026, 22:15 in Berlin.
 #[cfg(test)]
 pub fn test_now() -> ZonedDateTime {

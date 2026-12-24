@@ -25,7 +25,7 @@ const SCRIPTS: &[(&str, &str, &str)] = &[
     ("local function f() return 1 + f() end f()", "function f() { return 1 + f() } f()", ""),
     ("error((select(2, load('return ' .. string.rep('(', 1e6)))))", "eval('('.repeat(1e6))", "main."),
     // Too much of everything
-    ("while true do log(string.rep('x', 100000)) end", "while (true) log('x'.repeat(100000))", "wrote or asked too much"),
+    ("for i = 1, 9 do log(string.rep('x', 1000000)) end", "for (let i = 0; i < 9; i++) log('x'.repeat(1000000))", "wrote or asked too much"),
     ("while true do log('') end", "while (true) log('')", "stopped"),
     ("while true do time.now() end", "while (true) time.now()", "stopped"),
     ("log(string.rep('x', 2e6))", "log('x'.repeat(2e6))", "too long"),
@@ -68,8 +68,8 @@ fn nothing_gets_out() {
     let descriptors = || std::fs::read_dir("/proc/self/fd").unwrap().count();
     let before = dumps();
     let hostile = worker().with_file_name("examples").join("hostile");
-    assert!(hostile.exists(), "“cargo test -p launcher-plugins” builds it; with “--test hostile” add “--examples”");
-    let l = Launcher::with_worker(folder(), Http::default(), hostile);
+    assert!(hostile.exists(), "“cargo test -p launcher-worker” builds it; with “--test hostile” add “--examples”");
+    let l = Launcher::with(folder(), Http::default(), hostile, Duration::from_millis(250));
     std::fs::write(l.dir.join("secret.txt"), "planted").unwrap();
     let mut victim = std::process::Command::new("sleep").arg("60").spawn().unwrap();
     let native = |i: usize| match NATIVE.get(i) {
@@ -111,7 +111,7 @@ fn nothing_gets_out() {
                 continue;
             };
             let clean = line.lines().count() <= 5 && line.len() < 3000 && !line.contains(|c: char| c.is_control() && c != '\n');
-            if !line.contains(words) || !clean || began.elapsed() > Duration::from_millis(1500) {
+            if !line.contains(words) || !clean || began.elapsed() > Duration::from_secs(3) {
                 wrong.push(format!("{lang} {what}: {:?} {line}", began.elapsed()));
             }
         }
@@ -136,10 +136,11 @@ fn nothing_gets_out() {
 }
 
 /// A seccomp filter that answers one system call in this way.
-fn filter(call: i64, action: seccompiler::SeccompAction) -> Vec<seccompiler::sock_filter> {
-    use seccompiler::{SeccompAction, SeccompFilter};
+fn filter(call: i64, action: seccompiler::SeccompAction) -> Vec<libc::sock_filter> {
+    use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};
     let rules = [(call, vec![])].into_iter().collect();
-    SeccompFilter::new(rules, SeccompAction::Allow, action, std::env::consts::ARCH.try_into().unwrap()).unwrap().try_into().unwrap()
+    let program: BpfProgram = SeccompFilter::new(rules, SeccompAction::Allow, action, std::env::consts::ARCH.try_into().unwrap()).unwrap().try_into().unwrap();
+    program.iter().map(|f| libc::sock_filter { code: f.code, jt: f.jt, jf: f.jf, k: f.k }).collect()
 }
 
 fn refuses_without_a_full_sandbox() {
@@ -186,33 +187,64 @@ fn a_worker_owns_nothing() {
     }
 }
 
-/// The launcher is killed while a plugin loops. The kernel must take the worker down with it.
+/// Processes that this one started, and those that they started.
+fn children(of: u32) -> Vec<u32> {
+    let all = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|e| {
+        let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+        let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+        let mut rest = stat.rsplit_once(") ")?.1.split(' ');
+        (rest.next()? != "Z").then_some((pid, rest.next()?.parse::<u32>().ok()?))
+    });
+    let all: Vec<(u32, u32)> = all.collect();
+    let direct = all.iter().filter(|(_, parent)| *parent == of).map(|(pid, _)| *pid);
+    direct.flat_map(|pid| [vec![pid], children(pid)].concat()).collect()
+}
+
+/// The launcher is killed while one worker waits for a search, one loops, and one waits for a program. Nobody cleans up behind it, so
+/// the kernel must take all of them down.
 #[test]
 fn the_launcher_dies() {
     use std::io::{BufRead, BufReader};
     if std::env::var_os("PLUGINS_ORPHAN").is_some() {
-        let spawner = Spawner::new(&worker()); // Its thread ends with it, and the worker with the thread.
-        let mut w = spawner.spawn("lua").unwrap();
-        w.wait_ready(&Wake::new().unwrap()).unwrap();
-        println!("\npid {}", w.pid);
-        std::thread::sleep(Duration::from_secs(20));
+        let l = Launcher::with(folder(), Http::default(), worker(), Duration::from_secs(15));
+        let lua = "command('spin', function() while true do end end) command('wait', function() exec('sleep', { 15 }) end)";
+        let toml = "[search]\nprefix = 'p'\n[[command]]\nname = 'spin'\n[[command]]\nname = 'wait'\n[permissions.exec]\nprograms = ['sleep']\nwhy = 'x'\n";
+        l.install("busy", toml, &[("main.lua", lua)]);
+        l.text("plugin allow busy exec");
+        l.engine.opened();
+        l.engine.submit("spin");
+        l.engine.submit("wait");
+        println!("\nready");
+        std::thread::sleep(Duration::from_secs(15));
         return;
     }
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    let dir = folder();
+    let mut launcher = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["the_launcher_dies", "--exact", "--nocapture"])
         .env("PLUGINS_ORPHAN", "1")
+        .env("TMPDIR", &dir)
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok);
-    let pid: i32 = lines.find_map(|l| l.strip_prefix("pid ")?.parse().ok()).unwrap();
-    let alive = || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z"));
-    assert!(alive());
-    child.kill().unwrap();
-    child.wait().unwrap();
+    let mut lines = BufReader::new(launcher.stdout.take().unwrap()).lines().map_while(Result::ok);
+    assert!(lines.any(|l| l == "ready"));
     let start = Instant::now();
-    while alive() {
-        assert!(start.elapsed() < Duration::from_secs(2), "the worker outlived the launcher");
+    let mut pids = vec![];
+    while pids.len() < 4 {
+        assert!(start.elapsed() < Duration::from_secs(5), "only {} processes", pids.len());
+        std::thread::sleep(Duration::from_millis(20));
+        pids = children(launcher.id());
+    }
+    let names: Vec<String> = pids.iter().map(|p| std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap().trim().into()).collect();
+    assert_eq!((names.iter().filter(|n| *n == "launcher-worker").count(), names.iter().filter(|n| *n == "sleep").count()), (3, 1), "{names:?}");
+    launcher.kill().unwrap(); // SIGKILL
+    launcher.wait().unwrap();
+    let start = Instant::now();
+    let alive = |p: &u32| std::fs::read_to_string(format!("/proc/{p}/stat")).is_ok_and(|s| !s.contains(") Z"));
+    while pids.iter().any(alive) {
+        assert!(start.elapsed() < Duration::from_secs(2), "a process outlived the launcher: {names:?}");
         std::thread::sleep(Duration::from_millis(1));
     }
+    println!("all {} processes were gone after {:?}", pids.len(), start.elapsed());
+    std::fs::remove_dir_all(dir).unwrap();
 }

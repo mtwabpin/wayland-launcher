@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 launcher-core.workspace = true
 rustix.workspace = true
+libc.workspace = true
 
 [[bin]]
 name = "launcher"

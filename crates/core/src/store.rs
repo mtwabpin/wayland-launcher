@@ -17,6 +17,8 @@ pub trait Store: Send + Sync + 'static {
     fn forget(&self, line: Option<&str>);
     /// Wait until everything is saved.
     fn flush(&self) {}
+    /// Called by the engine: `tell` puts a message into the log when something can't be saved.
+    fn on_problem(&self, _tell: Box<dyn Fn(String) + Send>) {}
 }
 
 /// Forgets everything at the end. For tests, and until the database is there.

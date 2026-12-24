@@ -1,16 +1,35 @@
 //! Tools: calculator, units, dates, timers, and shell commands with "$".
 use launcher_core::{Action, Call, CommandInfo, Icon, Item, Kind, Output, Provider, Query};
+use shell::Shell;
+use std::path::PathBuf;
+use std::sync::Arc;
+use timers::Timers;
 
 mod ansi;
 mod calc;
 mod dates;
 mod number;
-pub mod shell;
+mod shell;
+mod timers;
 mod units;
 mod zones;
 
-#[derive(Default)]
-pub struct Tools;
+pub struct Tools {
+    timers: Arc<Timers>,
+    shell: Arc<Shell>,
+}
+
+impl Default for Tools {
+    fn default() -> Tools {
+        Tools::new(launcher_core::paths::state().join("timers.json"), Shell::default())
+    }
+}
+
+impl Tools {
+    fn new(timers: PathBuf, shell: Shell) -> Tools {
+        Tools { timers: Timers::new(timers), shell: Arc::new(shell) }
+    }
+}
 
 /// A question that a line asks, answered.
 struct Answer {
@@ -79,9 +98,21 @@ impl Provider for Tools {
         "tools"
     }
 
-    fn start(&self, _engine: std::sync::Weak<launcher_core::Engine>) {
+    fn start(&self, engine: std::sync::Weak<launcher_core::Engine>) {
+        if let Some(engine) = engine.upgrade() {
+            let shell = self.shell.clone();
+            engine.at_end(move || shell.end());
+        }
+        self.timers.start(engine);
         // Reading the list of time zones takes a moment, so not while someone types.
         std::thread::spawn(zones::prepare);
+    }
+
+    fn opened(&self) {
+        self.timers.wake();
+    }
+    fn closed(&self) {
+        self.timers.wake();
     }
 
     fn commands(&self) -> Vec<CommandInfo> {
@@ -92,6 +123,9 @@ impl Provider for Tools {
             info("convert", "<amount> to <unit>", "Convert units. Also without the word: 5 ft 3 in to cm, 20 c to f, 1 GB in MiB"),
             info("date", "[<date>]", "A date, or a sum with dates: next friday, today + 3 weeks, days until 24 dec"),
             info("time", "[<city>]", "The time here or in another place: time tokyo, 15:00 london in new york"),
+            info("timer", "[<length> [<name>] | stop [<name>]]", "Count down in the log: timer 10m tea. Alone, it lists all timers and reminders"),
+            info("remind", "<when> <what>", "A notification at a time: remind 15:30 call, remind tomorrow 9:00 water the plants"),
+            info("stopwatch", "[<name>]", "Count up until you stop it"),
         ]
     }
 
@@ -120,9 +154,15 @@ impl Provider for Tools {
 
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
         if let Some(command) = shell_command(&call.line) {
-            return shell::Shell::default().run(command, call.input.as_deref(), out);
+            return self.shell.run(command, call.input.as_deref(), out);
         }
-        let found = if call.name.is_empty() { answer(&call.line, false) } else { asked(&call.name, &call.rest) };
+        if matches!(call.name.as_str(), "timer" | "remind" | "stopwatch") {
+            return self.timers.run(&call.name, &call.rest, &call.line, out);
+        }
+        let found = if call.name.is_empty() { answer(&call.line, false) } else {
+            // "$ cat amounts | convert" asks about what comes through the pipe.
+            asked(&call.name, call.input.as_deref().filter(|_| call.rest.is_empty()).unwrap_or(&call.rest))
+        };
         let found = found.ok_or_else(|| format!("“{}” can't be calculated", call.line))??;
         out.big(&found.shown);
         if found.explain {
@@ -136,11 +176,32 @@ impl Provider for Tools {
 mod tests {
     use super::*;
     use launcher_core::{Block, Engine, State, store::Memory};
-    use std::sync::Arc;
+
+    fn tools() -> Tools {
+        Tools::new(std::env::temp_dir().join("tools-test-timers.json"), Shell::new("/bin/sh".into(), std::env::temp_dir()))
+    }
+
+    #[test]
+    fn nothing_outlives_the_launcher() {
+        let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(tools())]);
+        engine.submit("$ trap '' TERM; timeout 60 sh -c \"trap '' TERM; echo \\$\\$; sleep 60; sleep 60\" & echo $$; while :; do sleep 0.2; done").unwrap();
+        let pids = || -> Vec<String> {
+            let log = engine.log(None, 1);
+            let Some(Block::Output(lines)) = log[0].blocks.first() else { return vec![] };
+            lines.iter().map(launcher_core::Line::text).collect()
+        };
+        while pids().len() < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let alive = |pid: &String| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
+        assert!(pids().iter().all(alive));
+        engine.end();
+        assert!(!pids().iter().any(alive));
+    }
 
     #[test]
     fn through_the_engine() {
-        let tools = Tools;
+        let tools = tools();
         let first = |text: &str| tools.search(&Query::new(text)).into_iter().next();
         let item = first("1000 * 1.5 +").unwrap();
         assert_eq!((item.title.as_str(), item.score, item.action), ("1,500", 2000, Action::Copy("1500".into())));
@@ -154,6 +215,8 @@ mod tests {
         let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(tools)]);
         for (line, state, block) in [
             ("100/8", State::Done, Block::Big("12.5".into())),
+            ("calc 6*7 | calc", State::Done, Block::Big("42".into())),
+            ("timer", State::Done, Block::Text(vec![launcher_core::Line::plain("No timers and no reminders")])),
             ("calc pi", State::Done, Block::Big("3.1415926536".into())),
             ("convert 1 GB to MB", State::Done, Block::Big("1,000 MB".into())),
             ("date 24 dec 2026", State::Done, Block::Big("Thursday 24 December 2026".into())),
@@ -166,7 +229,7 @@ mod tests {
             let entry = engine.log(None, 1).remove(0);
             assert_eq!((entry.state, &entry.blocks[0]), (state, &block), "{line}");
         }
-        for (line, error) in [("1/0", "divided by 0"), ("5 km to kg", "one is length"), ("time nowhere", "No city"), ("convert x", "Write it like this"), ("calc", "Write a sum"), ("date x", "isn't a date")] {
+        for (line, error) in [("1/0", "divided by 0"), ("5 km to kg", "one is length"), ("time nowhere", "No city"), ("convert x", "Write it like this"), ("calc", "Write a sum"), ("date x", "isn't a date"), ("timer soon", "timer 10m tea"), ("remind x", "remind 15:30 call"), ("stopwatch stop", "Nothing to stop")] {
             let id = engine.submit(line).unwrap();
             while engine.running().contains(&id) {
                 std::thread::sleep(std::time::Duration::from_millis(5));

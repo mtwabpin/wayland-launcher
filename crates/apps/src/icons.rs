@@ -2,6 +2,7 @@
 //! Instead of asking the disk for every name in every folder, it lists the folders of the themes once.
 use crate::desktop::groups;
 use crate::env::Env;
+use crate::file;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -39,8 +40,8 @@ fn chosen_theme(config: &Path) -> Option<String> {
         ("gtk-3.0/settings.ini", "Settings", "gtk-icon-theme-name"),
         ("kdeglobals", "Icons", "Theme"),
     ];
-    files.iter().find_map(|(file, group, key)| {
-        let text = fs::read_to_string(config.join(file)).ok()?;
+    files.iter().find_map(|(name, group, key)| {
+        let text = file::read(&config.join(name)).ok()?;
         groups(&text).get(group)?.get(key).map(|t| t.to_string()).filter(|t| !t.is_empty())
     })
 }
@@ -101,7 +102,7 @@ fn list(dir: &Path, wanted: &HashMap<&str, Vec<&str>>, out: &mut Candidates, ran
 
 fn usable(file: &Path) -> bool {
     let kind = file.extension().and_then(|e| e.to_str());
-    matches!(kind, Some("svg" | "png")) && fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= MAX_FILE)
+    matches!(kind, Some("svg" | "png")) && fs::metadata(file).is_ok_and(|m| file::fits(&m, MAX_FILE) && m.len() > 0)
 }
 
 /// The user's theme and the ones it inherits from, then the ones every system has.
@@ -125,7 +126,7 @@ fn chain(places: &Places) -> Vec<String> {
 }
 
 fn index(theme: &str, icons: &[PathBuf]) -> Option<String> {
-    let found = icons.iter().find_map(|dir| fs::read_to_string(dir.join(theme).join("index.theme")).ok());
+    let found = icons.iter().find_map(|dir| file::read(&dir.join(theme).join("index.theme")).ok());
     found.or_else(|| (theme == "hicolor").then(plain_hicolor))
 }
 

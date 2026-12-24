@@ -34,6 +34,10 @@ fn every_built_in_shader_draws_something() {
     let Some(s) = studio() else { return };
     for (name, _) in BUILTIN {
         let o = order(name, (160, 100));
+        if *name == "photo" {
+            assert!(s.prepare(&gallery(), &o).err().unwrap().contains("needs a picture"));
+            continue;
+        }
         let (shader, _) = s.prepare(&gallery(), &o).unwrap();
         let mut colors = std::collections::HashSet::new();
         s.draw(&o, &shader, None, |rows| {
@@ -41,8 +45,7 @@ fn every_built_in_shader_draws_something() {
             Ok(())
         })
         .unwrap();
-        // Without a photo that one is empty.
-        assert!(colors.len() > 50 || *name == "photo", "{name} has only {} colours", colors.len());
+        assert!(colors.len() > 50, "{name} has only {} colours", colors.len());
         s.renderer.delete(shader);
     }
 }

@@ -15,6 +15,7 @@ launcher-core = { path = "crates/core" }
 launcher-apps = { path = "crates/apps" }
 launcher-tools = { path = "crates/tools" }
 launcher-plugins = { path = "crates/plugins" }
+launcher-wire = { path = "crates/wire" }
 launcher-shader = { path = "crates/shader" }
 launcher-desktop = { path = "crates/desktop" }
 launcher-app = { path = "crates/app" }
