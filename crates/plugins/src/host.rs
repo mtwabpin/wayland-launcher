@@ -1,0 +1,211 @@
+//! What all runs share: the plugins that are there, what the user decided about them, and the parts that do things for them.
+use crate::db::{Choice, Db};
+use crate::http::Http;
+use crate::manifest::{self, Manifest};
+use crate::process::Spawner;
+use crate::run::{Limits, Run};
+use launcher_core::{Engine, Event};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::time::Duration;
+
+/// How many failed runs in a row pause a plugin.
+const TRIES: u32 = 5;
+
+/// A plugin that is loaded. A changed plugin.toml makes a new one.
+pub struct Plugin {
+    pub id: String,
+    pub folder: PathBuf,
+    /// Outside the launcher's own folder: somebody is working on it.
+    pub linked: bool,
+    /// None: plugin.toml can't be used, and `error` says why.
+    pub manifest: Option<Manifest>,
+    pub error: String,
+    choice: Mutex<Choice>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    On,
+    Off,
+    /// The user has to agree to its permissions first, to all or to those that an update added.
+    Asks(Vec<&'static str>),
+    Paused,
+    Broken(String),
+}
+
+impl Plugin {
+    pub fn name(&self) -> &str {
+        self.manifest.as_ref().map_or(&self.id, |m| &m.name)
+    }
+    pub fn choice(&self) -> Choice {
+        self.choice.lock().unwrap().clone()
+    }
+    pub fn status(&self) -> Status {
+        let Some(m) = &self.manifest else { return Status::Broken(self.error.clone()) };
+        let choice = self.choice.lock().unwrap();
+        match &choice.agreed {
+            None => Status::Asks(m.permissions.wants().iter().map(|w| w.id).collect()),
+            Some(_) if !choice.on => Status::Off,
+            Some(old) if !m.permissions.more_than(old).is_empty() => Status::Asks(m.permissions.more_than(old)),
+            Some(_) if choice.paused => Status::Paused,
+            Some(_) => Status::On,
+        }
+    }
+    /// Its manifest if it may run now, or what the user can do about it.
+    pub fn ready(&self) -> Result<&Manifest, String> {
+        let (name, id) = (self.name(), &self.id);
+        match self.status() {
+            Status::On => Ok(self.manifest.as_ref().expect("checked by status")),
+            Status::Off => Err(format!("{name} is switched off. Type “plugin enable {id}” to switch it on")),
+            Status::Asks(_) => Err(format!("{name} needs your permission first. Type “plugin info {id}” to see what it wants, and “plugin allow {id}” to agree")),
+            Status::Paused => Err(format!("{name} is paused because it failed {TRIES} times in a row. “plugin log {id}” shows why, “plugin enable {id}” starts it again")),
+            Status::Broken(e) => Err(format!("{name} can't be used: {e}")),
+        }
+    }
+}
+
+pub struct Host {
+    /// Where installed plugins live, one folder each.
+    pub folder: PathBuf,
+    /// Folders of the launcher that no plugin may ever get.
+    pub own: Vec<PathBuf>,
+    pub db: Db,
+    pub http: Http,
+    pub spawner: Spawner,
+    work: Duration,
+    pub engine: OnceLock<Weak<Engine>>,
+    plugins: RwLock<BTreeMap<String, Arc<Plugin>>>,
+    /// Workers that have already read their plugin's main file and wait for a search.
+    waiting: Mutex<Vec<Run>>,
+}
+
+impl Host {
+    pub fn new(folder: PathBuf, own: Vec<PathBuf>, db: Db, http: Http, worker: &Path, work: Duration) -> Host {
+        Host {
+            folder, own, db, http, work, spawner: Spawner::new(worker), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(),
+        }
+    }
+
+    pub fn send(&self, event: Event) {
+        if let Some(e) = self.engine.get().and_then(Weak::upgrade) {
+            e.send(event);
+        }
+    }
+    pub fn engine(&self) -> Weak<Engine> {
+        self.engine.get().cloned().unwrap_or_default()
+    }
+
+    /// For everything but a search, which has to be quick.
+    pub fn limits(&self) -> Limits {
+        Limits { work: self.work, total: Duration::from_secs(120), bytes: 8 << 20, calls: 10_000 }
+    }
+
+    // ---------- the list ----------
+
+    pub fn plugins(&self) -> Vec<Arc<Plugin>> {
+        self.plugins.read().unwrap().values().cloned().collect()
+    }
+    pub fn plugin(&self, id: &str) -> Option<Arc<Plugin>> {
+        self.plugins.read().unwrap().get(id).cloned()
+    }
+    pub fn by_command(&self, name: &str) -> Option<Arc<Plugin>> {
+        let has = |p: &&Arc<Plugin>| p.manifest.as_ref().is_some_and(|m| m.commands.iter().any(|c| c.name == name));
+        self.plugins.read().unwrap().values().find(has).cloned()
+    }
+
+    /// Read all plugin folders again.
+    pub fn reload(&self) {
+        let mut all = BTreeMap::new();
+        let mut folders: Vec<(PathBuf, bool)> = std::fs::read_dir(&self.folder)
+            .map(|d| d.flatten().map(|e| (e.path(), false)).filter(|(p, _)| p.is_dir()).collect())
+            .unwrap_or_default();
+        folders.sort();
+        folders.extend(self.db.linked().into_iter().map(|p| (p, true)));
+        for (folder, linked) in folders {
+            let p = self.read(folder, linked);
+            // The first one wins: the installed ones come before those that are linked.
+            all.entry(p.id.clone()).or_insert_with(|| Arc::new(p));
+        }
+        *self.plugins.write().unwrap() = all;
+        self.drop_waiting(None);
+    }
+
+    fn read(&self, folder: PathBuf, linked: bool) -> Plugin {
+        let base = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let file = folder.join("plugin.toml");
+        let read = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display())).and_then(|t| manifest::parse(&t));
+        let read = read.and_then(|m| {
+            // Its data belongs to the id, so an installed folder can't take the place of another plugin.
+            if !linked && m.id != base { Err(format!("its folder must have the name of its id, “{}”", m.id)) } else { Ok(m) }
+        });
+        let (id, manifest, error) = match read {
+            Ok(m) => (m.id.clone(), Some(m), String::new()),
+            Err(e) => (launcher_core::entry::clean(&base), None, e),
+        };
+        Plugin { choice: Mutex::new(self.db.choice(&id)), id, folder, linked, manifest, error }
+    }
+
+    /// Change what the user decided about a plugin. Takes effect at once, also for runs that are under way.
+    pub fn decide(&self, plugin: &Plugin, change: impl FnOnce(&mut Choice)) -> Result<(), String> {
+        let mut choice = plugin.choice.lock().unwrap();
+        let mut new = choice.clone();
+        change(&mut new);
+        self.db.choose(&plugin.id, &new)?;
+        *choice = new;
+        drop(choice);
+        self.drop_waiting(Some(&plugin.id));
+        Ok(())
+    }
+
+    /// Settings with the defaults for those the user hasn't changed.
+    pub fn settings(&self, plugin: &Plugin) -> serde_json::Value {
+        let mut saved = self.db.settings(&plugin.id);
+        let all = plugin.manifest.iter().flat_map(|m| &m.settings);
+        all.map(|s| (s.name.clone(), saved.remove(&s.name).unwrap_or_else(|| s.default.clone()))).collect::<serde_json::Map<_, _>>().into()
+    }
+
+    /// Count how a run that nobody watched ended. Returns a line for the log when the user should know: at the first failure, and when
+    /// the plugin is paused.
+    pub fn count(&self, plugin: &Plugin, error: Option<&str>) -> Option<String> {
+        let failures = plugin.choice.lock().unwrap().failures;
+        let Some(error) = error else {
+            if failures > 0 {
+                let _ = self.decide(plugin, |c| c.failures = 0);
+            }
+            return None;
+        };
+        let _ = self.decide(plugin, |c| (c.failures, c.paused) = (failures + 1, failures + 1 >= TRIES));
+        let (name, id) = (plugin.name(), &plugin.id);
+        match failures + 1 {
+            1 => Some(error.into()),
+            TRIES => Some(format!("{error}\n{name} failed {TRIES} times in a row and is paused. Type “plugin enable {id}” to start it again")),
+            _ => None,
+        }
+    }
+
+    // ---------- workers that wait ----------
+
+    pub fn take_waiting(&self, plugin: &str) -> Option<Run> {
+        let mut all = self.waiting.lock().unwrap();
+        let i = all.iter().position(|r| r.plugin.id == plugin)?;
+        Some(all.swap_remove(i))
+    }
+    pub fn park(&self, run: Run) {
+        let mut all = self.waiting.lock().unwrap();
+        if !all.iter().any(|r| r.plugin.id == run.plugin.id) {
+            all.push(run);
+        }
+    }
+    /// Those of one plugin, or all.
+    pub fn drop_waiting(&self, plugin: Option<&str>) {
+        let gone: Vec<Run> = {
+            let mut all = self.waiting.lock().unwrap();
+            let (gone, stay) = std::mem::take(&mut *all).into_iter().partition(|r| plugin.is_none_or(|p| r.plugin.id == p));
+            *all = stay;
+            gone
+        };
+        drop(gone); // Ends the processes, without holding the lock.
+    }
+}

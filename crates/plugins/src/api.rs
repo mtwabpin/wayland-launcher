@@ -1,0 +1,351 @@
+//! Answers what a plugin asks. The names are in `names`; every permission is checked here, each time.
+use crate::host::Plugin;
+use crate::run::{Run, Stop};
+use crate::values::{Args, any_text, block, list, object, tone};
+use crate::{exec, files, http, manifest, time};
+use launcher_core::entry::clean;
+use launcher_core::Event;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Requests to the web, bytes from the web and from files, and so on, for one event.
+const REQUESTS: usize = 50;
+const LOADED: usize = 20 << 20;
+const NOTIFICATIONS: usize = 5;
+const LINKS: usize = 3;
+const PROGRAMS: usize = 100;
+
+type Answer = Result<Value, String>;
+
+/// The outer error ends the run; the inner one goes to the plugin, at the line that asked.
+pub fn answer(run: &mut Run, body: &[u8]) -> Result<Result<Vec<u8>, String>, Stop> {
+    let Ok(Value::Array(mut args)) = serde_json::from_slice::<Value>(body) else {
+        return Ok(Err("this request can't be read".into()));
+    };
+    if args.is_empty() {
+        return Ok(Err("this request can't be read".into()));
+    }
+    let name = args.remove(0);
+    let name = name.as_str().unwrap_or_default();
+    let args = Args { name, list: &args };
+    Ok(call(run, &args)?.map(|v| serde_json::to_vec(&v).expect("JSON")))
+}
+
+fn call(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
+    Ok(match a.name {
+        "http.request" | "http.get" | "http.post" | "http.json" => return web(run, a),
+        "exec" => return program(run, a),
+        "files.read" | "files.list" | "files.write" => return file(run, a),
+        name if name.starts_with("out.") => output(run, a),
+        name if name.starts_with("store.") => store(run, a),
+        name if name.starts_with("time.") => clock(a),
+        _ => simple(run, a),
+    })
+}
+
+/// One of the plugin's own files, for its main file and `require`.
+pub fn source(plugin: &Plugin, file: &str) -> Result<String, String> {
+    files::read(std::slice::from_ref(&plugin.folder), file).and_then(|s| {
+        if s.len() > 1 << 20 { Err(format!("{file} is larger than 1 MB")) } else { Ok(s) }
+    })
+}
+
+/// A count that must stay below a limit.
+fn once_more(count: &mut usize, limit: usize, what: &str) -> Result<(), String> {
+    *count += 1;
+    if *count > limit { Err(format!("not allowed: more than {limit} {what} at a time")) } else { Ok(()) }
+}
+
+fn allowed(run: &Run, id: &'static str) -> Result<(), String> {
+    run.plugin.manifest.as_ref().ok_or("not allowed")?.permissions.check(&run.plugin.choice(), id)
+}
+
+fn simple(run: &mut Run, a: &Args) -> Answer {
+    match a.name {
+        "log" => {
+            let lines = crate::values::lines(a.get(0).unwrap_or(&json!("nil")), tone(a.get(1))?)?;
+            let text: Vec<String> = lines.iter().take(20).map(|l| l.text()).collect();
+            if !run.screen.log(lines)? {
+                text.iter().for_each(|t| run.host.db.note(&run.plugin.id, t));
+            }
+        }
+        "source" => {
+            let name = a.text(0, "name")?;
+            if !manifest::is_word(&name) {
+                return Err(format!("require: “{}” isn't the name of a file beside the main one, without its ending", clean(&name)));
+            }
+            let ending = if run.plugin.manifest.as_ref().is_some_and(|m| m.main.ends_with(".js")) { "js" } else { "lua" };
+            return source(&run.plugin, &format!("{name}.{ending}")).map(Value::from);
+        }
+        "copy" => {
+            let text = a.text(0, "text")?;
+            copy(run, &text)?;
+        }
+        "open" => {
+            let link = a.text(0, "link")?;
+            once_more(&mut run.used.links, LINKS, "links")?;
+            open(run, &link)?;
+        }
+        "notify" => {
+            allowed(run, "notify")?;
+            once_more(&mut run.used.notes, NOTIFICATIONS, "notifications")?;
+            let title: String = clean(&a.text(0, "title")?).chars().take(100).collect();
+            let text = if a.get(1).is_some() { a.text(1, "text")? } else { String::new() };
+            let text: Vec<String> = text.lines().take(10).map(|l| clean(l).chars().take(300).collect()).collect();
+            // Always with the name of the plugin, so that it can't speak for somebody else.
+            run.host.send(Event::Notify { title: format!("{}: {title}", run.plugin.name()), text: text.join("\n") });
+        }
+        "files.folders" => {
+            allowed(run, "files")?;
+            return Ok(run.plugin.choice().folders.iter().map(|f| Value::from(f.to_string_lossy())).collect());
+        }
+        _ => return Err(format!("there is no function {}", clean(a.name))),
+    }
+    Ok(Value::Null)
+}
+
+/// Also for a search result that copies.
+pub fn copy(run: &Run, text: &str) -> Result<(), String> {
+    allowed(run, "copy")?;
+    run.host.send(Event::Copy(copyable(text)));
+    Ok(())
+}
+/// Without control characters: pasted into a terminal they would be keys.
+pub fn copyable(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+}
+pub fn open(run: &Run, link: &str) -> Result<(), String> {
+    allowed(run, "open")?;
+    run.host.send(Event::Open(http::check_link(link)?));
+    Ok(())
+}
+
+fn output(run: &mut Run, a: &Args) -> Answer {
+    let (id, name) = (run.plugin.id.clone(), run.plugin.name().to_string());
+    if a.name == "out.set" {
+        let number = a.number(0, "number")? as usize;
+        let kind = a.text(1, "kind")?;
+        let args = Args { name: &format!("out.{}", clean(&kind)), list: a.list.get(2..).unwrap_or_default() };
+        return run.screen.set(number, block(&kind, &args, &id, &name)?).map(|_| Value::Null);
+    }
+    let made = block(&a.name["out.".len()..], a, &id, &name)?;
+    run.screen.block(made).map(Value::from)
+}
+
+fn store(run: &mut Run, a: &Args) -> Answer {
+    let (db, id) = (&run.host.db, run.plugin.id.as_str());
+    let key = |what| {
+        let key = if a.name == "store.keys" && a.get(0).is_none() { String::new() } else { a.text(0, what)? };
+        if key.len() > 200 { Err(format!("{}: the {what} is longer than 200 bytes", a.name)) } else { Ok(key) }
+    };
+    match a.name {
+        "store.get" => db.get(id, &key("key")?).map(|v| v.unwrap_or(Value::Null)),
+        "store.set" => match a.get(1) {
+            Some(v) => db.set(id, &key("key")?, v).map(|_| Value::Null),
+            None => db.remove(id, &key("key")?).map(|_| Value::Null),
+        },
+        "store.remove" => db.remove(id, &key("key")?).map(Value::from),
+        "store.keys" => db.all(id, &key("start")?).map(|all| all.into_iter().map(|(k, _)| Value::from(k)).collect()),
+        "store.add" => {
+            let value = a.get(1).ok_or("store.add: there is no value")?;
+            db.add(id, &key("list")?, value).map(Value::from)
+        }
+        "store.all" => {
+            let all = db.all(id, &format!("{}/", key("list")?))?;
+            Ok(all.into_iter().map(|(key, value)| json!({ "key": key, "value": value })).collect())
+        }
+        _ => Err(format!("there is no function {}", clean(a.name))),
+    }
+}
+
+fn clock(a: &Args) -> Answer {
+    let at = |i| if a.get(i).is_some() { a.number(i, "time") } else { Ok(time::now()) };
+    let text = |i, what| if a.get(i).is_some() { a.text(i, what).map(Some) } else { Ok(None) };
+    match a.name {
+        "time.now" => Ok(time::now().into()),
+        "time.format" => {
+            let how = text(1, "format")?;
+            time::format(at(0)?, how.as_deref().unwrap_or("%Y-%m-%d %H:%M"), text(2, "zone")?.as_deref()).map(Value::from)
+        }
+        "time.parts" => time::parts(at(0)?, text(1, "zone")?.as_deref()),
+        "time.from" => time::from(a.get(0).unwrap_or(&Value::Null), text(1, "zone")?.as_deref()).map(Value::from),
+        "time.parse" => time::parse(&a.text(0, "text")?, text(1, "zone")?.as_deref()).map(Value::from),
+        _ => Err(format!("there is no function {}", clean(a.name))),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct WebOptions {
+    url: Option<String>,
+    method: Option<String>,
+    #[serde(deserialize_with = "texts")]
+    headers: BTreeMap<String, String>,
+    body: Option<Value>,
+    /// "30m", or seconds.
+    cache: Option<Value>,
+    timeout: Option<f64>,
+}
+
+fn texts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
+    #[derive(Deserialize)]
+    struct Text(#[serde(deserialize_with = "any_text")] String);
+    // An empty list in Lua is also an empty table.
+    let v = Value::deserialize(d)?;
+    if list(&v).is_some_and(<[Value]>::is_empty) {
+        return Ok(BTreeMap::new());
+    }
+    let map: BTreeMap<String, Text> = object(&v).map_err(serde::de::Error::custom)?;
+    Ok(map.into_iter().map(|(k, v)| (k, v.0)).collect())
+}
+
+fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
+    let prepare = |run: &mut Run| -> Result<(http::Request, Option<u64>, Vec<String>), String> {
+        allowed(run, "internet")?;
+        let rules = run.plugin.manifest.as_ref().and_then(|m| m.permissions.internet.as_ref()).map(|i| i.hosts.clone()).unwrap_or_default();
+        let post = a.name == "http.post";
+        let mut o: WebOptions = a.options(if a.name == "http.request" { 0 } else { 1 + post as usize })?;
+        if a.name != "http.request" {
+            o.url = Some(a.text(0, "address")?);
+        }
+        if post {
+            (o.method, o.body) = (Some("POST".into()), a.get(1).cloned());
+        }
+        let mut headers: Vec<(String, String)> = o.headers.into_iter().collect();
+        let body = match o.body {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.into_bytes()),
+            Some(v) => {
+                if !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("content-type")) {
+                    headers.push(("Content-Type".into(), "application/json".into()));
+                }
+                Some(v.to_string().into_bytes())
+            }
+        };
+        let age = match &o.cache {
+            None => None,
+            Some(Value::Number(n)) => n.as_f64().map(|n| n.max(0.0) as u64),
+            Some(v) => Some(v.as_str().and_then(manifest::duration).ok_or("cache is a duration such as \"30m\"")?),
+        };
+        let method = o.method.unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
+        let timeout = Duration::from_secs_f64(o.timeout.filter(|t| t.is_finite()).unwrap_or(15.0).clamp(0.1, 60.0));
+        let url = o.url.ok_or("http.request: there is no url")?;
+        Ok((http::Request { method: method.clone(), url, headers, body, timeout }, age.filter(|_| method == "GET"), rules))
+    };
+    let (mut request, age, rules) = match prepare(run) {
+        Ok(p) => p,
+        Err(e) => return Ok(Err(e)),
+    };
+    let key = json!([request.url, request.headers]).to_string();
+    let saved = age.and_then(|age| run.host.db.cached(&run.plugin.id, &key, age)).and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    let answer = match saved {
+        Some(v) => v,
+        None => {
+            if let Err(e) = once_more(&mut run.used.requests, REQUESTS, "requests") {
+                return Ok(Err(e));
+            }
+            request.timeout = request.timeout.min(run.left());
+            let host = run.host.clone();
+            let answer = match run.slowly(move || host.http.fetch(&rules, &request))? {
+                Ok(a) => a,
+                Err(e) => {
+                    run.used.offline |= !e.starts_with("not allowed");
+                    return Ok(Err(e));
+                }
+            };
+            run.used.loaded += answer.body.len();
+            if run.used.loaded > LOADED {
+                return Err(Stop::Flood);
+            }
+            let ok = (200..300).contains(&answer.status);
+            let v = json!({ "status": answer.status, "ok": ok, "headers": answer.headers, "body": answer.body });
+            if age.is_some() && ok {
+                run.host.db.cache(&run.plugin.id, &key, &v.to_string());
+            }
+            v
+        }
+    };
+    if a.name != "http.json" {
+        return Ok(Ok(answer));
+    }
+    let from = || a.text(0, "address").map(|u| clean(&u)).unwrap_or_default();
+    if answer["ok"] != true {
+        run.used.offline |= answer["status"].as_u64().is_some_and(|s| s >= 500 || s == 429);
+        return Ok(Err(format!("{}: the answer was {}", from(), answer["status"])));
+    }
+    let body = answer["body"].as_str().unwrap_or_default();
+    Ok(serde_json::from_str(body).map_err(|e| format!("{}: the answer isn't JSON: {e}", from())))
+}
+
+fn file(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
+    let check = || -> Result<(String, Vec<PathBuf>, String), String> {
+        allowed(run, "files")?;
+        let write = a.name == "files.write";
+        if write && !run.plugin.manifest.as_ref().and_then(|m| m.permissions.files.as_ref()).is_some_and(|f| f.write) {
+            return Err("not allowed: [permissions.files] in plugin.toml has no write = true".into());
+        }
+        let path = if a.name == "files.list" && a.get(0).is_none() { String::new() } else { a.text(0, "path")? };
+        Ok((path, run.plugin.choice().folders, if write { a.text(1, "text")? } else { String::new() }))
+    };
+    let (path, folders, text) = match check() {
+        Ok(p) => p,
+        Err(e) => return Ok(Err(e)),
+    };
+    let name = a.name.to_string();
+    // A folder on a slow disk or a network must not hold up the user's stop.
+    let (answer, size) = run.slowly(move || match name.as_str() {
+        "files.read" => {
+            let read = files::read(&folders, &path);
+            let size = read.as_ref().map_or(0, String::len);
+            (read.map(Value::from), size)
+        }
+        "files.write" => (files::write(&folders, &path, &text).map(|_| Value::Null), 0),
+        _ => {
+            let found = files::list(&folders, &path);
+            let size = found.as_ref().map_or(0, |f| f.len() * 100);
+            let row = |f: files::Found| json!({ "name": f.name, "folder": f.folder, "size": f.size, "changed": f.changed });
+            (found.map(|f| f.into_iter().map(row).collect()), size)
+        }
+    })?;
+    run.used.loaded += size;
+    if run.used.loaded > LOADED { Err(Stop::Flood) } else { Ok(answer) }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct ExecOptions {
+    #[serde(deserialize_with = "any_text")]
+    input: String,
+    folder: Option<PathBuf>,
+    timeout: Option<f64>,
+}
+
+fn program(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
+    let mut prepare = || -> Result<exec::Job, String> {
+        allowed(run, "exec")?;
+        let program = a.text(0, "program")?;
+        let names = run.plugin.manifest.as_ref().and_then(|m| m.permissions.exec.as_ref()).map(|e| &e.programs);
+        if !names.is_some_and(|n| n.contains(&program)) {
+            return Err(format!("not allowed: {} isn't among the programs in plugin.toml", clean(&program)));
+        }
+        let args = a.get(1).map_or(Some(vec![]), |v| list(v)?.iter().map(|v| v.as_str().map(String::from).or_else(|| v.is_number().then(|| v.to_string()))).collect());
+        let args: Vec<String> = args.ok_or("exec: the arguments must be a list of texts")?;
+        if args.iter().any(|a| a.contains('\0')) {
+            return Err("exec: an argument has a zero byte".into());
+        }
+        let o: ExecOptions = a.options(2)?;
+        once_more(&mut run.used.programs, PROGRAMS, "programs")?;
+        let timeout = Duration::from_secs_f64(o.timeout.filter(|t| t.is_finite()).unwrap_or(30.0).clamp(0.1, 120.0)).min(run.left());
+        Ok(exec::Job { program, args, input: o.input, folder: o.folder, timeout })
+    };
+    let job = match prepare() {
+        Ok(j) => j,
+        Err(e) => return Ok(Err(e)),
+    };
+    let wake = run.wake.clone();
+    let done = run.slowly(move || exec::run(&job, || wake.stopped()))?;
+    Ok(done.map(|d| json!({ "ok": d.code == Some(0), "code": d.code, "out": d.out, "err": d.err })))
+}
