@@ -608,6 +608,12 @@ mod tests {
         }
     }
 
+    impl Drop for Test {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.file.parent().and_then(|p| p.parent()).unwrap());
+        }
+    }
+
     fn file(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("timers-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);

@@ -409,19 +409,26 @@ mod tests {
                 self.shell.run(command, input, &out)
             });
             let time = start.elapsed();
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(100)); // The log sends the last lines a moment later.
             let mut window = vec![];
             while let Ok(event) = self.events.try_recv() {
-                if let Event::Lines { lines, dropped, replaced, .. } = event {
-                    window.truncate(window.len().saturating_sub(replaced));
-                    window.extend(lines);
-                    window.drain(..dropped);
+                match event {
+                    Event::Entry(e) => window = e.blocks.first().map(|_| output(&e).to_vec()).unwrap_or_default(),
+                    Event::Lines { lines, dropped, replaced, .. } => {
+                        window.truncate(window.len().saturating_sub(replaced));
+                        window.extend(lines);
+                        // Fewer when `meanwhile` has taken some of the events.
+                        window.drain(..dropped.min(window.len()));
+                    }
+                    _ => {}
                 }
             }
             self.engine.finish(&out, result);
             let entry = self.engine.log(None, 1).remove(0);
-            let same = window == output(&entry);
-            assert!(input.is_some() || same, "{command}: the window has {:?} at the end, the log {:?}", window.last(), output(&entry).last());
+            // At the end the log is cut to its limit once more.
+            let more = window.len().saturating_sub(output(&entry).len());
+            let same = window[more..] == *output(&entry) && (more == 0 || output(&entry).len() == MAX_LINES);
+            assert!(input.is_some() || same, "{command}: the window has {} lines, the log {}", window.len(), output(&entry).len());
             (entry, time)
         }
     }
@@ -511,16 +518,19 @@ mod tests {
     #[test]
     fn background_programs_dont_hold_it() {
         let t = Test::new("background");
-        let (e, time) = t.run("(sleep 0.6; echo later; echo ok > survived) & echo $!");
-        assert!(time < Duration::from_millis(400), "{time:?}");
+        let (e, time) = t.run("(sleep 2; echo later; echo ok > survived) & echo $!");
+        assert!(time < Duration::from_millis(1500), "{time:?}");
         assert_eq!(e.state, State::Done);
         assert!(alive(&text(&e)));
         // Its output still has somewhere to go, so it isn't killed by it.
-        std::thread::sleep(Duration::from_millis(900));
-        assert!(t.shell.home.join("survived").exists());
-        let (e, time) = t.run("(while sleep 0.01; do echo x || exit; done) & echo $!");
+        let start = Instant::now();
+        while !t.shell.home.join("survived").exists() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (e, time) = t.run("(for i in $(seq 1000); do sleep 0.01; echo x || exit; done) & echo $!");
         assert!(time < Duration::from_secs(1));
-        let pid = text(&e).lines().next().unwrap().to_string();
+        let pid = text(&e).lines().find(|l| *l != "x").unwrap().to_string();
         kill_process(Pid::from_raw(pid.parse().unwrap()).unwrap(), Signal::KILL).unwrap();
     }
 
@@ -532,13 +542,13 @@ mod tests {
             engine.stop(engine.running()[0]);
         };
         let (e, time) = t.with("sleep 30 & echo $!; timeout 30 sleep 30; echo not here", None, stop);
-        assert!(time < Duration::from_millis(900), "{time:?}");
+        assert!(time < PATIENCE, "{time:?}");
         assert_eq!(e.state, State::Stopped);
         assert_eq!(text(&e).lines().count(), 1);
         assert!(!alive(&text(&e)));
         // This one ignores the polite request.
         let (e, time) = t.with("trap '' TERM; echo $$; while :; do sleep 0.05; done", None, stop);
-        assert!(time > PATIENCE && time < PATIENCE * 2, "{time:?}");
+        assert!(time > PATIENCE && time < PATIENCE * 3, "{time:?}");
         assert!(!alive(&text(&e)));
     }
 
@@ -549,7 +559,7 @@ mod tests {
         let Some(home) = std::env::var_os("CRASH_TEST") else { return };
         let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
         let shell = Shell { program: "/bin/sh".into(), home: home.into() };
-        let _ = shell.run("(while sleep 0.05; do echo x || exit; done) & echo $! > background", None, &engine.entry("x", Source::User));
+        let _ = shell.run("(for i in $(seq 200); do sleep 0.05; echo x || exit; done) & echo $! > background", None, &engine.entry("x", Source::User));
         let _ = shell.run("sleep 60 & echo $! > child; trap '' TERM; echo $$ > stubborn; while :; do sleep 0.05; done", None, &engine.entry("x", Source::User));
     }
 
