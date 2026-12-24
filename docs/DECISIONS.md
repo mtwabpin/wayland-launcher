@@ -36,8 +36,8 @@ Choices made while building, one line each with the reason. The big ones (langua
   Frankfurter's blend of many central banks: about 200 currencies instead of the European Central Bank's 30.
 - **The weather doesn't show up while typing**, only as a command: otherwise the plugin would see everything that is typed.
 - **“poweroff”, “reboot” and “logout” always ask first,** also when “poweroff now” is typed as a whole: one rule without exceptions, and it costs one Enter.
-- **A program can answer that question with `launcher run "poweroff now"` while it is on the screen.** Whoever can do this can also switch the
-  computer off directly.
+- **Only Enter or a click on the row answers that question.** A line never does, whoever sends it: not `launcher run`, an alias, a timer or a plugin.
+  After Esc or a while the question is gone.
 - **GPUI is a fixed package and goes into the cache,** so a new version compiles in minutes. The public build may take 180 minutes, because GPUI is lost
   when the job ends before it is uploaded.
 - **Enter on a sum keeps the answer in the log, as in the mockup.** Copying is the first of the other actions: the row says so, and nothing
