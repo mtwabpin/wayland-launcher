@@ -3,6 +3,7 @@ use crate::entry::{Block, Entry, EntryId, Line, Source, State};
 use crate::page::{Card, Page, PageEvent};
 use crate::provider::{Activation, After, Call, CommandInfo, Output, Provider, Query};
 use crate::store::Store;
+use crate::turn::Turn;
 use crate::{Action, Item, parse};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -59,6 +60,7 @@ pub struct Engine {
     configuring: Mutex<()>,
     refreshing: Mutex<()>,
     page_events: Vec<Arc<Mutex<PageEvents>>>,
+    turn: Mutex<Turn>,
     on_reload: Mutex<Option<Arc<Reload>>>,
     at_end: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
@@ -111,7 +113,7 @@ struct Results {
 /// Keys must arrive in the order they were pressed. A thread takes them out as long as there are any.
 #[derive(Default)]
 struct PageEvents {
-    queue: VecDeque<(u64, PageEvent)>,
+    queue: VecDeque<(u64, PageEvent, Activation)>,
     busy: bool,
 }
 
@@ -180,6 +182,7 @@ impl Engine {
             configuring: Mutex::default(),
             refreshing: Mutex::default(),
             page_events: providers.iter().map(|_| Arc::default()).collect(),
+            turn: Mutex::default(),
             on_reload: Mutex::default(),
             at_end: Mutex::default(),
             providers,
@@ -544,6 +547,20 @@ impl Engine {
         }
     }
 
+    /// The user starts something, with Enter, a click or a key of the compositor. The number is for `Activation::press`.
+    pub fn press(&self) -> u64 {
+        self.turn.lock().unwrap().press(Instant::now())
+    }
+    /// The user types something else, or turns to a page. No other page may take that away now.
+    pub fn typed(&self) {
+        self.turn.lock().unwrap().typed();
+    }
+    /// Does a new page with this `Page::press` get the keyboard by itself? Only as the answer to the last press, within a second, with nothing
+    /// typed since, and once for each press.
+    pub fn takes(&self, press: u64) -> bool {
+        self.turn.lock().unwrap().takes(press, Instant::now())
+    }
+
     pub fn page(&self, provider: &str, page: Page) {
         self.send(Event::Page(Arc::new(Page { provider: provider.into(), ..page })));
     }
@@ -554,22 +571,26 @@ impl Engine {
         self.send(Event::ClosePage { provider: provider.into(), page });
     }
     pub fn page_event(&self, page: &Page, event: PageEvent) {
+        self.page_event_with(page, event, Activation::default());
+    }
+    /// The same with the number of the press, for an event that may open another page.
+    pub fn page_event_with(&self, page: &Page, event: PageEvent, activation: Activation) {
         let Some(i) = self.providers.iter().position(|p| p.id() == page.provider) else { return };
         let mut events = self.page_events[i].lock().unwrap();
-        events.queue.push_back((page.id, event));
+        events.queue.push_back((page.id, event, activation));
         if !std::mem::replace(&mut events.busy, true) {
             let (p, queue) = (self.providers[i].clone(), self.page_events[i].clone());
             drop(events);
             let run = move || {
                 loop {
                     let mut e = queue.lock().unwrap();
-                    let Some((page, event)) = e.queue.pop_front() else {
+                    let Some((page, event, activation)) = e.queue.pop_front() else {
                         e.busy = false;
                         return;
                     };
                     drop(e);
                     let _ = guard(|| {
-                        p.page_event(page, event);
+                        p.page_event_with(page, event, &activation);
                         Ok(())
                     });
                 }
@@ -887,7 +908,7 @@ mod tests {
             let State::Failed(e) = run(line).1 else { panic!("{line}") };
             assert!(e.contains(part), "{line}: {e}");
         }
-        let token = Activation { token: Some("t".into()) };
+        let token = Activation { token: Some("t".into()), ..Activation::default() };
         assert_eq!(done(&rx, engine.submit_with("args 1 | up", token).unwrap()).0.text(), "TOKEN SOME(\"T\")");
         // The first half of a pipe can be stopped too.
         let id = engine.submit("wait | up").unwrap();
@@ -957,6 +978,63 @@ mod tests {
             };
             assert!(said.contains(answer), "{row} {action}: {said}");
         }
+    }
+
+    /// Whatever way a page comes up, it brings the number of the press that it answers.
+    #[test]
+    fn a_page_knows_its_press() {
+        #[derive(Default)]
+        struct Opener(std::sync::OnceLock<std::sync::Weak<Engine>>);
+        impl Opener {
+            fn open(&self, press: u64) {
+                self.0.get().unwrap().upgrade().unwrap().page("opener", Page { press, ..Page::default() });
+            }
+        }
+        impl Provider for Opener {
+            fn id(&self) -> &str {
+                "opener"
+            }
+            fn start(&self, engine: std::sync::Weak<Engine>) {
+                self.0.set(engine).unwrap();
+            }
+            fn commands(&self) -> Vec<CommandInfo> {
+                vec![CommandInfo { name: "open".into(), usage: String::new(), about: String::new() }]
+            }
+            fn run(&self, call: &Call, _: &Output) -> Result<(), String> {
+                self.open(call.activation.press);
+                Ok(())
+            }
+            fn activate(&self, _: &Value, activation: &Activation) -> Result<After, String> {
+                self.0.get().unwrap().upgrade().unwrap().submit_with("open", activation.clone());
+                Ok(After::Stay)
+            }
+            fn page_event_with(&self, _: u64, _: PageEvent, activation: &Activation) {
+                self.open(activation.press);
+            }
+        }
+        let (engine, rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Opener::default())]);
+        let takes = || loop {
+            if let Event::Page(page) = rx.recv_blocking().unwrap() {
+                return engine.takes(page.press);
+            }
+        };
+        let press = || Activation { press: engine.press(), ..Activation::default() };
+        let row = Item { action: Action::Activate(Value::Null), provider: "opener".into(), ..Echo.search(&Query::new("x")).remove(0) };
+        let page = Page { provider: "opener".into(), ..Page::default() };
+        engine.submit_with("open", press());
+        assert!(takes(), "a line");
+        engine.activate(&row, 0, press());
+        assert!(takes(), "a result that starts a line");
+        engine.page_event_with(&page, PageEvent::Button("b".into()), press());
+        assert!(takes(), "a button on a page");
+        // What nobody pressed never does, not even right after a press.
+        press();
+        engine.submit_from("open", Source::Timer);
+        assert!(!takes(), "a timer");
+        engine.submit_from("open", Source::Plugin { id: "x".into(), why: String::new() });
+        assert!(!takes(), "a plugin in the background");
+        engine.page_event(&page, PageEvent::Tab(0));
+        assert!(!takes(), "an event without a press");
     }
 
     /// `Engine::end` as the tools count on it to get rid of commands that ignore being stopped.

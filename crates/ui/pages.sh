@@ -49,6 +49,20 @@ late() {
   wtype ' too'; sleep 0.6; say "it doesn't take another page away" told 'String("Ada Lovelace too")'
   wtype -k Escape; sleep 0.4; shot behind-comes; wtype -k Tab; sleep 0.3; wtype -k Down; wtype n; sleep 0.2
   say "but comes when that one is closed" told 'Key("n")'
+
+  # It comes right after another Enter or key, which was for something else.
+  start other; wtype 'slow page todo'; sleep 0.2; wtype -k Return; sleep 0.8; wtype '$ x'; sleep 0.1; wtype -k Return; sleep 0.8; shot other
+  wtype '$ another'; sleep 0.2; wtype -k Return; sleep 0.4
+  say "a page doesn't pass for the answer to another line" grep -qx 'ran \$ another' "$log"
+  start press; wtype 'slow page todo'; sleep 0.2; wtype -k Return; sleep 0.1
+  wtype 'page game'; sleep 0.1; wtype -k Return; sleep 0.4; wtype -k space; sleep 1.2; shot press
+  wtype -k space; sleep 0.2; say "nor for the answer to a key on another page" test "$(grep -c 'Key("space")' "$log")" = 2
+  # One that opens and closes again and again gets the keyboard once. Each time it is there for 0.15 s.
+  start again; wtype 'again page todo'; sleep 0.2; wtype -k Return; sleep 0.25
+  for c in '$' ' ' a n o t h e r; do wtype -- "$c"; sleep 0.1; done; sleep 0.7; wtype -k Return; sleep 0.4
+  say "a page that comes again and again takes no letters" grep -qx 'ran \$ another' "$log"
+  start twice; wtype 'slow page todo'; sleep 0.2; wtype -k Return; sleep 2.3; page todo; wtype -k Down; wtype n; sleep 0.2
+  say "asked for again, an open page gets the keys" told 'Key("n")'
 }
 todo() {
   start todo; page todo; shot todo

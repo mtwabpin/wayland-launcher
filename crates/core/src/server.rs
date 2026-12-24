@@ -257,7 +257,9 @@ fn answer(engine: &Arc<Engine>, request: Request, client: &mut Client) -> Respon
             if wait && let Err(e) = client.wait() {
                 return e;
             }
-            let Some(out) = engine.launch(&line, Source::User, Activation { token }) else { return error("there is nothing to run") };
+            // Mostly a key of the compositor, so its page gets the keyboard like that of a line in the prompt. Scripts can't be told apart.
+            let activation = Activation { token, press: engine.press() };
+            let Some(out) = engine.launch(&line, Source::User, activation) else { return error("there is nothing to run") };
             while wait && !client.gone() {
                 if let Some(entry) = out.0.wait(Duration::from_millis(250)) {
                     text = entry.text();
@@ -296,10 +298,10 @@ mod tests {
             "echo"
         }
         fn commands(&self) -> Vec<CommandInfo> {
-            ["echo", "wait"].map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() }).into()
+            ["echo", "wait", "press"].map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() }).into()
         }
         fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
-            out.text(&call.rest);
+            out.text(&if call.name == "press" { call.activation.press.to_string() } else { call.rest.clone() });
             while call.name == "wait" && !out.stopped() {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -361,6 +363,9 @@ mod tests {
             let (ok, time) = client.join().unwrap();
             assert!(ok && time >= Duration::from_millis(50), "{time:?}");
         });
+        // Who runs a line from outside has pressed a key somewhere, and its page may take the keyboard, once.
+        let press: u64 = dir.ask(&Request::Run { line: "press".into(), wait: true, token: None }).text.parse().unwrap();
+        assert_eq!([engine.takes(press), engine.takes(press)], [true, false]);
         assert!(!dir.ask(&Request::Status).visible);
         engine.opened();
         assert!(dir.ask(&Request::Status).visible);

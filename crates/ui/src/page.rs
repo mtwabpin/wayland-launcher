@@ -13,8 +13,8 @@ use crate::panel::Panel;
 use ashpd::desktop::file_chooser::{FileChooserProxy, SelectedFiles};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{prelude::*, *};
-use launcher_core::Event;
 use launcher_core::page::{Input, Page, PageEvent};
+use launcher_core::{Activation, Event, SOON};
 use picture::Pictures;
 use shader::Shaders;
 use state::{Did, Name, State, Stop};
@@ -22,8 +22,6 @@ use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration, t
 
 /// Text is reported to the plugin when nothing was typed for this long.
 const PAUSE: Duration = Duration::from_millis(300);
-/// A page that comes later than this doesn't take the keyboard. Whoever asked for it may be typing something else by then.
-const SOON: Duration = Duration::from_secs(1);
 
 pub struct Open {
     state: State,
@@ -41,11 +39,11 @@ pub struct Open {
     reveal: Rc<Cell<bool>>,
     /// The slider or chart that follows the pointer.
     drag: Option<Stop>,
-    /// It came late: the prompt keeps the keyboard until the user takes the page with a key or a click.
+    /// It isn't the answer to what the user did last: the prompt keeps the keyboard until the user takes the page with a key or a click.
     asleep: bool,
     /// The user has run something else since, so it no longer takes the room of the log.
     pub aside: bool,
-    /// It came while there was no window.
+    /// It may take the keyboard, but came while there was no window.
     came: Option<Instant>,
 }
 
@@ -98,15 +96,22 @@ impl Open {
 
 impl Panel {
     /// `Event::Page`, `Event::Card` and `Event::ClosePage`.
-    pub fn page_changed(&mut self, event: Event, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    pub fn page_changed(&mut self, event: Event, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
         let before = self.page_place();
         let of = |open: &Option<Open>, provider: &str, page| open.as_ref().is_some_and(|o| o.is(provider, page));
         match event {
             Event::Page(page) => {
                 let page = Arc::unwrap_or_clone(page);
+                // It is open without the keyboard, and the user has asked for it again.
+                let again = self.page.as_ref().is_some_and(|o| o.asleep && o.is(&page.provider, page.id)) && self.engine.takes(page.press);
                 match self.page_of(&page.provider, page.id) {
                     Some(open) => open.state.replace(page),
                     None => self.page_new(page, window.is_some(), cx),
+                }
+                if again && let Some(window) = window.as_deref_mut() {
+                    self.page_wake(window, cx);
+                } else if again && let Some(open) = &mut self.page {
+                    open.came = Some(Instant::now());
                 }
             }
             Event::Card { provider, page, card } => match self.page_of(&provider, page) {
@@ -135,7 +140,7 @@ impl Panel {
     }
 
     fn page_new(&mut self, page: Page, window: bool, cx: &mut Context<Self>) {
-        let soon = self.asked.is_some_and(|t| t.elapsed() < SOON);
+        let takes = self.engine.takes(page.press);
         let mut open = Open {
             state: State::new(page),
             focus: cx.focus_handle(),
@@ -147,16 +152,15 @@ impl Panel {
             shaders: Shaders::default(),
             reveal: Rc::default(),
             drag: None,
-            asleep: !soon || !window, // Without a window, `page_focus` decides.
+            asleep: !takes || !window, // Without a window, `page_focus` decides.
             aside: false,
-            came: (!window).then(Instant::now),
+            came: (takes && !window).then(Instant::now),
         };
         if open.asleep {
             open.state.focus = None;
         }
-        if !soon && self.awake() {
+        if !takes && self.awake() {
             // The user is busy with another page, which this one mustn't take away.
-            open.came = None;
             if let Some(old) = self.behind.replace(open) {
                 self.engine.page_event(&old.state.page, PageEvent::Closed);
             }
@@ -195,6 +199,7 @@ impl Panel {
     pub fn page_wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.page else { return };
         (open.asleep, open.came, open.drag) = (false, None, None);
+        self.engine.typed(); // What was started before must not take this page away again.
         open.state.reopened();
         self.page_sync(window, cx);
         self.page_reveal();
@@ -292,10 +297,6 @@ impl Panel {
 
     /// The plugin gets what was typed before it gets anything else.
     fn page_tell(&mut self, event: PageEvent) {
-        // The answer may be another page.
-        if !matches!(event, PageEvent::Change { .. } | PageEvent::Select { .. } | PageEvent::Closed) {
-            self.asked = Some(Instant::now());
-        }
         let Some(open) = &mut self.page else { return };
         let mut typed: Vec<Name> = open.unsent.drain().map(|(name, _)| name).collect();
         typed.sort();
@@ -306,7 +307,10 @@ impl Panel {
                 self.engine.page_event(&open.state.page, change);
             }
         }
-        self.engine.page_event(&open.state.page, event);
+        // What comes of these may be another page.
+        let pressed = !matches!(event, PageEvent::Change { .. } | PageEvent::Select { .. } | PageEvent::Closed);
+        let press = if pressed { self.engine.press() } else { 0 };
+        self.engine.page_event_with(&open.state.page, event, Activation { press, ..Activation::default() });
     }
 
     /// Back to the prompt, or to the page that has been waiting.
@@ -369,7 +373,7 @@ impl Panel {
     }
 
     fn page_typed(&mut self, name: &Name, text: &str, cx: &mut Context<Self>) {
-        self.asked = None;
+        self.engine.typed();
         let Some(open) = &mut self.page else { return };
         let Some(stop) = open.state.find(name) else { return };
         if open.state.typed(stop, text) {

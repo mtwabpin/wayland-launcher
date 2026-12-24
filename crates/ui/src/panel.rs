@@ -81,8 +81,6 @@ pub struct Panel {
     pub page: Option<crate::page::Open>,
     /// Another one, which came while the user was busy with the first.
     pub behind: Option<crate::page::Open>,
-    /// When the user last started something that may open a page. None as soon as something else is typed.
-    pub asked: Option<Instant>,
     loading: bool,
 }
 
@@ -305,7 +303,6 @@ impl Panel {
             menu: None,
             page: None,
             behind: None,
-            asked: None,
             loading: false,
         };
         panel.load_older(cx);
@@ -517,7 +514,7 @@ impl Panel {
             return;
         }
         if !text.is_empty() {
-            self.asked = None;
+            self.engine.typed();
         }
         self.ask(&text);
         self.text = text;
@@ -630,9 +627,9 @@ impl Panel {
             Some(item) if !self.text.trim_start().starts_with('$') => self.activate(item, 0, window, cx),
             _ => {
                 let (engine, line, token) = (self.engine.clone(), self.text.clone(), self.token());
-                let own = line.clone();
+                let (own, press) = (line.clone(), engine.press());
                 let run = move || {
-                    engine.submit_with(&own, Activation { token: token.and_then(|t| t()) });
+                    engine.submit_with(&own, Activation { token: token.and_then(|t| t()), press });
                 };
                 cx.background_executor().spawn(async move { run() }).detach();
                 self.ran(line, window, cx);
@@ -648,7 +645,6 @@ impl Panel {
         }
         self.recalled = None;
         self.fill("", window, cx);
-        self.asked = Some(Instant::now());
         if let Some(page) = &mut self.page {
             page.aside = true;
         }
@@ -674,14 +670,14 @@ impl Panel {
         self.sent = matches!(action, Action::Activate(_)) && !answer;
         // Only what may open a window needs a token.
         let token = self.token().filter(|_| !matches!(action, Action::Fill(_) | Action::Copy(_)));
-        let run = move || engine.activate(&item, which, Activation { token: token.and_then(|t| t()) });
+        let press = if matches!(action, Action::Run(_) | Action::Activate(_)) { engine.press() } else { 0 };
+        let run = move || engine.activate(&item, which, Activation { token: token.and_then(|t| t()), press });
         cx.background_executor().spawn(async move { run() }).detach();
         match action {
             Action::Run(line) => self.ran(line, window, cx),
             Action::Activate(_) if answer => {}
             // The window usually hides now. If not, the prompt is ready for the next line.
             Action::Activate(_) => {
-                self.asked = Some(Instant::now());
                 let text = self.text.clone();
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(400)).await;
