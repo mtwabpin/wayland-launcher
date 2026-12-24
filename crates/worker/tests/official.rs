@@ -166,6 +166,26 @@ fn a_plugin_is_found_by_its_name() {
     assert!(list.contains("plugin add todo") && !list.contains("plugin add weather"));
 }
 
+/// Nobody can know that “plugin add” comes first.
+#[test]
+fn a_line_for_a_plugin_that_does_not_run() {
+    let l = Launcher::new(folder(), Http::with_server(server().0));
+    for (line, id) in [("weather tokyo", "weather"), ("20 usd to eur", "currency"), ("todo milk", "todo")] {
+        let e = l.error(line);
+        assert!(e.contains(&format!("“plugin add {id}”")), "{line}: {e}");
+    }
+    assert!(l.error("wether tokyo").contains("isn't a command"));
+    l.engine.submit("plugin add currency");
+    page(&l);
+    assert!(l.error("20 usd to eur").contains("needs your permission first"));
+    l.text("plugin allow currency");
+    assert!(l.error("20 usd to eur").contains("“currency 20 usd to eur”"));
+    l.text("plugin disable currency");
+    for line in ["20 usd to eur", "currency 20 usd to eur"] {
+        assert!(l.error(line).contains("“plugin enable currency”"), "{line}");
+    }
+}
+
 #[test]
 fn reminders() {
     let l = Launcher::bare(folder(), Http::with_server(server().0));

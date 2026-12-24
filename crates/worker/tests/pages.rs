@@ -287,8 +287,8 @@ fn the_question_for_permissions() {
     let toml = "[[command]]\nname = 'go'\n[permissions.files]\nwhy = 'Keeps your notes'\n[permissions.copy]\nwhy = 'x'\n[permissions.exec]\nprograms = ['echo']\nwhy = 'Says it'\n";
     let lua = "command('go', function(a) return a[1] .. #files.list() .. (pcall(exec, 'echo') and 'exec' or 'no') .. (pcall(copy, 'x') and 'copy' or 'no') end)";
     l.install("notes", toml, &[("main.lua", lua)]);
-    // Before that its command doesn't exist, which could be the name of an app.
-    assert!(l.error("go there").contains("isn't a command"));
+    // Before that its command doesn't exist, which could be the name of an app. Without such an app the user learns why nothing happens.
+    assert!(l.error("go there").contains("needs your permission first"));
     let add = format!("plugin add {}", l.dir.join("launcher/plugins/notes").display());
     l.engine.submit(&add);
     let p = page(&l);

@@ -8,7 +8,7 @@ use crate::places::For;
 use crate::process::{End, Wake};
 use crate::run::{Limits, Run, Stop};
 use crate::screen::Target;
-use crate::{api, ask, files, manage, page, values};
+use crate::{api, ask, files, hint, manage, page, values};
 use launcher_core::config::Config;
 use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, PageEvent, Provider, Query, Source, paths};
 use serde_json::{Value, json};
@@ -241,6 +241,9 @@ impl Provider for Off {
     fn run(&self, _: &Call, _: &Output) -> Result<(), String> {
         Err(OFF.into())
     }
+    fn hint(&self, line: &str) -> Option<String> {
+        hint::off(line)
+    }
 }
 
 impl Provider for Plugins {
@@ -259,6 +262,10 @@ impl Provider for Plugins {
         if self.host.switch(config.plugins) {
             self.background.event("start");
         }
+    }
+
+    fn hint(&self, line: &str) -> Option<String> {
+        if self.host.off() { hint::off(line) } else { hint::on(&self.host, line) }
     }
 
     fn slow(&self) -> bool {

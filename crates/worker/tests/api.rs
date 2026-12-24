@@ -168,7 +168,7 @@ fn the_same_in_both_languages() {
     for lang in ["lua", "js"] {
         let given = l.dir.join(format!("given-{lang}"));
         std::fs::create_dir(&given).unwrap();
-        assert!(l.asks(lang) && l.error(&format!("{lang}-0")).contains("isn't a command"));
+        assert!(l.asks(lang) && l.error(&format!("{lang}-0")).contains("needs your permission first"));
         l.text(&format!("plugin allow {lang}"));
         l.text(&format!("plugin allow {lang} exec"));
         l.text(&format!("plugin allow {lang} files {}", given.display()));
@@ -213,7 +213,7 @@ fn permissions() {
         command('copy', function() copy('x') end)";
     let toml = "[[command]]\nname = 'get'\n[[command]]\nname = 'cached'\n[[command]]\nname = 'copy'\n[permissions.internet]\nhosts = ['api.example.org']\nwhy = 'Gets it'\n";
     l.install("web", toml, &[("main.lua", lua)]);
-    assert!(l.asks("web") && l.error("get").contains("isn't a command"));
+    assert!(l.asks("web") && l.error("get").contains("needs your permission first"));
     assert!(l.text("plugin info web").contains("Only api.example.org. Its reason: Gets it"));
     assert!(l.text("plugin allow web").contains("may use: Internet"));
     assert_eq!(l.text("get"), "200");
@@ -243,7 +243,7 @@ fn permissions() {
     l.text(&format!("plugin allow disk files {}", l.dir.join("fine").display()));
     assert!(l.error("disk").contains("write = true"));
     l.text("plugin disable web");
-    assert!(l.error("get").contains("isn't a command"));
+    assert!(l.error("get").contains("is switched off"));
 }
 
 #[test]
@@ -316,7 +316,7 @@ fn managing() {
     l.text("plugin remove linked yes");
     assert!(away.join("main.js").exists() && l.error("linked").contains("isn't a command"));
     assert!(l.text(&format!("plugin add {}", away.display())).contains("Needs no permissions"));
-    assert!(l.asks("linked") && l.error("linked").contains("isn't a command"));
+    assert!(l.asks("linked") && l.error("linked").contains("needs your permission first"));
     l.text("plugin allow linked");
     assert!(l.text("linked").contains("Run 1,")); // Its old data is gone.
 
