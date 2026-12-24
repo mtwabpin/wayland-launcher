@@ -38,8 +38,12 @@ Choices made while building, one line each with the reason. The big ones (langua
   Frankfurter's blend of many central banks: about 200 currencies instead of the European Central Bank's 30.
 - **The weather doesn't show up while typing**, only as a command: otherwise the plugin would see everything that is typed.
 - **“poweroff”, “reboot” and “logout” always ask first,** also when “poweroff now” is typed as a whole: one rule without exceptions, and it costs one Enter.
+- **A web row and a question count only after 250 ms on the screen, and an Enter that is held down counts once:** nobody can agree to what they haven't read.
 - **Only Enter or a click on the row answers that question.** A line never does, whoever sends it: not `launcher run`, an alias, a timer or a plugin.
   After Esc or a while the question is gone.
+- **`show` and `toggle` answer when the launcher has the keyboard,** after 200 ms at the latest, so that a script can type right after them.
+- **The launcher asks for file dialogs itself, without naming a parent, and hides meanwhile:** the way of the GPUI library ends the connection of a layer window.
+- **When the connection to the compositor ends, the launcher saves its log and ends with code 1,** so that the service starts it again.
 - **GPUI is a fixed package and goes into the cache,** so a new version compiles in minutes. The public build may take 180 minutes, because GPUI is lost
   when the job ends before it is uploaded.
 - **Enter on a sum keeps the answer in the log, as in the mockup.** Copying is the first of the other actions: the row says so, and nothing
