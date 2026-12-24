@@ -25,7 +25,7 @@ use args::Args;
 use launcher_core::config::{OnBattery, Power};
 use launcher_core::ipc::Wallpaper;
 use launcher_core::theme::Theme;
-use launcher_shader::{Gallery, Header, Look, Order, Saved, Studio, client, settings, size, thumbs};
+use launcher_shader::{Gallery, Header, Look, Order, Saved, Studio, check, client, settings, size, thumbs};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -59,6 +59,7 @@ fn main() {
 }
 
 fn run(command: &str, mut a: Args) -> Result<String, String> {
+    check::ALWAYS.store(command != "try", std::sync::atomic::Ordering::Relaxed);
     let message = match command {
         "run" => {
             let supply = a.text("--power-supply")?.unwrap_or("/sys/class/power_supply".into());
@@ -75,11 +76,15 @@ fn run(command: &str, mut a: Args) -> Result<String, String> {
             a.finish()?;
             return serde_json::to_string(&monitors::list()?).map_err(|e| e.to_string());
         }
-        // These two are for the launcher itself.
+        // These three are for the launcher itself.
         "preview" => {
             let pixels = a.flag("--pixels");
             a.finish()?;
             return preview::run(pixels).map(|()| String::new());
+        }
+        "try" => {
+            let memory = a.word().and_then(|w| w.parse().ok()).ok_or("“try” needs a limit in MB, and a shader to read")?;
+            return Ok(check::answer(memory));
         }
         "thumbs" => {
             let (look, also, ready) = (Look::from(&theme(&mut a)?), a.all("--also")?, a.text("--ready")?);

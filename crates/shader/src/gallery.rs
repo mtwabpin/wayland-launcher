@@ -80,7 +80,7 @@ impl Gallery {
             let color = hex.strip_prefix('#').filter(|h| h.len() == 6).and_then(|h| u32::from_str_radix(h, 16).ok());
             let [r, g, b, _] = rgba(color.ok_or_else(|| format!("“{hex}” is not a colour like #1d2021"))?);
             let text = format!("void mainImage(out vec4 color, in vec2 p) {{ color = vec4({r:?}, {g:?}, {b:?}, 1.0); }}\n");
-            return Ok(Source { name: spec.into(), text, path: None, builtin: false });
+            return Ok(Source { name: spec.into(), text, path: None, builtin: true });
         }
         let id = if spec.starts_with("photo:") { "photo" } else { spec };
         if id.starts_with('/') {

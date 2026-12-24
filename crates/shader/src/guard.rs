@@ -49,8 +49,13 @@ pub fn guard_with(source: &str, small: f64) -> Result<Guarded, String> {
     if all.steps > BUDGET as f64 && small.is_finite() {
         (extra, all) = code.check(0.0)?;
     }
-    if (all.steps > BUDGET as f64 && small.is_finite()) || all.size > SIZE {
-        return Err("there is too much code in it for one pixel".into());
+    // Numbers as large as 2^4096 come up here.
+    let many = |n: f64| if n < 1e9 { format!("{n:.0}") } else { "over a billion".into() };
+    if all.size > SIZE {
+        return Err(format!("it is too large: {} words with every call written out, and {SIZE} are allowed", many(all.size)));
+    }
+    if all.steps > BUDGET as f64 && small.is_finite() {
+        return Err(format!("it does too much for one pixel: {} steps, and {BUDGET} are allowed", many(all.steps)));
     }
     let budget = if extra.is_empty() { 0.0 } else { BUDGET as f64 };
     extra.sort_by_key(|e| e.0);
@@ -638,9 +643,9 @@ mod tests {
         };
         let mut tree = String::from("float f0(float x) { return fract(x); }\n");
         (1..=30).for_each(|i| tree += &format!("float f{i}(float x) {{ return f{0}(x) + f{0}(x + 1.); }}\n", i - 1));
-        refused(&(tree.clone() + &body("c.x = f30(p.x);")), "too much code");
+        refused(&(tree.clone() + &body("c.x = f30(p.x);")), "too large: over a billion words");
         // The loops pay for the steps, but the compiler would still write them all out.
-        refused(&(tree.replace("return fract(x)", "while (x > 1.) x = fract(x); return x") + &body("c.x = f16(p.x);")), "too much code");
+        refused(&(tree.replace("return fract(x)", "while (x > 1.) x = fract(x); return x") + &body("c.x = f16(p.x);")), "too large");
         assert!(guard(&(tree + &body("c.x = f9(p.x);"))).is_ok());
         refused("void a(); void b() { a(); } void a() { b(); }", "circle");
         refused("float a[5000];", "too big");

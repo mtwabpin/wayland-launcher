@@ -51,6 +51,13 @@ fn every_pixel_ends() {
         assert!(draw(body(code), START).unwrap(), "{code} draws what comes after the loop");
     }
 
+    // The names of the budget: one is refused, and the other can't be a macro, because none is left when the budget comes in.
+    assert!(draw(body("while (true) _left = 9;"), START).unwrap_err().contains("_left is taken"));
+    assert!(draw(format!("#define _go(n) true\n{}", body("while (true) {}")), START).unwrap());
+    // Another function sets the counter back.
+    let back = "int i;\nvoid back() { i = 0; }\nvoid mainImage(out vec4 c, in vec2 p) { for (i = 0; i < 9; i++) back(); c = vec4(1.0); }";
+    assert!(draw(back.into(), START).unwrap());
+
     let calls = "void a() { for (int i = 0; i < 400; i++) n++; }\nvoid b() { for (int i = 0; i < 400; i++) a(); }";
     let nests = "for (int i = 0; i < 256; i++) for (int j = 0; j < 250; j++) n++;\n".repeat(3);
     for (functions, code) in [("", "for (int i = 0; i < 400000; i++) n++;"), (calls, "b();"), (calls, "if (iTime > 60.0) b();"), ("", nests.as_str())] {
@@ -66,5 +73,5 @@ fn every_pixel_ends() {
     (1..=30).for_each(|i| tree += &format!("float f{i}(float x) {{ return f{0}(x) + f{0}(x + 1.0); }}\n", i - 1));
     let start = Instant::now();
     let e = draw(tree + "void mainImage(out vec4 c, in vec2 p) { c = vec4(f30(p.x)); }", START).unwrap_err();
-    assert!(e.contains("too much code") && start.elapsed() < Duration::from_millis(500), "{e} after {:?}", start.elapsed());
+    assert!(e.contains("too large") && start.elapsed() < Duration::from_millis(500), "{e} after {:?}", start.elapsed());
 }

@@ -1,10 +1,11 @@
 //! Compiles shaders and draws them into whatever framebuffer is bound, or into a `Canvas`.
 use crate::guard::{Guarded, SMALL, guard_with, prelude};
 use crate::tokens::{declared, tokens};
-use crate::{Header, Look, Source};
+use crate::{Header, Look, Source, check};
 use glow::HasContext;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 const TIME_ELAPSED: u32 = 0x88BF;
@@ -155,6 +156,9 @@ impl Renderer {
         let header = Header::parse(&source.text);
         let whole = source.builtin && source.text.starts_with("#version");
         let (full, most) = if whole { (offset(&source.text), 0.0) } else { complete(source, &header, small)? };
+        if check::ALWAYS.load(Relaxed) {
+            check::check(source)?;
+        }
         let gl = &self.gl;
         unsafe {
             let program = link(gl, self.vertex, &full).map_err(|log| readable(source, &log))?;

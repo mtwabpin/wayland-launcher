@@ -90,7 +90,7 @@ fn folder() -> PathBuf {
 }
 
 /// The same in every version of the launcher, on every computer.
-fn checksum(bytes: impl Iterator<Item = u8>) -> u64 {
+pub(crate) fn checksum(bytes: impl Iterator<Item = u8>) -> u64 {
     bytes.fold(0xcbf2_9ce4_8422_2325, |sum, b| (sum ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 

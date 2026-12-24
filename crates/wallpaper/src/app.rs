@@ -142,7 +142,7 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
     let renderer = Renderer::new(egl.gl())?;
     let gallery = Gallery::default();
     let compiler = Compiler::start(&egl, gallery.clone(), wake.clone())?;
-    let source = Source { name: "plain".into(), text: "void mainImage(out vec4 color, in vec2 p) { color = bg; }".into(), path: None, builtin: false };
+    let source = Source { name: "plain".into(), text: "void mainImage(out vec4 color, in vec2 p) { color = bg; }".into(), path: None, builtin: true };
     let plain = Rc::new(Compiled { shader: renderer.compile(&source)?, source, photo: None, cost: 0.1 });
     let saved = Saved::load(&options.state);
     let (tell, battery) = channel();
