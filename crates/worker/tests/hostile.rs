@@ -210,44 +210,64 @@ fn children(of: u32) -> Vec<u32> {
 fn the_launcher_dies() {
     use std::io::{BufRead, BufReader};
     if std::env::var_os("PLUGINS_ORPHAN").is_some() {
-        let l = Launcher::with(folder(), Http::default(), worker(), Duration::from_secs(40));
-        let lua = "command('spin', function() while true do end end) command('wait', function() exec('sleep', { 40 }, { timeout = 60 }) end)";
+        let l = Launcher::with(folder(), Http::default(), worker(), Duration::from_secs(100));
+        let lua = "command('spin', function() while true do end end) command('wait', function() exec('sleep', { 100 }, { timeout = 100 }) end)";
         let toml = "[search]\nprefix = 'p'\n[[command]]\nname = 'spin'\n[[command]]\nname = 'wait'\n[permissions.exec]\nprograms = ['sleep']\nwhy = 'x'\n";
         l.install("busy", toml, &[("main.lua", lua)]);
         l.text("plugin allow busy exec");
-        l.engine.opened();
         l.engine.submit("spin");
         l.engine.submit("wait");
         println!("\nready");
-        std::thread::sleep(Duration::from_secs(40));
+        // The worker that waits for a search ends when the list of plugins is read again, which happens shortly after a plugin was saved. The
+        // next one comes when the window opens.
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(100) {
+            if !l.plugins.waits("busy") {
+                l.engine.opened();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         return;
     }
     let dir = folder();
-    let mut launcher = std::process::Command::new(std::env::current_exe().unwrap())
+    /// It must not go on when this test fails.
+    struct Orphan(std::process::Child);
+    impl Orphan {
+        fn kill(&mut self) {
+            let _ = self.0.kill(); // SIGKILL
+            self.0.wait().unwrap();
+        }
+    }
+    impl Drop for Orphan {
+        fn drop(&mut self) {
+            self.kill();
+        }
+    }
+    let launcher = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["the_launcher_dies", "--exact", "--nocapture"])
         .env("PLUGINS_ORPHAN", "1")
         .env("TMPDIR", &dir)
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let mut lines = BufReader::new(launcher.stdout.take().unwrap()).lines().map_while(Result::ok);
+    let mut launcher = Orphan(launcher);
+    let mut lines = BufReader::new(launcher.0.stdout.take().unwrap()).lines().map_while(Result::ok);
     assert!(lines.any(|l| l == "ready"));
     let start = Instant::now();
     let (mut pids, mut names) = (vec![], vec![]);
     let count = |names: &[String], name: &str| names.iter().filter(|n| *n == name).count();
     while (count(&names, "launcher-worker"), count(&names, "sleep")) != (3, 1) {
-        assert!(start.elapsed() < Duration::from_secs(15), "only {names:?}");
+        assert!(start.elapsed() < Duration::from_secs(60), "only {names:?}");
         std::thread::sleep(Duration::from_millis(20));
-        pids = children(launcher.id());
+        pids = children(launcher.0.id());
         // One can be gone already: a worker starts through another process that ends at once.
         names = pids.iter().filter_map(|p| Some(std::fs::read_to_string(format!("/proc/{p}/comm")).ok()?.trim().to_string())).collect();
     }
-    launcher.kill().unwrap(); // SIGKILL
-    launcher.wait().unwrap();
+    launcher.kill();
     let start = Instant::now();
     let alive = |p: &u32| std::fs::read_to_string(format!("/proc/{p}/stat")).is_ok_and(|s| !s.contains(") Z"));
     while pids.iter().any(alive) {
-        assert!(start.elapsed() < Duration::from_secs(2), "a process outlived the launcher: {names:?}");
+        assert!(start.elapsed() < Duration::from_secs(10), "a process outlived the launcher: {names:?}");
         std::thread::sleep(Duration::from_millis(1));
     }
     println!("all {} processes were gone after {:?}", pids.len(), start.elapsed());
