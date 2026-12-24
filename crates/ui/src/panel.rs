@@ -1,4 +1,5 @@
 //! The panel: prompt, results, the log and key hints. One for the whole life of the program; its window comes and goes.
+use crate::examples::{self, Did};
 use crate::icons::{APPS, Icons, Picture, Room};
 use crate::keys::{Found, Keys};
 use crate::log::{Log, items};
@@ -71,6 +72,8 @@ pub struct Panel {
     pub log: Log,
     /// The entry of the log that the keys are about, and perhaps one of the items in it.
     pub entry: Option<(EntryId, Option<usize>)>,
+    /// The chosen one of the examples that an empty log shows.
+    pub example: Option<usize>,
     /// The last one that was copied, to say so.
     pub copied: Option<EntryId>,
     pub menu: Option<Menu>,
@@ -293,6 +296,7 @@ impl Panel {
             recalled: None,
             log: Log::new(vec![], true),
             entry: None,
+            example: None,
             copied: None,
             menu: None,
             page: None,
@@ -449,7 +453,7 @@ impl Panel {
             self.text.clear();
             self.items.clear();
             self.waiting.clear();
-            (self.pin, self.entry, self.copied, self.menu) = (None, None, None, None);
+            (self.pin, self.entry, self.example, self.copied, self.menu) = (None, None, None, None, None);
             self.sent = false;
             self.engine.closed();
             if let Some(w) = &self.wayland {
@@ -512,6 +516,7 @@ impl Panel {
         self.selected = self.first();
         self.pin = None;
         self.entry = None;
+        self.example = None;
         self.copied = None;
         self.menu = None;
         self.filled = None;
@@ -813,6 +818,22 @@ impl Panel {
             }
             self.entry = None;
         }
+        if let Some(at) = self.example.filter(|_| !m.control && !m.shift) {
+            let all = self.examples();
+            match examples::key(at, all.len(), &key.key) {
+                Did::Pass => {}
+                Did::Choose(to) => {
+                    self.example = to;
+                    cx.notify();
+                    return true;
+                }
+                Did::Take => {
+                    self.take_example(&all[at].0, window, cx);
+                    return true;
+                }
+            }
+        }
+        self.example = None;
         let list = !self.text.trim().is_empty() && self.recalled.is_none();
         match (m.control, m.shift, key.key.as_str()) {
             (false, _, "enter") => self.enter(window, cx),
@@ -825,6 +846,9 @@ impl Panel {
             (false, false, "up") | (true, false, "p") if list => self.step(false, !m.control, cx),
             (false, false, "down") | (true, false, "n") if list => self.step(true, !m.control, cx),
             (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && !self.log.entries.is_empty() => self.choose_entry(0, cx),
+            (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && !self.examples().is_empty() => {
+                (self.pin, self.example) = (None, Some(0));
+            }
             (false, false, "up") | (true, false, "p") => self.recall(true, window, cx),
             (false, false, "down") | (true, false, "n") => self.recall(false, window, cx),
             (false, false, "pageup" | "pagedown") if !self.text.is_empty() => self.page(key.key == "pagedown", cx),
@@ -860,6 +884,12 @@ impl Panel {
         }
         cx.notify();
         true
+    }
+
+    /// Puts an example into the prompt, and starts nothing. Neither does a second Enter or click that comes too soon.
+    pub fn take_example(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.fill(text, window, cx);
+        self.filled = Some(Instant::now());
     }
 
     fn next_pin(&mut self, right: bool) {
@@ -1087,7 +1117,11 @@ impl Panel {
                     this.open_menu(item, cx);
                 }
             }))
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                // The second click of two that were meant for what was here before.
+                if this.filled.is_some() && click.click_count() > 1 {
+                    return;
+                }
                 if let Some(item) = this.items.get(i).filter(|item| !careful(item) || this.read(i)).cloned() {
                     this.activate(item, 0, window, cx);
                 }
@@ -1167,6 +1201,9 @@ impl Panel {
             let some: Vec<_> = some.into_iter().filter(|(key, _)| *key != "Tab" || items(entry).next().is_some()).collect();
             return hints(&some, look);
         }
+        if self.example.is_some() {
+            return hints(&[("↑ ↓", "choose"), ("Enter", "into the prompt"), ("Esc", "back")], look);
+        }
         let chosen = self.selected.and_then(|i| self.items.get(i));
         let enter = match chosen.map(|item| item.kind) {
             Some(Kind::Answer) => "keep in log",
@@ -1178,6 +1215,7 @@ impl Panel {
             true if !self.log.entries.is_empty() => {
                 hints(&[("↑", "last command"), ("↓", "the log"), ("help", "everything you can type"), ("Esc", "close")], look)
             }
+            true if !self.examples().is_empty() => hints(&[("↓", "the examples"), ("↑", "last command"), ("Esc", "close")], look),
             true => hints(&[("↑", "last command"), ("help", "everything you can type"), ("Esc", "close")], look),
             false if self.nothing() => hints(&[("Esc", "clear")], look),
             false if self.items.iter().all(|i| i.kind == Kind::Web) => match self.selected {

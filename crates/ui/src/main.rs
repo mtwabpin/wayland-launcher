@@ -1,4 +1,5 @@
 //! The window of the launcher. Resident: it waits without a window until it is asked to show one.
+mod examples;
 mod home;
 mod icons;
 mod keys;

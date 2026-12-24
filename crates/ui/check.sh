@@ -57,6 +57,16 @@ inside() {
   "$bin/launcher-ui" --seconds 200 > "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
   say "without --show it starts hidden" not mapped
   "$bin/launcher" toggle; say "toggle opens it" until_yes 3 mapped; sleep 0.4
+  # Its log is empty, so there are examples: the app, a sum and commands.
+  shot examples; wlrctl pointer move -9999 -9999; wlrctl pointer move 560 329; wlrctl pointer click left; sleep 0.6; shot example-clicked
+  say "a click on an example starts nothing" test ! -e "$shots/started"; say "and keeps the window" mapped
+  wtype -k Return; say "but its text is in the prompt: Enter opens the app" until_yes 3 test -e "$shots/started"; await 3 not mapped
+  "$bin/launcher" show; await 3 mapped; sleep 0.4; wtype -k Down; sleep 0.1; wtype -k Down; sleep 0.2; shot example-chosen
+  wtype -k Return; sleep 0.6; wtype -k Return; sleep 0.6; shot examples-gone
+  first() { rm -f "${shots:?}/started"; wtype -k Down; sleep 0.1; wtype -k Return; sleep 0.6; wtype -k Return; sleep 0.6; }
+  first; say "after the first entry in the log they are gone" test ! -e "$shots/started"
+  line clear; sleep 0.6; first; say "and they come back when it is cleared" test -e "$shots/started"
+  rm -f "${shots:?}/started"; "$bin/launcher" show; await 3 mapped; sleep 0.4
   wtype zebr; sleep 0.3; shot real; wtype -k Return
   say "Enter starts a real program" until_yes 3 test -e "$shots/started"
   say "and hides the window" until_yes 3 not mapped

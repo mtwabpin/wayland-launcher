@@ -41,10 +41,7 @@ impl Panel {
         let look = Look::of(cx);
         match self.log.row(row) {
             Row::Pins => self.pinned(&look, window, cx),
-            Row::Empty => {
-                let text = "The log is empty. What you run shows up here.";
-                div().px(px(18.)).pb(px(18.)).text_color(look.dim).child(text).into_any_element()
-            }
+            Row::Empty => self.empty(&look, cx),
             Row::Head(e) => self.head(e, &look, cx),
             Row::Body(e, part) => self.body(e, part, &look, window, cx),
         }
