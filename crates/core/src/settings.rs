@@ -300,6 +300,10 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                 DeValue::Boolean(b) => config.clipboard = *b,
                 _ => file.wrong(name, value, "true or false"),
             },
+            "plugins" => match value.get_ref() {
+                DeValue::Boolean(b) => config.plugins = *b,
+                _ => file.wrong(name, value, "true or false"),
+            },
             "aliases" => {
                 let Some(table) = file.table(name, value) else { continue };
                 for (key, value) in entries(table) {
@@ -328,7 +332,7 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                     }
                 }
             }
-            _ => file.unknown(key, "", &["theme", "glass", "results", "terminal", "web_search", "clipboard", "aliases", "wallpaper"]),
+            _ => file.unknown(key, "", &["theme", "glass", "results", "terminal", "web_search", "clipboard", "plugins", "aliases", "wallpaper"]),
         }
     }
 }
@@ -465,6 +469,12 @@ mod tests {
         ] {
             let l = p.read(&format!("web_search = \"{address}\""));
             assert_eq!((l.problems.is_empty(), l.config.web_search == address), (fine, fine), "{address} {:?}", l.problems);
+        }
+        // Only a plain `true` switches plugins on.
+        assert!(p.read("plugins = true").config.plugins && !p.read("").config.plugins);
+        for wrong in ["'true'", "1", "'on'", "[true]"] {
+            let l = p.read(&format!("plugins = {wrong}"));
+            assert!(!l.config.plugins && l.problems[0].contains("true or false"), "{wrong} {:?}", l.problems);
         }
     }
 

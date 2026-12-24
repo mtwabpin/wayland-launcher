@@ -174,6 +174,13 @@ fn on_time(events: async_channel::Receiver<Event>, wanted: Arc<AtomicBool>, keys
                 Event::Toggle { token } => Event::Show { token, text: None },
                 other => other,
             };
+            if let Event::Quit = event {
+                // Also when the window hangs.
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_secs(10));
+                    leave(1)
+                });
+            }
             let show = matches!(event, Event::Show { .. });
             if (show || matches!(event, Event::Hide | Event::Quit)) && wanted.swap(show, Relaxed) != show {
                 trace(if show { "show" } else { "hide" });

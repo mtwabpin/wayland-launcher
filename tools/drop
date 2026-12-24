@@ -9,7 +9,7 @@ out=drops/${1:?name of the drop}
 commit=$(git rev-parse HEAD)
 tools/build --fresh
 new=$(mktemp -d drops/new.XXXXXX); chmod 755 "$new"
-for p in launcher launcher-ui; do
+for p in launcher launcher-ui launcher-worker launcher-wallpaper; do
   cp "drops/build/$p" "$new/$p"
   # Libraries that are opened at run time are found through the program itself, never through LD_LIBRARY_PATH, which every started app would inherit.
   nix shell nixpkgs#patchelf -c patchelf --set-rpath "$(nix shell nixpkgs#patchelf -c patchelf --print-rpath "$new/$p"):$LD_LIBRARY_PATH" "$new/$p"

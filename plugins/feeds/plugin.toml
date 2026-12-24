@@ -1,0 +1,22 @@
+id = "feeds"
+name = "Feeds"
+version = "1.0.0"
+api = 1
+main = "main.js"
+about = "News from the websites you choose (RSS and Atom)"
+
+[[command]]
+name = "feeds"
+usage = "[add <address>]"
+about = "What is new, and the websites you follow"
+
+[[timer]]
+name = "fetch"
+every = "30m"
+
+[search]
+prefix = "f"
+
+[permissions]
+internet = { hosts = ["*"], why = "Reads the websites you add" }
+open = { why = "Opens an article in your browser" }

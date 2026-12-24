@@ -203,8 +203,12 @@ fn time_of_day(s: &str) -> Option<u32> {
     Some(part(h, 23)? * 60 + part(m, 59)?)
 }
 
-/// "api.example.org", or "*.example.org" for everything below it. Whole countries, addresses and this computer are out.
+/// "api.example.org", "*.example.org" for everything below it, or "*" for all websites. Whole countries, addresses and this computer
+/// are out.
 fn is_host_rule(rule: &str) -> bool {
+    if rule == "*" {
+        return true;
+    }
     let name = rule.strip_prefix("*.").unwrap_or(rule);
     let label = |l: &str| {
         !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
@@ -235,9 +239,18 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     if text.len() > 100_000 {
         return Err("plugin.toml is too large".into());
     }
-    let raw: Raw = toml::from_str(text).map_err(|e| match e.span() {
-        Some(span) => r.error(span, e.message()),
-        None => format!("plugin.toml: {}", e.message()),
+    let raw: Raw = toml::from_str(text).map_err(|e| {
+        let mut why = crate::values::in_words(e.message());
+        let lines = [
+            r#"id = "hello""#, r#"name = "Hello""#, r#"version = "1.0.0""#, "api = 1", r#"main = "main.lua""#, r#"why = "Gets the forecast""#,
+            r#"hosts = ["api.example.org"]"#, r#"programs = ["ffmpeg"]"#,
+        ];
+        if let Some(name) = why.strip_suffix(" is missing")
+            && let Some(line) = lines.iter().find(|l| l.split(' ').next() == Some(name.trim_matches(['“', '”'])))
+        {
+            why += &format!(", such as {line}");
+        }
+        e.span().map_or_else(|| format!("plugin.toml: {why}"), |span| r.error(span, &why))
     })?;
     let word = |s: &Spanned<String>, what: &str| {
         if is_word(s.get_ref()) {
@@ -380,7 +393,7 @@ fn check_permissions(r: &Reader, at: Range<usize>, p: &mut Permissions) -> Resul
             return Err(r.error(at, "the internet permission needs its hosts: hosts = [\"api.example.org\"]"));
         }
         if let Some(bad) = i.hosts.iter().find(|h| !is_host_rule(h)) {
-            let help = "a host is written “api.example.org”, or “*.example.org” for everything below it";
+            let help = "a host is written “api.example.org”, or “*.example.org” for everything below it. “*” means every website";
             return Err(r.inside(at, bad, format!("“{bad}” can't be used: {help}")));
         }
     }
@@ -442,27 +455,27 @@ why = "Gets the forecast"
     fn mistakes_have_a_line() {
         for (from, to, line, words) in [
             ("api = 1", "api = 2", 5, "version 2"),
-            ("name = \"Weather\"", "nam = \"Weather\"", 3, "unknown field `nam`"),
+            ("id = \"weather\"", "", 1, "“id” is missing, such as id = \"hello\""),
+            ("name = \"Weather\"", "nam = \"Weather\"", 3, "“nam” isn\'t known here"),
             ("name = \"Weather\"", "name = \"\"", 3, "1 to 60"),
             ("id = \"weather\"", "id = \"../x\"", 2, "small letters"),
             ("main.lua", "../main.lua", 6, "in the plugin's folder"),
             ("main.lua", "main.py", 6, "main.js"),
             ("[\"opened\"]", "[\"opened\", \"boom\"]", 7, "“boom”"),
             ("name = \"weather\"\nusage", "name = \"$\"\nusage", 10, "“$”"),
-            ("usage = ", "use = ", 11, "unknown field `use`"),
+            ("usage = ", "use = ", 11, "“use” isn\'t known here"),
             ("\"30m\"", "\"soon\"", 15, "“soon”"),
             ("\"30m\"", "\"10s\"", 15, "once a minute"),
             ("\"07:30\"", "\"25:00\"", 19, "“25:00”"),
             ("at = \"07:30\"", "", 17, "either every"),
             ("\"Amsterdam\"", "[1]", 21, "default"),
             ("\"Gets the forecast\"", "\" \"", 27, "reason"),
-            ("*.example.org", "*", 26, "“*”"),
             ("*.example.org", "*.org", 26, "“*.org”"),
             ("*.example.org", "127.0.0.1", 26, "127.0.0.1"),
             ("*.example.org", "printer.local", 26, "printer.local"),
-            ("permissions.internet", "permissions.everything", 25, "unknown field `everything`"),
-            ("hosts = [", "host = [", 26, "unknown field `host`"),
-            ("why = ", "# why = ", 25, "missing field `why`"),
+            ("permissions.internet", "permissions.everything", 25, "“everything” isn\'t known here"),
+            ("hosts = [", "host = [", 26, "“host” isn\'t known here"),
+            ("why = ", "# why = ", 25, "“why” is missing, such as why = \"Gets the forecast\""),
             ("[permissions.internet]", "[search]\n[permissions.internet]", 25, "everything the user types"),
             ("[permissions.internet]", "[permissions.search]\nwhy = \"x\"\n[permissions.internet]", 25, "[search]"),
             ("version = \"1.0.0\"", "version = 1", 4, "string"),
@@ -489,10 +502,10 @@ why = "Gets the forecast"
 
     #[test]
     fn hosts() {
-        for good in ["example.org", "a.b.example.org", "*.example.org", "xn--bcher-kva.example"] {
+        for good in ["*", "example.org", "a.b.example.org", "*.example.org", "xn--bcher-kva.example"] {
             assert!(is_host_rule(good), "{good}");
         }
-        for bad in ["", "*", "*.com", "com", "Example.org", "example.org:80", "https://example.org", "example.org/", "a@example.org", "[::1]", "10.0.0.1", "*.*.org", "a..org", "x.localhost", "example.org."] {
+        for bad in ["", "**", "*.com", "com", "Example.org", "example.org:80", "https://example.org", "example.org/", "a@example.org", "[::1]", "10.0.0.1", "*.*.org", "a..org", "x.localhost", "example.org."] {
             assert!(!is_host_rule(bad), "{bad}");
         }
     }

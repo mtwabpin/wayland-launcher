@@ -2,7 +2,7 @@
 use crate::host::Plugin;
 use crate::run::{Run, Stop};
 use crate::values::{Args, any_text, block, list, object, tone};
-use crate::{exec, files, http, manifest, time};
+use crate::{exec, files, http, manifest, page, time};
 use launcher_core::entry::clean;
 use launcher_core::Event;
 use serde::Deserialize;
@@ -40,6 +40,7 @@ fn call(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
         "exec" => return program(run, a),
         "files.read" | "files.list" | "files.write" => return file(run, a),
         name if name.starts_with("out.") => output(run, a),
+        name if name.starts_with("page.") => page::call(run, name, a.list),
         name if name.starts_with("store.") => store(run, a),
         name if name.starts_with("time.") => clock(a),
         _ => simple(run, a),
@@ -117,9 +118,9 @@ pub fn copy(run: &Run, text: &str) -> Result<(), String> {
 pub fn copyable(text: &str) -> String {
     text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
 }
-pub fn open(run: &Run, link: &str) -> Result<(), String> {
+pub fn open(run: &mut Run, link: &str) -> Result<(), String> {
     allowed(run, "open")?;
-    run.host.send(Event::Open(http::check_link(link)?));
+    run.host.send(Event::Open { url: http::check_link(link)?, activation: std::mem::take(&mut run.activation) });
     Ok(())
 }
 
@@ -182,6 +183,9 @@ fn clock(a: &Args) -> Answer {
 struct WebOptions {
     url: Option<String>,
     method: Option<String>,
+    /// Added to the address, with every special character written as it must be.
+    #[serde(deserialize_with = "texts")]
+    query: BTreeMap<String, String>,
     #[serde(deserialize_with = "texts")]
     headers: BTreeMap<String, String>,
     body: Option<Value>,
@@ -232,7 +236,7 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
         };
         let method = o.method.unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
         let timeout = Duration::from_secs_f64(o.timeout.filter(|t| t.is_finite()).unwrap_or(15.0).clamp(0.1, 60.0));
-        let url = o.url.ok_or("http.request: there is no url")?;
+        let url = http::with_query(&o.url.ok_or("http.request: there is no url")?, &o.query)?;
         Ok((http::Request { method: method.clone(), url, headers, body, timeout }, age.filter(|_| method == "GET"), rules))
     };
     let (mut request, age, rules) = match prepare(run) {

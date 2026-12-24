@@ -1,11 +1,12 @@
 //! One run of a plugin: its worker, the clock, the limits, and the answers to what it asks.
 use crate::api;
 use crate::host::{Host, Plugin};
+use crate::places::Place;
 use crate::process::{End, MEMORY, Wake, Worker};
-use crate::proto;
 use crate::screen::{Screen, Target};
-use crate::worker::{Event, Start};
+use launcher_core::Activation;
 use launcher_core::entry::clean;
+use launcher_wire::{self as wire, Event, Start};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 /// How much one event may use.
 #[derive(Clone, Copy)]
 pub struct Limits {
-    /// The plugin's own work, without the time it waits for the launcher or the web.
+    /// The processor time it may use. Time on the clock would punish a plugin for a busy computer.
     pub work: Duration,
     /// Everything together.
     pub total: Duration,
@@ -23,11 +24,16 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// For what nobody waits for: these stand in line.
+    pub const LATER: Duration = Duration::from_secs(60);
     pub const SEARCH: Limits = Limits { work: Duration::from_millis(150), total: Duration::from_millis(1500), bytes: 1 << 20, calls: 1000 };
 }
 
 /// More time for the worker to notice its limit by itself, which gives the same answer without killing it in the middle.
 const GRACE: Duration = Duration::from_millis(50);
+
+/// A worker that lets the launcher wait this many times as long without using its time isn't busy but stuck.
+const PATIENCE: u32 = 5;
 
 /// Why a run ended without a result.
 #[derive(Debug, Clone, PartialEq)]
@@ -76,10 +82,17 @@ pub struct Run {
     pub plugin: Arc<Plugin>,
     pub screen: Screen,
     pub wake: Arc<Wake>,
+    /// Lets the browser come to the front, once.
+    pub activation: Activation,
     worker: Worker,
+    /// After the worker, so that it is free when that is gone.
+    _place: Place,
+    /// The user started this, so it may open a page.
+    pub asked: bool,
     /// Counts for the event at hand.
     pub used: Used,
     end: Instant,
+    total: Duration,
 }
 
 #[derive(Default)]
@@ -95,17 +108,22 @@ pub struct Used {
 
 impl Run {
     /// Start a worker and let it read the plugin's main file.
-    pub fn new(host: &Arc<Host>, plugin: &Arc<Plugin>, target: Target, wake: Arc<Wake>) -> Result<Run, Stop> {
+    pub fn new(host: &Arc<Host>, plugin: &Arc<Plugin>, target: Target, wake: Arc<Wake>, place: Place) -> Result<Run, Stop> {
         let main = plugin.manifest.as_ref().map_or("", |m| &m.main);
         let lang = if main.ends_with(".js") { "js" } else { "lua" };
         let source = api::source(plugin, main).map_err(Stop::Error)?;
+        // The only place that starts a worker.
+        let off = || if host.off() { Err(Stop::NoStart(crate::OFF.into())) } else { Ok(()) };
+        off()?;
         let mut worker = host.spawner.spawn(lang).map_err(Stop::NoStart)?;
         worker.wait_ready(&wake).map_err(Stop::Worker)?;
-        let (screen, end) = (Screen::new(target), Instant::now());
-        let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, worker, used: Used::default(), end };
+        host.watch(&plugin.id, &wake);
+        off()?; // Switched off before this run was in the list of those to stop.
+        let (screen, end) = (Screen::new(target, wake.clone()), Instant::now());
+        let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, activation: Activation::default(), worker, _place: place, asked: false, used: Used::default(), end, total: Duration::ZERO };
         let limits = host.limits();
         let start = Start { file: main.into(), source, settings: host.settings(plugin), ms: limits.work.as_millis() as u64 };
-        run.send(proto::START, &serde_json::to_vec(&start).expect("JSON"), limits)?;
+        run.send(wire::START, &serde_json::to_vec(&start).expect("JSON"), limits)?;
         Ok(run)
     }
 
@@ -113,29 +131,36 @@ impl Run {
     pub fn event(&mut self, kind: &str, name: &str, args: Vec<Value>, limits: Limits) -> Result<Value, Stop> {
         let event = Event { kind: kind.into(), name: name.into(), args, ms: limits.work.as_millis() as u64 };
         self.used = Used::default();
-        let result = self.send(proto::EVENT, &serde_json::to_vec(&event).expect("JSON"), limits);
+        let result = self.send(wire::EVENT, &serde_json::to_vec(&event).expect("JSON"), limits);
         self.screen.flush();
         result
     }
 
     fn send(&mut self, kind: u8, body: &[u8], limits: Limits) -> Result<Value, Stop> {
-        self.end = Instant::now() + limits.total;
-        let mut left = limits.work + GRACE;
+        (self.end, self.total) = (Instant::now() + limits.total, limits.total);
+        let (before, mut waited) = (self.worker.used(), Duration::ZERO);
         let (mut bytes, mut calls) = (0, 0);
-        self.worker.write(kind, &[body], Instant::now() + left, &self.wake).map_err(Stop::Worker)?;
+        self.worker.write(kind, &[body], Instant::now() + limits.work * PATIENCE, &self.wake).map_err(Stop::Worker)?;
         loop {
             let start = Instant::now();
-            let end = self.end.min(start + left);
+            let work = (limits.work + GRACE).saturating_sub(self.worker.used().saturating_sub(before));
+            let patience = (limits.work * PATIENCE).saturating_sub(waited);
+            if work.is_zero() || patience.is_zero() {
+                return Err(Stop::TimeLimit(limits.work));
+            }
+            let end = self.end.min(start + work.max(GRACE / 10).min(patience));
             let message = self.worker.next(Some(self.screen.due().map_or(end, |d| d.min(end))), &self.wake);
-            left = left.saturating_sub(start.elapsed());
+            waited += start.elapsed();
             let (kind, body) = match message {
                 Ok(Some(m)) => m,
                 Ok(None) => continue,
-                Err(End::TimeLimit) if Instant::now() < end => {
-                    self.screen.flush();
+                Err(End::TimeLimit) if self.end <= Instant::now() => return Err(Stop::TimeLimit(limits.total)),
+                Err(End::TimeLimit) => {
+                    if self.screen.due().is_some_and(|d| d <= Instant::now()) {
+                        self.screen.flush();
+                    }
                     continue;
                 }
-                Err(End::TimeLimit) => return Err(Stop::TimeLimit(if self.end <= Instant::now() { limits.total } else { limits.work })),
                 Err(e) => return Err(Stop::Worker(e)),
             };
             bytes += body.len();
@@ -144,23 +169,23 @@ impl Run {
                 return Err(Stop::Flood);
             }
             match kind {
-                proto::CALL => {
+                wire::CALL => {
                     let answer = api::answer(self, &body)?;
                     // A worker that doesn't read its answers is stopped by the same clock.
-                    let until = self.end.min(Instant::now() + left.max(GRACE));
+                    let until = self.end.min(Instant::now() + limits.work * PATIENCE);
                     let sent = match &answer {
-                        Ok(data) if data.len() < proto::MAX_TO_WORKER - 1 => self.worker.write(proto::REPLY, &[&[0], data], until, &self.wake),
-                        Ok(_) => self.worker.write(proto::REPLY, &[&[1], b"the answer is too long"], until, &self.wake),
-                        Err(e) => self.worker.write(proto::REPLY, &[&[1], e.as_bytes()], until, &self.wake),
+                        Ok(data) if data.len() < wire::MAX_TO_WORKER - 1 => self.worker.write(wire::REPLY, &[&[0], data], until, &self.wake),
+                        Ok(_) => self.worker.write(wire::REPLY, &[&[1], b"the answer is too long"], until, &self.wake),
+                        Err(e) => self.worker.write(wire::REPLY, &[&[1], e.as_bytes()], until, &self.wake),
                     };
                     sent.map_err(|e| if e == End::TimeLimit { Stop::TimeLimit(limits.work) } else { Stop::Worker(e) })?;
                 }
-                proto::DONE => {
+                wire::DONE => {
                     let (status, rest) = body.split_first().ok_or(Stop::Worker(End::Protocol("short message")))?;
                     return match *status {
-                        proto::DONE_OK => serde_json::from_slice(rest).map_err(|_| Stop::Worker(End::Protocol("not JSON"))),
-                        proto::DONE_TIMEOUT => Err(Stop::TimeLimit(limits.work)),
-                        proto::DONE_MEMORY => Err(Stop::Memory),
+                        wire::DONE_OK => serde_json::from_slice(rest).map_err(|_| Stop::Worker(End::Protocol("not JSON"))),
+                        wire::DONE_TIMEOUT => Err(Stop::TimeLimit(limits.work)),
+                        wire::DONE_MEMORY => Err(Stop::Memory),
                         _ => Err(Stop::Error(String::from_utf8_lossy(rest).into())),
                     };
                 }
@@ -183,7 +208,7 @@ impl Run {
                 Ok(v) => return Ok(v),
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(Stop::Error("this part of the launcher crashed".into())),
                 Err(_) if self.wake.stopped() => return Err(Stop::Worker(End::Stopped)),
-                Err(_) if self.left().is_zero() => return Err(Stop::TimeLimit(self.host.limits().total)),
+                Err(_) if self.left().is_zero() => return Err(Stop::TimeLimit(self.total)),
                 Err(_) => {}
             }
         }

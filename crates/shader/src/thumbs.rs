@@ -3,11 +3,13 @@ use crate::{Gallery, Look, Order, Source, Studio, client};
 use launcher_core::{paths, theme::Theme};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 pub const SIZE: (u32, u32) = (480, 270);
+const MADE: &str = "made ";
 /// Pictures of deleted shaders and other themes go after this time.
 const OLD: Duration = Duration::from_secs(60 * 86400);
 
@@ -29,21 +31,24 @@ fn missing(gallery: &Gallery, look: &Look) -> Vec<(String, PathBuf)> {
     list.filter_map(|e| Some((path(&gallery.find(&e.id).ok()?, look), e.id))).filter(|(p, _)| !p.exists()).map(|(p, id)| (id, p)).collect()
 }
 
-/// Makes the missing ones in another process, and waits for it. Takes a second or two the first time.
-pub fn request(gallery: &Gallery, theme: &Theme) -> Result<(), String> {
+/// Makes the missing ones in another process, and waits for it. That takes a few seconds the first time, so `made` is called after each.
+pub fn request(gallery: &Gallery, theme: &Theme, mut made: impl FnMut()) -> Result<(), String> {
     if missing(gallery, &Look::from(theme)).is_empty() {
         return Ok(());
     }
     let theme = serde_json::to_string(theme).map_err(|e| e.to_string())?;
-    let status = Command::new(client::program()).args(["thumbs", "--theme", &theme]).stdin(Stdio::null()).status();
-    match status {
+    let mut command = Command::new(client::program());
+    let child = command.args(["thumbs", "--theme", &theme]).stdin(Stdio::null()).stdout(Stdio::piped()).spawn();
+    let mut child = child.map_err(|e| format!("can't start {}: {e}", client::program().display()))?;
+    BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok).filter(|l| l.starts_with(MADE)).for_each(|_| made());
+    match child.wait() {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("making small pictures of the shaders failed: {s}")),
-        Err(e) => Err(format!("can't start {}: {e}", client::program().display())),
+        Err(e) => Err(e.to_string()),
     }
 }
 
-/// What the other process does. One broken shader doesn't keep the others from their picture.
+/// What the other process does, with a line on standard output after each picture. One broken shader doesn't keep the others from their picture.
 pub fn make(gallery: &Gallery, look: &Look) -> Result<Vec<String>, String> {
     let (folder, missing) = (folder(), missing(gallery, look));
     std::fs::create_dir_all(&folder).map_err(|e| format!("can't make {}: {e}", folder.display()))?;
@@ -62,7 +67,11 @@ pub fn make(gallery: &Gallery, look: &Look) -> Result<Vec<String>, String> {
         let order = Order {
             shader, size: SIZE, params: BTreeMap::new(), values: BTreeMap::new(), photo: None, look: look.clone(), at: None, hour, transparent: false,
         };
-        problems.extend(studio.export(gallery, &order, &path).err());
+        match studio.export(gallery, &order, &path) {
+            // Whoever asked may be gone.
+            Ok(()) => drop(writeln!(std::io::stdout(), "{MADE}{}", path.display())),
+            Err(e) => problems.push(e),
+        }
     }
     Ok(problems)
 }

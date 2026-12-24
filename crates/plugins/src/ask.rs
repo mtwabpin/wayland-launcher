@@ -1,0 +1,128 @@
+//! The question whether a plugin may have what it asks for, as a page of the launcher itself. Nothing on it comes from the plugin's
+//! code; its name and its reasons come from plugin.toml.
+use crate::files;
+use crate::host::{Host, Plugin};
+use crate::manage;
+use crate::manifest::Permissions;
+use launcher_core::entry::clean;
+use launcher_core::page::{Body, Button, Card, Field, Input, Page};
+use launcher_core::{Activation, Line, PageEvent, Tone};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// The only page the window believes. See `page` for what plugins get.
+const BY: &str = "Permissions";
+const FORM: &str = "permissions";
+const FOLDER: &str = "folder";
+
+#[derive(Clone)]
+pub struct Question {
+    pub plugin: String,
+    /// What the page shows. The user agrees to this and not to what plugin.toml says by then.
+    pub shown: Permissions,
+    /// The line to run once the user agreed.
+    pub line: Option<String>,
+}
+
+pub fn show(host: &Host, p: &Plugin, line: Option<String>) {
+    show_with(host, p, line, None);
+}
+
+fn show_with(host: &Host, p: &Plugin, line: Option<String>, problem: Option<&str>) {
+    if let Some(m) = &p.manifest {
+        let id = host.ask(Question { plugin: p.id.clone(), shown: m.permissions.clone(), line });
+        page(host, p, id, problem);
+    }
+}
+
+fn page(host: &Host, p: &Plugin, id: u64, problem: Option<&str>) {
+    let (Some(m), Some(engine)) = (&p.manifest, host.engine().upgrade()) else { return };
+    let choice = p.choice();
+    let new = choice.agreed.as_ref().map(|old| m.permissions.more_than(old));
+    let mut fields = vec![];
+    for w in m.permissions.wants() {
+        let is_new = new.as_ref().is_some_and(|n| n.contains(&w.id));
+        // Programs have to be switched on by hand. What the user switched off before stays off.
+        let on = if new.is_none() || is_new { w.id != "exec" } else { choice.allowed.contains(w.id) };
+        fields.push(Field {
+            id: w.id.into(),
+            label: if is_new { format!("{} (new)", w.title) } else { w.title.into() },
+            help: format!("{}. Its reason: {}", w.detail, clean(&w.why)),
+            warn: w.warning.unwrap_or_default(),
+            input: Input::Switch(on),
+        });
+        if w.id == "files" {
+            let folder = choice.folders.first().map(|f| f.display().to_string()).unwrap_or_default();
+            let help = "It sees this folder and everything in it, and nothing else".into();
+            fields.push(Field { id: FOLDER.into(), label: "Folder".into(), help, warn: String::new(), input: Input::Folder(folder) });
+        }
+    }
+    let mut text = vec![];
+    if let Some(problem) = problem {
+        text.push(Line::toned(problem, Tone::Error));
+    }
+    text.push(Line::plain(match (&new, fields.is_empty()) {
+        (Some(_), _) => "This plugin has changed and wants more than you agreed to.",
+        (None, true) => "This plugin asks for nothing special. It can only show things and remember its own data.",
+        (None, false) => "This plugin runs in a sandbox. It gets only what you switch on here.",
+    }));
+    text.push(Line::toned(&format!("{} {}, from {}", p.id, m.version, p.folder.display()), Tone::Dim));
+    let card = |id: &str, body| Card { id: id.into(), title: String::new(), column: 0, body };
+    let page = Page {
+        id,
+        by: BY.into(),
+        title: format!("Allow {}?", m.name),
+        columns: 1,
+        cards: vec![card("about", Body::Text(text)), card(FORM, Body::Form { fields, submit: "Allow".into() })],
+        buttons: vec![Button { id: "later".into(), label: "Not now".into(), tone: Tone::Normal }],
+        ..Page::default()
+    };
+    engine.page(crate::ID, page);
+}
+
+pub fn event(host: &Host, id: u64, question: &Question, event: PageEvent) {
+    match event {
+        PageEvent::Closed => host.forget_page(id),
+        PageEvent::Submit { card, values } if card == FORM => {
+            let Some(p) = host.plugin(&question.plugin) else { return crate::page::close(host, id) };
+            if p.manifest.as_ref().map(|m| &m.permissions) != Some(&question.shown) {
+                crate::page::close(host, id);
+                return show_with(host, &p, question.line.clone(), Some("The plugin changed while you were reading. Please look again."));
+            }
+            match agree(host, &p, &values) {
+                Err(problem) => page(host, &p, id, Some(&problem)),
+                Ok(()) => {
+                    crate::page::close(host, id);
+                    if let (Some(engine), Some(line)) = (host.engine().upgrade(), &question.line) {
+                        engine.submit_with(line, Activation::default());
+                    }
+                }
+            }
+        }
+        PageEvent::Button(b) if b == "later" => crate::page::close(host, id),
+        _ => {}
+    }
+}
+
+fn agree(host: &Host, p: &Plugin, values: &BTreeMap<String, Value>) -> Result<(), String> {
+    let Some(m) = &p.manifest else { return Err(p.error.clone()) };
+    let on = |id: &str| values.get(id) == Some(&Value::Bool(true));
+    let mut folders: Vec<PathBuf> = vec![];
+    if on("files") {
+        let folder = values.get(FOLDER).and_then(Value::as_str).unwrap_or_default();
+        if folder.is_empty() {
+            return Err("Choose the folder it may use, or switch Files off".into());
+        }
+        folders.push(files::check_choice(&manage::home(folder), &host.taken())?);
+    }
+    host.decide(p, |c| {
+        c.allowed = m.permissions.wants().iter().map(|w| w.id).filter(|id| on(id)).map(String::from).collect();
+        (c.on, c.paused, c.failures, c.agreed) = (true, false, 0, Some(m.permissions.clone()));
+        // The folders after the first were given with a command; they stay as long as files are allowed.
+        let more = c.folders.iter().skip(1).filter(|f| !folders.contains(f)).cloned().collect::<Vec<_>>();
+        c.folders = if folders.is_empty() { vec![] } else { folders.into_iter().chain(more).collect() };
+    })?;
+    manage::refresh(host);
+    Ok(())
+}

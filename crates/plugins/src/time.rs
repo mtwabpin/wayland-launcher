@@ -28,6 +28,21 @@ pub fn format(at: f64, how: &str, zone: Option<&str>) -> Result<String, String> 
     jiff::fmt::strtime::format(how, &zoned(at, zone)?).map_err(|e| format!("“{how}”: {e}"))
 }
 
+/// The first time after `last` that the clock on the wall shows this many minutes after midnight.
+pub fn daily(last: i64, minutes: u32) -> i64 {
+    let next = || {
+        let mut date = zoned(last as f64, None).ok()?.date();
+        loop {
+            let at = date.at((minutes / 60) as i8, (minutes % 60) as i8, 0, 0).to_zoned_datetime(TimeZone::system()).ok()?;
+            if at.timestamp().as_second() > last {
+                return Some(at.timestamp().as_second());
+            }
+            date = date.tomorrow().ok()?;
+        }
+    };
+    next().unwrap_or(last + 86400)
+}
+
 pub fn parts(at: f64, zone: Option<&str>) -> Result<Value, String> {
     let t = zoned(at, zone)?;
     Ok(json!({

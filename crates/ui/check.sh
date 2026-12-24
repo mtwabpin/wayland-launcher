@@ -125,7 +125,11 @@ cpu() { # milliseconds of processor time in so many seconds
   b=$(awk '{ s += $1 } END { print s }' /proc/$pid/task/*/schedstat); echo $(((b - a) / 1000000))
 }
 
-if [[ ${1:-} == inside ]]; then inside; echo "the end"; exit; fi
+if [[ ${1:-} == inside ]]; then
+  # It types and clicks, so never on a real screen.
+  [[ ${XDG_RUNTIME_DIR:-} == */nested.*/run ]] || { echo "only inside tools/nested" >&2; exit 2; }
+  inside; echo "the end"; exit
+fi
 
 export shots; shots=$(realpath -m "${1:-$TMPDIR/ui-check}"); mkdir -p "$shots/icons"; rm -f "$shots/started"
 magick -size 1920x1080 gradient:'#3a6ea5-#d9a441' \( -size 24x24 xc:black -fill white -draw 'rectangle 0,0 11,11 rectangle 12,12 23,23' -write mpr:t +delete -size 1920x1080 tile:mpr:t \) \

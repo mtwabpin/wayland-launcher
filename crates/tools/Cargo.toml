@@ -7,11 +7,14 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+launcher-apps.workspace = true
 launcher-core.workspace = true
+libc.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 # Reads the time zone data of the system, so that new rules arrive with system updates.
 jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-zoneinfo"] }
-rustix.workspace = true
+rustix = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 async-channel.workspace = true
