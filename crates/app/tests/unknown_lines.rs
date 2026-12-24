@@ -37,7 +37,9 @@ fn launcher() {
     drop(std::panic::take_hook()); // What goes wrong in this test is no secret.
 
     engine.opened();
-    ["x", "xy", "xyz", "xyzz", "xyzzy"].into_iter().for_each(|text| drop(engine.search(text)));
+    for text in ["x", "xy", "xyz", "xyzz", "xyzzy"] {
+        engine.search(text);
+    }
     let finished = |line: &str| {
         let id = engine.submit(line).unwrap();
         loop {

@@ -1277,7 +1277,7 @@ mod tests {
         let (engine, rx) = Engine::new(crate::config::Config { aliases, ..Default::default() }, store.clone(), providers);
         for line in [
             "xyzzy", "xyzzy one two", "Say xyzzy", "say 1 && xyzzy", "xyzzy && say 1", "say 1 | xyzzy | up", "say 1 && fail && xyzzy", "typo xyzzy", "deep xyzzy",
-            "say|xyzzy", "xyzzy&&say", "say \"xyzzy", "say xyzzy |", "say xyzzy && && say 1", "| xyzzy", "longest xyzzy", "me xyzzy", "xyzzy $ ls", "xyzzy\n",
+            "say|xyzzy", "xyzzy&&say", "say \"xyzzy", "say xyzzy |", "say xyzzy && && say 1", "| xyzzy", "me xyzzy", "xyzzy $ ls", "xyzzy\n",
             "say 1 && weather tokyo && xyzzy", "broken xyzzy",
         ] {
             assert!(engine.keeps(line), "{line}: the arrow key brings it back");
@@ -1286,6 +1286,9 @@ mod tests {
                 assert!(e.input == line.trim() && matches!(e.state, State::Failed(_)), "the window shows it: {e:?}");
             }
         }
+        // Nobody can say what is in this one: it runs too many commands. So the arrow key leaves it out too.
+        assert!(!engine.keeps("longest xyzzy"));
+        done(&rx, engine.submit("longest xyzzy").unwrap());
         assert_eq!((store.1.lock().unwrap().as_str(), engine.history(9).len(), engine.log(None, 9).len()), ("", 0, 0));
         // These have somebody who runs them, or who knows what to do about them.
         let known = [
