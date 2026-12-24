@@ -11,6 +11,7 @@ inside() {
   # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
   wtype -s 90000 & sleep 0.2
   swaybg -c '#5a7a6a' >/dev/null 2>&1 & sleep 0.3
+  memory & local watch=$!
 
   # Typing on must never say yes to a plugin.
   start permissions; wtype 'page permissions'; sleep 0.2
@@ -48,12 +49,17 @@ inside() {
   wtype -k Tab -k Tab -k Return; sleep 0.2; say "the button of the page" told 'Button("clear")'
   say "it can hide the window" until_yes 2 not mapped; until_yes 3 mapped; sleep 0.4; shot todo-again
   wtype -M shift -k Tab -k Tab -m shift; wtype s; sleep 0.5; say "the page is still there, and so is what was typed" told 'String("Breads")'
+  click 471 431; sleep 0.2; say "a click ticks a row" told 'Check { card: "tasks", row: "call", on: true }'
+  click 906 374; sleep 0.2; say "a click on a button of a row" told 'Row { card: "tasks", row: "milk", button: Some("remove") }'
+  click 1432 191; sleep 0.3; say "a click on a tab" told 'Tab(2)'
 
   start form; page form; shot form
   wtype -k Tab -k Down; wtype -k Down; wtype -k Tab -k Right; sleep 0.2
   say "right in a choice" told 'field: "size", value: String("Large")'; shot form-choice
   wtype -k Tab -k Left -k Left -k Left -k Tab -k Right -k Prior -k Tab -k Left; sleep 0.3; shot form-slider
   say "a long choice, a date and a slider" told 'String("Time zone number 30")' 'String("2026-12-25")' 'Number(0.35)'
+  click 501 554; click 484 654; click 766 754; click 1206 846; sleep 0.3; shot form-clicks
+  say "the same with clicks" told 'String("Small")' 'String("Time zone number 29")' 'String("2026-11-26")' 'Number(0.75)'
   wtype -k Tab -k space -k Tab -k Return; sleep 1.5; shot form-end; say "without dialogs for files the page stays" mapped
   wtype /tmp/x; wtype -k Return; sleep 0.3
   say "all values" told 'Submit .*"loud": Bool(true), "name": String("Ada"), .*"photo": String("/tmp/x")'
@@ -61,6 +67,8 @@ inside() {
 
   start charts; page charts; shot charts
   wtype -k Right -k Right; sleep 0.2; say "right in a chart" told 'Select { card: "rain", index: 5 }'; shot charts-selected
+  click 879 447; sleep 0.2; say "a click in a chart" told 'Select { card: "rain", index: 10 }'
+  click 1002 409; sleep 0.2; shot charts-line; click 1312 299; sleep 0.2; shot charts-clicked; click 879 447
   wtype -k Tab -k Tab -k Tab -k Right -k Return; sleep 0.3; shot charts-sorted
   wtype -k Down; for i in $(seq 14); do wtype -k Down; done; sleep 0.3; shot charts-table
   start pictures; page pictures; sleep 1; shot pictures
@@ -69,6 +77,7 @@ inside() {
   click 510 290; sleep 0.2; say "a click takes one" told 'Select { card: "walls", index: 0 }'
   click 510 290; sleep 0.2; say "and another click chooses it" told 'Row { card: "walls", row: "t0", button: None }'
   wtype -k Next -k Next; sleep 0.3; shot pictures-end
+  click 473 191; sleep 0.2; say "the arrow at the top closes the page" told Closed
   start busy; page "busy pictures"; shot busy
   wheel 999; shot busy-wheel; sleep 0.7; shot busy-later
   say "the wheel scrolls while a page is sent again and again" not bar busy busy-wheel
@@ -101,6 +110,25 @@ inside() {
   wtype -k Right; sleep 1.5; shot wallpaper-next; wtype -k Tab; sleep 0.3; wtype -k Right -k Right; sleep 1; shot wallpaper-slider
   wtype -k Escape; sleep 0.3; wtype wallpaper; sleep 0.4; wtype -k Return; sleep 1; "$bin/launcher" show zebra; sleep 0.5; shot wallpaper-prompt
   "$bin/launcher" quit
+  kill $watch
+  awk '$2 > one[$1] { one[$1] = $2 } $3 > all[$1] { all[$1] = $3 }
+    END { for (n in one) printf "memory of %s: one process up to %d MB, all at once up to %d MB\n", n, one[n] / 1024, all[n] / 1024 }' "$shots/memory"
+}
+
+# Five times a second: the name, the most that one process has used until now, and what all of that name use at the moment. In KB, and what
+# processes share counts for each. The last growth of one that ends within that time can be missed.
+memory() {
+  while sleep 0.2 && [[ -d /proc/$$ ]]; do
+    ours | sed 's|.*|/proc/&/status|' | xargs -r awk '
+      /^Name:/ { n = $2 } /^VmHWM:/ && $2 > most[n] { most[n] = $2 } /^VmRSS:/ { all[n] += $2 }
+      END { for (n in most) print n, most[n], all[n] }' 2>/dev/null || true
+  done > "$shots/memory"
+}
+# Our programs below this script, and no other launcher on this computer.
+ours() {
+  ps -eo pid=,ppid=,comm= | awk -v me=$$ '
+    { up[$1] = $2; name[$1] = $3 }
+    END { for (p in name) if (name[p] ~ /^launcher/) { for (q = p; q in up && q != me; q = up[q]); if (q == me) print p } }'
 }
 
 start() {

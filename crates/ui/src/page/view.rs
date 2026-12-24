@@ -236,7 +236,7 @@ impl Panel {
             .px(px(10.))
             .rounded(px(10.))
             .cursor_pointer()
-            .map(|r| if chosen { r.bg(look.surface).child(reveal(open)) } else { r.hover(move |r| r.bg(hover)) })
+            .map(|r| if chosen { r.bg(soft(&look)).child(reveal(open)) } else { r.hover(move |r| r.bg(hover)) })
             .children(row.check.map(|on| tick(on, &look)))
             .child(div().flex_1().min_w_0().flex().items_baseline().gap(px(10.)).child(title).child(subtitle))
             .child(div().flex_none().text_size(px(13.)).text_color(look.dim).child(row.note.clone()))
@@ -274,9 +274,11 @@ impl Panel {
             let line = |i: usize| {
                 let row = rows.get(*open.state.shown.get(c)?.get(i)?)?;
                 let cells = wide.iter().enumerate().map(|(n, w)| grow(div().truncate().child(row.get(n).cloned().unwrap_or_default()), *w));
-                let here = open.state.focus == Some(Stop::Line(c, i));
+                let stop = Stop::Line(c, i);
                 let line = div().h(px(LINE)).w_full().relative().flex().items_center().gap(px(16.)).border_t_1().border_color(look.hover);
-                Some(line.children(cells).when(here, |l| l.bg(look.surface).child(reveal(open))).into_any_element())
+                let line = line.children(cells).when(open.state.focus == Some(stop), |l| l.bg(soft(&look)).child(reveal(open)));
+                let click = cx.listener(move |this, _: &ClickEvent, window, cx| this.page_click(stop, |_| Did::Nothing, window, cx));
+                Some(line.id(name(stop)).on_click(click).into_any_element())
             };
             range.filter_map(line).collect::<Vec<_>>()
         };
