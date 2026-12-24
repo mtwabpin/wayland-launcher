@@ -58,6 +58,8 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **Programs that a plugin starts end with the call,** so that nothing goes on that the user can't see.
 - **A folder replaced by a copy counts as another plugin** and asks again.
 - **No second lock for official plugins in a folder that the user can write to:** whoever can write there can change the launcher beside them too.
+- **No plugin runs from a folder that another one may write to.** The one whose code could be changed is refused, at every start, and asks again later.
+- **A yes counts only for what the question showed:** this folder, these permissions, and what was said about old data.
 - **A plugin whose folder is a link into the Nix store asks again when a new configuration gives it another folder.** Its data stays. A list of
   permissions in the settings may come later, if somebody needs it.
 - **A plugin that nobody agreed to has no commands**, because their names could be those of apps. `plugin add` asks.
