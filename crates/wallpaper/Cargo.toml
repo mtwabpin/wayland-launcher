@@ -27,3 +27,7 @@ path = "src/main.rs"
 # A window to hide the wallpaper with, for tests/nested.sh.
 [[example]]
 name = "testwin"
+
+# The launcher without its window, for the same script.
+[[example]]
+name = "provider"

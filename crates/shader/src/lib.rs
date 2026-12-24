@@ -9,6 +9,7 @@ pub mod guard;
 pub mod header;
 pub mod photo;
 pub mod preview;
+pub mod provider;
 pub mod renderer;
 pub mod saved;
 pub mod thumbs;
@@ -18,6 +19,7 @@ pub use export::{Order, Studio};
 pub use gallery::{Gallery, Source};
 pub use header::{Header, Param};
 pub use preview::{Preview, Scene, Shot};
+pub use provider::Shaders;
 pub use renderer::{Canvas, Frame, Part, Photo, Renderer, Shader};
 pub use saved::{Choice, Saved};
 

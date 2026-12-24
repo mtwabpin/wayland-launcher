@@ -1,10 +1,19 @@
 //! Draws shaders: as wallpaper on every monitor, and as images. A process of its own, so that a crash in the graphics driver ends this
 //! and not the launcher.
+/// Like `eprintln!`, but it doesn't end the program when the terminal it was started from is gone.
+macro_rules! say {
+    ($($text:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($text)*);
+    }};
+}
+
 mod app;
 mod args;
 mod battery;
 mod compiler;
 mod governor;
+mod monitors;
 mod pace;
 mod preview;
 mod server;
@@ -31,6 +40,7 @@ const HELP: &str = "launcher-wallpaper: draws shaders as wallpaper and as images
   send JSON                        any message, as other programs send it
   status | quit
   list                             all shaders, with their settings
+  monitors                         names and sizes in pixels, as JSON
   export SHADER -o FILE.png [--size 1920x1080] [--at SECONDS] [--hour 0..24] [--photo FILE] [--param NAME=VALUE]... [--transparent]
 
 SHADER is a name from the list, a path to a file, color:#1d2021 or photo:/path/to/picture.jpg";
@@ -61,6 +71,10 @@ fn run(command: &str, mut a: Args) -> Result<String, String> {
             return Ok(list());
         }
         "export" => return export(a),
+        "monitors" => {
+            a.finish()?;
+            return serde_json::to_string(&monitors::list()?).map_err(|e| e.to_string());
+        }
         // These two are for the launcher itself.
         "preview" => {
             let pixels = a.flag("--pixels");
