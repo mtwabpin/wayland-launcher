@@ -1,0 +1,106 @@
+//! Where a run writes. Not every run has an entry in the log: a timer makes one with its first output, and a search never does.
+use launcher_core::{Block, Engine, Line, Output, Source};
+use std::collections::BTreeMap;
+use std::sync::Weak;
+use std::time::{Duration, Instant};
+
+/// Blocks that one run may make.
+const BLOCKS: usize = 200;
+/// Changes to the same block reach the window at most this often, however fast a plugin makes them.
+const PAUSE: Duration = Duration::from_millis(40);
+
+pub enum Target {
+    Entry(Output),
+    /// Make an entry when there is something to show.
+    Later { engine: Weak<Engine>, input: String, source: Source, made: Option<Output> },
+    Nowhere,
+}
+
+pub struct Screen {
+    target: Target,
+    /// Our block numbers to those of the entry, which may hold blocks of other commands.
+    blocks: Vec<usize>,
+    /// The last block, while it is made of `log` lines.
+    log: Option<usize>,
+    changed: BTreeMap<usize, Block>,
+    shown: Instant,
+}
+
+impl Screen {
+    pub fn new(target: Target) -> Screen {
+        Screen { target, blocks: vec![], log: None, changed: BTreeMap::new(), shown: Instant::now() }
+    }
+
+    fn output(&mut self) -> Option<&Output> {
+        match &mut self.target {
+            Target::Entry(out) => Some(out),
+            Target::Later { engine, input, source, made } => {
+                if made.is_none() {
+                    *made = Some(engine.upgrade()?.entry(input, source.clone()));
+                }
+                made.as_ref()
+            }
+            Target::Nowhere => None,
+        }
+    }
+
+    pub fn block(&mut self, block: Block) -> Result<usize, String> {
+        if self.blocks.len() >= BLOCKS {
+            return Err(format!("a run can make {BLOCKS} blocks in the log. Change one with set(), or use a table or list"));
+        }
+        self.flush();
+        self.log = None;
+        let out = self.output().ok_or("only a command, timer or event can write to the log")?;
+        let number = out.block(block);
+        self.blocks.push(number);
+        Ok(self.blocks.len() - 1)
+    }
+    pub fn set(&mut self, number: usize, block: Block) -> Result<(), String> {
+        let real = *self.blocks.get(number).ok_or("there is no such block")?;
+        self.changed.insert(real, block);
+        if self.shown.elapsed() >= PAUSE {
+            self.flush();
+        }
+        Ok(())
+    }
+    /// False: there is no log to write to.
+    pub fn log(&mut self, lines: Vec<Line>) -> Result<bool, String> {
+        if let Some(number) = self.log
+            && let Some(out) = self.output()
+        {
+            out.append(number, lines);
+            return Ok(true);
+        }
+        if self.output().is_none() {
+            return Ok(false);
+        }
+        let n = self.block(Block::Text(lines))?;
+        self.log = Some(self.blocks[n]);
+        Ok(true)
+    }
+
+    /// When changes that wait must be shown.
+    pub fn due(&self) -> Option<Instant> {
+        (!self.changed.is_empty()).then(|| self.shown + PAUSE)
+    }
+    pub fn flush(&mut self) {
+        let changed = std::mem::take(&mut self.changed);
+        if let Some(out) = self.output().filter(|_| !changed.is_empty()).cloned() {
+            changed.into_iter().for_each(|(n, b)| out.set(n, b));
+            self.shown = Instant::now();
+        }
+    }
+
+    /// The end of a run that made its own entry. `error` makes one if there is none.
+    pub fn finish(&mut self, error: Option<String>) {
+        self.flush();
+        if error.is_some() {
+            self.output();
+        }
+        if let Target::Later { engine, made, .. } = &mut self.target
+            && let (Some(engine), Some(out)) = (engine.upgrade(), made.take())
+        {
+            engine.finish(&out, error.map_or(Ok(()), Err));
+        }
+    }
+}
