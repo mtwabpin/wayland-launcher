@@ -40,7 +40,8 @@ struct Options {
     fps: Option<f64>,
     render_scale: f64,
     start_time: f64,
-    /// Pause on monitors with a window in one of these states.
+    /// Pause on monitors with a window in one of these states. Off by default and not needed on Umbriel, where a covered
+    /// surface gets no frame callbacks. Its window list also counts windows on workspaces that are not shown.
     behind_fullscreen: bool,
     behind_maximized: bool,
     /// Longest GPU job in milliseconds before a frame is drawn in strips, so other programs get a turn. 0 is never.
