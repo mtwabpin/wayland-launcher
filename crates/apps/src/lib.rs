@@ -3,6 +3,7 @@ mod commands;
 mod desktop;
 mod env;
 mod exec;
+mod file;
 mod icons;
 mod memory;
 mod scope;
@@ -11,20 +12,22 @@ mod start;
 #[cfg(test)]
 mod testing;
 mod url;
+mod web;
 
 pub use url::open_url;
 
 use desktop::{App, Found, Session};
 use env::Env;
 use launcher_core::config::Config;
+use launcher_core::matching::{Search, Texts};
 use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, Provider, Query};
 use memory::Memory;
-use search::{Search, Texts};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::ErrorKind;
+use std::ffi::OsString;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 /// More than anybody looks at.
 const MAX_RESULTS: usize = 50;
@@ -34,13 +37,18 @@ pub struct Apps(Arc<Inner>);
 
 struct Inner {
     env: Env,
-    apps: RwLock<Arc<Vec<Ready>>>,
+    apps: Mutex<Arc<Vec<Ready>>>,
+    /// Apps that are never offered, but have windows like any other.
+    helpers: Mutex<Arc<Vec<Ready>>>,
     /// The files the list was made from. Held while loading, so that two loads don't cross.
     found: Mutex<Vec<Found>>,
+    /// A copy of what is in `state`. Searches need it, so it is never held while the disk works.
     memory: Mutex<Memory>,
-    /// Held while writing the file. Searches need `memory`, so that one is never held that long.
+    state: PathBuf,
     saving: Mutex<()>,
     terminal: Mutex<Vec<String>>,
+    /// The address of a web search, empty when the user doesn't want any.
+    web: Mutex<String>,
     engine: OnceLock<Weak<Engine>>,
 }
 
@@ -51,6 +59,8 @@ struct Ready {
     title: String,
     pinned: bool,
     hidden: bool,
+    /// Another one has the same title, so this one shows its id too.
+    twin: bool,
     icon: Icon,
     texts: Texts,
 }
@@ -68,67 +78,107 @@ impl Apps {
     }
 
     fn with(env: Env, state: PathBuf) -> Apps {
+        // An empty memory does no harm: it is never saved over a file that couldn't be read.
+        let memory = Memory::read(&state).unwrap_or_else(|e| {
+            note(&format!("{} can't be read: {e}", state.display()));
+            Memory::default()
+        });
         Apps(Arc::new(Inner {
             env,
-            apps: RwLock::default(),
+            apps: Mutex::default(),
+            helpers: Mutex::default(),
             found: Mutex::default(),
-            memory: Mutex::new(Memory::load(state)),
+            memory: Mutex::new(memory),
+            state,
             saving: Mutex::default(),
             terminal: Mutex::default(),
+            web: Mutex::new(web::DEFAULT.into()),
             engine: OnceLock::new(),
         }))
     }
+
+    /// Name and icon of the app that a window belongs to, by the window's app id. From memory, so it may be asked at any time.
+    pub fn of_window(&self, app_id: &str) -> Option<(String, Icon)> {
+        let wanted = small_id(app_id);
+        if wanted.is_empty() {
+            return None;
+        }
+        let last = |id: &str| id.rsplit('.').next().unwrap_or_default().to_string();
+        let (apps, helpers) = (self.0.apps(), self.0.helpers());
+        let find = |fits: &dyn Fn(&str, &Ready) -> bool| apps.iter().chain(helpers.iter()).find(|r| fits(&small_id(&r.app.id), r));
+        let found = find(&|id, _| id == wanted)
+            .or_else(|| find(&|_, r| r.app.window.to_lowercase() == wanted))
+            // "firefox" and "org.mozilla.firefox" are the same, "org.a.viewer" and "org.b.viewer" are not.
+            .or_else(|| find(&|id, _| last(id) == wanted || id == last(&wanted)))?;
+        Some((found.title.clone(), found.icon.clone()))
+    }
+}
+
+/// Without ".desktop", in small letters.
+fn small_id(id: &str) -> String {
+    let id = id.to_lowercase();
+    id.strip_suffix(".desktop").unwrap_or(&id).into()
 }
 
 impl Inner {
     /// Looks for apps, if anything changed since the last time. Takes a few milliseconds when nothing did.
     fn refresh(&self) {
-        let mut found = self.found.lock().unwrap();
+        let mut found = lock(&self.found);
         let data_dirs = desktop::data_dirs(&self.env);
         let now = desktop::find(&data_dirs);
         if *found == now {
             return;
         }
-        let mut apps = desktop::load(&now, &Session::new(&self.env));
-        apps.retain(|a| a.shown);
-        *found = now;
+        let apps = desktop::load(&now, &Session::new(&self.env));
         // The apps first, with the icons known so far. Looking for icons takes longer.
         let known: HashMap<String, Icon> = self.apps().iter().map(|r| (r.app.icon.clone(), r.icon.clone())).collect();
         let builtin = || Icon::Builtin("app".into());
         self.publish(apps.iter().cloned(), |name| known.get(name).cloned().unwrap_or_else(builtin));
         let files = icons::resolve(apps.iter().map(|a| a.icon.as_str()), &icons::Places::new(&self.env, &data_dirs));
         self.publish(apps.iter().cloned(), |name| files.get(name).cloned().map_or_else(builtin, Icon::File));
+        *found = now; // Only now: if something goes wrong before, the next look tries again.
     }
 
     fn publish(&self, apps: impl Iterator<Item = App>, icon: impl Fn(&str) -> Icon) {
         let mut ready: Vec<Ready> = {
-            let memory = self.memory.lock().unwrap();
+            let memory = lock(&self.memory);
             let make = |app: App| {
                 let title = memory.names.get(&app.id).unwrap_or(&app.name).clone();
                 let (pinned, hidden) = (memory.pinned.contains(&app.id), memory.hidden.contains(&app.id));
-                Ready { icon: icon(&app.icon), texts: Texts::new(&app, &title), title, pinned, hidden, app }
+                Ready { icon: icon(&app.icon), texts: search::texts(&app, &title), title, pinned, hidden, twin: false, app }
             };
             apps.map(make).collect()
         };
         ready.sort_by_cached_key(|r| (r.title.to_lowercase(), r.app.id.clone())); // What a search finds equally good stays in this order.
-        *self.apps.write().unwrap() = Arc::new(ready);
+        let (mut apps, helpers): (Vec<Ready>, Vec<Ready>) = ready.into_iter().partition(|r| r.app.shown);
+        let titles: Vec<String> = apps.iter().map(|r| r.title.to_lowercase()).collect();
+        for (i, app) in apps.iter_mut().enumerate() {
+            app.twin = titles.get(i + 1) == Some(&titles[i]) || (i > 0 && titles[i - 1] == titles[i]); // They are sorted by it.
+        }
+        *lock(&self.apps) = Arc::new(apps);
+        *lock(&self.helpers) = Arc::new(helpers);
     }
 
     /// Something the user wants to have different. Shown at once, and kept.
-    fn change(&self, change: impl FnOnce(&mut Memory)) -> Result<(), String> {
-        let _no_loading = self.found.lock().unwrap();
-        change(&mut self.memory.lock().unwrap());
-        let saved = self.save();
-        let apps = self.apps();
-        let icons: HashMap<&str, &Icon> = apps.iter().map(|r| (r.app.icon.as_str(), &r.icon)).collect();
-        self.publish(apps.iter().map(|r| r.app.clone()), |name| icons[name].clone());
-        saved.map_err(|e| format!("this works until the launcher ends, but it couldn't be saved: {e}"))
+    fn change(&self, change: impl Fn(&mut Memory)) -> Result<(), String> {
+        let _no_loading = lock(&self.found);
+        let saved = self.remember(change);
+        let (apps, helpers) = (self.apps(), self.helpers());
+        let all = || apps.iter().chain(helpers.iter());
+        let icons: HashMap<&str, &Icon> = all().map(|r| (r.app.icon.as_str(), &r.icon)).collect();
+        self.publish(all().map(|r| r.app.clone()), |name| icons[name].clone());
+        if let Some(engine) = self.engine.get().and_then(Weak::upgrade) {
+            engine.search_again(); // The list on the screen is from before.
+        }
+        saved.map_err(|e| format!("this works until the launcher ends, but it couldn't be saved in {}: {e}", self.state.display()))
     }
 
-    fn save(&self) -> std::io::Result<()> {
-        let _one_at_a_time = self.saving.lock().unwrap();
-        let copy = self.memory.lock().unwrap().clone();
-        copy.save()
+    /// In the file, or at least in the memory of this launcher.
+    fn remember(&self, change: impl Fn(&mut Memory)) -> std::io::Result<()> {
+        let _one_at_a_time = lock(&self.saving);
+        let updated = Memory::update(&self.state, &change);
+        let mut memory = lock(&self.memory);
+        updated.map(|new| *memory = new).inspect_err(|_| change(&mut memory))
     }
 
     /// The apps that fit, best first, each with its score and the letters of its name that matched. All of them for an empty text.
@@ -136,7 +186,7 @@ impl Inner {
         let mut search = Search::new(text);
         let empty = text.trim().is_empty();
         let now = memory::now();
-        let memory = self.memory.lock().unwrap();
+        let memory = lock(&self.memory);
         let mut hits = vec![];
         for ready in apps.iter().filter(|r| r.hidden == hidden) {
             let used = memory.use_of(&ready.app.id, now);
@@ -155,8 +205,24 @@ impl Inner {
         hits.into_iter().map(|(score, _, ready, matched)| (score, ready, matched)).collect()
     }
 
+    /// Whether a line that starts with this word is a command or an alias.
+    fn runs(&self, word: &str) -> bool {
+        let engine = self.engine.get().and_then(Weak::upgrade);
+        engine.is_some_and(|e| e.config().aliases.contains_key(word) || e.commands().iter().any(|c| c.name == word))
+    }
+
+    fn search_web(&self, text: &str, activation: &Activation) -> Result<(), String> {
+        let address = web::address(&lock(&self.web), text)?;
+        let terminal = lock(&self.terminal).clone();
+        url::open(&self.env, &terminal, activation.token.as_deref(), &address)
+    }
+
     fn apps(&self) -> Arc<Vec<Ready>> {
-        self.apps.read().unwrap().clone()
+        lock(&self.apps).clone()
+    }
+
+    fn helpers(&self) -> Arc<Vec<Ready>> {
+        lock(&self.helpers).clone()
     }
 
     /// Starts an app or one of its actions, and remembers that it was used.
@@ -169,17 +235,32 @@ impl Inner {
                 (format!("{}: {}", ready.title, action.name), &action.exec)
             }
         };
-        let terminal = self.terminal.lock().unwrap().clone();
+        let terminal = lock(&self.terminal).clone();
         start_app(&self.env, &terminal, app, exec, None, activation.token.as_deref()).map_err(|why| format!("{what} couldn't start: {why}"))?;
-        self.memory.lock().unwrap().opened(&app.id, memory::now());
-        let me = self.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = me.save() {
-                eprintln!("{NAME}: can't remember that an app was opened: {e}");
+        // Without room for another thread this start isn't counted. The app is running, and that is what matters.
+        let (me, id) = (self.clone(), app.id.clone());
+        let _ = std::thread::Builder::new().spawn(move || {
+            if let Err(e) = me.remember(|m| m.opened(&id, memory::now())) {
+                note(&format!("can't save that an app was opened: {e}"));
             }
         });
         Ok(())
     }
+}
+
+/// A panic in one call must not make all later ones fail. What these locks guard is changed in one step or doesn't matter much, such as a count.
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A line for whoever looks for the cause of something. `eprintln!` would panic when nobody can take it: a closed terminal, a full disk.
+fn note(text: &str) {
+    let _ = writeln!(std::io::stderr(), "{NAME}: {text}");
+}
+
+/// The environment for a program that another part of the launcher starts in `dir`: the launcher's own, without what is only meant for the launcher.
+pub fn child_environment(dir: &Path) -> Vec<(OsString, OsString)> {
+    start::environment(&Env::current(), dir, None).0
 }
 
 /// Runs an Exec line of an app, with an address to open if there is one.
@@ -232,7 +313,11 @@ impl Ready {
         Item {
             id: app.id.clone(),
             title: self.title.clone(),
-            subtitle: if app.generic.is_empty() { app.comment.clone() } else { app.generic.clone() },
+            subtitle: match (self.twin, if app.generic.is_empty() { &app.comment } else { &app.generic }) {
+                (false, about) => about.clone(),
+                (true, about) if about.is_empty() => app.id.clone(),
+                (true, about) => format!("{} · {about}", app.id),
+            },
             icon: self.icon.clone(),
             kind: Kind::App,
             matched,
@@ -252,11 +337,13 @@ impl Provider for Apps {
     fn start(&self, engine: Weak<Engine>) {
         let _ = self.0.engine.set(engine);
         let inner = self.0.clone();
-        std::thread::spawn(move || inner.refresh());
+        if std::thread::Builder::new().spawn(move || inner.refresh()).is_err() {
+            self.0.refresh();
+        }
     }
 
     fn configure(&self, config: &Arc<Config>) {
-        *self.0.terminal.lock().unwrap() = config.terminal.clone();
+        *lock(&self.0.terminal) = config.terminal.clone();
     }
 
     fn opened(&self) {
@@ -268,7 +355,9 @@ impl Provider for Apps {
         let text = query.text.trim_start();
         let text = text.strip_prefix("open ").filter(|t| !t.trim().is_empty()).unwrap_or(text);
         let apps = self.0.apps();
-        self.0.find(&apps, text, false).into_iter().take(MAX_RESULTS).map(|(score, ready, matched)| ready.item(score, matched)).collect()
+        let found = self.0.find(&apps, text, false).into_iter().take(MAX_RESULTS).map(|(score, ready, matched)| ready.item(score, matched));
+        let web = (!lock(&self.0.web).is_empty() && web::offers(&query.text, |word| self.0.runs(word))).then(|| web::row(&query.text));
+        found.chain(web).collect()
     }
 
     fn commands(&self) -> Vec<CommandInfo> {
@@ -279,8 +368,12 @@ impl Provider for Apps {
         self.0.command(call, out)
     }
 
-    /// The data only names an app and one of its actions. What to run always comes from the desktop file.
+    /// The data only names an app and one of its actions, or the words of a web search. What to run always comes from the desktop file.
     fn activate(&self, data: &Value, activation: &Activation) -> Result<After, String> {
+        if let Some(text) = data["web"].as_str() {
+            self.0.search_web(text, activation)?;
+            return Ok(After::Hide);
+        }
         let id = data["app"].as_str().unwrap_or_default();
         let apps = self.0.apps();
         let ready = apps.iter().find(|r| r.app.id == id).ok_or("this app is no longer installed")?;
@@ -318,8 +411,9 @@ mod tests {
         }
     }
 
+    /// Of the apps, without the row for the web.
     fn titles(apps: &Apps, text: &str) -> Vec<String> {
-        apps.search(&Query::new(text)).into_iter().map(|i| i.title).collect()
+        apps.search(&Query::new(text)).into_iter().filter(|i| i.kind == Kind::App).map(|i| i.title).collect()
     }
 
     /// A program that writes down how it was started: arguments, environment, state, open files.
@@ -382,6 +476,279 @@ mod tests {
         entry(&t, "two/applications/new.desktop", "Renamed", "Exec=a");
         apps.opened();
         assert_eq!((titles(&apps, "new").len(), titles(&apps, "renamed").len()), (0, 1));
+    }
+
+    #[test]
+    fn knows_whose_window_it_is() {
+        let t = Folder::new("windows");
+        for (id, name, rest) in [
+            ("org.mozilla.firefox", "Firefox", "Exec=a\nIcon=fox"), ("code", "Editor", "Exec=a\nStartupWMClass=Code - OSS"), ("Calc", "Calculator", "Exec=a"),
+            ("org.a.viewer", "Viewer A", "Exec=a"), ("helper", "Helper", "Exec=a\nNoDisplay=true"), ("hidden", "Hidden", "Exec=a\nHidden=true"),
+            ("wrapped", "Wrapped", "Exec=a\nStartupWMClass=calc"),
+        ] {
+            entry(&t, &format!("one/applications/{id}.desktop"), name, rest);
+        }
+        let fox = t.file("one/icons/hicolor/scalable/apps/fox.svg", "x");
+        let apps = apps(&t);
+        assert_eq!(apps.of_window("code"), None); // Nothing is loaded yet.
+        apps.opened();
+        assert_eq!(apps.of_window("firefox"), Some(("Firefox".into(), Icon::File(fox))));
+        let name = |id: &str| apps.of_window(id).map(|w| w.0).unwrap_or_default();
+        for (id, want) in [
+            ("org.mozilla.Firefox", "Firefox"), ("org.mozilla.firefox.desktop", "Firefox"), ("Code", "Editor"), ("code - oss", "Editor"), ("CALC", "Calculator"),
+            ("org.example.Calc", "Calculator"), ("viewer", "Viewer A"), ("org.b.viewer", ""), ("helper", "Helper"), ("hidden", ""), ("", ""), (".", ""),
+            ("org.", ""), (".desktop", ""), ("mozilla", ""),
+        ] {
+            assert_eq!(name(id), want, "{id:?}");
+        }
+        assert!(!titles(&apps, "").contains(&"Helper".to_string()));
+        apps.0.change(|m| drop(m.names.insert("code.desktop".into(), "Mine".into()))).unwrap();
+        assert_eq!((name("code"), name("helper")), ("Mine".into(), "Helper".into()));
+    }
+
+    #[test]
+    fn a_panic_somewhere_is_not_the_end() {
+        let t = Folder::new("poison");
+        entry(&t, "one/applications/a.desktop", "One", "Exec=a");
+        let apps = apps(&t);
+        apps.opened();
+        let crash = std::thread::scope(|s| {
+            let hold = || {
+                let inner = &apps.0;
+                let _held = (lock(&inner.found), lock(&inner.apps), lock(&inner.helpers), lock(&inner.memory), lock(&inner.saving), lock(&inner.terminal));
+                panic!("on purpose");
+            };
+            s.spawn(hold).join()
+        });
+        assert!(crash.is_err() && apps.0.found.is_poisoned() && apps.0.memory.is_poisoned());
+        entry(&t, "one/applications/b.desktop", "Two", "Exec=a");
+        apps.configure(&Arc::new(Config::default()));
+        apps.opened();
+        assert_eq!(titles(&apps, ""), ["One", "Two"]);
+    }
+
+    /// Runs one of the ignored tests below in a process of its own, for what counts for a whole process.
+    fn alone(test: &str, stderr: std::process::Stdio) {
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        let done = again.args(["--exact", &format!("tests::{test}"), "--ignored"]).stderr(stderr).output().unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success() && said.contains("1 passed"), "{said}\n{}", String::from_utf8_lossy(&done.stderr));
+    }
+
+    #[test]
+    fn in_processes_of_their_own() {
+        alone("complains_to_nobody", std::fs::File::options().write(true).open("/dev/full").unwrap().into());
+        alone("starts_with_few_descriptors", std::process::Stdio::piped());
+    }
+
+    /// With any number of free descriptors a program starts as it should, or says why it can't. It never runs with something missing.
+    #[test]
+    #[ignore]
+    fn starts_with_few_descriptors() {
+        let t = Folder::new("few");
+        let out = witness(&t, "bin/show");
+        entry(&t, "one/applications/s.desktop", "S", "Exec=show");
+        let apps = apps(&t);
+        apps.opened();
+        // SAFETY: plain numbers in and out, in a process that runs nothing else.
+        unsafe {
+            let mut limit = std::mem::zeroed::<libc::rlimit>();
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit);
+            limit.rlim_cur = 64;
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+        }
+        let (mut started, mut refused) = (0, 0);
+        for (free, closed_stdin) in (0..12).map(|n| (n, false)).chain([(20, true)]) {
+            if closed_stdin {
+                // SAFETY: nobody reads stdin here. Its number goes to one of the pipes.
+                unsafe { libc::close(0) };
+            }
+            let mut keep = vec![];
+            while let Ok(f) = std::fs::File::open("/dev/null") {
+                keep.push(f);
+            }
+            keep.truncate(keep.len() - free);
+            let result = apps.activate(&json!({ "app": "s.desktop" }), &Activation::default());
+            drop(keep);
+            settle(&apps);
+            if let Err(e) = result {
+                assert!(e.contains("Too many open files") && !out.exists(), "{free}: {e}");
+                refused += 1;
+                continue;
+            }
+            let said = wait(&out);
+            let fds: Vec<_> = said.lines().filter(|l| l.contains(" -> ") && !l.contains("bin/show")).map(|l| l.rsplit(' ').next().unwrap()).collect();
+            assert_eq!(fds, ["/dev/null"; 3], "{free}");
+            std::fs::remove_file(&out).unwrap();
+            started += 1;
+        }
+        assert!(started > 4 && refused > 2, "{started} {refused}");
+    }
+
+    #[test]
+    #[ignore]
+    fn complains_to_nobody() {
+        let t = Folder::new("nobody");
+        entry(&t, "one/applications/broken.desktop", "", "Exec=a");
+        entry(&t, "one/applications/good.desktop", "Good", "Exec=a");
+        t.file("state/apps.json", "nonsense");
+        let apps = apps(&t);
+        apps.opened();
+        assert_eq!(titles(&apps, ""), ["Good"]);
+    }
+
+    #[test]
+    fn searches_the_web_last_and_only_when_asked() {
+        let t = Folder::new("web");
+        let out = witness(&t, "bin/browser");
+        // The strictest kind of entry: it puts the address into a longer argument.
+        entry(&t, "one/applications/b.desktop", "Browser", "Exec=browser --open=%u\nMimeType=x-scheme-handler/https;");
+        let apps = Arc::new(apps(&t));
+        apps.opened();
+        let config = Config { aliases: [("gs".to_string(), "web git status".to_string())].into(), ..Config::default() };
+        let (engine, events) = Engine::new(config, Arc::new(launcher_core::store::Memory::default()), vec![apps.clone()]);
+        let list = |text: &str| apps.search(&Query::new(text)).into_iter().map(|i| i.id).collect::<Vec<_>>();
+        assert_eq!((list("brow"), list("what's new?")), (vec!["b.desktop".to_string(), "web".into()], vec!["web".into()]));
+        for none in ["", "$ ls", "open browser", "gs x", "brow | browser"] {
+            assert!(!list(none).contains(&"web".into()), "{none}");
+        }
+        let opened = || {
+            let said = wait(&out);
+            std::fs::remove_file(&out).unwrap();
+            said.lines().find_map(|l| l.strip_prefix("arg:--open=")).unwrap().to_string()
+        };
+        // Through the engine, as the window does it.
+        let search = engine.search("a & $(b)");
+        let items = loop {
+            if let launcher_core::Event::Results { search: s, items } = events.recv_blocking().unwrap() && s == search {
+                break items;
+            }
+        };
+        assert!(!out.exists()); // Typing sent nothing.
+        engine.activate(items.last().unwrap(), 0, Activation { token: Some("tok".into()) });
+        while !matches!(events.recv_blocking().unwrap(), launcher_core::Event::Hide) {}
+        assert_eq!(opened(), "https://duckduckgo.com/?q=a%20%26%20%24%28b%29");
+        // By name, with the quotes that search engines know.
+        engine.submit("web \"two words\" more");
+        assert_eq!(opened(), "https://duckduckgo.com/?q=%22two%20words%22%20more");
+        engine.submit("gs");
+        assert_eq!(opened(), "https://duckduckgo.com/?q=git%20status");
+        // Switched off.
+        lock(&apps.0.web).clear();
+        assert_eq!(list("what's new?"), Vec::<String>::new());
+        assert!(apps.activate(&json!({ "web": "a" }), &Activation::default()).unwrap_err().contains("switched off"));
+    }
+
+    #[test]
+    fn two_apps_with_one_name_can_be_told_apart() {
+        let t = Folder::new("twins");
+        entry(&t, "one/applications/org.mozilla.firefox.desktop", "Firefox", "Exec=a\nGenericName=Web Browser");
+        entry(&t, "own/applications/aaa.desktop", "firefox", "Exec=a");
+        entry(&t, "one/applications/other.desktop", "Other", "Exec=a\nComment=Something");
+        let apps = Arc::new(apps(&t));
+        apps.opened();
+        let mut about: Vec<_> = apps.search(&Query::new("")).into_iter().map(|i| i.subtitle).collect();
+        about.sort();
+        assert_eq!(about, ["Something", "aaa.desktop", "org.mozilla.firefox.desktop · Web Browser"]);
+        // A command by name doesn't choose one of them silently. By id it does.
+        let list = apps.0.apps();
+        let named = |text: &str| apps.0.named(&list, text, false).map(|r| r.app.id.as_str());
+        assert_eq!(named("Firefox"), Err("there are several apps called Firefox. Name one by its id: aaa.desktop, org.mozilla.firefox.desktop".into()));
+        assert_eq!((named("aaa"), named("org.mozilla.firefox"), named("other")), (Ok("aaa.desktop"), Ok("org.mozilla.firefox.desktop"), Ok("other.desktop")));
+        // Once one of them is hidden, the name is clear again.
+        apps.0.change(|m| assert!(m.hidden.insert("aaa.desktop".into()))).unwrap();
+        let list = apps.0.apps();
+        let named = |hidden: bool| apps.0.named(&list, "Firefox", hidden).map(|r| r.app.id.as_str());
+        assert_eq!((named(false), named(true)), (Ok("org.mozilla.firefox.desktop"), Ok("aaa.desktop")));
+    }
+
+    #[test]
+    fn changes_from_another_session_stay() {
+        let t = Folder::new("sessions");
+        for id in ["a", "b"] {
+            entry(&t, &format!("one/applications/{id}.desktop"), id, "Exec=a");
+        }
+        let (one, two) = (apps(&t), apps(&t));
+        one.opened();
+        two.opened();
+        one.0.change(|m| m.pinned.push("b.desktop".into())).unwrap();
+        two.0.change(|m| drop(m.names.insert("a.desktop".into(), "Mine".into()))).unwrap();
+        one.0.change(|m| m.pinned.push("a.desktop".into())).unwrap();
+        for apps in [one, apps(&t)] {
+            apps.opened();
+            assert_eq!(titles(&apps, ""), ["b", "Mine"]);
+        }
+        // A folder that can't be written: it works here, and says that it isn't kept.
+        let broken = Apps::with(apps(&t).0.env.clone(), t.path("one/applications/a.desktop/apps.json"));
+        broken.opened();
+        assert!(broken.0.change(|m| m.pinned.push("b.desktop".into())).unwrap_err().contains("couldn't be saved"));
+        assert_eq!(titles(&broken, "")[0], "b");
+    }
+
+    #[test]
+    fn one_strange_folder_does_not_hide_the_others() {
+        let t = Folder::new("loops");
+        t.file("own/applications/keep", "");
+        for i in 0..10 {
+            std::os::unix::fs::symlink(".", t.path(&format!("own/applications/l{i}"))).unwrap();
+        }
+        std::os::unix::fs::symlink("..", t.path("own/applications/up")).unwrap();
+        entry(&t, "own/applications/a.desktop", "Once", "Exec=a");
+        entry(&t, "own/applications/z/z/z/deep.desktop", "Deep", "Exec=a");
+        for i in 0..11_000 {
+            t.file(&format!("own/applications/m/{i}"), "");
+        }
+        entry(&t, "one/applications/firefox.desktop", "Firefox", "Exec=a");
+        // Two links to the same folder, and the folder itself, each in a data folder of its own: the ids differ, so all count.
+        std::fs::create_dir_all(t.path("two/applications")).unwrap();
+        std::os::unix::fs::symlink(t.path("one/applications"), t.path("two/applications/other")).unwrap();
+        let apps = apps(&t);
+        let start = Instant::now();
+        apps.opened();
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        let ids: Vec<_> = apps.search(&Query::new("")).into_iter().map(|i| i.id).collect();
+        for id in ["a.desktop", "firefox.desktop", "other-firefox.desktop"] {
+            assert_eq!(ids.iter().filter(|i| *i == id).count(), 1, "{id}: {ids:?}");
+        }
+        assert_eq!(titles(&apps, "once"), ["Once"]);
+    }
+
+    /// Pipes, devices and files without end in all the places we read. Each would stop or fill the launcher if it were simply read.
+    #[test]
+    fn strange_files_do_no_harm() {
+        let t = Folder::new("strange");
+        entry(&t, "two/applications/good.desktop", "Good", "Exec=a\nIcon=pic\nMimeType=x-scheme-handler/https;");
+        t.file("two/icons/hicolor/scalable/apps/pic.svg", "x");
+        t.file("own/applications/keep", "");
+        t.pipe("own/applications/pipe.desktop");
+        std::fs::File::create(t.path("own/applications/sparse.desktop")).unwrap().set_len(200 << 30).unwrap();
+        t.file("own/icons/hicolor/scalable/apps/keep", "");
+        t.pipe("own/icons/hicolor/scalable/apps/pic.svg");
+        t.pipe("own/applications/mimeapps.list");
+        t.file("config/gtk-4.0/keep", "");
+        t.pipe("config/gtk-4.0/settings.ini");
+        std::os::unix::fs::symlink("/dev/zero", t.path("config/mimeapps.list")).unwrap();
+        for (i, index) in ["pipe", "sparse", "endless"].into_iter().enumerate() {
+            let at = format!("one/icons/hicolor{}/index.theme", if i == 0 { "" } else { index });
+            t.file(&at, "");
+            std::fs::remove_file(t.path(&at)).unwrap();
+            match i {
+                0 => t.pipe(&at),
+                1 => std::fs::File::create(t.path(&at)).unwrap().set_len(200 << 30).unwrap(),
+                _ => std::os::unix::fs::symlink("/dev/zero", t.path(&at)).unwrap(),
+            }
+            t.file("config/gtk-3.0/settings.ini", &format!("[Settings]\ngtk-icon-theme-name=hicolor{index}\n"));
+            let (apps, (tell, done)) = (apps(&t), std::sync::mpsc::channel());
+            std::thread::spawn(move || {
+                apps.opened();
+                let browser = url::open(&apps.0.env, &[], None, "https://a.example").unwrap_err();
+                let _ = tell.send((apps.search(&Query::new("")), browser));
+            });
+            let (items, browser) = done.recv_timeout(Duration::from_secs(10)).expect("an answer in time");
+            assert_eq!(items.len(), 1, "{index}");
+            assert_eq!(items[0].icon, Icon::File(t.path("two/icons/hicolor/scalable/apps/pic.svg")), "{index}");
+            assert!(browser.contains("program a isn't installed"), "{browser}"); // It was found, although the lists are nonsense.
+        }
     }
 
     #[test]
@@ -510,7 +877,7 @@ mod tests {
         let t = Folder::new("commands");
         let out = witness(&t, "bin/web");
         entry(&t, "one/applications/web.desktop", "Web", "Exec=web");
-        entry(&t, "one/applications/two.desktop", "Web Two", "Exec=a");
+        entry(&t, "one/applications/odd && \"id\".desktop", "Web Two", "Exec=a");
         entry(&t, "one/applications/mail.desktop", "Mail", "Exec=a");
         let apps = Arc::new(apps(&t));
         let (engine, events) = Engine::new(Config::default(), Arc::new(launcher_core::store::Memory::default()), vec![apps.clone()]);
@@ -556,12 +923,36 @@ mod tests {
         assert!(good(&format!("{}Net Zwei\u{7}", more("web", "Rename…"))).contains("called Net Zwei"));
         assert_eq!((titles(&apps, "zwei"), titles(&apps, "web")), (vec!["Net Zwei".to_string()], vec!["Net Zwei".into()]));
 
+        // The list on the screen follows without another key press. A slow round may show less first, so only the last list counts.
+        let search = engine.search("mail");
+        let shows = |wanted: &[&str]| {
+            let start = Instant::now();
+            let mut last = vec![];
+            while start.elapsed() < Duration::from_secs(5) {
+                match events.try_recv() {
+                    Ok(launcher_core::Event::Results { search: number, items }) if number == search => {
+                        last = items.into_iter().filter(|i| i.kind == Kind::App).map(|i| i.title).collect::<Vec<_>>();
+                        if last == wanted {
+                            return;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => std::thread::sleep(Duration::from_millis(1)),
+                }
+            }
+            panic!("shows {last:?} and not {wanted:?}");
+        };
+        shows(&["Mail"]);
+        for (line, after) in [("rename mail Post", &["Post"][..]), ("hide mail", &[]), ("unhide mail", &["Post"]), ("rename mail", &["Mail"])] {
+            engine.submit(line).unwrap();
+            shows(after);
+        }
+
         // Kept after a restart, and undone.
         let again = self::apps(&t);
         again.opened();
         assert_eq!(titles(&again, ""), ["Net Zwei", "Mail"]);
-        good("unhide two");
-        good("rename net zwei");
+        good("unhide two && rename net zwei");
         assert_eq!(titles(&apps, ""), ["Web", "Mail", "Web Two"]);
         for line in ["open", "pin", "hide", "rename"] {
             assert!(bad(line).contains("name an app"), "{line}");
@@ -591,7 +982,7 @@ mod tests {
         time("load", &mut || apps.opened());
         time("look again", &mut || apps.opened());
         let all = apps.0.apps();
-        println!("{} files, {} apps, {} with an icon", apps.0.found.lock().unwrap().len(), all.len(), all.iter().filter(|r| matches!(r.icon, Icon::File(_))).count());
+        println!("{} files, {} apps, {} with an icon", lock(&apps.0.found).len(), all.len(), all.iter().filter(|r| matches!(r.icon, Icon::File(_))).count());
         for r in all.iter().filter(|r| !matches!(r.icon, Icon::File(_))) {
             println!("  no icon file: {} wants {:?}", r.app.id, r.app.icon);
         }

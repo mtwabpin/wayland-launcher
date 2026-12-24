@@ -1,7 +1,7 @@
-//! The commands for apps: open, apps, pin, unpin, hide, unhide, rename.
-use crate::{Inner, Ready, url};
+//! The commands for apps: open, web, apps, pin, unpin, hide, unhide, rename.
+use crate::{Inner, Ready, lock, url};
 use launcher_core::entry::clean;
-use launcher_core::{Activation, Block, Call, CommandInfo, Event, Output};
+use launcher_core::{Block, Call, CommandInfo, Event, Output};
 use std::sync::{Arc, Weak};
 
 const LONGEST_NAME: usize = 100;
@@ -9,6 +9,7 @@ const LONGEST_NAME: usize = 100;
 pub fn list() -> Vec<CommandInfo> {
     [
         ("open", "<app or web address>", "Open an app, or a link in your browser"),
+        ("web", "<text>", "Search the web in your browser"),
         ("apps", "[<text>]", "List the installed apps"),
         ("pin", "<app>", "Keep an app at the top of the list"),
         ("unpin", "<app>", "Undo pin"),
@@ -30,6 +31,12 @@ pub fn quoted(id: &str) -> String {
 
 impl Inner {
     pub fn command(self: &Arc<Self>, call: &Call, out: &Output) -> Result<(), String> {
+        if call.name == "web" {
+            // As it was typed: quotes mean something to search engines.
+            self.search_web(&call.rest, &call.activation)?;
+            self.hide_window();
+            return Ok(());
+        }
         self.refresh(); // The first command may come before the apps are loaded.
         let text = call.args.join(" ");
         let apps = self.apps();
@@ -37,12 +44,12 @@ impl Inner {
         let app = |hidden: bool| if text.is_empty() { Err(missing()) } else { self.named(&apps, &text, hidden) };
         match call.name.as_str() {
             "open" if text.contains("://") => {
-                url::open(&self.env, &self.terminal.lock().unwrap().clone(), call.activation.token.as_deref(), &text)?;
+                url::open(&self.env, &lock(&self.terminal).clone(), call.activation.token.as_deref(), &text)?;
                 self.hide_window();
             }
             "open" => {
                 // A hidden app opens by its exact name.
-                let ready = exact(&apps, &text).map_or_else(|| app(false), Ok)?;
+                let ready = exact(&apps, &text, false)?.map_or_else(|| app(false), Ok)?;
                 self.open(ready, None, &call.activation)?;
                 self.hide_window();
             }
@@ -87,7 +94,10 @@ impl Inner {
                 out.text(&format!("{} is back", ready.title));
             }
             "rename" => {
-                let (ready, name) = self.rename(&apps, &call.args).ok_or_else(missing)??;
+                if text.is_empty() {
+                    return Err(missing());
+                }
+                let (ready, name) = self.renamed(&apps, &call.args)?;
                 let shown = if name.is_empty() { &ready.app.name } else { &name };
                 self.change(|m| {
                     if name.is_empty() || name == ready.app.name {
@@ -103,24 +113,26 @@ impl Inner {
         Ok(())
     }
 
-    /// The app and its new name. Without quotes nobody knows where the app's name ends, so the longest one that exists counts.
-    fn rename<'a>(&self, apps: &'a [Ready], args: &[String]) -> Option<Result<(&'a Ready, String), String>> {
-        let first = args.first()?;
-        let known = (1..=args.len()).rev().find_map(|n| Some((exact(apps, &args[..n].join(" "))?, n)));
-        let (ready, n) = match known.map_or_else(|| self.named(apps, first, false).map(|r| (r, 1)), Ok) {
-            Ok(found) => found,
-            Err(e) => return Some(Err(e)),
-        };
+    /// The app and its new name, for one argument or more. Without quotes nobody knows where the app's name ends, so the longest one that exists counts.
+    fn renamed<'a>(&self, apps: &'a [Ready], args: &[String]) -> Result<(&'a Ready, String), String> {
+        let mut found = None;
+        for n in (1..=args.len()).rev() {
+            found = exact(apps, &args[..n].join(" "), false)?.map(|ready| (ready, n));
+            if found.is_some() {
+                break;
+            }
+        }
+        let (ready, n) = found.map_or_else(|| self.named(apps, &args[0], false).map(|r| (r, 1)), Ok)?;
         let name = clean(args[n..].join(" ").trim());
         if name.chars().count() > LONGEST_NAME {
-            return Some(Err(format!("this name is too long. {LONGEST_NAME} letters are the most")));
+            return Err(format!("this name is too long. {LONGEST_NAME} letters are the most"));
         }
-        Some(Ok((ready, name)))
+        Ok((ready, name))
     }
 
     /// The app somebody means: by its id or its name, else the best one a search finds.
-    fn named<'a>(&self, apps: &'a [Ready], text: &str, hidden: bool) -> Result<&'a Ready, String> {
-        if let Some(ready) = exact(apps, text) {
+    pub fn named<'a>(&self, apps: &'a [Ready], text: &str, hidden: bool) -> Result<&'a Ready, String> {
+        if let Some(ready) = exact(apps, text, hidden)? {
             return match (hidden, ready.hidden) {
                 (true, false) => Err(format!("{} isn't hidden", ready.title)),
                 (false, true) => Err(format!("{} is hidden. To show it again: unhide {}", ready.title, quoted(&ready.app.id))),
@@ -138,11 +150,21 @@ impl Inner {
     }
 }
 
-fn exact<'a>(apps: &'a [Ready], text: &str) -> Option<&'a Ready> {
+/// By id or by the whole name. When several have this name, only the hidden or only the shown ones count, whichever are wanted.
+fn exact<'a>(apps: &'a [Ready], text: &str, hidden: bool) -> Result<Option<&'a Ready>, String> {
+    if let Some(ready) = apps.iter().find(|r| r.app.id == text || r.app.id.strip_suffix(".desktop") == Some(text)) {
+        return Ok(Some(ready));
+    }
     let small = text.trim().to_lowercase();
-    let is_id = |r: &&Ready| r.app.id == text || r.app.id.strip_suffix(".desktop") == Some(text);
-    let is_name = |r: &&Ready| r.title.to_lowercase() == small || r.app.name.to_lowercase() == small;
-    apps.iter().find(is_id).or_else(|| apps.iter().find(is_name))
+    let mut fits: Vec<&Ready> = apps.iter().filter(|r| r.title.to_lowercase() == small || r.app.name.to_lowercase() == small).collect();
+    if fits.len() > 1 && fits.iter().any(|r| r.hidden == hidden) {
+        fits.retain(|r| r.hidden == hidden);
+    }
+    if fits.len() > 1 {
+        let ids: Vec<&str> = fits.iter().map(|r| r.app.id.as_str()).collect();
+        return Err(format!("there are several apps called {}. Name one by its id: {}", text.trim(), ids.join(", ")));
+    }
+    Ok(fits.pop())
 }
 
 fn show(apps: &[&Ready], none: &str, out: &Output) {
