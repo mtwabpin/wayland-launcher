@@ -5,6 +5,8 @@ mod args;
 mod card;
 #[cfg(feature = "fast")]
 mod dmabuf;
+// Only GPUI Fast can take a texture without a copy.
+#[cfg_attr(not(feature = "fast"), allow(dead_code))]
 mod gl;
 mod log_view;
 mod panel;
@@ -95,7 +97,7 @@ fn look(args: &Args, cx: &mut App) {
     Theme::update(cx, |theme| {
         let bg: Hsla = rgb(0x1d2021).into();
         let (surface, fg, dim, accent): (Hsla, Hsla, Hsla, Hsla) =
-            (rgb(0x3c3836).into(), rgb(0xfbf1c7).into(), rgb(0xbdae93).into(), rgb(ACCENT_HEX).into());
+            (rgb(0x3c3836).into(), rgb(0xfbf1c7).into(), rgb(0xbdae93).into(), rgb(log_view::ACCENT).into());
         let line = fg.opacity(0.12);
         theme.colors.background = bg.opacity(args.glass / 100.);
         theme.colors.foreground = fg;
@@ -123,7 +125,6 @@ fn look(args: &Args, cx: &mut App) {
     #[cfg(feature = "fast")]
     base::set_popups_beyond_window(!args.popups_inside, cx);
 }
-const ACCENT_HEX: u32 = log_view::ACCENT;
 
 struct Opened {
     window: AnyWindowHandle,
@@ -242,7 +243,11 @@ async fn run(args: Rc<Args>, entries: Rc<Vec<log_view::Entry>>, steps: Steps, cx
         Bench::Reopen => {
             let mut times = Vec::new();
             let mut last = opened;
-            for _ in 0..args.runs {
+            let mut settled = stats::Memory::default();
+            for run in 0..args.runs {
+                if run == 5 {
+                    settled = stats::memory(pid);
+                }
                 last.window.update(cx, |_, window, _| window.remove_window())?;
                 drop(last.panel);
                 sleep(cx, Duration::from_millis(250)).await;
@@ -263,6 +268,12 @@ async fn run(args: Rc<Args>, entries: Rc<Vec<log_view::Entry>>, steps: Steps, cx
                 sleep(cx, Duration::from_millis(150)).await;
             }
             println!("reopen_ms {}", stats::summary(&times));
+            println!(
+                "reopen_own_mib {:.1} after 5, {:.1} after {}",
+                settled.own as f64 / 1024.,
+                stats::memory(pid).own as f64 / 1024.,
+                args.runs
+            );
             leave();
         }
         Bench::Scroll | Bench::Wheel | Bench::Card => {
@@ -283,7 +294,12 @@ async fn run(args: Rc<Args>, entries: Rc<Vec<log_view::Entry>>, steps: Steps, cx
             let gpu = (stats::gpu(pid).gfx - gpu.gfx).as_secs_f64();
             let after = stats::memory(pid);
             let frames = frames.borrow();
-            let refresh = opened.window.update(cx, |_, window, cx| window.refresh_interval(cx))?.unwrap_or(Duration::from_micros(16_667)).as_secs_f64() * 1e3;
+            let refresh = opened
+                .window
+                .update(cx, |_, window, cx| window.refresh_interval(cx))?
+                .unwrap_or(Duration::from_micros(16_667))
+                .as_secs_f64()
+                * 1e3;
             let card = opened.panel.read_with(cx, |panel, cx| {
                 panel.card.as_ref().map(|card| {
                     let card = card.read(cx);
@@ -297,7 +313,8 @@ async fn run(args: Rc<Args>, entries: Rc<Vec<log_view::Entry>>, steps: Steps, cx
             };
             let expected = if args.bench == Bench::Card { 1e3 / args.fps as f64 } else { refresh };
             // Pauses between separate wheel strokes aren't missed frames.
-            let gaps: Vec<f64> = at.windows(2).map(|w| (w[1] - w[0]) as f64 / 1e6).filter(|gap| args.bench != Bench::Wheel || *gap < 150.).collect();
+            let gaps: Vec<f64> =
+                at.windows(2).map(|w| (w[1] - w[0]) as f64 / 1e6).filter(|gap| args.bench != Bench::Wheel || *gap < 150.).collect();
             let missed: f64 = gaps.iter().map(|gap| (gap / expected).round().max(1.) - 1.).sum();
             let n = (at.len().max(1)) as f64;
             println!("seconds {seconds:.1} refresh_ms {refresh:.2} expected_ms {expected:.2}");

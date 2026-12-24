@@ -176,7 +176,9 @@ impl Panel {
                 anchor_rect: *self.menu_bounds.borrow(),
                 anchor: PopupAnchor::BottomLeft,
                 gravity: PopupGravity::BottomRight,
-                constraint_adjustment: PopupConstraintAdjustment::FLIP_Y | PopupConstraintAdjustment::SLIDE_X | PopupConstraintAdjustment::SLIDE_Y,
+                constraint_adjustment: PopupConstraintAdjustment::FLIP_Y
+                    | PopupConstraintAdjustment::SLIDE_X
+                    | PopupConstraintAdjustment::SLIDE_Y,
                 offset: point(px(0.), px(6.)),
                 grab: true,
             }),
@@ -217,9 +219,11 @@ impl Panel {
             .items_center()
             .gap(px(12.))
             .child(
-                Button::new("menu").ghost().small().label("Menu").dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                    long_menu(menu, &menu_args)
-                }),
+                Button::new("menu")
+                    .ghost()
+                    .small()
+                    .label("Menu")
+                    .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| long_menu(menu, &menu_args)),
             )
             .child(
                 Popover::new("big")
@@ -228,9 +232,14 @@ impl Panel {
                     .on_open_change(move |open, _, _| event(&popover_args, &format!("popover open={open}")))
                     .content(|_, _, cx| {
                         // Taller and wider than the panel, on purpose.
-                        div().w(px(900.)).h(px(680.)).flex().flex_col().justify_between().child("Top of a popover of 900 x 680").child(
-                            div().text_color(cx.theme().muted_foreground).child("Bottom of the popover"),
-                        )
+                        div()
+                            .w(px(900.))
+                            .h(px(680.))
+                            .flex()
+                            .flex_col()
+                            .justify_between()
+                            .child("Top of a popover of 900 x 680")
+                            .child(div().text_color(cx.theme().muted_foreground).child("Bottom of the popover"))
                     }),
             )
             .child(
@@ -247,7 +256,8 @@ impl Panel {
 fn long_menu(mut menu: PopupMenu, args: &Rc<Args>) -> PopupMenu {
     for i in 1..=24 {
         let args = args.clone();
-        menu = menu.item(PopupMenuItem::new(format!("Menu item {i}")).on_click(move |_, _, _| event(&args, &format!("menu item {i} chosen"))));
+        menu =
+            menu.item(PopupMenuItem::new(format!("Menu item {i}")).on_click(move |_, _, _| event(&args, &format!("menu item {i} chosen"))));
     }
     menu
 }
@@ -310,7 +320,14 @@ impl Render for Panel {
                     .border_color(border)
                     .text_size(px(13.))
                     .text_color(dim)
-                    .child(div().flex().gap(px(18.)).child(hint("↑", "last command")).child(hint("help", "everything you can type")).child(hint("Esc", "close")))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(18.))
+                            .child(hint("↑", "last command"))
+                            .child(hint("help", "everything you can type"))
+                            .child(hint("Esc", "close")),
+                    )
                     .child(self.buttons(window, cx)),
             )
     }

@@ -37,6 +37,7 @@ pub struct Card {
     texture: Option<DynamicTexture>,
     #[cfg(feature = "fast")]
     shared: Option<crate::dmabuf::Shared>,
+    #[cfg(feature = "fast")]
     pixels: Vec<u8>,
     pub costs: Costs,
     _clock: Task<()>,
@@ -85,6 +86,7 @@ impl Card {
             texture: None,
             #[cfg(feature = "fast")]
             shared: None,
+            #[cfg(feature = "fast")]
             pixels: Vec::new(),
             costs: Costs::default(),
             _clock: clock,

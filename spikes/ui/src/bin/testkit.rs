@@ -55,7 +55,15 @@ struct State {
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
-    fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 delegate_noop!(State: ignore wl_seat::WlSeat);
 delegate_noop!(State: ignore wl_compositor::WlCompositor);
@@ -80,7 +88,14 @@ impl Dispatch<ZwpInputMethodV2, ()> for State {
 }
 
 impl Dispatch<ZwpInputPopupSurfaceV2, ()> for State {
-    fn event(state: &mut Self, _: &ZwpInputPopupSurfaceV2, event: zwp_input_popup_surface_v2::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+    fn event(
+        state: &mut Self,
+        _: &ZwpInputPopupSurfaceV2,
+        event: zwp_input_popup_surface_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
         if let zwp_input_popup_surface_v2::Event::TextInputRectangle { x, y, width, height } = event {
             println!("ime <- cursor rectangle {x},{y} {width}x{height}");
             state.rectangle = Some((x, y, width, height));

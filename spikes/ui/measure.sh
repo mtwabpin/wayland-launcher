@@ -52,6 +52,7 @@ in_card() { # backend, path
     awk '/^card_/ { sub("card_", "", $1); split($3, m, "="); split($4, p, "="); printf "    %s %s/%s", $1, m[2], p[2] } END { print "   (ms, median/p95)" }' "$out/card-$1-$2"
   done; done
 }
+in_scroll_minute() { settle; "$UI_BIN/ui-$1" --bench scroll --seconds 65 --warmup 3 --quiet | row "$1 scrolling one minute"; }
 in_minute() { settle; "$UI_BIN/ui-$1" --bench card --card 800x500 --fps 60 --card-path "$2" --seconds 65 --warmup 3 --quiet | row "$1 $2 one minute"; }
 
 if [[ ${1:-} == inside ]]; then shift; "in_$1" "${@:2}"; exit; fi
@@ -74,7 +75,7 @@ startup() {
 }
 reopen() {
   echo "== Open a new window in a running process, ms, 30 times"
-  for b in "${backends[@]}"; do echo "-- $b"; nested nested 45 reopen "$b" | awk '/^reopen /{ last = $0 } /^reopen_ms/ { print; print "   last run: " last }'; done
+  for b in "${backends[@]}"; do echo "-- $b"; nested nested 45 reopen "$b" | awk '/^reopen /{ last = $0 } /^reopen_ms/ { print; print "   last run: " last } /^reopen_own/'; done
 }
 idle_pair() { for b in "${backends[@]}"; do nested nested 40 idle "$b" "$@" & done; wait; }
 idle() { # one copy of a program at a time: copies share memory
@@ -96,9 +97,10 @@ card() {
   for way in "standard image" "fast image" "fast dynamic" "fast dmabuf"; do nested nested 60 card $way; done
 }
 minute() {
-  echo "== Does memory grow? 800x500 at 60 fps for a minute"
+  echo "== Does memory grow? One minute of an 800x500 card at 60 fps, and one of scrolling, all at the same time"
   head_row "ms"
-  for way in "standard image" "fast dynamic" "fast dmabuf"; do nested nested 80 minute $way & done; wait
+  for way in "standard image" "fast dynamic" "fast dmabuf"; do nested nested 80 minute $way & done
+  for b in "${backends[@]}"; do nested nested 80 scroll_minute $b & done; wait
 }
 
 export out; out=$(mktemp -d "$TMPDIR/ui-measure.XXXXXX")

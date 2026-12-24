@@ -31,7 +31,11 @@ pub fn switches(pid: i32) -> u64 {
         .flatten()
         .filter_map(|task| fs::read_to_string(task.path().join("status")).ok())
         .flat_map(|status| {
-            status.lines().filter(|l| l.contains("ctxt_switches")).filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).collect::<Vec<_>>()
+            status
+                .lines()
+                .filter(|l| l.contains("ctxt_switches"))
+                .filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+                .collect::<Vec<_>>()
         })
         .sum()
 }
@@ -57,10 +61,18 @@ pub fn gpu(pid: i32) -> Gpu {
         let number = |name: &str| field(name).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         clients.insert(
             client,
-            Gpu { gfx: Duration::from_nanos(number("drm-engine-gfx")), vram_kib: number("drm-memory-vram"), gtt_kib: number("drm-memory-gtt") },
+            Gpu {
+                gfx: Duration::from_nanos(number("drm-engine-gfx")),
+                vram_kib: number("drm-memory-vram"),
+                gtt_kib: number("drm-memory-gtt"),
+            },
         );
     }
-    clients.values().fold(Gpu::default(), |a, b| Gpu { gfx: a.gfx + b.gfx, vram_kib: a.vram_kib + b.vram_kib, gtt_kib: a.gtt_kib + b.gtt_kib })
+    clients.values().fold(Gpu::default(), |a, b| Gpu {
+        gfx: a.gfx + b.gfx,
+        vram_kib: a.vram_kib + b.vram_kib,
+        gtt_kib: a.gtt_kib + b.gtt_kib,
+    })
 }
 
 /// Memory in KiB. Idle programs are squeezed by the kernel when memory is short, so what sits in swap counts too.

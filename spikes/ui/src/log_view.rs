@@ -52,7 +52,10 @@ pub fn entry(i: usize) -> Entry {
             }
             make("$ git status".into(), Body::Output(text.into(), marks))
         }
-        3 => make(format!("timer {}m tea", i % 50 + 1), Body::Meter(format!("{}:{:02} left", i % 50, i % 60).into(), (i % 100) as f32 / 100.)),
+        3 => make(
+            format!("timer {}m tea", i % 50 + 1),
+            Body::Meter(format!("{}:{:02} left", i % 50, i % 60).into(), (i % 100) as f32 / 100.),
+        ),
         _ => make("weather".into(), Body::Text("Rain from 14:00, heaviest around 18:00. Take an umbrella. ☂ 7 °C".into())),
     }
 }
@@ -78,11 +81,14 @@ impl Entry {
         let body = div().pt(px(4.)).pl(px(18.));
         let body = match &self.body {
             Body::Text(text) => body.child(text.clone()),
-            Body::Output(text, marks) => body.font_family(mono).text_size(px(14.)).child(
-                StyledText::new(text.clone()).with_highlights(marks.iter().map(|(range, color)| {
-                    (range.clone(), HighlightStyle { color: Some(rgb(*color).into()), font_weight: Some(FontWeight::MEDIUM), ..Default::default() })
-                })),
-            ),
+            Body::Output(text, marks) => body.font_family(mono).text_size(px(14.)).child(StyledText::new(text.clone()).with_highlights(
+                marks.iter().map(|(range, color)| {
+                    (
+                        range.clone(),
+                        HighlightStyle { color: Some(rgb(*color).into()), font_weight: Some(FontWeight::MEDIUM), ..Default::default() },
+                    )
+                }),
+            )),
             Body::Big(text) => body.font_family(mono).text_size(px(26.)).line_height(relative(1.2)).child(text.clone()),
             Body::Meter(text, part) => body.child(text.clone()).child(
                 div()
