@@ -8,7 +8,7 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 struct List(Vec<(Monitor, bool)>);
 
 pub fn list() -> Result<Vec<Monitor>, String> {
-    let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland compositor: {e}"))?;
+    let conn = Connection::connect_to_env().map_err(|e| format!("No Wayland compositor: {e}"))?;
     let (globals, mut queue) = registry_queue_init::<List>(&conn).map_err(|e| e.to_string())?;
     let mut list = List(vec![]);
     for g in globals.contents().clone_list().into_iter().filter(|g| g.interface == WlOutput::interface().name) {

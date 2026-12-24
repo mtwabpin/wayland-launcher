@@ -118,7 +118,7 @@ pub fn run(options: Options) -> Result<(), String> {
             std::thread::sleep(Duration::from_secs_f64(s));
             wake.quit();
             std::thread::sleep(Duration::from_secs(1));
-            say!("still running a second after --seconds {s}, stopping hard");
+            say!("Still running a second after --seconds {s}, stopping hard");
             // SAFETY: ends the process at once.
             unsafe { libc::_exit(124) }
         });
@@ -131,11 +131,11 @@ fn bind<I: Proxy + 'static>(g: &GlobalList, qh: &QueueHandle<App>, max: u32) -> 
 where
     App: Dispatch<I, ()>,
 {
-    g.bind(qh, 1..=max, ()).map_err(|e| format!("this compositor can't show a wallpaper, it has no {}: {e}", I::interface().name))
+    g.bind(qh, 1..=max, ()).map_err(|e| format!("This compositor can't show a wallpaper, it has no {}: {e}", I::interface().name))
 }
 
 fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<Ask>) -> Result<(), String> {
-    let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland compositor: {e}"))?;
+    let conn = Connection::connect_to_env().map_err(|e| format!("No Wayland compositor: {e}"))?;
     let (globals, mut queue) = registry_queue_init::<App>(&conn).map_err(|e| e.to_string())?;
     let qh = queue.handle();
     let egl = Egl::new(Target::Wayland(conn.backend().display_ptr() as *mut _))?;
@@ -207,7 +207,7 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
         }
         app.collect_gpu_times();
         let next = app.draw_due(&conn)?;
-        conn.flush().map_err(|e| format!("lost the compositor: {e}"))?;
+        conn.flush().map_err(|e| format!("Lost the compositor: {e}"))?;
         let Some(read) = queue.prepare_read() else { continue };
         let wait = next.map(|t| (t - now()).max(0)).map(|ns| Timespec { tv_sec: ns / 1_000_000_000, tv_nsec: ns % 1_000_000_000 });
         let wayland = read.connection_fd();
@@ -227,7 +227,7 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
                 Err(wayland_client::backend::WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(e) => {
                     app.end();
-                    return Err(format!("lost the compositor: {e}"));
+                    return Err(format!("Lost the compositor: {e}"));
                 }
             }
         } else {
@@ -498,7 +498,7 @@ impl App {
             Wallpaper::Set { output, shader, params, photo } => {
                 let names: Vec<&str> = self.screens.iter().map(|s| s.name.as_str()).collect();
                 if let Some(o) = output.as_deref().filter(|o| !names.contains(o) && !self.saved.monitors.contains_key(*o)) {
-                    let e = failed(&format!("there is no monitor called “{o}”, only {}", names.join(", ")));
+                    let e = failed(&format!("There is no monitor called “{o}”, only {}", names.join(", ")));
                     let _ = ask.reply.try_send(e);
                     return;
                 }
@@ -717,7 +717,7 @@ impl App {
         if !self.egl.lost() {
             return result;
         }
-        say!("the graphics card was reset, starting again");
+        say!("The graphics card was reset, starting again");
         for s in &self.screens {
             if let Some(scene) = s.view.as_ref().and_then(|v| v.scene.as_ref()).filter(|s| !s.compiled.source.builtin) {
                 *self.saved.trying.entry(scene.key.shader.clone()).or_default() += 1;
@@ -728,7 +728,7 @@ impl App {
         use std::os::unix::process::CommandExt;
         let program = std::env::current_exe().unwrap_or_else(|_| client::program());
         let e = std::process::Command::new(program).args(std::env::args_os().skip(1)).exec();
-        Err(format!("the graphics card was reset, and the wallpaper couldn't start again: {e}"))
+        Err(format!("The graphics card was reset, and the wallpaper couldn't start again: {e}"))
     }
 
     // ---------- the rest ----------

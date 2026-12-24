@@ -38,7 +38,7 @@ pub struct Maker {
 }
 
 fn find<F: Copy>(e: &Egl, name: &str) -> Result<F, String> {
-    let f = e.api.get_proc_address(name).ok_or_else(|| format!("the graphics driver has no {name}"))?;
+    let f = e.api.get_proc_address(name).ok_or_else(|| format!("The graphics driver has no {name}"))?;
     // SAFETY: callers name a function pointer type with the signature from the extension.
     Ok(unsafe { std::mem::transmute_copy::<extern "system" fn(), F>(&f) })
 }
@@ -51,15 +51,15 @@ fn node(e: &Egl) -> Result<File, String> {
     // SAFETY: EGL_DEVICE_EXT gives a device that lives as long as the display, and the string belongs to it.
     let path = unsafe {
         if attribute(e.display.as_ptr(), 0x322C, &mut device) == 0 {
-            return Err("the graphics driver doesn't say which card it uses".into());
+            return Err("The graphics driver doesn't say which card it uses".into());
         }
         let path = string(device as *mut c_void, 0x3377); // EGL_DRM_RENDER_NODE_FILE_EXT
         if path.is_null() {
-            return Err("there is no graphics card, only software".into());
+            return Err("There is no graphics card, only software".into());
         }
         CStr::from_ptr(path).to_string_lossy().into_owned()
     };
-    File::options().read(true).write(true).open(&path).map_err(|e| format!("can't open {path}: {e}"))
+    File::options().read(true).write(true).open(&path).map_err(|e| format!("Can't open {path}: {e}"))
 }
 
 impl Maker {
@@ -74,7 +74,7 @@ impl Maker {
         let modifiers = (0..count.clamp(0, 64) as usize).filter(|&i| external[i] == 0 && !compressed(all[i])).map(|i| all[i]).collect();
         // SAFETY: the signature is the one in gbm.h. The device uses the file, which lives as long as it does.
         unsafe {
-            let gbm = libloading::Library::new("libgbm.so.1").map_err(|e| format!("can't load libgbm: {e}"))?;
+            let gbm = libloading::Library::new("libgbm.so.1").map_err(|e| format!("Can't load libgbm: {e}"))?;
             let create = gbm.get::<unsafe extern "C" fn(i32) -> *mut c_void>(b"gbm_create_device").map_err(|e| e.to_string())?;
             let device = create(node.as_raw_fd());
             if device.is_null() {
@@ -96,12 +96,12 @@ impl Maker {
             let create = self.gbm.get::<Create>(b"gbm_bo_create_with_modifiers").map_err(call)?;
             let bo = create(self.device, width, height, FOURCC, self.modifiers.as_ptr(), self.modifiers.len() as u32);
             if bo.is_null() {
-                return Err(format!("the graphics card has no room for a {width}x{height} picture to share"));
+                return Err(format!("The graphics card has no room for a {width}x{height} picture to share"));
             }
             let (fd, stride, modifier) = (fd(bo), stride(bo) as u32, modifier(bo));
             destroy(bo);
             if fd < 0 {
-                return Err("the graphics card can't share pictures".into());
+                return Err("The graphics card can't share pictures".into());
             }
             Ok(Buffer { fd: OwnedFd::from_raw_fd(fd), modifier, stride, offset: 0 })
         }
@@ -137,7 +137,7 @@ pub fn open(e: &Egl, r: &Renderer, b: &Buffer, width: u32, height: u32) -> Resul
         let none = std::ptr::null_mut();
         let image = create(e.display.as_ptr(), none, 0x3270, none, attributes.as_ptr()); // EGL_LINUX_DMA_BUF_EXT
         if image.is_null() {
-            return Err(format!("the graphics driver can't open a shared picture: {:?}", e.api.get_error()));
+            return Err(format!("The graphics driver can't open a shared picture: {:?}", e.api.get_error()));
         }
         let texture = r.gl.create_texture()?;
         r.gl.active_texture(glow::TEXTURE2);

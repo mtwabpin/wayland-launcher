@@ -13,14 +13,13 @@ vec4 sk_saturate(vec4 x){return clamp(x,0.,1.);}
 // @version 1.0
 // @license MIT
 // @tags scene, nature, water
-// @param rest 0..480 = 480 How many swim in the open
+// @param koi 0..3 = 3 Koi near the surface
 // @param speed 0.0..2.0 = 1.0 Speed
 // @animated
 // @fps 20
 //
-// A pond from straight above. rest is how many minutes the phone was left alone before the last unlock. After a
-// short while one shy koi is out, clearest near the lily pads; after some hours a second is up with it, and after a
-// night three swim near the surface. Each fish always swims its own loop, whatever rest is. rest only says how deep:
+// A pond from straight above. koi says how many swim near the surface: the first is a shy one, clearest near the lily
+// pads. In between, the next one is on its way up. Each fish always swims its own loop. koi only says how deep:
 // a fish sinks out of sight, darker, softer and smaller, and rises again further along its way.
 //
 // How a fish is drawn: its loop gives a place, a direction and a bend. The pixel is turned into the fish's own
@@ -40,7 +39,7 @@ uniform float time;
 uniform vec4 date;
 uniform float dark;
 uniform float wallpaper;
-uniform float rest;
+uniform float koi;
 uniform float speed;
 uniform float fade;
 uniform vec4 bg;
@@ -127,9 +126,8 @@ struct Fish {
 
 // How deep fish i swims at height y, from 0, near the surface, to 1, out of sight.
 float depthOf(int i, float y) {
-    if (i == 0) return 0.62 * (1.0 - smoothstep(0.0, 180.0, rest)) * smoothstep(0.25, 0.70, y);
-    if (i == 1) return 1.0 - smoothstep(30.0, 300.0, rest);
-    return 1.0 - smoothstep(180.0, 420.0, rest);
+    float deep = 1.0 - clamp(koi - float(i), 0.0, 1.0);
+    return i == 0 ? 0.62 * deep * smoothstep(0.25, 0.70, y) : deep;
 }
 
 Loop loopOf(int i) {

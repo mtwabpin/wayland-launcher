@@ -23,8 +23,8 @@ pub fn ask(message: &Wallpaper) -> Result<String, String> {
     match answer {
         Ok(Response { ok: true, text, .. }) => Ok(text),
         Ok(Response { text, .. }) => Err(text),
-        Err(Failure::NotRunning) => Err("no wallpaper is running".into()),
-        Err(Failure::Other(e)) => Err(format!("the wallpaper: {e}")),
+        Err(Failure::NotRunning) => Err("No wallpaper is running".into()),
+        Err(Failure::Other(e)) => Err(format!("The wallpaper: {e}")),
     }
 }
 
