@@ -71,7 +71,8 @@ pub(crate) struct Shared {
     results: Mutex<Results>,
     /// A search has started, or the engine is gone.
     searching: Condvar,
-    running: Mutex<BTreeMap<EntryId, Arc<Running>>>,
+    /// Never lock an entry while holding this.
+    pub running: Mutex<BTreeMap<EntryId, Arc<Running>>>,
     last_id: AtomicI64,
 }
 
@@ -327,7 +328,6 @@ impl Engine {
 
     pub fn finish(&self, out: &Output, result: Result<(), String>) {
         out.0.finish(result);
-        self.shared.running.lock().unwrap().remove(&out.0.id);
     }
 
     fn failure(&self, input: &str, error: &str) {
@@ -431,7 +431,10 @@ impl Engine {
                         return;
                     };
                     drop(e);
-                    let _ = guard(|| Ok(p.page_event(page, event)));
+                    let _ = guard(|| {
+                        p.page_event(page, event);
+                        Ok(())
+                    });
                 }
             });
         }

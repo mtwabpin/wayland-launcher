@@ -188,6 +188,7 @@ impl Running {
             self.shared.store.save(&inner.entry);
             self.shared.send(Event::Entry(Arc::new(inner.entry.clone())));
         }
+        self.shared.running.lock().unwrap().remove(&self.id);
         drop(guard);
         self.ended.notify_all();
         // What was meant to be stopped is gone: nobody may stop it now.
