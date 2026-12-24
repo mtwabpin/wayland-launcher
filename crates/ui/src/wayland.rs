@@ -8,7 +8,7 @@ use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop,
     backend::{Backend, ObjectId},
     globals::{GlobalListContents, registry_queue_init},
-    protocol::{wl_compositor::WlCompositor, wl_keyboard, wl_region::WlRegion, wl_registry, wl_seat, wl_surface::WlSurface},
+    protocol::{wl_callback::{self, WlCallback}, wl_compositor::WlCompositor, wl_keyboard, wl_region::WlRegion, wl_registry, wl_seat, wl_surface::WlSurface},
 };
 use wayland_protocols::{
     ext::background_effect::v1::client::{
@@ -37,6 +37,7 @@ struct State {
     /// The newest key press, or the moment the keyboard came to us: what the compositor wants to see before it gives focus away.
     serial: Option<u32>,
     token: Option<String>,
+    shown: bool,
 }
 
 impl Wayland {
@@ -69,6 +70,17 @@ impl Wayland {
             let (queue, state) = &mut *queue;
             let _ = queue.dispatch_pending(state);
         }
+    }
+
+    /// From now until `shown`: whether the picture that is drawn next has been on the screen.
+    pub fn tell_when_shown(&self, surface: &WlSurface) {
+        self.queue.lock().unwrap().1.shown = false;
+        surface.frame(&self.handle, ());
+    }
+
+    pub fn shown(&self) -> bool {
+        self.drain();
+        self.queue.lock().unwrap().1.shown
     }
 
     /// Asks for a token and waits for the answer, usually far less than a millisecond. Not for the window's thread.
@@ -159,6 +171,12 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
         } else if !there && let Some(keyboard) = state.keyboard.take() && keyboard.version() >= 3 {
             keyboard.release();
         }
+    }
+}
+
+impl Dispatch<WlCallback, ()> for State {
+    fn event(state: &mut State, _: &WlCallback, _: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
+        state.shown = true;
     }
 }
 

@@ -11,7 +11,9 @@ const MAX_LINE: usize = 20_000;
 
 impl Panel {
     pub fn home(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let rows = cx.processor(|this: &mut Self, row, window, cx| this.row(row, window, cx));
+        // Rows with a width of their own: the list also measures them without one, and wrapped text would count as one line.
+        let width = self.width() - px(2.);
+        let rows = cx.processor(move |this: &mut Self, row, window, cx| div().w(width).child(this.row(row, window, cx)).into_any_element());
         let me = cx.weak_entity();
         let after = canvas(
             move |_, _, cx| {

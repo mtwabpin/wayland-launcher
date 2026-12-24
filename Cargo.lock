@@ -3196,9 +3196,12 @@ dependencies = [
  "libc",
  "raw-window-handle",
  "resvg",
+ "rustix",
  "serde_json",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-wlr",
+ "xkbcommon",
 ]
 
 [[package]]
