@@ -1,7 +1,7 @@
 //! What all runs share: the plugins that are there, what the user decided about them, and the parts that do things for them.
 use crate::db::{Choice, Db};
 use crate::ask::{self, Question};
-use crate::files;
+use crate::files::{self, Held};
 use crate::http::Http;
 use crate::manifest::{self, Manifest};
 use crate::page::Message;
@@ -27,8 +27,10 @@ pub struct Plugin {
     pub folder: PathBuf,
     /// Where the user added it: a folder, the name of one that comes with the launcher, or nothing for the launcher's own folder.
     pub place: PathBuf,
-    /// Which folder this is, whatever lies there later.
+    /// Which folder this is, and the folder itself, whatever lies at its path later. Open only while the plugin is on, or nobody could unmount
+    /// the disk that it is on.
     pub stamp: String,
+    home: Option<Held>,
     /// None: plugin.toml can't be used, and `error` says why.
     pub manifest: Option<Manifest>,
     pub error: String,
@@ -51,14 +53,6 @@ pub enum Status {
     Broken(String),
 }
 
-/// Another folder at the same place has another number, or was made at another time.
-pub fn stamp(folder: &Path) -> String {
-    use std::os::unix::fs::MetadataExt;
-    let Ok(m) = folder.metadata() else { return String::new() };
-    let made = m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).unwrap_or_default();
-    format!("{}-{}", m.ino(), made.as_nanos())
-}
-
 /// Names that would look like the launcher itself.
 const RESERVED: [&str; 4] = [launcher_core::NAME, "plugin", "plugins", "permissions"];
 
@@ -68,6 +62,19 @@ impl Plugin {
     }
     pub fn choice(&self) -> Choice {
         self.choice.lock().unwrap().clone()
+    }
+    /// Its own files are read only through this.
+    pub fn held(&self) -> Result<&Held, String> {
+        self.home.as_ref().ok_or_else(|| format!("{} can't be opened", self.folder.display()))
+    }
+    /// Is it still what lies at its path?
+    pub fn there(&self) -> bool {
+        self.home.as_ref().map_or_else(|| files::stamp_at(&self.folder) == self.stamp, |h| h.lies_at(&self.folder))
+    }
+    /// Why no other plugin can lie here: this one may use the folder, now or when the user switches it on again.
+    fn reaches(&self, real: &Path) -> Option<String> {
+        let given = self.choice().folders.into_iter().find(|f| real.starts_with(f) || f.starts_with(real))?;
+        Some(format!("{} may use {}, so it could change this plugin. Choose another folder, or type “plugin deny {} files” first", self.name(), given.display(), self.id))
     }
     /// Its folder was gone in between, but not what it stored.
     pub fn leftover(&self) -> Option<String> {
@@ -203,11 +210,19 @@ impl Host {
     }
 
     /// Why a plugin can't lie here: another one may use this folder, and could change it.
-    pub fn within_reach(&self, folder: &Path) -> Option<String> {
-        self.plugins().iter().find_map(|p| {
-            let given = p.choice().folders.into_iter().find(|f| folder.starts_with(f) || f.starts_with(folder))?;
-            Some(format!("{} may use {}, so it could change this plugin. Choose another folder, or type “plugin deny {} files” first", p.name(), given.display(), p.id))
-        })
+    pub fn reached(&self, real: &Path) -> Option<String> {
+        self.plugins().iter().find_map(|p| p.reaches(real))
+    }
+    /// Why it can't keep a folder that it was given once.
+    pub fn unfit(&self, plugin: &Plugin) -> Option<String> {
+        let writes = plugin.manifest.as_ref()?.permissions.writes();
+        let why = plugin.choice().folders.iter().find_map(|f| files::fit(&files::existing(f), writes).err())?;
+        Some(format!("{why}. Type “plugin allow {} files <folder>” to give it another one", plugin.id))
+    }
+    /// The same for one that is there, wherever its folder has been moved to.
+    pub fn within_reach(&self, plugin: &Plugin) -> Option<String> {
+        let real = plugin.home.as_ref()?.real()?;
+        self.plugins().iter().filter(|p| p.id != plugin.id).find_map(|p| p.reaches(&real))
     }
 
     /// Folders that no plugin may get: the launcher's own, and those of plugins.
@@ -218,6 +233,10 @@ impl Host {
     /// Read all plugin folders again.
     pub fn reload(&self) {
         let _changing = self.changing.lock().unwrap();
+        self.read_all();
+    }
+    /// Only while holding `changing`.
+    fn read_all(&self) {
         if self.off() {
             return self.replace(BTreeMap::new());
         }
@@ -237,6 +256,21 @@ impl Host {
         let mut folders: Vec<PathBuf> = std::fs::read_dir(&self.folder).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
         folders.sort();
         found.extend(folders.into_iter().map(|f| self.read(f, PathBuf::new(), "")));
+        let reach = |p: &Plugin| {
+            let real = files::existing(&p.folder);
+            found.iter().filter(|o| !std::ptr::eq(*o, p)).find_map(|o| o.reaches(&real))
+        };
+        let reached: Vec<Option<String>> = found.iter().map(reach).collect();
+        for (p, why) in found.iter_mut().zip(reached) {
+            let Some(why) = why else { continue };
+            (p.manifest, p.error) = (None, why);
+            // The other one may have changed its code already, so what the user agreed to doesn't count any more.
+            let choice = p.choice.get_mut().unwrap();
+            if choice.agreed.is_some() {
+                *choice = Choice { place: choice.place.take(), ..Choice::default() };
+                let _ = self.db.choose(&p.id, choice);
+            }
+        }
         // Two never share an id, or one could use what the user gave to the other. The one that the user agreed to stays.
         found.sort_by_key(|p| !p.choice.lock().unwrap().agreed.is_some());
         let mut all = BTreeMap::<String, Arc<Plugin>>::new();
@@ -247,7 +281,7 @@ impl Host {
                 p = Plugin { id: free.expect("one of them is free"), manifest: None, error, choice: Mutex::default(), ..p };
             }
             // The same one goes on, with its runs. One that changed or is gone stops.
-            let old = self.plugin(&p.id).filter(|o| o.stamp == p.stamp && o.choice() == p.choice() && (&o.folder, &o.place, &o.manifest, &o.error) == (&p.folder, &p.place, &p.manifest, &p.error));
+            let old = self.plugin(&p.id).filter(|o| o.there() && o.home.is_some() == p.home.is_some() && o.choice() == p.choice() && (&o.folder, &o.place, &o.manifest, &o.error) == (&p.folder, &p.place, &p.manifest, &p.error));
             all.insert(p.id.clone(), old.unwrap_or_else(|| Arc::new(p)));
         }
         self.replace(all);
@@ -294,7 +328,8 @@ impl Host {
             let folder = if place.as_os_str().is_empty() { self.folder.join(&id) } else { place };
             // Those that come with the launcher have only a name, and stay.
             let old = self.db.choice(&id);
-            if folder.is_absolute() && stamp(&folder) != old.folder {
+            let gone = self.plugin(&id).is_some_and(|p| p.folder == folder && !p.there());
+            if folder.is_absolute() && (gone || files::stamp_at(&folder) != old.folder) {
                 let _ = self.db.choose(&id, &Choice { place: old.place, ..Choice::default() });
             }
         }
@@ -303,8 +338,9 @@ impl Host {
     /// `id`: the one it had when the user added it. Empty: the name of its folder.
     fn read(&self, folder: PathBuf, place: PathBuf, id: &str) -> Plugin {
         let base = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let (own, stamp) = (place.as_os_str().is_empty(), stamp(&folder));
-        let mut read = files::read_manifest(&folder).and_then(|t| manifest::parse(&t));
+        let (own, held) = (place.as_os_str().is_empty(), Held::open(&folder));
+        let stamp = held.as_ref().map(Held::stamp).unwrap_or_default();
+        let mut read = held.as_ref().map_err(String::clone).and_then(Held::manifest).and_then(|t| manifest::parse(&t));
         if let Ok(m) = &mut read && self.official(&place.to_string_lossy()).is_none() && self.borrowed(&m.name) {
             m.name = m.id.clone();
         }
@@ -325,35 +361,65 @@ impl Host {
             None if own => self.reserved(&id).map_or(Ok(m), Err),
             _ => Ok(m),
         });
-        if choice.place.as_ref() != Some(&place) {
-            choice = Choice::default();
+        // One that comes with the launcher moves with every update.
+        let same = choice.folder == stamp || !own && place.is_relative();
+        if choice.place.as_ref() != Some(&place) || choice.agreed.is_some() && !same {
+            // An older launcher didn't keep the place, so nobody knows whose data this is.
+            let unknown = choice.agreed.is_some() && choice.place.as_ref().is_none_or(|p| *p == place);
+            choice = Choice { place: unknown.then(|| place.clone()), ..Choice::default() };
+        }
+        let unfit = |f: &PathBuf| read.as_ref().ok().and_then(|m| files::fit(&files::existing(f), m.permissions.writes()).err());
+        if choice.folders.iter().any(|f| unfit(f).is_some()) {
+            choice.folders.retain(|f| unfit(f).is_none());
+            if choice.folders.is_empty() {
+                choice.allowed.remove("files");
+            }
+            let _ = self.db.choose(&id, &choice);
         }
         let (manifest, error) = read.map_or_else(|e| (None, e), |m| (Some(m), String::new()));
-        Plugin { choice: Mutex::new(choice), id, folder, place, stamp, manifest, error }
+        let home = held.ok().filter(|_| choice.active());
+        Plugin { choice: Mutex::new(choice), id, folder, place, stamp, home, manifest, error }
     }
 
     /// Change what the user decided about a plugin. Takes effect at once, also for runs that are under way.
     pub fn decide(&self, plugin: &Plugin, change: impl FnOnce(&mut Choice)) -> Result<(), String> {
         let _changing = self.changing.lock().unwrap();
-        // The last run of a plugin that is gone must not write its permissions back.
-        if self.plugin(&plugin.id).is_none_or(|p| !std::ptr::eq(Arc::as_ptr(&p), plugin)) {
+        // The last run of a plugin that is gone must not write its permissions back, and nobody agrees to a folder that came just now.
+        if self.plugin(&plugin.id).is_none_or(|p| !std::ptr::eq(Arc::as_ptr(&p), plugin)) || !plugin.there() {
+            self.read_all();
             return Err(format!("{} changed in this moment. Try again", plugin.name()));
         }
-        let mut choice = plugin.choice.lock().unwrap();
-        let mut new = choice.clone();
+        let mut new = plugin.choice();
         change(&mut new);
         if new.agreed.is_some() {
             (new.place, new.folder) = (Some(plugin.place.clone()), plugin.stamp.clone());
         }
         self.db.choose(&plugin.id, &new)?;
-        *choice = new;
-        drop(choice);
+        if new.active() != plugin.home.is_some() {
+            self.read_all(); // Its folder has to be opened or closed, so there is a new one in the list now.
+            return Ok(());
+        }
+        *plugin.choice.lock().unwrap() = new;
         if plugin.status() != Status::On {
             self.stop(&plugin.id);
         }
         self.drop_waiting(Some(&plugin.id));
         self.bell.ring();
         Ok(())
+    }
+
+    /// Something that a plugin stores. Not when it is no longer in the list: the next one with its id would find it.
+    pub fn keep<T>(&self, plugin: &Plugin, work: impl FnOnce(&Db) -> T) -> Result<T, String> {
+        // `forget` takes the plugin out of the list before it deletes anything, and waits for this lock.
+        let all = self.plugins.read().unwrap();
+        if all.get(&plugin.id).is_none_or(|p| !std::ptr::eq(Arc::as_ptr(p), plugin)) {
+            return Err(format!("{} isn't there any more", plugin.name()));
+        }
+        Ok(work(&self.db))
+    }
+    /// A line for “plugin log”.
+    pub fn note(&self, plugin: &Plugin, line: &str) {
+        let _ = self.keep(plugin, |db| db.note(&plugin.id, line));
     }
 
     /// Settings with the defaults for those the user hasn't changed.
@@ -503,5 +569,25 @@ pub struct Preparing<'a> {
 impl Drop for Preparing<'_> {
     fn drop(&mut self) {
         self.host.preparing.lock().unwrap().retain(|(_, w)| !Arc::ptr_eq(w, &self.wake));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As an older launcher wrote it.
+    #[test]
+    fn a_choice_without_a_place() {
+        let dir = std::env::temp_dir().join(format!("choice-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("bank")).unwrap();
+        std::fs::write(dir.join("bank/plugin.toml"), "id = 'bank'\nname = 'Bank'\nversion = '1'\napi = 1\nmain = 'main.lua'\n").unwrap();
+        let db = Db::open(None).unwrap();
+        db.choose("bank", &Choice { on: true, agreed: Some(Default::default()), ..Choice::default() }).unwrap();
+        let host = Host::new(dir.clone(), None, vec![], db, Http::default(), Path::new("/nowhere"), Duration::from_secs(1)).unwrap();
+        assert!(host.switch(true));
+        let p = host.plugin("bank").unwrap();
+        assert!(matches!(p.status(), Status::Asks(_)) && p.leftover().is_some(), "{:?}", p.status());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

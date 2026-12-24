@@ -48,6 +48,14 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **An image made on the wallpaper page shows up in the log**, and the page closes for it: that is where all results are.
 - **What a plugin has stored stays when its folder disappears and comes back at the same place**, but it has to ask for its permissions again: a disk
   that wasn't mounted shouldn't cost anybody their notes. A plugin from any other folder gets nothing.
+- **While plugins are off, nothing of the plugin system is even created** (drop 3). So the setting counts from the next start. It works at once when
+  plugins are on by themselves again.
+- **The exact name of an official plugin offers to add it** (“Add Weather”), because nobody can guess `plugin add weather`.
+- **A search with a word before it is a permission too,** and another word asks again.
+- **Rows that copy or open something without that permission are refused at once,** not when the user presses Enter.
+- **Programs that a plugin starts end with the call,** so that nothing goes on that the user can't see.
+- **A folder replaced by a copy counts as another plugin** and asks again.
+- **No second lock for official plugins in a folder that the user can write to:** whoever can write there can change the launcher beside them too.
 - **A plugin whose folder is a link into the Nix store asks again when a new configuration gives it another folder.** Its data stays. A list of
   permissions in the settings may come later, if somebody needs it.
 - **A plugin that nobody agreed to has no commands**, because their names could be those of apps. `plugin add` asks.

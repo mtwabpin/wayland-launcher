@@ -44,6 +44,13 @@ fn now() -> i64 {
     std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64
 }
 
+impl Choice {
+    /// The user agreed and didn't switch it off.
+    pub fn active(&self) -> bool {
+        self.on && self.agreed.is_some()
+    }
+}
+
 impl Db {
     /// `None` keeps everything in memory.
     pub fn open(path: Option<&Path>) -> Result<Db, String> {

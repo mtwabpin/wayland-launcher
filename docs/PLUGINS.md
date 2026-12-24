@@ -152,7 +152,22 @@ Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `r
 ## Permissions
 A plugin can't have the id of one that comes with the launcher, or lie in a folder that another plugin may use.
 Nothing runs before the user agreed, and until then a plugin's commands don't exist. An update that wants more, or another word for `search`,
-asks again. The id and the folder can't change: remove the plugin and add it again. If its folder disappears, its permissions end. `plugin info <plugin>` shows what is on, `plugin deny` switches it off.
+asks again. The id and the folder can't change: remove the plugin and add it again. If its folder disappears or is exchanged, its permissions
+end. `plugin info <plugin>` shows what is on, `plugin deny` switches it off.
+
+**`files`** works only in the folders that the user chose for this plugin, and never through a link that leads out of them. Refused is, for all:
+- a folder whose real path has a part that begins with a dot, such as ~/.ssh or ~/.config, and one with files of the launcher or of a plugin.
+  Inside a chosen folder such names aren't there: `files.list` leaves them out, and reading or writing one is an error
+
+and for a plugin with `write = true`:
+- the home folder itself and everything above it
+- a folder in `PATH` and the folders for settings, data and caches (`XDG_CONFIG_HOME` and so on), and any folder inside or around these
+- a folder that one of the user's settings leads to: a link in the home whose name begins with a dot, a link in ~/.config or in
+  ~/.config/systemd/user, or /etc/nixos
+- writing a file that is a program or ends in .desktop. New files are never programs. A FAT disk marks every file as one, so nothing can be
+  written there
+
+These rules are looked at before each run, so a folder can also stop working later.
 
 **`exec` leaves the sandbox.** The program has all of the user's rights, so agree only if you trust the plugin; it is off until you switch it on
 yourself. Programs that it starts end with it. Those that make a session of their own can go on, and others when the launcher is killed by force.

@@ -69,7 +69,7 @@ impl Plugins {
         let mut own = options.own;
         own.push(options.folder.clone());
         // With the launcher in ~/.local/bin this would be the user's own folder, and whatever lies there would count as official.
-        let shipped = options.shipped.filter(|s| files::check_choice(s, &own).is_ok());
+        let shipped = options.shipped.filter(|s| files::apart(s, &own).is_ok());
         let db = Db::open(options.database.as_deref())?;
         let host = Arc::new(Host::new(options.folder, shipped, own, db, options.http, &options.worker, options.work)?);
         Ok(Plugins { background: Background::new(host.clone()), host })
@@ -95,7 +95,7 @@ impl Plugins {
         match result {
             Err(stop) => match stop.describe(plugin.name()) {
                 Some(line) => {
-                    self.host.db.note(&plugin.id, &format!("command {name}: {line}"));
+                    self.host.note(plugin, &format!("command {name}: {line}"));
                     Err(line)
                 }
                 None if out.stopped() => Ok(()),
@@ -209,7 +209,7 @@ fn prepare(host: &Arc<Host>, plugin: &Arc<Plugin>) {
 
 /// What the log says when somebody wants a plugin and the setting is off.
 pub const OFF: &str = "Plugins are off: they are experimental, and the sandbox they run in is still being fixed. To try them anyway, put \
-    “plugins = true” into config.toml, and use only plugins that you wrote or read yourself.";
+    “plugins = true” into config.toml and restart the launcher, and use only plugins that you wrote or read yourself.";
 
 /// Takes the place of `Plugins` while the setting `plugins` is off. Nothing of a plugin is read or started: this only answers.
 pub struct Off;
