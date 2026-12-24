@@ -865,7 +865,7 @@ mod tests {
             let mut last = vec![];
             while start.elapsed() < Duration::from_secs(5) {
                 match events.try_recv() {
-                    Ok(launcher_core::Event::Results { search: number, items }) if number == search => {
+                    Ok(launcher_core::Event::Results { search: number, items, .. }) if number == search => {
                         last = items.into_iter().map(|i| i.title).collect::<Vec<_>>();
                         if last == wanted {
                             return;
