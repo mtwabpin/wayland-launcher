@@ -185,8 +185,11 @@ impl Engine {
         engine.shared.store.on_problem(Box::new(move |text| {
             // Not here: this may be the store's own thread, and without the engine the store would wait for itself to end.
             let me = me.clone();
-            let tell = move || drop(me.upgrade().map(|e| e.notice("log", vec![Line::toned(&text, crate::Tone::Warn)])));
-            let _ = thread(tell);
+            let _ = thread(move || {
+                if let Some(engine) = me.upgrade() {
+                    engine.notice("log", vec![Line::toned(&text, crate::Tone::Warn)]);
+                }
+            });
         }));
         let config = engine.config();
         for p in &engine.providers {
@@ -238,7 +241,9 @@ impl Engine {
             b.1.notify_one();
         }
         let fast = self.providers.iter().filter(|p| !p.slow()).count();
-        *r = Results { search, text, round, waiting: fast, late: false, by_provider: vec![vec![]; self.providers.len()], closed: false };
+        // Asked again, what each of them said before counts until it has something new.
+        let by_provider = if round > 0 { std::mem::take(&mut r.by_provider) } else { vec![vec![]; self.providers.len()] };
+        *r = Results { search, text, round, waiting: fast, late: false, by_provider, closed: false };
         self.shared.searching.notify_one();
     }
 
@@ -607,17 +612,17 @@ impl Shared {
 
     /// Don't let a provider that is stuck hold back the results of the others.
     fn patience(&self) {
-        let mut done = 0;
+        let mut done = (0, 0);
         loop {
-            let r = self.searching.wait_while(self.results.lock().unwrap(), |r| r.search == done && !r.closed).unwrap();
+            let r = self.searching.wait_while(self.results.lock().unwrap(), |r| (r.search, r.round) == done && !r.closed).unwrap();
             if r.closed {
                 return;
             }
-            done = r.search;
+            done = (r.search, r.round);
             drop(r);
             std::thread::sleep(PATIENCE);
             let mut r = self.results.lock().unwrap();
-            if r.search == done && r.waiting > 0 {
+            if (r.search, r.round) == done && r.waiting > 0 {
                 r.late = true;
                 self.show(&r);
             }
@@ -846,6 +851,36 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(words.0.lock().unwrap().iter().enumerate().all(|(i, e)| *e == (7, PageEvent::Tab(i))));
+    }
+
+    #[test]
+    fn asked_again_at_once() {
+        /// Takes its time when it is asked again.
+        struct Again;
+        impl Provider for Again {
+            fn id(&self) -> &str {
+                "again"
+            }
+            fn search(&self, q: &Query) -> Vec<Item> {
+                if q.round > 0 {
+                    std::thread::sleep(PATIENCE * 3);
+                }
+                Echo.search(&Query::new(&q.round.to_string()))
+            }
+        }
+        let (engine, rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Again)]);
+        let next = || match rx.recv_blocking().unwrap() {
+            Event::Results { items, whole, .. } => (items.iter().map(|i| i.title.clone()).collect::<Vec<_>>(), whole),
+            other => panic!("{other:?}"),
+        };
+        engine.search("x");
+        while next() != (vec!["0".into()], true) {}
+        std::thread::sleep(PATIENCE / 2);
+        engine.search_again();
+        let start = Instant::now();
+        // The timer of the first round goes off now. It must not show anything, and what was there stays until there is something new.
+        assert_eq!((next(), start.elapsed() >= PATIENCE), ((vec!["0".into()], false), true));
+        assert_eq!(next(), (vec!["1".into()], true));
     }
 
     #[test]
