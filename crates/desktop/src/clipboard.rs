@@ -15,6 +15,8 @@ const LARGEST: usize = 64 << 20;
 /// Only the start of a long text is searched, in letters.
 const SEARCHED: usize = 10_000;
 const TITLE: usize = 200;
+const OFF: &str = "The clipboard history is off. It needs the line “clipboard = true” in the settings; “config” says where they are. It stays \
+in memory, and passwords stay out only when the program they come from marks them as secret.";
 /// Above everything else: whoever types "clipboard" wants nothing else.
 const SCORE: i32 = 5000;
 
@@ -128,7 +130,7 @@ impl State {
     /// An error says why nothing can be here.
     fn ready(&self) -> Result<(), String> {
         match (self.on, &self.down) {
-            (false, _) => Err("The clipboard history is off. Switch it on with: config clipboard on".into()),
+            (false, _) => Err(OFF.into()),
             (_, Some(why)) => Err(why.clone()),
             _ => Ok(()),
         }
@@ -185,8 +187,7 @@ impl Provider for Clipboard {
         let _ = self.engine.set(engine);
     }
     fn configure(&self, config: &Arc<Config>) {
-        // Until core has the field: config.clipboard.
-        self.switch(format!("{config:?}").contains("clipboard: true"));
+        self.switch(config.clipboard);
     }
     fn commands(&self) -> Vec<CommandInfo> {
         vec![CommandInfo { name: NAME.into(), usage: "[<words> | clear]".into(), about: "What was copied before: search it and copy it again".into() }]

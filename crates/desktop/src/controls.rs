@@ -4,6 +4,10 @@ use std::sync::Weak;
 
 pub trait Group: Send + Sync + 'static {
     fn start(&self, _engine: &Weak<Engine>) {}
+    /// See `Provider::keeps`.
+    fn keeps(&self, _line: &str) -> bool {
+        true
+    }
     /// Name, usage, and what it is for.
     fn commands(&self) -> &[(&str, &str, &str)];
     fn run(&self, call: &Call, out: &Output) -> Result<(), String>;
@@ -56,6 +60,9 @@ impl Provider for Controls {
     }
     fn start(&self, engine: Weak<Engine>) {
         self.0.iter().for_each(|g| g.start(&engine));
+    }
+    fn keeps(&self, line: &str) -> bool {
+        self.0.iter().all(|g| g.keeps(line))
     }
     fn commands(&self) -> Vec<CommandInfo> {
         let info = |(name, usage, about): &(&str, &str, &str)| CommandInfo { name: (*name).into(), usage: (*usage).into(), about: (*about).into() };
