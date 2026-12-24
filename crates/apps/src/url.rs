@@ -18,6 +18,7 @@ pub fn open(env: &Env, terminal: &[String], token: Option<&str>, url: &str) -> R
 }
 
 /// Links come from plugins and from the network, so only what a browser is for goes through: no file:, no other app's scheme, no option of the browser.
+/// Signs that mean something to a shell are allowed in links. `exec::expand` keeps them away from shells.
 fn check(url: &str) -> Result<&'static str, String> {
     let starts = |scheme: &str| url.get(..scheme.len()).is_some_and(|s| s.eq_ignore_ascii_case(scheme)) && url.len() > scheme.len();
     let kind = if starts("https://") {
@@ -75,6 +76,37 @@ mod tests {
             assert!(check(bad).is_err(), "{bad:?}");
         }
         assert!(check(&format!("https://{}", "a".repeat(20_000))).is_err());
+    }
+
+    /// Entries that put the address into a line for a shell.
+    #[test]
+    fn an_address_runs_no_commands() {
+        let t = Folder::new("url-shell");
+        let sh = fs::canonicalize("/bin/sh").unwrap();
+        fs::create_dir_all(t.path("bin")).unwrap();
+        std::os::unix::fs::symlink(&sh, t.path("bin/sh")).unwrap();
+        let env = Env(vec![
+            ("HOME".into(), t.path("").into()), ("XDG_DATA_HOME".into(), t.path("own").into()), ("XDG_DATA_DIRS".into(), t.path("none").into()),
+            ("XDG_CONFIG_HOME".into(), t.path("none").into()), ("XDG_CONFIG_DIRS".into(), t.path("none").into()), ("PATH".into(), t.path("bin").into()),
+            ("OUT".into(), t.path("out").into()),
+        ]);
+        let url = format!("https://a.example/?q=$(echo${{IFS}}owned>{})", t.path("owned").display());
+        for (exec, refused) in [
+            ("sh -c \"echo browser %u >> $OUT\"", true), ("sh -c 'echo browser %u >> $OUT'", true), ("sh -c \"echo browser '%u' >> $OUT\"", true),
+            ("sh -c 'echo browser \"$1\" >> $OUT' sh %u", false),
+        ] {
+            t.file("own/applications/b.desktop", &format!("[Desktop Entry]\nName=Web\nExec={exec}\nMimeType=x-scheme-handler/https;\n"));
+            let result = open(&env, &[], None, &url);
+            assert_eq!(result.is_err(), refused, "{exec}: {result:?}");
+            assert!(!refused || result.unwrap_err().contains("could do harm"));
+        }
+        let start = std::time::Instant::now();
+        while !t.path("out").exists() && start.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(fs::read_to_string(t.path("out")).unwrap(), format!("browser {url}\n")); // Only the safe form ran, and got it untouched.
+        assert!(!t.path("owned").exists());
     }
 
     #[test]
