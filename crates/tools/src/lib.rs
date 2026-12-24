@@ -202,10 +202,12 @@ mod tests {
         while pids().len() < 2 {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let alive = |pid: &String| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
-        assert!(pids().iter().all(alive));
+        // Z and X are dead: nobody has asked how it ended yet, or somebody is doing it right now.
+        let dead = |stat: &String| [") Z ", ") X "].iter().any(|state| stat.contains(state));
+        let alive = || -> Vec<String> { pids().iter().filter_map(|pid| std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()).filter(|s| !dead(s)).collect() };
+        assert_eq!(alive().len(), 2);
         engine.end();
-        assert!(!pids().iter().any(alive));
+        assert_eq!(alive(), [""; 0]);
     }
 
     #[test]
