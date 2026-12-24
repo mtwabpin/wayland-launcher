@@ -262,15 +262,16 @@ impl Engine {
                 self.shared.send(Event::Hide);
             }
             Some(Action::Activate(data)) => {
-                let (me, title) = (self.clone(), item.title.clone());
+                // The name of a file stays off the disk.
+                let (me, title, private) = (self.clone(), item.title.clone(), item.kind == crate::Kind::File);
                 let Some(p) = self.providers.iter().find(|p| p.id() == item.provider).cloned() else { return };
                 let run = move || match guard(|| p.activate(&data, &activation)) {
                     Ok(After::Hide) => me.shared.send(Event::Hide),
                     Ok(After::Stay) => {}
-                    Err(e) => me.failure(&title, &e),
+                    Err(e) => me.failure(&title, &e, private),
                 };
                 if let Err(e) = thread(run) {
-                    self.failure(&item.title, &e);
+                    self.failure(&item.title, &e, private);
                 }
             }
         }
@@ -278,7 +279,34 @@ impl Engine {
 
     /// Whether a line belongs in the history. Pass it on as it was typed: with a space in front, it is meant to leave no trace.
     pub fn keeps(&self, line: &str) -> bool {
-        !line.starts_with(' ') && self.providers.iter().all(|p| guard(|| Ok(p.keeps(line.trim()))).unwrap_or(true))
+        !self.private(line) && self.providers.iter().all(|p| guard(|| Ok(p.keeps(line.trim()))).unwrap_or(true))
+    }
+
+    /// Whether a line must never reach the disk: it begins with a space, or one of its commands is private.
+    fn private(&self, line: &str) -> bool {
+        line.starts_with(' ') || self.any_private(line, &self.config().aliases, &mut MAX_COMMANDS.clone())
+    }
+
+    /// Goes through the commands as `run_text` does. A line that is broken, or that runs too many of them, only fails, but it would be saved too.
+    fn any_private(&self, text: &str, aliases: &Aliases, left: &mut usize) -> bool {
+        let commands: Vec<&str> = match parse::pipes(text) {
+            _ if is_raw(text) => vec![text],
+            Ok(all) => all.into_iter().flatten().collect(),
+            Err(_) => text.split(['|', '&']).collect(),
+        };
+        commands.into_iter().any(|command| {
+            if *left == 0 {
+                return true;
+            }
+            *left -= 1;
+            let (word, rest) = parse::first_word(command);
+            let behind = |line: &String| {
+                let mut others = aliases.clone();
+                others.remove(word);
+                self.any_private(&format!("{line} {rest}"), &others, left)
+            };
+            self.providers.iter().any(|p| guard(|| Ok(p.private(command.trim()))).unwrap_or(true)) || aliases.get(word).is_some_and(behind)
+        })
     }
 
     /// Run a line and get the id of its log entry. None for an empty line. A space in front keeps it out of the history and off the disk.
@@ -295,7 +323,7 @@ impl Engine {
 
     /// The same, for those who want to wait for the end: `Running::wait`.
     pub(crate) fn launch(self: &Arc<Self>, line: &str, source: Source, activation: Activation) -> Option<Output> {
-        let (private, keep) = (line.starts_with(' '), self.keeps(line));
+        let (private, keep) = (self.private(line), self.keeps(line));
         let line: String = line.trim().chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
         if line.is_empty() {
             return None;
@@ -407,8 +435,8 @@ impl Engine {
         out.0.id
     }
 
-    fn failure(&self, input: &str, error: &str) {
-        let out = self.entry(input, Source::User);
+    fn failure(&self, input: &str, error: &str, private: bool) {
+        let out = self.begin(input, Source::User, private);
         self.finish(&out, Err(error.into()));
     }
 
@@ -669,6 +697,7 @@ impl Shared {
 mod tests {
     use super::*;
     use crate::{Icon, Kind, store::Memory};
+    use serde_json::Value;
 
     struct Echo;
     impl Provider for Echo {
@@ -934,6 +963,59 @@ mod tests {
             }
         };
         assert_eq!(items[0].action, Action::Run(" echo  x".into()));
+    }
+
+    /// Lines that look for something private, and errors about a file. Reads everything that is on the disk afterwards.
+    #[test]
+    fn what_never_reaches_the_disk() {
+        struct Secret;
+        impl Provider for Secret {
+            fn id(&self) -> &str {
+                "secret"
+            }
+            fn commands(&self) -> Vec<CommandInfo> {
+                vec![CommandInfo { name: "look".into(), usage: String::new(), about: String::new() }]
+            }
+            fn private(&self, command: &str) -> bool {
+                command.starts_with("look")
+            }
+            fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
+                out.text(&call.rest);
+                Ok(())
+            }
+        }
+        let dir = crate::testing::Folder::new();
+        let (store, problem) = crate::Database::open(&dir.0);
+        assert_eq!(problem, None);
+        let aliases = [("l", "look"), ("ll", "echo 1 && l"), ("loop", "loop2 && loop2"), ("loop2", "echo 2")].map(|(a, b)| (a.to_string(), b.to_string())).into();
+        let config = crate::config::Config { aliases, ..Default::default() };
+        let (engine, rx) = Engine::new(config, Arc::new(store), vec![Arc::new(Echo), Arc::new(Secret)]);
+        for line in [
+            "look xyzzy", "l xyzzy", "ll xyzzy", "echo xyzzy && look 1", "echo 1 && look xyzzy", "look xyzzy | echo", "look \"xyzzy", "echo 1 && && l xyzzy", " echo xyzzy",
+        ] {
+            assert!(!engine.keeps(line), "{line}");
+            for source in [Source::User, Source::Timer] {
+                assert_eq!(done(&rx, engine.submit_from(line, source).unwrap()).0.input, line.trim(), "the window shows it");
+            }
+        }
+        // In another place the word means nothing. A shell and an alias take the whole line as it is.
+        for line in ["echo look plugh", "echo \"1 && look plugh\"", "loop plugh", "$ echo && look plugh", "alias x = echo && look plugh"] {
+            assert!(engine.keeps(line), "{line}");
+            done(&rx, engine.submit(line).unwrap());
+        }
+        let file = Item { kind: Kind::File, action: Action::Activate(Value::Null), provider: "secret".into(), ..Echo.search(&Query::new("xyzzy.pdf")).remove(0) };
+        engine.activate(&file, 0, Activation::default());
+        let failed = loop {
+            if let Event::Entry(e) = rx.recv_blocking().unwrap() && e.input == "xyzzy.pdf" && e.state != State::Running {
+                break e;
+            }
+        };
+        assert!(matches!(&failed.state, State::Failed(why) if why.contains("can't be opened")));
+        engine.shared.store.flush();
+        assert_eq!(engine.history(20).len(), 5);
+        let files: Vec<Vec<u8>> = std::fs::read_dir(&dir.0).unwrap().map(|f| std::fs::read(f.unwrap().path()).unwrap()).collect();
+        let on_disk = |word: &str| files.iter().any(|f| f.windows(word.len()).any(|w| w == word.as_bytes()));
+        assert!(on_disk("plugh") && !on_disk("xyzzy"));
     }
 
     #[test]

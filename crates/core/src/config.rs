@@ -22,6 +22,14 @@ pub struct Config {
     /// Run plugins. Off until the holes that a review found in their sandbox are closed.
     pub plugins: bool,
     pub wallpaper: Power,
+    pub files: Files,
+}
+
+/// Where `find` looks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Files {
+    /// Full paths, or below the home folder: "~/Documents". None: the user's own folders, such as Documents and Downloads.
+    pub folders: Option<Vec<String>>,
 }
 
 /// How much the wallpaper may cost.
@@ -54,7 +62,7 @@ impl Default for Config {
     fn default() -> Config {
         Config {
             theme: Theme::default(), glass: 0.14, aliases: BTreeMap::new(), terminal: vec![], results: 8,
-            web_search: "https://duckduckgo.com/?q=%s".into(), clipboard: false, plugins: false, wallpaper: Power::default(),
+            web_search: "https://duckduckgo.com/?q=%s".into(), clipboard: false, plugins: false, wallpaper: Power::default(), files: Files::default(),
         }
     }
 }
