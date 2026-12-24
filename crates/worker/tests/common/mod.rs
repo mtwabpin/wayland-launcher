@@ -184,6 +184,10 @@ fn answer(mut out: impl Write, head: &str, body: &[u8]) -> Option<()> {
             std::thread::sleep(Duration::from_secs(3));
             None
         }
+        ("/hang", _) => {
+            std::thread::sleep(Duration::from_secs(60));
+            None
+        }
         ("/drip", _) => {
             write!(out, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n").ok()?;
             for _ in 0..30 {

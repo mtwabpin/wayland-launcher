@@ -2,7 +2,8 @@
 use crate::host::{Host, Plugin, Status};
 use crate::manifest::When;
 use crate::process::Wake;
-use crate::run::{Run, Stop};
+use crate::places::For;
+use crate::run::{Limits, Run, Stop};
 use crate::screen::Target;
 use crate::{manage, time};
 use launcher_core::Source;
@@ -14,8 +15,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Runs at the same time.
-const RUNS: usize = 4;
 /// When there was no internet, a timer tries again after this many seconds.
 const RETRY: i64 = 300;
 /// The clock of a wait stands still while the computer sleeps, so no wait is longer than this many seconds.
@@ -124,9 +123,10 @@ impl Background {
 
     fn run_jobs(self: &Arc<Self>) {
         let mut jobs = self.jobs.lock().unwrap();
-        while jobs.running.len() < RUNS
-            && let Some(job) = jobs.waiting.pop_front()
-        {
+        while jobs.running.len() < For::Later.places() {
+            // One timer and one event of a plugin at a time. Those that wait for a slow server hold up their own plugin, not the others.
+            let free = |j: &Job| !jobs.running.iter().any(|r| (&r.plugin, r.kind) == (&j.plugin, j.kind));
+            let Some(job) = jobs.waiting.iter().position(free).and_then(|i| jobs.waiting.remove(i)) else { return };
             jobs.running.push(job.clone());
             let me = self.clone();
             std::thread::spawn(move || {
@@ -140,7 +140,7 @@ impl Background {
     fn run(&self, job: &Job) {
         let host = &self.host;
         let Some(plugin) = host.plugin(&job.plugin) else { return };
-        let (Ok(manifest), Ok(wake)) = (plugin.ready(), Wake::new()) else { return };
+        let (Ok(manifest), Ok(wake), Ok(place)) = (plugin.ready(), Wake::new(), host.place(For::Later)) else { return };
         let began = time::now() as i64;
         let why = match job.kind {
             "timer" => manifest.timers.iter().find(|t| t.name == job.name).map(|t| t.when.to_string()).unwrap_or_default(),
@@ -152,7 +152,7 @@ impl Background {
             "check" => Target::Nowhere,
             _ => Target::Later { engine: host.engine(), input: plugin.name().into(), source, made: None },
         };
-        let mut run = match Run::new(host, &plugin, target, wake) {
+        let mut run = match Run::new(host, &plugin, target, wake, place) {
             Ok(run) => run,
             Err(stop) if job.kind == "check" => return stop.describe(plugin.name()).into_iter().for_each(|line| tell(host, &plugin, &why, line)),
             Err(stop) => {
@@ -163,7 +163,7 @@ impl Background {
         if job.kind == "check" {
             return;
         }
-        let result = run.event(job.kind, &job.name, vec![], host.limits()).map(drop);
+        let result = run.event(job.kind, &job.name, vec![], Limits { total: Limits::LATER, ..host.limits() }).map(drop);
         self.ended(job, began, result.is_err() && run.used.offline);
         let told = unattended(host, &plugin, &why, &result, run.used.offline);
         // In the entry that it made itself every error is shown.

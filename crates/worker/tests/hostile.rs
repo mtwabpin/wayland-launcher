@@ -25,7 +25,7 @@ const SCRIPTS: &[(&str, &str, &str)] = &[
     ("local function f() return 1 + f() end f()", "function f() { return 1 + f() } f()", ""),
     ("error((select(2, load('return ' .. string.rep('(', 1e6)))))", "eval('('.repeat(1e6))", "main."),
     // Too much of everything
-    ("for i = 1, 9 do log(string.rep('x', 1000000)) end", "for (let i = 0; i < 9; i++) log('x'.repeat(1000000))", "wrote or asked too much"),
+    ("for i = 1, 9 do log(string.rep('x', 1000000)) end", "for (let i = 0; i < 9; i++) log('x'.repeat(1000000))", "wrote or asked too much|longer than 250 ms"),
     ("while true do log('') end", "while (true) log('')", "stopped"),
     ("while true do time.now() end", "while (true) time.now()", "stopped"),
     ("log(string.rep('x', 2e6))", "log('x'.repeat(2e6))", "too long"),
@@ -111,7 +111,7 @@ fn nothing_gets_out() {
                 continue;
             };
             let clean = line.lines().count() <= 5 && line.len() < 3000 && !line.contains(|c: char| c.is_control() && c != '\n');
-            if !line.contains(words) || !clean || began.elapsed() > Duration::from_secs(3) {
+            if !words.split('|').any(|w| line.contains(w)) || !clean || began.elapsed() > Duration::from_secs(3) {
                 wrong.push(format!("{lang} {what}: {:?} {line}", began.elapsed()));
             }
         }

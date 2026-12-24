@@ -3,21 +3,22 @@ use crate::db::{Choice, Db};
 use crate::ask::{self, Question};
 use crate::http::Http;
 use crate::manifest::{self, Manifest};
-use crate::process::{Spawner, Wake};
 use crate::page::Message;
-use crate::run::{Limits, Run};
+use crate::places::{For, Place, Places};
+use crate::process::{Spawner, Wake};
+use crate::run::{Limits, Run, Stop};
 use launcher_core::{Engine, Event, PageEvent};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How many failed runs in a row pause a plugin.
 const TRIES: u32 = 5;
 /// Pages that are open at the same time. The window shows one; more can only be left over.
-const PAGES: usize = 8;
+const PAGES: usize = 4;
 
 /// A plugin that is loaded. A changed plugin.toml makes a new one.
 pub struct Plugin {
@@ -86,6 +87,7 @@ pub struct Host {
     pub db: Db,
     pub http: Http,
     pub spawner: Spawner,
+    places: Arc<Places>,
     work: Duration,
     pub engine: OnceLock<Weak<Engine>>,
     plugins: RwLock<BTreeMap<String, Arc<Plugin>>>,
@@ -102,7 +104,7 @@ pub struct Host {
 impl Host {
     pub fn new(folder: PathBuf, own: Vec<PathBuf>, db: Db, http: Http, worker: &Path, work: Duration) -> Result<Host, String> {
         Ok(Host {
-            folder, own, db, http, work, spawner: Spawner::new(worker), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(),
+            folder, own, db, http, work, spawner: Spawner::new(worker), places: Arc::default(), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(),
             pages: Mutex::default(), last_page: AtomicU64::new(0), active: Mutex::default(), bell: Wake::new()?,
         })
     }
@@ -226,6 +228,26 @@ impl Host {
     }
 
     // ---------- runs ----------
+
+    pub fn place(&self, what: For) -> Result<Place, Stop> {
+        self.places.take(what).ok_or_else(|| Stop::NoStart("too many plugins are busy. Close a page, or try again when one has finished".into()))
+    }
+    /// None when all are busy until `end`, or nobody wants this search any more.
+    pub fn place_for_search(&self, end: Instant, wake: &Wake) -> Option<Place> {
+        while !wake.stopped() && Instant::now() < end {
+            if let Some(place) = self.places.take(For::Search) {
+                return Some(place);
+            }
+            // One that only waits makes room.
+            let mut all = self.waiting.lock().unwrap();
+            let oldest = (!all.is_empty()).then(|| all.remove(0));
+            drop(all);
+            if oldest.is_none() {
+                self.places.wait();
+            }
+        }
+        None
+    }
 
     pub fn watch(&self, plugin: &str, wake: &Arc<Wake>) {
         let mut active = self.active.lock().unwrap();

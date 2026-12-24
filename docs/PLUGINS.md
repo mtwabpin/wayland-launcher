@@ -123,7 +123,10 @@ Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `r
 `change(field, value, card)`, `submit(values, card)`, `tab(number)`, `key(name)`, `tick()` (only while the window is visible) and `closed()`.
 
 ## Limits
-- A run may use 5 seconds of processor time and 64 MB of memory, and take 2 minutes in all. A search has 150 ms and 1.5 seconds.
+- A run may use 5 seconds of processor time and 64 MB of memory, and take 2 minutes in all; a timer or event 1 minute. A search has 150 ms
+  and 1.5 seconds.
+- All plugins together: 6 commands and open pages (4 pages at most), 4 timers and events, 4 searches at the same time. One plugin runs one
+  timer and one event at a time; the others wait.
 - 50 requests and 20 MB from the web and files, 5 notifications, 3 links and 100 programs in one run. An answer or file has 4 MB at most.
 - After 5 failures in a row on its own (timers, events, searches) a plugin is paused. No internet doesn't count.
 
