@@ -363,9 +363,6 @@ mod tests {
             let (ok, time) = client.join().unwrap();
             assert!(ok && time >= Duration::from_millis(50), "{time:?}");
         });
-        // Who runs a line from outside has pressed a key somewhere, and its page may take the keyboard, once.
-        let press: u64 = dir.ask(&Request::Run { line: "press".into(), wait: true, token: None }).text.parse().unwrap();
-        assert_eq!([engine.takes(press), engine.takes(press)], [true, false]);
         assert!(!dir.ask(&Request::Status).visible);
         engine.opened();
         assert!(dir.ask(&Request::Status).visible);
@@ -380,6 +377,9 @@ mod tests {
         let r = run("nonsense", true);
         assert!(!r.ok && r.text.contains("nonsense"));
         assert!(!run(" ", true).ok);
+        // Who runs a line from outside has pressed a key somewhere, so its page may take the keyboard, once.
+        let press: u64 = run("press", true).text.parse().unwrap();
+        assert_eq!([engine.takes(press), engine.takes(press)], [true, false]);
         assert!(run("wait", false).ok);
         assert_eq!(engine.running().len(), 1);
 
