@@ -82,6 +82,21 @@ programs.launcher.settings = {
 
 The programs load your system's graphics driver. We only test them with the nixpkgs in [flake.nix](flake.nix), so a much older or newer NixOS may fail there.
 
+## Plugins
+Off, until you set `plugins = true` in `config.toml`, or `programs.launcher.settings.plugins = true` on NixOS, and restart the launcher
+(`systemctl --user restart launcher`, or `launcher quit`). Five come with it, and none runs before you add it and agree to what it asks for:
+
+| | | Asks for |
+|---|---|---|
+| `todo` | A list of things to do, with due days | notifications |
+| `notes` | Write things down and find them again | nothing |
+| `weather` | Rain and temperature, and a warning before it rains | the weather service Open-Meteo, notifications |
+| `feeds` | News from the websites you choose | all websites, opening your browser |
+| `currency` | Money, with the reference rates of central banks | the rates from frankfurter.dev, the clipboard, only to copy a result |
+
+Type `plugin add todo` in the launcher, read what it wants, and agree. `plugin` lists them all. To write your own, in Lua or JavaScript, see
+[docs/PLUGINS.md](docs/PLUGINS.md).
+
 ## Licence
 Our code is [GPL-3.0-or-later](LICENSE). The shaders in `crates/shader/shaders` (all but `photo.frag`),
 `docs/mockup/shaders.js`, `spikes/wallpaper/shaders` and `spikes/ui/shaders` are converted from
