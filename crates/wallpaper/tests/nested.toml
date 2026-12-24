@@ -1,0 +1,16 @@
+# For nested.sh: a headless monitor like that of many laptops, 1920x1080 at 120 Hz, scale 1.25.
+[general]
+xwayland = false
+autostart = []
+
+[appearance.blur]
+enabled = true
+client_requests = true
+
+[output."HEADLESS-1"]
+mode = "1920x1080@120"
+scale = 1.25
+
+[output."HEADLESS-2"]
+mode = "1920x1080@60"
+scale = 1.0
