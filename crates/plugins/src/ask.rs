@@ -84,7 +84,8 @@ fn page(host: &Host, p: &Plugin, id: u64, problem: Option<&str>) {
     }));
     text.extend(p.leftover().map(|t| Line::toned(&t, Tone::Warn)));
     text.extend(manage::words(m));
-    text.push(Line::toned(&format!("{} {}, from {}", p.id, m.version, p.folder.display()), Tone::Dim));
+    let from = if p.shipped { "comes with the launcher".into() } else { format!("from {}", p.folder.display()) };
+    text.push(Line::toned(&format!("{} {}, {from}", p.id, m.version), Tone::Dim));
     let card = |id: &str, body| Card { id: id.into(), title: String::new(), column: 0, body };
     let page = Page {
         id,

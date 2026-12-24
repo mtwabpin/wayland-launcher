@@ -311,7 +311,7 @@ fn where_nobody_writes() {
     }
     let all: Vec<String> = hidden.iter().map(|p| format!("'{p}'")).collect();
     let code = format!("for _, p in ipairs({{ {} }}) do for _, f in ipairs({{ files.read, files.list }}) do
-        local ok, e = pcall(f, p) if ok or not e:find(p .. ': there is no such file or folder', 1, true) then text(p .. ' ' .. tostring(e)) end end end", all.join(", "));
+        local ok, e = pcall(f, p) if ok or not e:find(p .. ': there is no such file or folder', 1, true) then out.text(p .. ' ' .. tostring(e)) end end end", all.join(", "));
     std::fs::write(own.join("reader/main.lua"), format!("command('reader', function() {code} end)")).unwrap();
     assert_eq!(l.text("reader"), "");
 

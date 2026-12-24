@@ -16,6 +16,21 @@ fn launcher(id: &str) -> Launcher {
     l.text(&format!("plugin allow {id}"));
     l
 }
+/// The same code, with its timer as a command: no test can wait for a timer, and none should have it come in between, because a new one runs
+/// at once.
+fn by_hand(id: &str, main: &str, timer: &str, l: &Launcher, change: impl Fn(String) -> String, more: &str) {
+    let from = common::shipped().join(id);
+    let read = |name: &str| std::fs::read_to_string(from.join(name)).unwrap();
+    let code = read(main);
+    assert!(code.contains(&format!("timer(\"{timer}\"")));
+    let toml = read("plugin.toml").replace("[[timer]]", "[[command]]").replace("every = \"30m\"\n", "").replace("at = \"09:00\"\n", "");
+    let to = l.dir.join("launcher/plugins").join(id);
+    std::fs::create_dir_all(&to).unwrap();
+    std::fs::write(to.join(main), change(code.replace(&format!("timer(\"{timer}\""), &format!("command(\"{timer}\"")))).unwrap();
+    std::fs::write(to.join("plugin.toml"), toml + more).unwrap();
+    l.text("plugin reload");
+    l.text(&format!("plugin allow {id}"));
+}
 fn page(l: &Launcher) -> Arc<Page> {
     l.wait(|e| if let Event::Page(p) = e { Some(p.clone()) } else { None })
 }
@@ -96,6 +111,8 @@ fn weather() {
     let p = open(&l, "weather");
     let wrong = send(&l, &p, submit("city", &[("name", "Nowhere")]));
     assert!(matches!(&wrong.cards[0].body, Body::Text(t) if t[0].text().contains("no place called “Nowhere”")));
+    let e = l.error("weather Broken");
+    assert!(e.starts_with("Weather: https://geocoding-api.open-meteo.com"), "{e}"); // Without the place in the plugin's code.
     let p = send(&l, &p, submit("city", &[("name", "New York")]));
     assert_eq!((p.title.as_str(), p.buttons.len()), ("New York, The Netherlands", 1));
     assert!(matches!(&p.cards[0].body, Body::Stat { value, label, .. } if value == "11°" && label == "Light rain, feels like 9°, wind 18 km/h"), "{:?}", p.cards[0]);
@@ -142,28 +159,18 @@ fn a_plugin_is_found_by_its_name() {
     l.activate(&found[0]);
     let p = page(&l);
     assert_eq!((p.by.as_str(), p.title.as_str()), ("Permissions", "Allow Weather?"));
+    assert!(matches!(&p.cards[0].body, Body::Text(t) if t.iter().any(|l| l.text() == "weather 1.0.0, comes with the launcher")));
     l.engine.page_event(&p, PageEvent::Submit { card: "permissions".into(), values: [("internet".to_string(), json!(true)), ("notify".into(), json!(false))].into() });
     assert_eq!(page(&l).title, "Weather"); // It asks for the city.
     let list = l.text("plugin");
     assert!(list.contains("plugin add todo") && !list.contains("plugin add weather"));
 }
 
-/// The same code, with the timers as commands, because no test can wait for them.
 #[test]
 fn reminders() {
     let l = Launcher::bare(folder(), Http::with_server(server().0));
-    for (id, main, timer) in [("weather", "main.lua", "rain"), ("todo", "main.js", "remind")] {
-        let from = common::shipped().join(id);
-        let code = std::fs::read_to_string(from.join(main)).unwrap().replace(&format!("timer(\"{timer}\""), &format!("command(\"{timer}\""));
-        let toml = std::fs::read_to_string(from.join("plugin.toml")).unwrap().replace("[[timer]]", "[[command]]");
-        let toml = toml.replace("every = \"30m\"\n", "").replace("at = \"09:00\"\n", "");
-        let to = l.dir.join("launcher/plugins").join(id);
-        std::fs::create_dir_all(&to).unwrap();
-        std::fs::write(to.join(main), code).unwrap();
-        std::fs::write(to.join("plugin.toml"), toml).unwrap();
-        l.text("plugin reload");
-        l.text(&format!("plugin allow {id}"));
-    }
+    by_hand("weather", "main.lua", "rain", &l, |c| c, "");
+    by_hand("todo", "main.js", "remind", &l, |c| c, "");
     let told = || std::mem::take(&mut *l.others.lock().unwrap()).into_iter().find_map(|e| if let Event::Notify { title, text, .. } = e { Some((title, text)) } else { None });
     assert_eq!(l.text("rain"), ""); // No city yet.
     let p = open(&l, "weather");
@@ -185,17 +192,12 @@ fn reminders() {
 #[test]
 fn one_bad_website() {
     let l = Launcher::bare(folder(), Http::with_server(server().0));
-    let from = common::shipped().join("feeds");
-    // Its timer as a command, and a reader that runs until it is stopped.
-    let code = std::fs::read_to_string(from.join("main.js")).unwrap().replace("timer(\"fetch\"", "command(\"fetch\"").replace("fetch(cache = \"10m\")", "fetch(cache = null)");
-    let code = code.replace("const now = feed.parse(text);", "while (settings.bad && feed_.url.includes('bad')); const now = feed.parse(text); log(feed_.url);");
-    let toml = std::fs::read_to_string(from.join("plugin.toml")).unwrap().replace("[[timer]]", "[[command]]").replace("every = \"30m\"\n", "") + "[[setting]]\nname = 'bad'\ndefault = false\n";
-    let to = l.dir.join("launcher/plugins/feeds");
-    std::fs::create_dir_all(&to).unwrap();
-    std::fs::write(to.join("main.js"), code).unwrap();
-    std::fs::write(to.join("plugin.toml"), toml).unwrap();
-    l.text("plugin reload");
-    l.text("plugin allow feeds");
+    // A reader that runs until it is stopped.
+    let endless = |code: String| {
+        let code = code.replace("fetch(cache = \"10m\")", "fetch(cache = null)");
+        code.replace("const now = feed.parse(text);", "while (settings.bad && feed_.url.includes('bad')); const now = feed.parse(text); log(feed_.url);")
+    };
+    by_hand("feeds", "main.js", "fetch", &l, endless, "[[setting]]\nname = 'bad'\ndefault = false\n");
     for site in ["bad.example.org", "good.example.org"] {
         l.text(&format!("feeds add {site}/feed"));
     }
@@ -208,7 +210,8 @@ fn one_bad_website() {
 
 #[test]
 fn looking_for_news() {
-    let l = launcher("feeds");
+    let l = Launcher::bare(folder(), Http::with_server(server().0));
+    by_hand("feeds", "main.js", "fetch", &l, |c| c, "");
     l.text("feeds add news.example.org/moment");
     l.text("feeds add good.example.org/feed");
     l.engine.opened(); // It looks only while the window is there.

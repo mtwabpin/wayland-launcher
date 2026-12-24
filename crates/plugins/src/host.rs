@@ -28,6 +28,8 @@ pub struct Plugin {
     pub folder: PathBuf,
     /// Where the user added it: a folder, the name of one that comes with the launcher, or nothing for the launcher's own folder.
     pub place: PathBuf,
+    /// It came with the launcher. By where it is: anybody can give a plugin the same id or name.
+    pub shipped: bool,
     /// Which folder this is, and the folder itself, whatever lies at its path later. Open only while the plugin is on, or nobody could unmount
     /// the disk that it is on.
     pub stamp: String,
@@ -344,13 +346,14 @@ impl Host {
         self.bell.ring();
     }
 
-    /// It is no longer in the list. Whoever still holds it, such as a slow search, can do nothing with it any more.
+    /// It is no longer in the list. Whoever still holds it, such as a slow search, can do nothing with it any more. This and `current` do the
+    /// same twice, on purpose: either is enough, and no test notices when one is gone. Keep both.
     fn retire(&self, plugin: &Plugin) {
         *plugin.choice.lock().unwrap() = Choice::default();
         self.stop(&plugin.id);
     }
     /// Is it the one in the list? Whoever works for it asks this after `watch`: it leaves the list first and is stopped then, so one of the two
-    /// always notices.
+    /// always notices. Not superfluous beside `retire`, see there.
     pub fn current(&self, plugin: &Plugin) -> bool {
         self.plugins.read().unwrap().get(&plugin.id).is_some_and(|p| std::ptr::eq(Arc::as_ptr(p), plugin))
     }
@@ -426,7 +429,8 @@ impl Host {
         }
         let (manifest, error) = read.map_or_else(|e| (None, e), |m| (Some(m), String::new()));
         let home = held.ok().filter(|_| choice.active());
-        Plugin { choice: Mutex::new(choice), id, folder, place, stamp, home, manifest, error }
+        let shipped = self.shipped.is_some() && folder.parent() == self.shipped.as_deref();
+        Plugin { choice: Mutex::new(choice), id, folder, place, shipped, stamp, home, manifest, error }
     }
 
     /// Change what the user decided about a plugin. Takes effect at once, also for runs that are under way.
@@ -576,6 +580,10 @@ impl Host {
         let mut all = self.waiting.lock().unwrap();
         let i = all.iter().position(|r| r.plugin.id == plugin)?;
         Some(all.swap_remove(i))
+    }
+    #[cfg(feature = "testing")]
+    pub fn waits(&self, plugin: &str) -> bool {
+        self.waiting.lock().unwrap().iter().any(|r| r.plugin.id == plugin)
     }
     /// None: this plugin has a worker for the next search, or will have one in a moment.
     pub fn prepare(&self, plugin: &str) -> Option<Preparing<'_>> {

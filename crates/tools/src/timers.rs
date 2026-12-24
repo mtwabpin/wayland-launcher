@@ -179,9 +179,10 @@ impl Timers {
 
     pub fn start(self: &Arc<Self>, engine: Weak<Engine>) {
         if self.engine.set(engine).is_ok() {
-            self.load();
+            // Before the thread, which may get its turn later than the first new timer.
+            let again = self.load();
             let me = self.clone();
-            std::thread::Builder::new().name("timers".into()).spawn(move || me.work()).expect("a thread");
+            std::thread::Builder::new().name("timers".into()).spawn(move || me.work(again)).expect("a thread");
         }
     }
 
@@ -191,15 +192,16 @@ impl Timers {
 
     // ---------- the file ----------
 
-    fn load(&self) {
-        let Ok(text) = std::fs::read(&self.file) else { return };
+    /// Returns the ids and lines of those that go on in the log.
+    fn load(&self) -> Vec<(u64, String)> {
+        let Ok(text) = std::fs::read(&self.file) else { return vec![] };
         let saved: Vec<Saved> = match serde_json::from_slice(&text) {
             Ok(saved) => saved,
             Err(e) => {
                 let aside = self.file.with_extension("broken");
                 let _ = std::fs::rename(&self.file, &aside);
                 complain(format!("The list of timers can't be read, so it is empty now. The old one is in {}: {e}", aside.display()));
-                return;
+                return vec![];
             }
         };
         let clock = Clock::now();
@@ -207,6 +209,9 @@ impl Timers {
         for s in saved.into_iter().take(MOST) {
             list.add(s, clock);
         }
+        // Overdue ones are for the loop.
+        let goes_on = |p: &&Pending| p.saved.what == What::Stopwatch || (p.saved.what == What::Timer && p.left(clock) > 0);
+        list.pending.iter().filter(goes_on).map(|p| (p.saved.id, p.saved.line.clone())).collect()
     }
 
     fn save(&self, list: &List) {
@@ -224,7 +229,8 @@ impl Timers {
 
     // ---------- the thread ----------
 
-    fn work(self: Arc<Self>) {
+    /// `again`: from before the restart.
+    fn work(self: Arc<Self>, again: Vec<(u64, String)>) {
         let timer = |clock| timerfd_create(clock, TimerfdFlags::CLOEXEC).expect("a timer");
         let (steady, wall) = (timer(TimerfdClockId::Boottime), timer(TimerfdClockId::Realtime));
         let set = |fd: &OwnedFd, flags, ms: i64| {
@@ -232,15 +238,12 @@ impl Timers {
             let value = Timespec { tv_sec: ms / 1000, tv_nsec: ms % 1000 * 1_000_000 };
             let _ = timerfd_settime(fd, flags, &Itimerspec { it_interval: Timespec { tv_sec: 0, tv_nsec: 0 }, it_value: value });
         };
-        // Those from before the restart go on in the log. Overdue ones are for the loop.
-        let clock = Clock::now();
-        let again: Vec<Saved> = self.list.lock().unwrap().pending.iter().filter(|p| p.saved.what == What::Stopwatch || (p.saved.what == What::Timer && p.left(clock) > 0)).map(|p| p.saved.clone()).collect();
-        for saved in again {
+        for (id, line) in again {
             let (me, Some(engine)) = (self.clone(), self.engine()) else { return };
             std::thread::spawn(move || {
-                let out = engine.entry(&saved.line, Source::Timer);
+                let out = engine.entry(&line, Source::Timer);
                 let engine = Arc::downgrade(&engine);
-                me.watch(saved.id, &out);
+                me.watch(id, &out);
                 if let Some(engine) = engine.upgrade() {
                     engine.finish(&out, Ok(()));
                 }
@@ -684,6 +687,32 @@ mod tests {
         out.big("42");
         t.timers.run("timer", "1s", "timer 1s", &out).unwrap();
         assert!(t.newest().text().starts_with("42\n1 s timer: time is up\n1 s from "), "{}", t.newest().text());
+    }
+
+    /// The thread gets its turn only after somebody has set a new timer. That one is not from before the restart.
+    #[test]
+    fn a_timer_before_the_thread() {
+        let path = file("early");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let now = Clock::now().wall;
+        std::fs::write(&path, serde_json::to_vec(&[saved(What::Timer, now, now + 3_600_000)]).unwrap()).unwrap();
+        let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
+        let timers = Timers::new(path.clone());
+        // What `start` does, in slow motion.
+        assert!(timers.engine.set(Arc::downgrade(&engine)).is_ok());
+        let again = timers.load();
+        let t = Test { engine, events, timers, file: path };
+        let early = t.begin("timer 1h early");
+        wait(|| t.timers.list.lock().unwrap().pending.iter().any(|p| p.live.is_some()));
+        let me = t.timers.clone();
+        std::thread::spawn(move || me.work(again));
+        wait(|| t.timers.list.lock().unwrap().pending.iter().all(|p| p.live.is_some()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!early.is_finished(), "its command ended, and the count stands still");
+        let log = t.engine.log(None, 10);
+        assert!(log.len() == 2 && log.iter().all(|e| e.state == State::Running), "{log:?}");
+        t.timers.run("timer", "stop all", "timer stop all", &t.engine.entry("timer stop all", Source::User)).unwrap();
+        early.join().unwrap().unwrap();
     }
 
     #[test]

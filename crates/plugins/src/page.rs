@@ -311,6 +311,9 @@ fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card]) -> Result<Card,
             Body::Grid(grid)
         }
         _ => {
+            if !plugin.shipped {
+                return Err("shader cards are only for plugins that come with the launcher".into());
+            }
             let params = if c.params.is_null() || list(&c.params).is_some_and(<[Value]>::is_empty) { BTreeMap::new() } else { object(&c.params)? };
             let (file, source) = (c.shader.as_deref().unwrap_or_default(), plugin.held()?.code(c.shader.as_deref().unwrap_or_default())?);
             // The window insists on it, and says so less clearly.
@@ -355,8 +358,8 @@ fn page(v: &Value, plugin: &Plugin) -> Result<(Page, Option<Duration>), String> 
         Some(_) => return Err("every is a number of seconds, 0.03 at least".into()),
     };
     let page = Page {
-        // The window trusts this line. A plugin can't write it.
-        by: if main.ends_with(".js") { "JavaScript plugin" } else { "Lua plugin" }.into(),
+        // The window trusts this line. The id and not the name: only one plugin has it, and nobody can write a sentence into it.
+        by: format!("{} plugin: {}", if main.ends_with(".js") { "JavaScript" } else { "Lua" }, plugin.id),
         title: clean(&p.title),
         tab: p.tab.min(tabs.len().saturating_sub(1)),
         tabs,

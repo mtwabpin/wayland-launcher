@@ -85,7 +85,7 @@ place, and so does `throw "There is no such city"` in JavaScript, where `e.messa
 | `time.now()`, `time.format(at, "%H:%M", zone)`, `time.parts(at, zone)`, `time.from(parts, zone)`, `time.parse(text, zone)` | Seconds since 1970. Without a zone such as "Europe/Amsterdam" it is the user's time. Formats as in `date`: %Y %m %d %-d %H %M %a %A %b %B. `parse` reads "2026-12-24", "2026-12-24 18:30", "2026-12-24T17:30:00Z" and dates of mails and feeds |
 | `http.get(url, options)`, `http.json(url, options)`, `http.post(url, body, options)`, `http.request(options)` | Only https, only the hosts in the manifest. Options: `query = { city = "New York" }`, `headers`, `cache = "30m"`, `timeout` in seconds; `request` also `url`, `method`, `body`. Returns `{ status, ok, headers, body }`, `http.json` only the content. All of them raise an error when nobody answers; `http.json` also when the status isn't 200 to 299 or the content isn't JSON |
 | `feed.parse(text)` | RSS and Atom: `{ title, link, items }`, each item with `id`, `title`, `link`, `date` and `text` without HTML. `time.parse` reads the dates |
-| `files.folders()`, `files.list(path)`, `files.read(path)`, `files.write(path, text)` | Paths are inside the first chosen folder, or whole ones inside any of them |
+| `files.folders()`, `files.list(path)`, `files.read(path)`, `files.write(path, text)` | Paths are inside the first chosen folder, or whole ones inside any of them. Each write looks at all the rules below, so write once with everything and not hundreds of small files |
 | `exec(program, args, { input, folder, timeout })` | Returns `{ ok, code, out, err }` |
 | `copy(text)`, `open(url)`, `notify(title, text)` | |
 | `require("name")` | `name.lua` or `name.js` beside the main file. JavaScript modules set `exports` |
@@ -129,7 +129,8 @@ reach it when it is opened again.
 | `form = fields` | `submit`. A field has `id`, `label`, `help` and its value: `text = ""` (`hint`, `lines`), `choice = "a"` (`options = { "a", "b" }`), `switch = true`, `date = "2026-12-24"` or `slider = 5` (`min`, `max`, `step`) |
 | `code = ...` | `language` |
 | `grid = ...` | Text in fixed squares, for games and clocks |
-| `image = "a.png"`, `shader = "a.frag"` | A file beside the main one. Shaders are GLSL with `void mainImage(out vec4 color, in vec2 p)` and take `params = { rain = 0.5 }`; a picture has 4 MB at most |
+| `image = "a.png"` | A file beside the main one, 4 MB at most |
+| `shader = "a.frag"` | A file beside the main one, in GLSL with `void mainImage(out vec4 color, in vec2 p)`. It takes `params = { rain = 0.5 }`. Only for plugins that come with the launcher; this may change |
 
 What the user typed in a form stays when the page changes. A field takes your value when it differs from the last one you sent, and after
 `submit` the next version of the form sets all its fields. Text sends `change` after a short pause, so don't replace the form in answer to it.
@@ -171,9 +172,10 @@ and for a plugin with `write = true`:
 These rules are looked at before each run and each time that it writes, so a folder can also stop working later. The user then reads in the log
 which folder it was, why, and how to give another one.
 
-What the launcher doesn't notice:
+What the launcher doesn't notice or hide:
 - a folder with programs that only your shell adds to `PATH`. Programs in there are safe, but not a script that loads a file from beside it
 - reading a folder with settings whose name has no dot. Only writing there is refused
+- how long an answer takes. A plugin that measures may guess whether a hidden folder is there, but reads nothing in it
 - one folder that is mounted at two places. If a plugin may write to the one, don't keep the code of another plugin in the other
 - a folder that was deleted and made again, on a disk that keeps no creation times. It can get the number of the old one, and with it what the
   user allowed the old one
