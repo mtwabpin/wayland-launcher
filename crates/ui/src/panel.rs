@@ -65,7 +65,7 @@ pub fn event(panel: &Entity<Panel>, event: Event, cx: &mut App) {
     match event {
         Event::Show { text, .. } => return show(panel, text, cx),
         Event::Toggle { .. } if !panel.read(cx).wanted => return show(panel, None, cx),
-        Event::Notify { .. } | Event::Open(_) => return launcher_app::outside(&event),
+        Event::Notify { .. } | Event::Open { .. } => return launcher_app::outside(&event),
         _ => {}
     }
     let handle = panel.read(cx).window.as_ref().map(|w| w.handle);

@@ -218,7 +218,7 @@ mod tests {
     fn commands_run() {
         let (engine, _events) = start();
         let run = |line: &str| {
-            let out = engine.launch(line, crate::Source::User).unwrap();
+            let out = engine.launch(line, crate::Source::User, Default::default()).unwrap();
             let e = out.0.wait(std::time::Duration::from_secs(5)).unwrap();
             (e.state.clone(), e.text())
         };
