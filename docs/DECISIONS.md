@@ -64,6 +64,9 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **What plugins may do with files:** nothing whose name begins with a dot, and never the home itself. They write no programs, no `.desktop` files, and
   nothing in folders that programs, settings or services are started or read from. Asked at every start. A project with a Makefile can still be
   changed, and the question says so.
+- **What a link directly in `/etc/nixos` leads to is closed for writing too:** many keep their NixOS files in the home, and the next rebuild runs them
+  as root.
+- **A plugin that can't run any more says why in the log,** once for each plugin, and the entry goes when the reason is gone.
 - **A plugin that is switched on again must lie in the same folder as when the user agreed,** or it asks again. While it is off its folder isn't held
   open, so that a disk can be unmounted.
 - **A yes counts only for what the question showed:** this folder, these permissions, and what was said about old data.
