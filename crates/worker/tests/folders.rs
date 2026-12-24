@@ -2,10 +2,10 @@
 mod common;
 use common::{Launcher, folder, write};
 use launcher_core::page::{Body, Page};
-use launcher_core::{Event, PageEvent};
+use launcher_core::{Event, PageEvent, State};
 use launcher_plugins::Http;
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -183,6 +183,23 @@ fn whatever_comes_first() {
     assert!(std::fs::read_to_string(code.join("p/b/main.lua")).unwrap().contains("own code"));
 }
 
+/// A disk with a plugin on it can be unmounted while the plugin is off.
+#[test]
+fn open_only_while_it_is_on() {
+    let l = Launcher::new(folder(), Http::default());
+    let at = l.dir.join("code/rain");
+    plugin(&at, "rain", "", "return 'fine'");
+    let open = || std::fs::read_dir("/proc/self/fd").unwrap().flatten().any(|e| std::fs::read_link(e.path()).is_ok_and(|p| p == at));
+    l.text(&format!("plugin add {}", at.display()));
+    assert!(!open());
+    l.text("plugin allow rain");
+    assert!(l.text("rain") == "fine" && open());
+    l.text("plugin disable rain");
+    assert!(!open());
+    l.text("plugin enable rain");
+    assert_eq!(l.text("rain"), "fine");
+}
+
 /// A run that is just ending leaves nothing to the next plugin with the same id.
 #[test]
 fn the_last_words() {
@@ -201,4 +218,75 @@ fn the_last_words() {
         assert_eq!(l.text("rain"), "nil");
         l.text("plugin remove rain yes");
     }
+}
+
+/// No plugin writes what starts by itself, or instead of a program that the user knows. In a home of its own, with its own PATH.
+#[test]
+fn where_nobody_writes() {
+    let Some(home) = std::env::var_os("FOLDERS_HOME").map(PathBuf::from) else {
+        let dir = folder();
+        let home = dir.join("home");
+        let path = format!("{}:{}", home.join("tools/bin").display(), std::env::var("PATH").unwrap());
+        let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+        test.args(["where_nobody_writes", "--exact", "--nocapture"]).env("FOLDERS_HOME", &home).env("HOME", &home).env("TMPDIR", &dir).env("PATH", path);
+        test.env("XDG_CONFIG_HOME", home.join("config")).env_remove("XDG_DATA_HOME").env_remove("XDG_STATE_HOME").env_remove("XDG_CACHE_HOME");
+        let out = test.output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        std::fs::remove_dir_all(dir).unwrap();
+        return;
+    };
+    for at in ["tools/bin/inside", ".ssh", ".local/share/applications", "config/autostart", "dotfiles/shell", "dotfiles/nvim/lua", "dotfiles/units", "dotfiles/other", "code/.git", "code/src", "disk"] {
+        std::fs::create_dir_all(home.join(at)).unwrap();
+    }
+    std::fs::create_dir_all(home.join("config/systemd/user")).unwrap();
+    let mode = |at: &str, mode: u32| std::fs::set_permissions(home.join(at), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    for at in ["dotfiles/shell/bashrc", "dotfiles/units/a.service", "code/run.sh", "code/plain", "code/.envrc", "code/.git/config", "outside"] {
+        std::fs::write(home.join(at), "mine").unwrap();
+    }
+    mode("code/run.sh", 0o755);
+    mode("code/plain", 0o600);
+    std::fs::hard_link(home.join("outside"), home.join("code/same")).unwrap();
+    for (from, to) in [(".bashrc", "dotfiles/shell/bashrc"), ("config/nvim", "dotfiles/nvim"), ("config/systemd/user/a.service", "dotfiles/units/a.service"), ("code/git", "code/.git"), ("link", ".ssh"), ("Documents", "disk")] {
+        std::os::unix::fs::symlink(home.join(to), home.join(from)).unwrap();
+    }
+
+    let l = Launcher::new(folder(), Http::default());
+    let own = l.dir.join("launcher/plugins");
+    let code = |id: &str| format!("return (pcall(files.read, '.envrc') and 'seen' or 'not there') .. #files.list('') .. table.concat({{ select(2, pcall({id}, 'plain')) }})");
+    plugin(&own.join("reader"), "reader", "files = { why = 'x' }\n", &code("files.read"));
+    let write = "local r = {} for _, p in ipairs({ 'run.sh', '.envrc', '.git/config', 'git/config', 'src/.new', 'x.desktop', 'plain', 'same', 'src/new' }) do
+        local ok, e = pcall(files.write, p, 'planted') r[#r + 1] = p .. (ok and ' yes' or ' no') end return table.concat(r, ', ')";
+    plugin(&own.join("writer"), "writer", WRITE, write);
+    l.text("plugin reload");
+    let ask = |id: &str, at: &str| l.run(&format!("plugin allow {id} files {}", home.join(at).display()));
+    for (at, why) in [
+        (".ssh", "begins with a dot"), ("link", "begins with a dot"), (".local/share/applications", "begins with a dot"), ("code/.git", "begins with a dot"),
+        ("", "whole home"), ("tools", "start by name"), ("tools/bin", "start by name"), ("tools/bin/inside", "start by name"),
+        ("config", "settings and data"), ("config/autostart", "settings and data"),
+        ("dotfiles", "leads there"), ("dotfiles/shell", "leads there"), ("dotfiles/nvim/lua", "leads there"), ("dotfiles/units", "leads there"),
+    ] {
+        let e = ask("writer", at);
+        assert!(matches!(&e.state, State::Failed(e) if e.contains(why)), "{at}: {e:?}");
+        let read = matches!(ask("reader", at).state, State::Done);
+        assert_eq!(read, why != "begins with a dot", "{at}");
+    }
+    for at in ["dotfiles/other", "Documents", "code"] {
+        l.text("plugin deny writer files");
+        assert_eq!(ask("writer", at).state, State::Done, "{at}");
+    }
+    assert!(l.text("plugin info writer").contains("such as a Makefile"));
+    assert_eq!(l.text("writer"), "run.sh no, .envrc no, .git/config no, git/config no, src/.new no, x.desktop no, plain yes, same yes, src/new yes");
+    let is = |at: &str| (std::fs::read_to_string(home.join(at)).unwrap(), std::os::unix::fs::MetadataExt::mode(&home.join(at).metadata().unwrap()) & 0o777);
+    assert_eq!((is("code/plain"), is("code/src/new"), is("outside").0), (("planted".into(), 0o600), ("planted".into(), 0o644), "mine".into()));
+    l.text("plugin deny reader");
+    ask("reader", "code");
+    // plain, run.sh, same, src and the link git. Nothing with a dot.
+    assert_eq!(l.text("reader"), "not there5planted");
+
+    // The user agreed before there was a link.
+    std::fs::rename(home.join("config/nvim"), home.join("config/old")).unwrap();
+    std::os::unix::fs::symlink(home.join("code/src"), home.join("config/nvim")).unwrap();
+    let e = l.error("writer");
+    assert!(e.contains("leads there") && e.contains("plugin allow writer files <folder>"), "{e}");
+    assert!(l.text("writer").contains("plain no"));
 }

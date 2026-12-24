@@ -132,8 +132,9 @@ impl Run {
             return Err(Stop::Worker(End::Stopped));
         }
         // The list of plugins may not know yet that there is another folder, or that somebody moved this one to where another plugin may write.
+        // Reading them all again ends the permissions that don't count any more.
         let there = plugin.there();
-        let reach = host.within_reach(plugin).filter(|_| there);
+        let reach = host.within_reach(plugin).or_else(|| host.unfit(plugin)).filter(|_| there);
         if reach.is_some() || !there {
             host.reload();
             crate::manage::refresh(host);
