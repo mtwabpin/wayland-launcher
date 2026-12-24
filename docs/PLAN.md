@@ -1,0 +1,215 @@
+# Wayland launcher: plan
+
+Working title. Status: draft for the owner to approve. Written 2026-12-24.
+
+## 1. What we are building
+A keyboard-first launcher for Wayland, written in Rust. You press a key, type in one prompt, and it opens
+apps, runs commands and shows results in a log you can scroll back through. Lua and JavaScript plugins add
+commands, search results, timers and full pages. GLSL shaders draw wallpapers and make images.
+
+It is inspired by Kolahal but independent: its own API, formats and look. No feature has to match.
+
+**It is a launcher, not a desktop shell.** No bar, dock, notification server or lock screen. It runs beside a
+shell such as Noctalia and takes over the launcher key.
+
+### Why it is worth building
+| Existing tool | What it already does | What its docs don't show |
+|---|---|---|
+| Noctalia (in use on this machine) | Launcher, clipboard, image wallpapers, Luau plugins | Plugin permissions ("Plugins are trusted code"), shader wallpapers |
+| Vicinae | Command palette, React/TypeScript extensions | Wallpapers, plugin permissions |
+| Walker, Anyrun | Fast launchers in Rust with GTK4 | Wallpapers, plugin permissions |
+
+Our difference: a lasting log, sandboxed plugins with visible permissions, plugin pages, and shader wallpapers.
+
+Alternative considered: a Noctalia plugin. Much less work, but Luau only, no permission model, and tied to Noctalia.
+
+## 2. What we take from Kolahal
+| Area | Decision |
+|---|---|
+| One prompt, log, suggestions, aliases, pipes, `&&`, history | Keep. This is the heart of it |
+| Lua 5.4 and QuickJS with one shared API | Keep |
+| Plugins as commands, on timers, on events | Keep |
+| Plugin pages | Keep and extend (section 5) |
+| Full-screen character screens (`matrix`, `clock`, games) | Fold into pages as a `grid` card |
+| Shader wallpapers, parameters, photos, images from shaders | Keep, in GLSL (section 6) |
+| Calculator, units, dates, time zones, reminders | Keep, built in |
+| Todos, notes, feeds, weather | Official plugins, installed on request |
+| Termux | Replaced by running real shell commands |
+| Widgets | Dropped. Their content fits pages or the log |
+| Calls, SMS, contacts, unlock counts, work profile, torch, tilt, key bar, gestures | Dropped: phone features |
+| Screen time, 2FA codes, AI assistant, text to speech | Not in version 1 |
+| Two home styles | Dropped. One style; two meant testing every screen twice |
+
+What the 115 shared Kolahal plugins use tells us what to build first: 64 have pages, 51 use the internet and
+43 run on timers, but only 9 draw character screens and 8 react to events.
+
+## 3. Commands
+**Built in**
+| Group | Commands | Linux mechanism |
+|---|---|---|
+| Apps | open, list, pin, hide, rename, app actions | Desktop entries, XDG activation |
+| Shell | `$ <command>`, output in the log, open in a terminal | Child process, streamed |
+| Windows | list, focus, close, workspaces | `wlr-foreign-toplevel-management`, `ext-workspace` |
+| Files | find, open, reveal | Index of chosen folders, XDG portals |
+| Web | search, open links | Default browser |
+| Tools | calculator, units, dates, time zones, timers, reminders | Built in |
+| Media and sound | play, pause, next, volume | MPRIS, PipeWire |
+| System | brightness, Wi-Fi, Bluetooth, battery, power profile | logind, NetworkManager, BlueZ, UPower |
+| Session | lock, log out, suspend, restart, with confirmation | logind |
+| Clipboard | history and search, off by default | `ext-data-control` |
+| Look | theme, font, shader, wallpaper | Built in |
+| Itself | help, config, alias, history, plugin, backup | Built in |
+
+**Custom commands, simplest first**
+1. Alias: `alias gs = $ git status`
+2. Script: any executable file in `~/.config/<name>/commands/`
+3. Plugin: Lua or JavaScript, with suggestions, pages, timers and permissions
+
+## 4. Plugins
+A plugin is a folder. Its ID never changes, even if its name does, and it is installed, updated and backed up as a whole.
+
+```toml
+# plugin.toml
+id = "weather"
+name = "Weather"
+version = "1.0.0"
+api = 1
+main = "main.lua"            # or main.js
+
+[[command]]
+name = "weather"
+usage = "[<city>]"
+
+[run]
+every = "30m"
+
+[permissions]
+internet = ["api.open-meteo.com"]
+notify = true
+```
+
+A plugin can add **commands**, **search results as you type** (with a time limit), **pages**, **timers**, **event
+handlers** and **live values** that shaders and themes can follow.
+
+### API version 1, the same in both languages
+- Output: log lines, lists, tables, progress, styled text, a line that updates in place
+- Data: key-value store, one SQLite database per plugin, options, secrets (Secret Service)
+- Network: HTTP with caching from the start, RSS
+- Time: timers, daily times, one-off schedules
+- Desktop: apps, windows, clipboard, notifications, media, battery, network, wallpaper
+- **New on Linux:** `exec` (named programs), `files` (chosen folders), `dbus` (named services)
+
+### Safety
+- Each run is a separate worker process with no direct access to files or network. It asks the main process, which checks permissions.
+- Permissions come only from the manifest and the user's switches, never from guessing at the code.
+- Limits on time, memory, output, and plugins that trigger each other.
+- `exec` runs one named program with a list of arguments, never a shell string. Allowing a shell or an interpreter
+  gives a plugin everything the user can do, and the install screen must say so.
+
+## 5. Plugin pages
+A page fills the launcher window: title, optional tabs, cards, and a row of buttons.
+
+| Card | Use |
+|---|---|
+| text, stat, progress, image, code | Simple content |
+| list, table | Rows with search, sorting and actions |
+| chart | Lines, bars, dots |
+| form | Text, choice, switch, date, file |
+| grid | Character screen with frames and keys: clocks, games, monitors |
+| shader | A live shader fed with the plugin's data |
+| web | Later, if plugins need it |
+
+Desktop changes from Kolahal: one or two columns, full keyboard control, and a plugin that **stays running while its page
+is open**, so it can update one card instead of redrawing everything. Text is shown exactly as the plugin wrote it.
+
+## 6. Shaders: wallpapers and images
+- **Language:** GLSL ES 3.00 on OpenGL ES. The graphics driver compiles it directly.
+- **Entry point:** `void mainImage(out vec4 color, in vec2 p)`, the convention Shadertoy uses, so many examples need little change.
+- **Header comments** set name, author, licence, frame rate and parameters. Parameters get sliders and choices.
+- **Inputs:** time, date, size, scale, pointer, theme colors, battery, one photo, and values from plugins (rain today, open todos).
+- **Wallpaper:** its own process, one background surface per monitor, a different shader per monitor if wanted.
+- **Images:** `shader export aurora --size 3840x2160 --at 12s -o aurora.png` renders any shader, or a shader applied to a photo, to a file.
+  The image can be the wallpaper too, on any desktop.
+- **Saving power:** frame-rate cap per shader and overall, a still-picture mode, lower resolution when slow. Animation pauses on
+  battery saver, when idle, and when a window is full screen.
+
+**Starter gallery:** a short script converted Kolahal's 125 shared shaders (MIT licence) to GLSL, and 123 compiled. The other two
+use a reserved word as a name. This checked compiling only, not how they look. It is a bonus, not a requirement.
+
+**With Noctalia:** both draw a wallpaper, so only one can own the background. Either turn Noctalia's off, or export an image and give it to Noctalia.
+
+## 7. How it is built
+```
+ key press / CLI ──socket──▶ main process ──────────▶ plugin worker (one per run, sandboxed)
+                             prompt, log, pages        Lua 5.4 or QuickJS
+                             commands, timers
+                             permissions, SQLite ────▶ wallpaper process
+                                                       GLSL on every monitor
+```
+A crash in a plugin or shader can't take down the launcher.
+
+| Part | Choice | Why |
+|---|---|---|
+| Window and UI | GTK4 with `gtk4-layer-shell` | Input methods, accessibility, text selection, emoji and scaling already work. Walker and Anyrun use GTK4 too |
+| Shaders | `glow` and EGL; `GtkGLArea` for previews and cards | Same GLSL everywhere |
+| Lua | `mlua`, Lua 5.4 | Memory limit and instruction hooks |
+| JavaScript | `rquickjs` | Memory limit and interrupt handler. The limit is ignored with its `rust-alloc` feature, so keep that off |
+| Sandbox | Landlock, seccomp, empty network namespace | Proven or replaced in milestone 0 |
+| Data | SQLite (`rusqlite`), TOML config | |
+| Desktop services | `zbus` | |
+| Fuzzy search | `nucleo-matcher` | |
+
+Main alternative to GTK4: Skia or a Rust toolkit such as Slint, for full control of drawing at the cost of building text input
+and accessibility ourselves. Milestone 0 decides.
+
+```
+crates/core        commands, parser, log, timers, config. No GTK, no Wayland
+crates/plugin-api  manifest, permissions, page format, shared test cases
+crates/worker      Lua and QuickJS, sandbox
+crates/desktop     apps, windows, D-Bus services
+crates/shader      header parser, GLSL renderer, image export
+crates/wallpaper   background process
+crates/ui          GTK4 window and pages
+crates/cli         command line
+```
+
+**Compositors:** Umbriel first, then niri, Hyprland, Sway, KDE and COSMIC, which list layer-shell support. GNOME doesn't, so there it
+opens as a normal window and wallpapers are exported images.
+
+## 8. Milestones
+| # | Result | Done when |
+|---|---|---|
+| 0 | **Prove the risky parts** | On Umbriel: a GTK4 layer window opens over other apps, takes typing and an input method, and gets blur. A GLSL wallpaper runs on every monitor and pauses. A Lua and a JS worker cannot read the home folder or open a socket. All of it builds with `nix build` |
+| 1 | **A launcher you can use daily** | Apps, `$` commands, calculator, dates, log, aliases, themes, config, CLI. Opens within 100 ms of the key press and uses no CPU when idle |
+| 2 | **Plugins** | Commands, live search results, timers, events, storage, HTTP, permission screen, `plugin new`, reload on save. The same test set passes in Lua and JavaScript |
+| 3 | **Pages** | All cards except web. Official todo, notes, weather and feeds plugins use only the public API |
+| 4 | **Shaders** | Gallery, parameters, photos, plugin values, image export, power saving |
+| 5 | **Desktop control** | Windows, media, sound, network, session, clipboard |
+| 6 | **Sharing and release** | Plugin and shader catalogue with checksums, updates, Nix flake with Home Manager module, docs |
+
+Milestone 1 replaces Noctalia's launcher. Milestone 4 needs only milestone 0, so it can run beside 1 and 2.
+
+**Agents (herdr):** one agent for milestone 0. After that at most three, in separate git worktrees: core and plugins, UI and pages,
+shaders and wallpaper. `plugin-api` and the messages between processes are agreed first, because all three depend on them.
+
+## 9. Testing
+- Core parsers: unit tests, plus random input for the prompt, pipes and manifests.
+- Plugin API: one set of cases run in both languages.
+- Sandbox: hostile plugins that try to read files, open sockets, run forever, use all memory or start each other.
+- Shaders: small reference images. Time them on AMD with `AMD_DEBUG=nooptvariant`, or results mislead.
+- UI: a headless compositor with screenshots, and a daily-use check by the owner at each milestone.
+
+## 10. Risks
+| Risk | Answer |
+|---|---|
+| Scope: this is a large project | Each milestone is useful alone. Nothing from a later one starts early |
+| GTK4 limits the look or opens too slowly | Measured in milestone 0, before anything depends on it |
+| Animated wallpapers drain the battery | Still picture by default on battery |
+| `exec` weakens the sandbox | Named programs only, clear warning, off by default |
+| Text is hard to read over a picture | The panel gets its own contrast treatment, not just a theme color |
+
+## 11. Decisions for the owner
+1. **Name.** Also used for the command, config folder and window rules.
+2. **Licence.** Kolahal's app is GPL-3.0. We port no code by default, so any licence works. Porting its code or tests would mean GPL-3.0.
+   Suggested: GPL-3.0-or-later, which keeps that option open.
+3. **Window.** Suggested: a centered panel that grows when a page opens. The alternative is full screen.
