@@ -305,7 +305,11 @@ impl Panel {
                         this.page_text_done(&name);
                     }
                     Ok(None) => {}
-                    Err(e) => open.state.warn(stop, &format!("Type the path here. There is no window to choose one with: {e}")),
+                    Err(e) => {
+                        launcher_core::complain(format!("no dialog for files: {e}"));
+                        open.state.warn(stop, "Type the path here. No program that shows files has answered.");
+                        open.reveal.set(true);
+                    }
                 }
                 this.engine.send(Event::Show { token: None, text: None });
                 cx.notify();
