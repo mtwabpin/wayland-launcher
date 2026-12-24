@@ -16,7 +16,7 @@ const PAUSE: Duration = Duration::from_millis(40);
 pub enum Target {
     Entry(Output),
     /// Make an entry when there is something to show.
-    Later { engine: Weak<Engine>, input: String, source: Source, made: Option<Output> },
+    Later { engine: Weak<Engine>, input: String, source: Source, private: bool, made: Option<Output> },
     Nowhere,
 }
 
@@ -47,9 +47,11 @@ impl Screen {
     fn output(&mut self) -> Option<&Output> {
         match &mut self.target {
             Target::Entry(out) => Some(out),
-            Target::Later { engine, input, source, made } => {
+            Target::Later { engine, input, source, private, made } => {
                 if made.is_none() {
-                    let (out, wake) = (engine.upgrade()?.entry(input, source.clone()), self.wake.clone());
+                    let engine = engine.upgrade()?;
+                    let out = if *private { engine.private_entry(input, source.clone()) } else { engine.entry(input, source.clone()) };
+                    let wake = self.wake.clone();
                     out.on_stop(move || wake.stop());
                     *made = Some(out);
                 }

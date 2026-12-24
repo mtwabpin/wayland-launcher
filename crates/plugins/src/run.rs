@@ -98,6 +98,8 @@ pub struct Run {
     _place: Place,
     /// The user started this, so it may open a page.
     pub asked: bool,
+    /// What the user typed for this must not reach the disk. What the plugin stores itself is its own business.
+    pub private: bool,
     /// Counts for the event at hand.
     pub used: Used,
     end: Instant,
@@ -116,6 +118,13 @@ pub struct Used {
 }
 
 impl Run {
+    /// A line for the plugin's own log, which is on the disk.
+    pub fn note(&self, line: &str) {
+        if !self.private {
+            self.host.note(&self.plugin, line);
+        }
+    }
+
     /// Start a worker and let it read the plugin's main file.
     pub fn new(host: &Arc<Host>, plugin: &Arc<Plugin>, target: Target, wake: Arc<Wake>, place: Place, limits: Limits) -> Result<Run, Stop> {
         // First, so that nobody can switch it off unnoticed while its worker starts.
@@ -143,8 +152,13 @@ impl Run {
             return Err(Stop::NoStart(reach.unwrap_or("its folder was exchanged. Try again".into())));
         }
         off()?; // Switched off before this run was in the list of those to stop.
+        let private = match &target {
+            Target::Entry(out) => out.private(),
+            Target::Later { private, .. } => *private,
+            Target::Nowhere => false,
+        };
         let (screen, end) = (Screen::new(target, wake.clone()), Instant::now());
-        let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, activation: Activation::default(), worker, _place: place, asked: false, used: Used::default(), end, total: Duration::ZERO };
+        let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, activation: Activation::default(), worker, _place: place, asked: false, private, used: Used::default(), end, total: Duration::ZERO };
         let start = Start { file: main.into(), source, settings: host.settings(plugin), ms: limits.work.as_millis() as u64 };
         run.send(wire::START, &serde_json::to_vec(&start).expect("JSON"), limits)?;
         Ok(run)

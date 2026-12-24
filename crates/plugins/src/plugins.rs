@@ -1,5 +1,5 @@
 //! The plugins as one part of the launcher: their commands, search results and log entries.
-use crate::background::{Background, tell, unattended};
+use crate::background::{Background, tell_as, unattended};
 use crate::db::Db;
 use crate::files::User;
 use crate::host::{Host, Plugin, Status};
@@ -104,7 +104,9 @@ impl Plugins {
         match result {
             Err(stop) => match stop.describe(plugin.name()) {
                 Some(line) => {
-                    self.host.note(plugin, &format!("command {name}: {line}"));
+                    if !out.private() {
+                        self.host.note(plugin, &format!("command {name}: {line}"));
+                    }
                     Err(line)
                 }
                 None if out.stopped() => Ok(()),
@@ -146,7 +148,7 @@ fn leave(run: &Run) {
 }
 
 /// One search in one plugin.
-fn search_one(host: &Arc<Host>, plugin: &Arc<Plugin>, text: &str, wake: &Arc<Wake>) -> Vec<Item> {
+fn search_one(host: &Arc<Host>, plugin: &Arc<Plugin>, text: &str, private: bool, wake: &Arc<Wake>) -> Vec<Item> {
     let (mut offline, end) = (false, Instant::now() + Limits::SEARCH.total);
     let waiting = loop {
         if let Some(run) = host.take_waiting(&plugin.id) {
@@ -175,13 +177,14 @@ fn search_one(host: &Arc<Host>, plugin: &Arc<Plugin>, text: &str, wake: &Arc<Wak
         },
     };
     let result = result.and_then(|mut run| {
+        run.private = private;
         let value = run.event("event", "search", vec![text.into()], Limits::SEARCH);
         offline = run.used.offline;
-        values::items_of(&value?, plugin).map_err(Stop::Error)
+        values::items_of(&value?, plugin, private).map_err(Stop::Error)
     });
     prepare(host, plugin);
-    if let Some(line) = unattended(host, plugin, "search", &result.as_ref().map(drop).map_err(Stop::clone), offline) {
-        tell(host, plugin, "search", line);
+    if let Some(line) = unattended(host, plugin, "search", &result.as_ref().map(drop).map_err(Stop::clone), offline, private) {
+        tell_as(host, plugin, "search", line, private);
     }
     result.unwrap_or_default()
 }
@@ -263,6 +266,7 @@ impl Provider for Plugins {
     }
 
     fn search(&self, query: &Query) -> Vec<Item> {
+        let private = self.host.engine().upgrade().is_some_and(|e| !e.keeps(&query.text));
         let (tx, rx) = mpsc::channel();
         let mut wakes = vec![];
         for (i, plugin) in self.host.plugins().into_iter().enumerate() {
@@ -270,7 +274,7 @@ impl Provider for Plugins {
             let Ok(wake) = Wake::new() else { continue };
             wakes.push(wake.clone());
             let (host, tx) = (self.host.clone(), tx.clone());
-            std::thread::spawn(move || tx.send((i, search_one(&host, &plugin, &text, &wake))));
+            std::thread::spawn(move || tx.send((i, search_one(&host, &plugin, &text, private, &wake))));
         }
         drop(tx);
         // In the order of the plugins and not of their answers, or results would jump about from key to key.
@@ -312,7 +316,15 @@ impl Provider for Plugins {
 
     /// Enter on a result or a row that a plugin made.
     fn activate(&self, data: &Value, activation: &Activation) -> Result<After, String> {
-        self.enter(data, activation).map_err(sentence)
+        let private = data["private"] == true;
+        match self.enter(data, private, activation) {
+            // The launcher would save the error together with the title of the row.
+            Err(e) if private && let Some(plugin) = data["plugin"].as_str().and_then(|id| self.host.plugin(id)) => {
+                tell_as(&self.host, &plugin, "you chose a row of it", e, true);
+                Ok(After::Stay)
+            }
+            result => result.map_err(sentence),
+        }
     }
 
     fn page_event_with(&self, page: u64, event: PageEvent, activation: &Activation) {
@@ -354,13 +366,13 @@ impl Plugins {
         let plugin = self.host.by_command(&call.name).ok_or_else(|| format!("no plugin has the command “{}” any more", call.name))?;
         if let Status::Asks(_) = plugin.status() {
             // With a pipe the text from before it would be lost, so then the user types it again.
-            ask::show(&self.host, &plugin, call.input.is_none().then(|| call.line.clone()), call.activation.press);
+            ask::show(&self.host, &plugin, call.input.is_none().then(|| ask::again(&call.line, out)), call.activation.press);
         }
         let more = json!({ "rest": call.rest, "input": call.input });
         self.command(&plugin, &call.name, vec![json!(call.args), more], &call.activation, out)
     }
 
-    fn enter(&self, data: &Value, activation: &Activation) -> Result<After, String> {
+    fn enter(&self, data: &Value, private: bool, activation: &Activation) -> Result<After, String> {
         if let Some(id) = data["add"].as_str() {
             self.host.engine().upgrade().ok_or("the launcher is ending")?.submit_with(&format!("{} add {id}", manage::COMMAND), activation.clone());
             return Ok(After::Stay);
@@ -376,7 +388,8 @@ impl Plugins {
                 return Err(format!("{} has no command “{name}”", plugin.name()));
             }
             let engine = self.host.engine().upgrade().ok_or("the launcher is ending")?;
-            let out = engine.entry(&words.join(" "), Source::User);
+            let line = words.join(" ");
+            let out = if private { engine.private_entry(&line, Source::User) } else { engine.entry(&line, Source::User) };
             let result = self.command(&plugin, name, vec![json!(args), json!({ "rest": args.join(" ") })], activation, &out);
             engine.finish(&out, result);
             return Ok(After::Stay);
@@ -393,7 +406,7 @@ impl Plugins {
             self.host.send(launcher_core::Event::Open { url: crate::http::check_link(link)?, activation: activation.clone() });
             return Ok(After::Hide);
         }
-        let target = Target::Later { engine: self.host.engine(), input: plugin.name().into(), source: Source::User, made: None };
+        let target = Target::Later { engine: self.host.engine(), input: plugin.name().into(), source: Source::User, private, made: None };
         let wake = Wake::new()?;
         let result = self.host.place(For::User).and_then(|place| Run::new(&self.host, &plugin, target, wake, place, self.host.limits())).and_then(|mut run| {
             (run.activation, run.asked) = (activation.clone(), true);
