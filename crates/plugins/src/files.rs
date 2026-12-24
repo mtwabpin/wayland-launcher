@@ -1,12 +1,12 @@
 //! Files for a plugin, only inside the folders the user chose. The kernel resolves each path below such a folder, so `..`, links and
 //! changes in between cannot leave it.
-use std::ffi::{CString, OsStr};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{Error, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The longest file a plugin can read.
 pub const LIMIT: usize = 4 << 20;
@@ -22,8 +22,9 @@ fn open_beneath(folder: &File, path: &Path, flags: i32, mode: u32) -> Result<Fil
 fn open(folder: i32, path: &Path, flags: i32, mode: u32, resolve: u64) -> Result<File, String> {
     let name = CString::new(path.as_os_str().as_bytes()).map_err(|_| outside())?;
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-    // O_NONBLOCK: a named pipe in the folder must not hang the launcher.
-    how.flags = (flags | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY) as u64;
+    // O_NONBLOCK: a named pipe in the folder must not hang the launcher. O_PATH opens nothing, and doesn't take it.
+    let more = if flags & libc::O_PATH == 0 { libc::O_NONBLOCK | libc::O_NOCTTY } else { 0 };
+    how.flags = (flags | libc::O_CLOEXEC | more) as u64;
     how.mode = mode as u64;
     how.resolve = resolve;
     let size = std::mem::size_of_val(&how);
@@ -56,11 +57,18 @@ fn place<'a>(folders: &'a [PathBuf], path: &'a str) -> Result<(File, &'a Path, &
     Ok((open(libc::AT_FDCWD, folder, libc::O_RDONLY | libc::O_DIRECTORY, 0, libc::RESOLVE_NO_SYMLINKS)?, folder, rest))
 }
 
-/// Where this is below the chosen folder, whatever links led to it. Names that begin with a dot aren't there for a plugin: settings, keys
-/// and what git runs.
-fn seen(file: &File, folder: &Path, path: &str) -> Result<PathBuf, String> {
-    let below = real(file).and_then(|p| Some(p.strip_prefix(folder).ok()?.to_path_buf()));
-    below.filter(|p| hidden(p).is_none()).ok_or_else(|| format!("{path}: there is no such file or folder"))
+/// Names that begin with a dot aren't there for a plugin, whatever links lead to them: settings, keys and what git runs. Every error about
+/// one is the same, or a plugin could find out which there are.
+fn open_seen(open: &File, folder: &Path, rest: &Path, flags: i32, path: &str) -> Result<File, String> {
+    let seen = |file: &File| real(file).is_some_and(|p| p.strip_prefix(folder).is_ok_and(|p| hidden(p).is_none()));
+    let result = open_beneath(open, rest, flags, 0);
+    let shown = match &result {
+        Ok(file) => seen(file),
+        // As far as there is something.
+        Err(_) => rest.ancestors().find_map(|p| open_beneath(open, p, libc::O_PATH, 0).ok()).is_none_or(|f| seen(&f)),
+    };
+    let dots = rest.components().any(|c| matches!(c, Component::Normal(n) if n.as_bytes().starts_with(b".")));
+    if dots || !shown { Err(format!("{path}: there is no such file or folder")) } else { result }
 }
 fn hidden(path: &Path) -> Option<&OsStr> {
     path.iter().find(|part| part.as_bytes().starts_with(b"."))
@@ -68,8 +76,7 @@ fn hidden(path: &Path) -> Option<&OsStr> {
 
 pub fn read(folders: &[PathBuf], path: &str) -> Result<String, String> {
     let (open, folder, rest) = place(folders, path)?;
-    let file = open_beneath(&open, rest, libc::O_RDONLY, 0)?;
-    seen(&file, folder, path)?;
+    let file = open_seen(&open, folder, rest, libc::O_RDONLY, path)?;
     whole(file, path, LIMIT).map(text)
 }
 
@@ -155,8 +162,7 @@ pub struct Found {
 
 pub fn list(folders: &[PathBuf], path: &str) -> Result<Vec<Found>, String> {
     let (open, folder, rest) = place(folders, path)?;
-    let dir = open_beneath(&open, rest, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
-    seen(&dir, folder, path)?;
+    let dir = open_seen(&open, folder, rest, libc::O_RDONLY | libc::O_DIRECTORY, path)?;
     // Through the descriptor, so that nobody can put another folder in its place.
     let entries = std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd())).map_err(|e| e.to_string())?;
     let mut all: Vec<Found> = entries
@@ -178,12 +184,11 @@ pub fn list(folders: &[PathBuf], path: &str) -> Result<Vec<Found>, String> {
 pub fn write(folders: &[PathBuf], path: &str, text: &str) -> Result<(), String> {
     let (open, folder, rest) = place(folders, path)?;
     let name = match rest.components().next_back() {
-        Some(std::path::Component::Normal(n)) if !path.ends_with('/') => n,
+        Some(Component::Normal(n)) if !path.ends_with('/') => n,
         _ => return Err(format!("{path}: this isn't the name of a file")),
     };
     let parent = rest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let dir = open_beneath(&open, parent, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
-    seen(&dir, folder, path)?;
+    let dir = open_seen(&open, folder, parent, libc::O_RDONLY | libc::O_DIRECTORY, path)?;
     let ending = Path::new(name).extension().and_then(OsStr::to_str).unwrap_or_default();
     if hidden(Path::new(name)).is_some() || ending.eq_ignore_ascii_case("desktop") {
         return Err(format!("not allowed: {path}: files that begin with a dot or end in .desktop can start programs"));
@@ -225,9 +230,9 @@ pub fn write(folders: &[PathBuf], path: &str, text: &str) -> Result<(), String> 
 
 /// Can the user give this folder to a plugin? Not one that holds the launcher's own files or lies in them: with those a plugin could
 /// give itself more rights. That rules out the whole home folder too.
-pub fn check_choice(folder: &Path, own: &[PathBuf], write: bool) -> Result<PathBuf, String> {
+pub fn check_choice(user: &User, folder: &Path, own: &[PathBuf], write: bool) -> Result<PathBuf, String> {
     let real = apart(folder, own)?;
-    fit(&real, write)?;
+    user.fit(&real, write)?;
     Ok(real)
 }
 
@@ -240,63 +245,92 @@ pub fn apart(folder: &Path, own: &[PathBuf]) -> Result<PathBuf, String> {
     if ["/proc", "/sys", "/dev", "/etc"].iter().any(|p| real.starts_with(p)) {
         return Err(format!("{} belongs to the system", folder.display()));
     }
-    let own = own.iter().map(|o| existing(o));
-    if own.into_iter().any(|o| o.starts_with(&real) || real.starts_with(&o)) {
+    if own.iter().any(|o| near(&existing(o), &real)) {
         let name = launcher_core::NAME;
         return Err(format!("{} can't be given to a plugin, because it holds files of {name} itself. Choose a folder inside it", folder.display()));
     }
     Ok(real)
 }
 
-/// Can a plugin have this folder at all? Nothing that it writes may start by itself, or instead of a program. Asked again before each run,
-/// because the user's links can change, and a yes can be older than this rule. `real`: without links.
-pub fn fit(real: &Path, write: bool) -> Result<(), String> {
-    let no = |why: String| Err(format!("{} can't be given to a plugin{}: {why}", real.display(), if write { " that changes files" } else { "" }));
-    if let Some(part) = hidden(real) {
-        return no(format!("“{}” begins with a dot, and such folders hold settings and keys", part.display()));
+/// Where the user keeps programs, settings and data.
+#[derive(Default)]
+pub struct User {
+    home: Option<PathBuf>,
+    path: Vec<PathBuf>,
+    config: Option<PathBuf>,
+    /// For settings, data, state and caches, and the one for the session.
+    bases: Vec<PathBuf>,
+    /// The settings of the whole computer, which are often a link into the home.
+    system: PathBuf,
+}
+
+impl User {
+    pub fn now() -> User {
+        User::new(|name| std::env::var_os(name), "/etc/nixos".into())
     }
-    if !write {
-        return Ok(());
+    /// `var`: the environment.
+    pub fn new(var: impl Fn(&str) -> Option<OsString>, system: PathBuf) -> User {
+        let set = |name: &str| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
+        let home = set("HOME");
+        let base = |name: &str, usual: &str| set(name).or_else(|| Some(home.as_ref()?.join(usual)));
+        let config = base("XDG_CONFIG_HOME", ".config");
+        let bases = [config.clone(), base("XDG_DATA_HOME", ".local/share"), base("XDG_STATE_HOME", ".local/state"), base("XDG_CACHE_HOME", ".cache"), set("XDG_RUNTIME_DIR")];
+        let path = std::env::split_paths(&var("PATH").unwrap_or_default()).filter(|p| p.is_absolute()).collect();
+        User { path, config, bases: bases.into_iter().flatten().collect(), system, home }
     }
-    let set = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    let near = |p: &Path| {
-        let p = existing(p);
-        real.starts_with(&p) || p.starts_with(real)
-    };
-    let home = set("HOME");
-    if home.as_ref().is_some_and(|h| existing(h).starts_with(real)) {
-        return no("it holds your whole home folder".into());
-    }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    if let Some(p) = std::env::split_paths(&path).filter(|p| p.is_absolute()).find(|p| near(p)) {
-        return no(format!("the programs that you start by name are in {}", p.display()));
-    }
-    let base = |name: &str, usual: &str| set(name).or_else(|| Some(home.as_ref()?.join(usual)));
-    let config = base("XDG_CONFIG_HOME", ".config");
-    let bases = [config.clone(), base("XDG_DATA_HOME", ".local/share"), base("XDG_STATE_HOME", ".local/state"), base("XDG_CACHE_HOME", ".cache"), set("XDG_RUNTIME_DIR")];
-    if let Some(p) = bases.iter().flatten().find(|p| near(p)) {
-        return no(format!("all programs keep their settings and data in {}", p.display()));
-    }
-    // Settings that somebody keeps in a folder of their own, with links to them where the programs look. In the home only links that
-    // begin with a dot: ~/Documents may well lead to another disk.
-    let links = |folder: Option<PathBuf>, all: bool| {
-        let entries = folder.and_then(|f| std::fs::read_dir(f).ok()).into_iter().flatten().flatten();
-        entries.filter(move |e| e.file_type().is_ok_and(|t| t.is_symlink()) && (all || hidden(Path::new(&e.file_name())).is_some())).map(|e| e.path())
-    };
-    let services = config.as_ref().map(|c| c.join("systemd/user"));
-    let mut all = links(home, false).chain(links(config, true)).chain(links(services, true)).chain(["/etc/nixos".into()]);
-    match all.find(|l| l.exists() && near(l)) {
-        Some(l) => no(format!("{} leads there", l.display())),
-        None => Ok(()),
+
+    /// Can a plugin have this folder at all? Nothing that it writes may start by itself, or instead of a program. Asked again before each
+    /// run, because the user's links can change, and a yes can be older than this rule. `real`: without links.
+    pub fn fit(&self, real: &Path, write: bool) -> Result<(), String> {
+        let no = |why: String| Err(format!("{} can't be given to a plugin{}: {why}", real.display(), if write { " that changes files" } else { "" }));
+        if let Some(part) = hidden(real) {
+            return no(format!("“{}” begins with a dot, and such folders hold settings and keys", part.display()));
+        }
+        if !write {
+            return Ok(());
+        }
+        let near = |p: &Path| near(&existing(p), real);
+        if self.home.as_ref().is_some_and(|h| existing(h).starts_with(real)) {
+            return no("it holds your whole home folder".into());
+        }
+        if let Some(p) = self.path.iter().find(|p| near(p)) {
+            return no(format!("the programs that you start by name are in {}", p.display()));
+        }
+        if let Some(p) = self.bases.iter().find(|p| near(p)) {
+            return no(format!("all programs keep their settings and data in {}", p.display()));
+        }
+        // Settings that somebody keeps in a folder of their own, with links to them where the programs look. In the home only links that
+        // begin with a dot: ~/Documents may well lead to another disk.
+        let links = |folder: Option<&Path>, all: bool| {
+            let entries = folder.and_then(|f| std::fs::read_dir(f).ok()).into_iter().flatten().flatten();
+            entries.filter(move |e| e.file_type().is_ok_and(|t| t.is_symlink()) && (all || hidden(Path::new(&e.file_name())).is_some())).map(|e| e.path())
+        };
+        let services = self.config.as_ref().map(|c| c.join("systemd/user"));
+        // What the computer is built from runs as root, so one link more is followed there.
+        let system = links(Some(&self.system), true).chain([self.system.clone()]);
+        let linked = links(self.home.as_deref(), false).chain(links(self.config.as_deref(), true)).chain(links(services.as_deref(), true));
+        match linked.chain(system).find(|l| near(l)) {
+            Some(l) => no(format!("{} leads there", l.display())),
+            None => Ok(()),
+        }
     }
 }
 
-/// Its real path, as far as it exists.
+/// Is one of them in the other? Both without links.
+pub fn near(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// Its real path, as far as it exists. A link that leads nowhere yet counts as the place that it leads to.
 pub fn existing(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| match (path.parent(), path.file_name()) {
-        (Some(p), Some(n)) => existing(p).join(n),
-        _ => path.into(),
-    })
+    fn follow(path: &Path, links: u32) -> PathBuf {
+        path.canonicalize().unwrap_or_else(|_| match (path.read_link(), path.parent(), path.file_name()) {
+            (Ok(to), Some(p), _) if links > 0 => follow(&p.join(to), links - 1),
+            (_, Some(p), Some(n)) => follow(p, links).join(n),
+            _ => path.into(),
+        })
+    }
+    follow(path, 40)
 }
 
 /// Make a folder that only the user can look into.
@@ -351,10 +385,10 @@ mod tests {
         assert!(list(&chosen, "up").is_err() && list(&chosen, "sub").unwrap().len() == 1);
 
         let own = [dir.join("a/sub/launcher"), dir.join("not/there")];
-        assert!(check_choice(&a, &own, false).unwrap_err().contains("itself"));
-        assert!(check_choice(&dir, &own, false).is_err() && check_choice(Path::new("/"), &own, false).is_err());
-        assert!(check_choice(Path::new("/proc/self"), &own, false).is_err() && check_choice(&a.join("ok"), &own, false).is_err());
-        assert_eq!(check_choice(&a.join("../b"), &own, false).unwrap(), b.canonicalize().unwrap());
+        assert!(check_choice(&User::default(), &a, &own, false).unwrap_err().contains("itself"));
+        assert!(check_choice(&User::default(), &dir, &own, false).is_err() && check_choice(&User::default(), Path::new("/"), &own, false).is_err());
+        assert!(check_choice(&User::default(), Path::new("/proc/self"), &own, false).is_err() && check_choice(&User::default(), &a.join("ok"), &own, false).is_err());
+        assert_eq!(check_choice(&User::default(), &a.join("../b"), &own, false).unwrap(), b.canonicalize().unwrap());
         assert_eq!(std::fs::read_to_string(dir.join("secret")).unwrap(), "planted");
         std::fs::remove_dir_all(&dir).unwrap();
     }

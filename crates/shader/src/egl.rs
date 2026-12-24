@@ -42,7 +42,7 @@ impl Egl {
     /// The context gives way to other programs' work on the graphics card, and learns about a reset instead of taking the process down.
     pub fn new(target: Target) -> Result<Egl, String> {
         // SAFETY: libEGL is the system's own and stays loaded.
-        let api = unsafe { Api::load_required() }.map_err(|e| format!("can't load libEGL.so.1, so nothing can be drawn: {e:?}"))?;
+        let api = unsafe { Api::load_required() }.map_err(|e| format!("Can't load libEGL.so.1, so nothing can be drawn: {e:?}"))?;
         let (platform, native, surface) = match target {
             Target::Wayland(d) => (PLATFORM_WAYLAND, d, egl::WINDOW_BIT),
             Target::Surfaceless => (PLATFORM_SURFACELESS, egl::DEFAULT_DISPLAY, 0),
@@ -59,7 +59,7 @@ impl Egl {
         // eglChooseConfig sorts deeper colours first (10 bits per channel), so ask for exactly 8 and no alpha.
         let bits = |c, what| api.get_config_attrib(display, c, what).unwrap_or(-1);
         let config = configs.iter().copied().find(|&c| bits(c, egl::RED_SIZE) == 8 && bits(c, egl::ALPHA_SIZE) == 0);
-        let config = config.ok_or("no EGL config with 8 bits per colour and no alpha")?;
+        let config = config.ok_or("No EGL config with 8 bits per colour and no alpha")?;
         let extensions = api.query_string(Some(display), egl::EXTENSIONS).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let has = |name| extensions.split(' ').any(|e| e == name);
         let low_priority = has("EGL_IMG_context_priority");

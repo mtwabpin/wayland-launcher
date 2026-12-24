@@ -160,7 +160,7 @@ fn show(host: &Host, p: &Plugin, out: &Output) -> Result<(), String> {
             l.push(Line::toned(&hint(p, m), Tone::Accent));
         }
         Status::Off | Status::Paused => l.push(Line::toned(&format!("Type “plugin enable {}” to switch it on", p.id), Tone::Accent)),
-        _ => {}
+        _ => l.extend(host.unfit(p).map(|t| Line::toned(&t, Tone::Warn))),
     }
     out.block(Block::Text(l));
     Ok(())
@@ -192,7 +192,7 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
     let ids: Vec<&str> = match which {
         [] => wants.iter().map(|w| w.id).filter(|id| *id != "exec" && !(*id == "files" && nowhere)).collect(),
         ["files", path] => {
-            folder = Some(files::check_choice(&home(path), &host.taken(), m.permissions.writes())?);
+            folder = Some(files::check_choice(&host.user, &home(path), &host.taken(), m.permissions.writes())?);
             vec!["files"]
         }
         ids if ids.contains(&"files") && nowhere => {
@@ -215,7 +215,11 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
         }
         (c.on, c.paused, c.failures, c.agreed) = (true, false, 0, Some(m.permissions.clone()));
         c.allowed.extend(ids.iter().map(|id| id.to_string()));
-        c.folders.extend(folder.filter(|f| !c.folders.contains(f)));
+        if let Some(new) = folder {
+            // One that isn't allowed any more has kept it from running.
+            c.folders.retain(|f| *f != new && host.user.fit(&files::existing(f), m.permissions.writes()).is_ok());
+            c.folders.push(new);
+        }
     })?;
     refresh(host);
     let choice = host.plugin(&p.id).ok_or("the plugin is gone")?.choice();

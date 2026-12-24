@@ -1,11 +1,12 @@
 //! Folders that are exchanged, moved or given, in any order. A plugin keeps to its own, and gets nothing through that of another one.
 mod common;
-use common::{Launcher, folder, write};
+use common::{Launcher, folder, worker, write};
 use launcher_core::page::{Body, Page};
-use launcher_core::{Event, PageEvent, State};
-use launcher_plugins::Http;
+use launcher_core::{Event, PageEvent, Source, State};
+use launcher_plugins::{Http, User};
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::symlink;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -220,73 +221,200 @@ fn the_last_words() {
     }
 }
 
-/// No plugin writes what starts by itself, or instead of a program that the user knows. In a home of its own, with its own PATH.
+/// No plugin writes what starts by itself, or instead of a program that the user knows.
 #[test]
 fn where_nobody_writes() {
-    let Some(home) = std::env::var_os("FOLDERS_HOME").map(PathBuf::from) else {
-        let dir = folder();
-        let home = dir.join("home");
-        let path = format!("{}:{}", home.join("tools/bin").display(), std::env::var("PATH").unwrap());
-        let mut test = std::process::Command::new(std::env::current_exe().unwrap());
-        test.args(["where_nobody_writes", "--exact", "--nocapture"]).env("FOLDERS_HOME", &home).env("HOME", &home).env("TMPDIR", &dir).env("PATH", path);
-        test.env("XDG_CONFIG_HOME", home.join("config")).env_remove("XDG_DATA_HOME").env_remove("XDG_STATE_HOME").env_remove("XDG_CACHE_HOME");
-        let out = test.output().unwrap();
-        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        std::fs::remove_dir_all(dir).unwrap();
-        return;
-    };
-    for at in ["tools/bin/inside", ".ssh", ".local/share/applications", "config/autostart", "dotfiles/shell", "dotfiles/nvim/lua", "dotfiles/units", "dotfiles/other", "code/.git", "code/src", "disk"] {
+    let dir = folder();
+    let home = dir.join("home");
+    for at in [
+        "tools/bin/inside", ".ssh", ".local/share/applications", "settings/config/systemd/user", "settings/config/autostart", "xdg/data/applications", "xdg/state", "xdg/cache",
+        "xdg/run", "dotfiles/shell", "dotfiles/nvim/lua", "dotfiles/units", "dotfiles/fish", "dotfiles/other", "machine/hosts", "nixos", "code/.git", "code/src", "disk",
+    ] {
         std::fs::create_dir_all(home.join(at)).unwrap();
     }
-    std::fs::create_dir_all(home.join("config/systemd/user")).unwrap();
     let mode = |at: &str, mode: u32| std::fs::set_permissions(home.join(at), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
-    for at in ["dotfiles/shell/bashrc", "dotfiles/units/a.service", "code/run.sh", "code/plain", "code/.envrc", "code/.git/config", "outside"] {
+    for at in ["dotfiles/shell/bashrc", "dotfiles/units/a.service", "code/run.sh", "code/plain", "code/.envrc", "code/.git/config", "code/.git/secret", "nixos/flake.nix", "outside"] {
         std::fs::write(home.join(at), "mine").unwrap();
     }
     mode("code/run.sh", 0o755);
     mode("code/plain", 0o600);
+    mode("code/.git/secret", 0);
     std::fs::hard_link(home.join("outside"), home.join("code/same")).unwrap();
-    for (from, to) in [(".bashrc", "dotfiles/shell/bashrc"), ("config/nvim", "dotfiles/nvim"), ("config/systemd/user/a.service", "dotfiles/units/a.service"), ("code/git", "code/.git"), ("link", ".ssh"), ("Documents", "disk")] {
-        std::os::unix::fs::symlink(home.join(to), home.join(from)).unwrap();
+    for (from, to) in [
+        (".bashrc", "dotfiles/shell/bashrc"), ("settings/config/nvim", "dotfiles/nvim"), ("settings/config/systemd/user/a.service", "dotfiles/units/a.service"),
+        ("etc", "machine"), ("machine/flake.nix", "nixos/flake.nix"), ("link", ".ssh"), ("Documents", "disk"),
+        (".profile", "dotfiles/fish/not there yet"),
+    ] {
+        symlink(home.join(to), home.join(from)).unwrap();
     }
+    symlink(".git", home.join("code/git")).unwrap(); // One with a whole path would lead out of the folder, and never works.
 
-    let l = Launcher::new(folder(), Http::default());
+    let var = |name: &str| {
+        let at = match name {
+            "HOME" => "",
+            "PATH" => "tools/bin",
+            "XDG_CONFIG_HOME" => "settings/config",
+            "XDG_DATA_HOME" => "xdg/data",
+            "XDG_STATE_HOME" => "xdg/state",
+            "XDG_CACHE_HOME" => "xdg/cache",
+            "XDG_RUNTIME_DIR" => "xdg/run",
+            _ => return None,
+        };
+        Some(home.join(at).into_os_string())
+    };
+    let l = Launcher::of(User::new(var, home.join("etc")), None, dir.clone(), Http::default(), worker(), Duration::from_secs(5));
     let own = l.dir.join("launcher/plugins");
-    let code = |id: &str| format!("return (pcall(files.read, '.envrc') and 'seen' or 'not there') .. #files.list('') .. table.concat({{ select(2, pcall({id}, 'plain')) }})");
-    plugin(&own.join("reader"), "reader", "files = { why = 'x' }\n", &code("files.read"));
-    let write = "local r = {} for _, p in ipairs({ 'run.sh', '.envrc', '.git/config', 'git/config', 'src/.new', 'x.desktop', 'plain', 'same', 'src/new' }) do
+    let read = "local seen = pcall(files.read, '.envrc') or pcall(files.read, 'git/config') or pcall(files.list, 'git') or pcall(files.list, '.git')
+        return (seen and 'seen ' or 'not there ') .. #files.list('') .. ' ' .. files.read('plain')";
+    plugin(&own.join("reader"), "reader", "files = { why = 'x' }\n", read);
+    let write = "local r = {} for _, p in ipairs({ 'run.sh', '.envrc', '.git/config', 'git/config', 'git/new', 'src/.new', 'x.desktop', 'plain', 'same', 'src/new' }) do
         local ok, e = pcall(files.write, p, 'planted') r[#r + 1] = p .. (ok and ' yes' or ' no') end return table.concat(r, ', ')";
     plugin(&own.join("writer"), "writer", WRITE, write);
     l.text("plugin reload");
     let ask = |id: &str, at: &str| l.run(&format!("plugin allow {id} files {}", home.join(at).display()));
+    // The end of each reason names what this folder has to do with.
+    let dot = "such folders hold settings and keys";
     for (at, why) in [
-        (".ssh", "begins with a dot"), ("link", "begins with a dot"), (".local/share/applications", "begins with a dot"), ("code/.git", "begins with a dot"),
-        ("", "whole home"), ("tools", "start by name"), ("tools/bin", "start by name"), ("tools/bin/inside", "start by name"),
-        ("config", "settings and data"), ("config/autostart", "settings and data"),
-        ("dotfiles", "leads there"), ("dotfiles/shell", "leads there"), ("dotfiles/nvim/lua", "leads there"), ("dotfiles/units", "leads there"),
+        (".ssh", dot), ("link", dot), (".local/share/applications", dot), ("code/.git", dot), ("code/git", dot),
+        ("", "your whole home folder"), ("tools", "/tools/bin"), ("tools/bin", "/tools/bin"), ("tools/bin/inside", "/tools/bin"),
+        ("settings", "/settings/config"), ("settings/config", "/settings/config"), ("settings/config/autostart", "/settings/config"),
+        ("xdg", "/xdg/data"), ("xdg/data/applications", "/xdg/data"), ("xdg/state", "/xdg/state"), ("xdg/cache", "/xdg/cache"), ("xdg/run", "/xdg/run"),
+        ("dotfiles", " leads there"), ("dotfiles/fish", "/.profile leads there"), ("dotfiles/shell", "/.bashrc leads there"), ("dotfiles/nvim/lua", "/config/nvim leads there"),
+        ("dotfiles/units", "/a.service leads there"), ("machine", "/etc leads there"), ("machine/hosts", "/etc leads there"),
+        ("nixos", "/etc/flake.nix leads there"),
     ] {
         let e = ask("writer", at);
-        assert!(matches!(&e.state, State::Failed(e) if e.contains(why)), "{at}: {e:?}");
+        assert!(matches!(&e.state, State::Failed(e) if e.ends_with(why)), "{at}: {e:?}");
+        // Here the launcher's own files aren't in the home. If they are, nobody gets the home for reading either.
         let read = matches!(ask("reader", at).state, State::Done);
-        assert_eq!(read, why != "begins with a dot", "{at}");
+        assert_eq!(read, why != dot, "{at}");
     }
     for at in ["dotfiles/other", "Documents", "code"] {
         l.text("plugin deny writer files");
         assert_eq!(ask("writer", at).state, State::Done, "{at}");
     }
     assert!(l.text("plugin info writer").contains("such as a Makefile"));
-    assert_eq!(l.text("writer"), "run.sh no, .envrc no, .git/config no, git/config no, src/.new no, x.desktop no, plain yes, same yes, src/new yes");
+    assert_eq!(l.text("writer"), "run.sh no, .envrc no, .git/config no, git/config no, git/new no, src/.new no, x.desktop no, plain yes, same yes, src/new yes");
     let is = |at: &str| (std::fs::read_to_string(home.join(at)).unwrap(), std::os::unix::fs::MetadataExt::mode(&home.join(at).metadata().unwrap()) & 0o777);
     assert_eq!((is("code/plain"), is("code/src/new"), is("outside").0), (("planted".into(), 0o600), ("planted".into(), 0o644), "mine".into()));
     l.text("plugin deny reader");
     ask("reader", "code");
     // plain, run.sh, same, src and the link git. Nothing with a dot.
-    assert_eq!(l.text("reader"), "not there5planted");
+    assert_eq!(l.text("reader"), "not there 5 planted");
 
-    // The user agreed before there was a link.
-    std::fs::rename(home.join("config/nvim"), home.join("config/old")).unwrap();
-    std::os::unix::fs::symlink(home.join("code/src"), home.join("config/nvim")).unwrap();
-    let e = l.error("writer");
-    assert!(e.contains("leads there") && e.contains("plugin allow writer files <folder>"), "{e}");
-    assert!(l.text("writer").contains("plain no"));
+    // No error says which of these there are.
+    let mut hidden = vec![];
+    for name in ["/config", "/config/x", "/secret", "/none", "/none/x"] {
+        for folder in [".git", "git", ".none"] {
+            hidden.extend([format!("{folder}{name}"), home.join(format!("code/{folder}{name}")).display().to_string()]);
+        }
+    }
+    let all: Vec<String> = hidden.iter().map(|p| format!("'{p}'")).collect();
+    let code = format!("for _, p in ipairs({{ {} }}) do for _, f in ipairs({{ files.read, files.list }}) do
+        local ok, e = pcall(f, p) if ok or not e:find(p .. ': there is no such file or folder', 1, true) then text(p .. ' ' .. tostring(e)) end end end", all.join(", "));
+    std::fs::write(own.join("reader/main.lua"), format!("command('reader', function() {code} end)")).unwrap();
+    assert_eq!(l.text("reader"), "");
+
+    // The user agreed before there was a link, and a page is open.
+    let code = "page.open { title = 'x', cards = { { id = 'c', text = '' } }, on = { button = function() files.write('src/late', 'planted') end } }";
+    plugin(&own.join("paper"), "paper", WRITE, code);
+    l.text("plugin reload");
+    l.text(&format!("plugin allow paper files {}", home.join("code").display()));
+    l.others.lock().unwrap().clear();
+    l.engine.submit("paper");
+    let p = page(&l);
+    let (late, start) = (home.join("code/src/late"), Instant::now());
+    l.engine.page_event(&p, PageEvent::Button("go".into()));
+    while !late.exists() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::fs::remove_file(&late).unwrap();
+    symlink(home.join("code/src"), home.join("settings/config/new")).unwrap();
+    l.engine.page_event(&p, PageEvent::Button("go".into()));
+    l.wait(|e| format!("{e:?}").contains("/config/new leads there").then_some(()));
+    assert!(!late.exists());
+    let main = own.join("writer/main.lua");
+    for n in 0..12 {
+        // The launcher reads all plugins again about 100 ms after somebody saved, which is while the worker starts here.
+        std::fs::write(&main, std::fs::read(&main).unwrap()).unwrap();
+        std::thread::sleep(Duration::from_millis(70 + n * 5));
+        let e = l.error("writer");
+        assert!(e.contains("/config/new leads there") && e.contains("plugin allow writer files <folder>"), "{e}");
+    }
+    assert!(l.text("plugin info writer").contains("/config/new leads there"));
+    l.text(&format!("plugin allow writer files {}", home.join("disk").display()));
+    assert!(l.text("writer").contains("plain yes") && home.join("disk/plain").exists());
+}
+
+/// The log has one entry about a plugin that was on and doesn't work now, for as long as that is so.
+#[test]
+fn nobody_stops_silently() {
+    let l = Launcher::bare(folder(), Http::default());
+    let (own, notes) = (l.dir.join("launcher/plugins"), l.dir.join("notes"));
+    for d in [&notes, &l.dir.join("other"), &l.dir.join("home")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    plugin(&own.join("rain"), "rain", "", "while true do end");
+    plugin(&own.join("sun"), "sun", "", "return 'fine'");
+    plugin(&own.join("disk"), "disk", WRITE, "return 'fine'");
+    let said = |l: &Launcher, id: &str| -> Vec<String> {
+        let about = format!("plugin {id}");
+        let ours = |e: &launcher_core::Entry| e.input == about && matches!(&e.source, Source::Plugin { id, .. } if id == launcher_core::NAME);
+        l.engine.log(None, 1000).iter().filter(|e| ours(e)).map(|e| e.text()).collect()
+    };
+    let until = |l: &Launcher, id: &str, words: &str| {
+        let start = Instant::now();
+        while !said(l, id).first().is_some_and(|t| t.contains(words)) {
+            assert!(start.elapsed() < Duration::from_secs(5), "{id}, {words}: {:?}", said(l, id));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(said(l, id).len(), 1);
+    };
+    l.text("plugin reload");
+    assert!(said(&l, "rain").is_empty(), "nobody has agreed to it yet");
+    l.text("plugin allow rain");
+    l.text("plugin allow sun");
+    l.text(&format!("plugin allow disk files {}", notes.display()));
+
+    // Exchanged while it runs. The run that this ends says the same.
+    let run = l.engine.submit("rain").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let next = l.dir.join("next");
+    plugin(&next, "rain", "", "return 'another one'");
+    exchange(&l, &own.join("rain"), &next);
+    let e = l.finished(run);
+    assert!(matches!(&e.state, State::Failed(t) if t.contains("off until you agree again")), "{e:?}");
+    until(&l, "rain", "off until you agree again");
+    l.text("plugin allow rain");
+    assert!(said(&l, "rain").is_empty());
+    // Deleted, and a new one copied there later.
+    std::fs::remove_dir_all(own.join("rain")).unwrap();
+    let start = Instant::now();
+    while l.run("plugin info rain").state == State::Done {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    plugin(&own.join("rain"), "rain", "", "return 'a new one'");
+    until(&l, "rain", "off until you agree again");
+
+    // While the launcher didn't run, the user made a link, and the plugin.toml became one for another launcher.
+    let l = l.again(|dir| {
+        symlink(&notes, dir.join("home/.notes")).unwrap();
+        let toml = own.join("sun/plugin.toml");
+        std::fs::write(&toml, std::fs::read_to_string(&toml).unwrap() + "\n[from-another-time]\n").unwrap();
+    });
+    until(&l, "rain", "off until you agree again");
+    until(&l, "disk", "/home/.notes leads there");
+    until(&l, "sun", "from-another-time");
+    let l = l.again(|_| ());
+    until(&l, "disk", "/home/.notes leads there");
+    until(&l, "sun", "from-another-time");
+    l.text(&format!("plugin allow disk files {}", l.dir.join("other").display()));
+    l.text("plugin disable sun");
+    l.text("plugin remove rain yes");
+    for id in ["rain", "disk", "sun"] {
+        assert!(said(&l, id).is_empty(), "{id}: {:?}", said(&l, id));
+    }
+    assert_eq!(l.text("disk"), "fine");
 }

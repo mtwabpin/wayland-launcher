@@ -136,14 +136,15 @@ fn agree(host: &Host, p: &Plugin, values: &BTreeMap<String, Value>) -> Result<()
         if folder.is_empty() {
             return Err("Choose the folder it may use, or switch Files off".into());
         }
-        folders.push(files::check_choice(&manage::home(folder), &host.taken(), m.permissions.writes())?);
+        folders.push(files::check_choice(&host.user, &manage::home(folder), &host.taken(), m.permissions.writes())?);
     }
     host.decide(p, |c| {
         let new = m.permissions.new_since(c.agreed.as_ref());
         c.allowed = m.permissions.wants().iter().map(|w| w.id).filter(|id| on(id)).map(String::from).collect();
         (c.on, c.paused, c.failures, c.agreed) = (true, false, 0, Some(m.permissions.clone()));
         // The folders after the first were given with a command; they stay as long as files are allowed and it can do no more with them.
-        let more = c.folders.iter().skip(1).filter(|f| !new.contains(&"files") && !folders.contains(f)).cloned().collect::<Vec<_>>();
+        let fits = |f: &&PathBuf| host.user.fit(&files::existing(f), m.permissions.writes()).is_ok();
+        let more = c.folders.iter().skip(1).filter(|f| !new.contains(&"files") && !folders.contains(f)).filter(fits).cloned().collect::<Vec<_>>();
         c.folders = if folders.is_empty() { vec![] } else { folders.into_iter().chain(more).collect() };
     })?;
     manage::refresh(host);

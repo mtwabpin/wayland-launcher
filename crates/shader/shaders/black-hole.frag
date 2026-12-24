@@ -13,7 +13,7 @@ vec4 sk_saturate(vec4 x){return clamp(x,0.,1.);}
 // @version 1.0
 // @license MIT
 // @tags space, clock, battery
-// @param disc 0..100 = 80 Disc @follow battery
+// @param disc 0..100 = 80 Size of the disc @follow battery
 // @param light 0.4..1.5 = 1.0 Brightness of the disc
 // @animated
 // @fps 10
