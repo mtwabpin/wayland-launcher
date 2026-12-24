@@ -70,8 +70,7 @@ inside() {
   wtype zebr; sleep 0.3; shot real; wtype -k Return
   say "Enter starts a real program" until_yes 3 test -e "$shots/started"
   say "and hides the window" until_yes 3 not mapped
-  # Half a second after the start, the first window would empty its prompt. The next one may have the same text.
-  rm -f "${shots:?}/started"; "$bin/launcher" show zebr; await 3 mapped; sleep 0.3; wtype -k Return; await 3 test -e "$shots/started"; await 3 not mapped
+  # Half a second after that start, its window would empty the prompt. The next one has the same text by then.
   rm -f "${shots:?}/started"; "$bin/launcher" show zebr; await 3 mapped; sleep 0.7; wtype -k Return
   say "shown again at once with the same text, it keeps the text" until_yes 3 test -e "$shots/started"; "$bin/launcher" hide; await 3 not mapped
   "$bin/launcher" show; await 3 mapped; sleep 0.3; wtype zebr; sleep 0.4; wtype -k Right; sleep 0.2; shot menu
