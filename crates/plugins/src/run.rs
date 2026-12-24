@@ -120,6 +120,9 @@ impl Run {
     pub fn new(host: &Arc<Host>, plugin: &Arc<Plugin>, target: Target, wake: Arc<Wake>, place: Place, limits: Limits) -> Result<Run, Stop> {
         // First, so that nobody can switch it off unnoticed while its worker starts.
         host.watch(&plugin.id, &wake);
+        if !host.current(plugin) {
+            return Err(Stop::Worker(End::Stopped));
+        }
         let main = plugin.manifest.as_ref().map_or("", |m| &m.main);
         let lang = if main.ends_with(".js") { "js" } else { "lua" };
         let source = plugin.held().and_then(|h| h.code(main)).map_err(Stop::Error)?;
@@ -132,7 +135,6 @@ impl Run {
             return Err(Stop::Worker(End::Stopped));
         }
         // The list of plugins may not know yet that there is another folder, or that somebody moved this one to where another plugin may write.
-        // Reading them all again ends the permissions that don't count any more.
         let there = plugin.there();
         let reach = host.within_reach(plugin).or_else(|| host.unfit(plugin)).filter(|_| there);
         if reach.is_some() || !there {

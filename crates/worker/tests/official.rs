@@ -206,6 +206,33 @@ fn one_bad_website() {
     }
 }
 
+#[test]
+fn looking_for_news() {
+    let l = launcher("feeds");
+    l.text("feeds add news.example.org/moment");
+    l.text("feeds add good.example.org/feed");
+    l.engine.opened(); // It looks only while the window is there.
+    let mut p = open(&l, "feeds");
+    let line = |p: &Page| if let Body::Text(t) = &p.cards[0].body { Some(t[0].text()) } else { None };
+    for problem in [None, Some("No news from Moment. The tab “Websites” says why")] {
+        p = send(&l, &p, PageEvent::Button("fetch".into()));
+        // The page says what it waits for, and shows what is there already.
+        assert!(p.buttons[0].label.starts_with("Looking at website ") && rows(&p).len() == 4, "{p:?}");
+        p = l.wait(|e| if let Event::Page(p) = e && p.buttons[0].id == "fetch" { Some(p.clone()) } else { None });
+        assert_eq!(rows(&p).len(), 4, "an empty feed took its articles away");
+        assert_eq!(line(&p).as_deref(), problem);
+    }
+    // Between two websites the page answers.
+    l.engine.page_event(&p, PageEvent::Button("fetch".into()));
+    l.engine.page_event(&p, PageEvent::Tab(1));
+    let p = l.wait(|e| if let Event::Page(p) = e && p.tab == 1 { Some(p.clone()) } else { None });
+    assert!(p.buttons[0].label.starts_with("Looking at website "), "{p:?}");
+    let p = l.wait(|e| if let Event::Page(p) = e && p.buttons[0].id == "fetch" { Some(p.clone()) } else { None });
+    let p = send(&l, &p, PageEvent::Tab(1));
+    let bad = rows(&p).into_iter().find(|r| r.subtitle.contains("/moment")).unwrap();
+    assert!(bad.subtitle.starts_with("https://news.example.org/moment: not a feed"), "{}", bad.subtitle);
+}
+
 /// The real services still answer the way the plugins expect. Needs the internet.
 #[test]
 #[ignore]

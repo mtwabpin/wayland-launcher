@@ -1,6 +1,7 @@
 //! The plugins as one part of the launcher: their commands, search results and log entries.
 use crate::background::{Background, tell, unattended};
 use crate::db::Db;
+use crate::files::User;
 use crate::host::{Host, Plugin, Status};
 use crate::http::Http;
 use crate::places::For;
@@ -65,13 +66,16 @@ impl Drop for Plugins {
 
 impl Plugins {
     pub fn new(options: Options) -> Result<Plugins, String> {
+        Plugins::of(User::now(), options)
+    }
+    pub fn of(user: User, options: Options) -> Result<Plugins, String> {
         files::private_folder(&options.folder)?;
         let mut own = options.own;
         own.push(options.folder.clone());
         // With the launcher in ~/.local/bin this would be the user's own folder, and whatever lies there would count as official.
         let shipped = options.shipped.filter(|s| files::apart(s, &own).is_ok());
         let db = Db::open(options.database.as_deref())?;
-        let host = Arc::new(Host::new(options.folder, shipped, own, db, options.http, &options.worker, options.work)?);
+        let host = Arc::new(Host::new(options.folder, shipped, own, user, db, options.http, &options.worker, options.work)?);
         Ok(Plugins { background: Background::new(host.clone()), host })
     }
 
@@ -99,7 +103,10 @@ impl Plugins {
                     Err(line)
                 }
                 None if out.stopped() => Ok(()),
-                None => Err(format!("{} was stopped, because it was switched off or changed", plugin.name())),
+                // Often the plugin in the list now can say more than that.
+                None => Err(self.host.plugin(&plugin.id).and_then(|p| self.host.trouble(&p)).unwrap_or_else(|| {
+                    format!("{} was stopped, because it was switched off or changed", plugin.name())
+                })),
             },
             Ok(()) => Ok(()),
         }
@@ -151,9 +158,11 @@ fn search_one(host: &Arc<Host>, plugin: &Arc<Plugin>, text: &str, wake: &Arc<Wak
     };
     let result = match waiting {
         Some(mut run) => {
+            #[cfg(feature = "testing")]
+            crate::testing::taken(&plugin.id);
             run.wake = wake.clone();
             host.watch(&plugin.id, wake);
-            Ok(run)
+            if host.current(&run.plugin) { Ok(run) } else { Err(Stop::Worker(End::Stopped)) }
         }
         None => match host.place_for_search(end, wake) {
             Some(place) => Run::new(host, plugin, Target::Nowhere, wake.clone(), place, Limits { total: Limits::SEARCH.total, ..host.limits() }),
