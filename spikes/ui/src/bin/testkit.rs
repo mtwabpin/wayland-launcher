@@ -222,19 +222,22 @@ fn pointer(width: u32, height: u32, steps: &[&str]) -> Result<()> {
 
 // ---------- processes ----------
 
-/// Microseconds as libwayland prints them: 32 bits of the real-time clock.
-fn wayland_clock() -> u32 {
+/// Microseconds since midnight UTC, the clock libwayland prints in front of every message.
+fn wayland_clock() -> i64 {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: `t` is a valid out pointer.
     unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut t) };
-    (t.tv_sec as u64 * 1_000_000 + t.tv_nsec as u64 / 1000) as u32
+    t.tv_sec % 86_400 * 1_000_000 + t.tv_nsec / 1000
 }
 
-/// `[1234567.890] ...` to microseconds.
-fn stamp(line: &str) -> Option<u32> {
-    let time = line.trim_start().strip_prefix('[')?.split(']').next()?.trim();
-    let (ms, us) = time.split_once('.')?;
-    Some((ms.trim().parse::<u64>().ok()? * 1000 + us.parse::<u64>().ok()?) as u32)
+/// `[15:04:21.905882] ...` to microseconds since midnight.
+fn stamp(line: &str) -> Option<i64> {
+    let time = line.trim_start().strip_prefix('[')?.split(']').next()?;
+    let mut total = 0.;
+    for part in time.split(':') {
+        total = total * 60. + part.trim().parse::<f64>().ok()?;
+    }
+    Some((total * 1e6) as i64)
 }
 
 /// The moments of a start as the Wayland protocol log shows them. The program can't make these up.
@@ -268,7 +271,7 @@ fn launch(runs: usize, program: &str, args: &[&str]) -> Result<()> {
             let (mut surface, mut attached, mut callback) = (None::<String>, false, None::<String>);
             for line in BufReader::new(log).lines().map_while(Result::ok) {
                 let Some(at) = stamp(&line) else { continue };
-                let at = at.wrapping_sub(zero) as f64 / 1000.;
+                let at = (at - zero).rem_euclid(86_400_000_000) as f64 / 1000.;
                 // Objects print as name#id or name@id, by version of libwayland.
                 let line = line.replace('@', "#");
                 let object = |name: &str| {
@@ -316,23 +319,27 @@ fn launch(runs: usize, program: &str, args: &[&str]) -> Result<()> {
 }
 
 fn sample(pid: i32, seconds: f64, label: &str) -> Result<()> {
+    // Memory first: the longer a program idles, the more of it the kernel may have taken away.
+    let memory = stats::memory(pid);
     let (cpu, switches, gpu, start) = (stats::cpu_time(pid), stats::switches(pid), stats::gpu(pid), Instant::now());
     std::thread::sleep(Duration::from_secs_f64(seconds));
     let took = start.elapsed().as_secs_f64();
     let (cpu2, switches2, gpu2) = (stats::cpu_time(pid), stats::switches(pid), stats::gpu(pid));
-    let (rss, pss) = stats::memory(pid);
-    if rss == 0 {
+    if memory.rss == 0 || stats::memory(pid).rss == 0 {
         bail!("process {pid} is gone");
     }
+    let mib = |kib: u64| kib as f64 / 1024.;
     println!(
-        "{label:<28} cpu%={:.2} wakeups/s={:.1} gpu%={:.2} rss_mib={:.0} pss_mib={:.0} vram_mib={:.0} gtt_mib={:.0}",
+        "{label:<30} cpu%={:.2} wakeups/s={:.1} gpu%={:.2} | rss={:.0} pss={:.0} own={:.0} peak_rss={:.0} | gpu vram={:.0} gtt={:.0} MiB",
         (cpu2 - cpu).as_secs_f64() / took * 100.,
         (switches2 - switches) as f64 / took,
         gpu2.gfx.saturating_sub(gpu.gfx).as_secs_f64() / took * 100.,
-        rss as f64 / 1024.,
-        pss as f64 / 1024.,
-        gpu2.vram_kib as f64 / 1024.,
-        gpu2.gtt_kib as f64 / 1024.,
+        mib(memory.rss),
+        mib(memory.pss),
+        mib(memory.own),
+        mib(memory.peak),
+        mib(gpu2.vram_kib),
+        mib(gpu2.gtt_kib),
     );
     Ok(())
 }

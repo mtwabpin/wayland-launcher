@@ -275,13 +275,13 @@ async fn run(args: Rc<Args>, entries: Rc<Vec<log_view::Entry>>, steps: Steps, cx
             *frames.borrow_mut() = Default::default();
             let skip = opened.panel.read_with(cx, |panel, cx| panel.card.as_ref().map_or(0, |card| card.read(cx).costs.at.len()));
             let (cpu, gpu, wall) = (stats::cpu_time(pid), stats::gpu(pid), stats::now_ns());
-            let (_, before) = stats::memory(pid);
+            let before = stats::memory(pid);
             let rest = (args.seconds as f64 - age() / 1e3 - 0.4).max(0.5);
             sleep(cx, Duration::from_secs_f64(rest)).await;
             let seconds = (stats::now_ns() - wall) as f64 / 1e9;
             let cpu = (stats::cpu_time(pid) - cpu).as_secs_f64();
             let gpu = (stats::gpu(pid).gfx - gpu.gfx).as_secs_f64();
-            let (_, after) = stats::memory(pid);
+            let after = stats::memory(pid);
             let frames = frames.borrow();
             let refresh = opened.window.update(cx, |_, window, cx| window.refresh_interval(cx))?.unwrap_or(Duration::from_micros(16_667)).as_secs_f64() * 1e3;
             let card = opened.panel.read_with(cx, |panel, cx| {
@@ -299,13 +299,13 @@ async fn run(args: Rc<Args>, entries: Rc<Vec<log_view::Entry>>, steps: Steps, cx
             // Pauses between separate wheel strokes aren't missed frames.
             let gaps: Vec<f64> = at.windows(2).map(|w| (w[1] - w[0]) as f64 / 1e6).filter(|gap| args.bench != Bench::Wheel || *gap < 150.).collect();
             let missed: f64 = gaps.iter().map(|gap| (gap / expected).round().max(1.) - 1.).sum();
-            let n = frames.draw_ms.len().max(1) as f64;
+            let n = (at.len().max(1)) as f64;
             println!("seconds {seconds:.1} refresh_ms {refresh:.2} expected_ms {expected:.2}");
             println!("interval_ms {} missed={missed:.0}", stats::summary(&gaps));
-            println!("panel_draw_ms {}", stats::summary(&frames.draw_ms));
-            println!("cpu_percent {:.1} cpu_ms_per_draw {:.2}", cpu / seconds * 100., cpu * 1e3 / n);
-            println!("gpu_percent {:.1} gpu_ms_per_draw {:.2}", gpu / seconds * 100., gpu * 1e3 / n);
-            println!("pss_mib {:.0} -> {:.0}", before as f64 / 1024., after as f64 / 1024.);
+            println!("log_draw_ms {}", stats::summary(&frames.draw_ms));
+            println!("cpu_percent {:.1} cpu_ms_per_frame {:.2}", cpu / seconds * 100., cpu * 1e3 / n);
+            println!("gpu_percent {:.1} gpu_ms_per_frame {:.2}", gpu / seconds * 100., gpu * 1e3 / n);
+            println!("own_mib {:.0} -> {:.0}", before.own as f64 / 1024., after.own as f64 / 1024.);
             if let Some((report, _)) = card {
                 println!("{report}");
             }

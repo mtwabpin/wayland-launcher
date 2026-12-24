@@ -63,13 +63,30 @@ pub fn gpu(pid: i32) -> Gpu {
     clients.values().fold(Gpu::default(), |a, b| Gpu { gfx: a.gfx + b.gfx, vram_kib: a.vram_kib + b.vram_kib, gtt_kib: a.gtt_kib + b.gtt_kib })
 }
 
-/// Resident and proportional memory in KiB.
-pub fn memory(pid: i32) -> (u64, u64) {
+/// Memory in KiB. Idle programs are squeezed by the kernel when memory is short, so what sits in swap counts too.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Memory {
+    pub rss: u64,
+    pub pss: u64,
+    /// The program's own data, in memory or in swap. The part that no other program could share.
+    pub own: u64,
+    /// Largest resident size so far.
+    pub peak: u64,
+}
+
+pub fn memory(pid: i32) -> Memory {
     let text = fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).unwrap_or_default();
-    let field = |name: &str| {
-        text.lines().find_map(|l| l.strip_prefix(name)?.split_whitespace().next()?.parse().ok()).unwrap_or(0)
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+    let field = |text: &str, name: &str| {
+        text.lines().find_map(|l| l.strip_prefix(name)?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0)
     };
-    (field("Rss:"), field("Pss:"))
+    let swap = field(&text, "SwapPss:");
+    Memory {
+        rss: field(&text, "Rss:"),
+        pss: field(&text, "Pss:") + swap,
+        own: field(&text, "Pss_Anon:") + swap,
+        peak: field(&status, "VmHWM:"),
+    }
 }
 
 pub fn percentile(sorted: &[f64], p: f64) -> f64 {
