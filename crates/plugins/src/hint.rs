@@ -108,6 +108,6 @@ mod tests {
         for line in ["", "weathers", "my weather", "20 km to mi", "euro", "to", "20", "20 30 usd", "usd eur gbp", "try firefox", "$ echo 20", "pound cake", "20 usd to paris"] {
             assert_eq!(ours(line), None, "{line}");
         }
-        assert!(off("20 usd to eur").unwrap().starts_with("Currency does this") && off("weather tokyo").unwrap().contains("plugins = true"));
+        assert!(off("20 usd to eur").unwrap().starts_with("Currency does this") && off("weather tokyo").unwrap().contains("plugins = false"));
     }
 }

@@ -553,7 +553,8 @@ mod tests {
         fs::create_dir_all(p.0.0.join("system/config.toml")).unwrap();
         fs::write(p.0.0.join("user/themes/x.toml"), b"\xff\xfe").unwrap();
         let l = p.settings().read();
-        assert_eq!((l.config, l.problems.len()), (Config::default(), 3), "{:?}", l.problems);
+        // Nobody knows what it says about plugins, so they stay off.
+        assert_eq!((l.config, l.problems.len()), (Config { plugins: false, ..Config::default() }, 3), "{:?}", l.problems);
         assert!(l.problems[0].contains("UTF-8") && l.problems[2].contains("doesn't exist"));
         // Whatever is in the file, reading it ends without a panic.
         let pieces = [
