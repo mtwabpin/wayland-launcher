@@ -13,6 +13,8 @@ pub trait Store: Send + Sync + 'static {
     fn typed(&self, line: &str);
     /// Lines the user typed, newest first, without repeats.
     fn history(&self, limit: usize) -> Vec<String>;
+    /// Take a line out of the history, or all of them.
+    fn forget(&self, line: Option<&str>);
     /// Wait until everything is saved.
     fn flush(&self) {}
 }
@@ -43,6 +45,9 @@ impl Store for Memory {
         let mut lines = self.1.lock().unwrap();
         lines.retain(|l| l != line);
         lines.push(line.into());
+    }
+    fn forget(&self, line: Option<&str>) {
+        self.1.lock().unwrap().retain(|l| line.is_some_and(|line| l != line));
     }
     fn history(&self, limit: usize) -> Vec<String> {
         self.1.lock().unwrap().iter().rev().take(limit).cloned().collect()

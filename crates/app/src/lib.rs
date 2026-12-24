@@ -1,5 +1,5 @@
 //! Puts the parts together, without a window. New providers are added here and nowhere else.
-use launcher_core::{Engine, Event, Provider, config::Config, server, store::Memory};
+use launcher_core::{Database, Engine, Event, Line, Provider, Tone, config::Config, paths, server};
 use std::sync::Arc;
 
 /// Things the window can't do itself: `Event::Notify` and `Event::Open`.
@@ -12,7 +12,11 @@ pub fn outside(event: &Event) {
 pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::Error> {
     let claim = server::claim("")?;
     let providers: Vec<Arc<dyn Provider>> = vec![Arc::new(launcher_tools::Tools), Arc::new(launcher_apps::Apps)];
-    let (engine, events) = Engine::new(Config::default(), Arc::new(Memory::default()), providers);
+    let (log, problem) = Database::open(&paths::state());
+    let (engine, events) = Engine::new(Config::default(), Arc::new(log), providers);
+    if let Some(p) = problem {
+        engine.notice("log", vec![Line::toned(&p, Tone::Warn)]);
+    }
     server::start(claim, &engine)?;
     Ok((engine, events))
 }

@@ -1,5 +1,5 @@
 //! Connects the window, the providers and the log. The window calls these functions and listens to `Event`s; nothing here blocks it.
-use crate::entry::{Entry, EntryId, Line, Source, State};
+use crate::entry::{Block, Entry, EntryId, Line, Source, State};
 use crate::page::{Card, Page, PageEvent};
 use crate::provider::{Activation, After, Call, CommandInfo, Output, Provider, Query};
 use crate::store::Store;
@@ -330,6 +330,13 @@ impl Engine {
         out.0.finish(result);
     }
 
+    /// Something the launcher itself has to say, such as a mistake in the settings.
+    pub fn notice(&self, about: &str, lines: Vec<Line>) {
+        let out = self.entry(about, Source::Plugin { id: crate::NAME.into(), why: String::new() });
+        out.block(Block::Text(lines));
+        self.finish(&out, Ok(()));
+    }
+
     fn failure(&self, input: &str, error: &str) {
         let out = self.entry(input, Source::User);
         self.finish(&out, Err(error.into()));
@@ -531,7 +538,7 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Block, Icon, Kind, store::Memory};
+    use crate::{Icon, Kind, store::Memory};
 
     struct Echo;
     impl Provider for Echo {
