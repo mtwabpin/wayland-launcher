@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
 use zbus::connection::Builder;
-use zbus::{Connection, DynamicType, OwnedVariant, Type, fdo};
+use zbus::{Connection, DynamicType, OwnedVariant, Type, Variant, fdo};
 
 #[derive(Clone, Debug)]
 pub struct Buses {
@@ -43,6 +43,10 @@ impl Buses {
         self.on(&self.session, work)
     }
 
+    pub fn on_system<T>(&self, work: impl AsyncFnOnce(Bus) -> zbus::Result<T>) -> zbus::Result<T> {
+        self.on(&self.system, work)
+    }
+
     fn on<T>(&self, address: &Option<String>, work: impl AsyncFnOnce(Bus) -> zbus::Result<T>) -> zbus::Result<T> {
         let address = address.as_deref().ok_or_else(|| zbus::Error::Address("there is none".into()))?;
         zbus::block_on(async { work(Bus(Builder::address(address).method_timeout(self.patience).build().await?)).await })
@@ -60,6 +64,9 @@ impl Bus {
     /// All properties of an interface.
     pub async fn properties(&self, (service, path, interface): Place<'_>) -> zbus::Result<Properties> {
         self.call((service, path, "org.freedesktop.DBus.Properties"), "GetAll", &interface).await.map(Properties)
+    }
+    pub async fn set(&self, (service, path, interface): Place<'_>, name: &str, value: Variant<'_>) -> zbus::Result<()> {
+        self.call((service, path, "org.freedesktop.DBus.Properties"), "Set", &(interface, name, value)).await
     }
     pub async fn names(&self) -> zbus::Result<Vec<String>> {
         self.call(("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus"), "ListNames", &()).await
