@@ -47,10 +47,12 @@ local function load(typing)
   error(reason(new), 0)
 end
 
-local function day_of(kept)
-  local ok, text = pcall(function() return time.format(time.parse(kept.day), "%-d %B %Y") end)
-  return ok and text or kept.day
+local function written(day, format)
+  local ok, text = pcall(function() return time.format(time.parse(day), format) end)
+  return ok and text or day
 end
+
+local function day_of(kept) return written(kept.day, "%-d %B %Y") end
 
 -- ---------- reading ----------
 
@@ -146,7 +148,7 @@ local function chart(kept)
   end
   local values, labels = {}, {}
   for _, row in ipairs(rows) do
-    if type(row.rate) == "number" then values[#values + 1], labels[#labels + 1] = row.rate, row.date end
+    if type(row.rate) == "number" then values[#values + 1], labels[#labels + 1] = row.rate, written(row.date, "%-d %b") end
   end
   if #values < 2 then return empty end
   return { id = "chart", title = "1 " .. from .. " in " .. to .. ", last 90 days", chart = "line", series = values, labels = labels, column = 2 }

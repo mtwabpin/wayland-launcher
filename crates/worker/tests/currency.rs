@@ -92,7 +92,7 @@ fn while_typing() {
     let much = l.search("1000 eur to usd")[0].clone();
     assert_eq!(much.title, "1,250.00 USD");
     l.activate(&much);
-    l.wait(|e| if let Event::Copy(text) = e { Some(assert_eq!(text, "1250.00")) } else { None });
+    assert_eq!(l.wait(|e| if let Event::Copy(text) = e { Some(text.clone()) } else { None }), "1250.00");
     assert!(l.search("5 cup")[0].score < item.score);
     assert_eq!(bank.asked().len(), 1);
 }
@@ -136,5 +136,6 @@ fn on_a_page() {
     assert_eq!(bank.asked().len(), 0);
     l.engine.page_event(&p, PageEvent::Submit { card: "form".into(), values: [("amount", "5"), ("from", "usd"), ("to", "gbp")].map(|(k, v)| (k.to_string(), json!(v))).into() });
     assert!(next("result").contains("3.20 GBP"));
-    assert!(next("chart").contains("0.62"));
+    let chart = next("chart");
+    assert!(["0.62", "\"22 Dec\"", "\"23 Dec\""].iter().all(|part| chart.contains(part)), "{chart}");
 }
