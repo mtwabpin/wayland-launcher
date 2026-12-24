@@ -1,0 +1,32 @@
+id = "currency"
+name = "Currency"
+version = "1.0.0"
+api = 1
+main = "main.lua"
+about = "Converts money with the reference rates of central banks"
+events = ["opened"]
+
+[[command]]
+name = "currency"
+usage = "[[<amount>] <from> [<to>]]"
+about = "Convert money: currency 20 usd to eur. Alone, it opens a page"
+
+[search]
+why = "Shows the result while you type “20 usd to eur”"
+min = 4
+
+[[setting]]
+name = "home"
+label = "Your currency"
+about = "Used when you don't write where to convert to"
+default = "EUR"
+
+[[setting]]
+name = "others"
+label = "Other currencies"
+about = "Shown in tables, with commas between them"
+default = "USD, GBP, JPY, CHF, CNY"
+
+[permissions]
+internet = { hosts = ["api.frankfurter.dev"], why = "Gets the rates of all currencies, twice a day at most. What you convert is only sent for the chart on its page, and never the amount" }
+copy = { why = "Enter on a result copies the amount" }
