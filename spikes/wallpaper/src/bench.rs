@@ -41,7 +41,7 @@ pub fn run(mut a: Args) -> Result<(), String> {
             r.timed(|r| r.draw(&s, &frame, None, false));
             unsafe { r.gl.finish() };
             wall.push(ms(start.elapsed()));
-            gpu.extend(r.gpu_times(true).into_iter().map(ms));
+            gpu.extend(r.gpu_times(true).into_iter().flatten().map(ms));
         }
         if each {
             println!("{name} {}", gpu.iter().map(|t| format!("{t:.2}")).collect::<Vec<_>>().join(" "));
@@ -55,5 +55,28 @@ pub fn run(mut a: Args) -> Result<(), String> {
         r.delete(s);
     }
     picture.delete(&r);
+    Ok(())
+}
+
+/// `latency SECONDS`: stands in for the compositor or a browser. It gives the GPU a small job 120 times a second and
+/// measures how long each takes to come back, which is how much a wallpaper holds other programs up.
+pub fn latency(mut a: Args) -> Result<(), String> {
+    let seconds = args::parse("seconds", &a.word().ok_or("latency needs SECONDS")?, 0.1, 600.0)?;
+    a.finish()?;
+    let egl = egl::Egl::new(egl::Target::Surfaceless, false)?;
+    let mut r = Renderer::new(egl.gl())?;
+    let _picture = Offscreen::new(&r, 1920, 1080)?;
+    let s = r.compile("small", "void mainImage(out vec4 c, in vec2 p) { c = vec4(p / resolution, 0.0, 1.0); }")?;
+    let frame = Frame { width: 1920, height: 1080, time: 0.0, date: [0.0; 4], theme: Theme::named("gruvbox")?, params: &[] };
+    let (start, mut took) = (Instant::now(), vec![]);
+    while start.elapsed().as_secs_f64() < seconds {
+        let t = Instant::now();
+        r.draw(&s, &frame, None, false);
+        unsafe { r.gl.finish() };
+        took.push(t.elapsed().as_secs_f64() * 1000.0);
+        std::thread::sleep(Duration::from_micros(8333).saturating_sub(t.elapsed()));
+    }
+    let t = sorted(took);
+    println!("{} jobs: median {:.2} ms, p95 {:.2}, p99 {:.2}, max {:.2}", t.len(), percentile(&t, 50.0), percentile(&t, 95.0), percentile(&t, 99.0), percentile(&t, 100.0));
     Ok(())
 }

@@ -203,8 +203,9 @@ impl Renderer {
         out
     }
 
-    /// GPU time of finished `timed` calls, oldest first. With `wait` it blocks until all are finished.
-    pub fn gpu_times(&mut self, wait: bool) -> Vec<Duration> {
+    /// GPU time of finished `timed` calls, oldest first, `None` where the driver says the clock was disturbed.
+    /// With `wait` it blocks until all are finished.
+    pub fn gpu_times(&mut self, wait: bool) -> Vec<Option<Duration>> {
         let mut out = vec![];
         while let Some(&q) = self.pending_queries.front() {
             unsafe {
@@ -212,9 +213,7 @@ impl Renderer {
                     break;
                 }
                 let ns = self.gl.get_query_parameter_u64(q, glow::QUERY_RESULT);
-                if self.gl.get_parameter_i32(GPU_DISJOINT) == 0 {
-                    out.push(Duration::from_nanos(ns));
-                }
+                out.push((self.gl.get_parameter_i32(GPU_DISJOINT) == 0).then_some(Duration::from_nanos(ns)));
             }
             self.idle_queries.push(self.pending_queries.pop_front().unwrap());
         }
