@@ -189,6 +189,13 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
                 let cells = (0..40)
                     .map(|x| {
                         if y == 6 && (12..19).contains(&x) {
+        "long" => {
+            let code = Body::Code { text: "x = 1\n".repeat(50_000), language: "Lua".into() };
+            let text = Body::Text(vec![Line::plain(&"words ".repeat(50_000))]);
+            let lines = Body::Text((0..4900).map(|i| Line::plain(&format!("line {i}"))).collect());
+            let keys = vec![("n".into(), "New".into())];
+            Page { keys, ..page(&"long ".repeat(50_000), 1, vec![card("text", "", 0, text), card("code", "", 0, code), card("lines", "", 0, lines)]) }
+        }
                             '█'
                         } else if (x, y) == (28, 10) {
                             '●'

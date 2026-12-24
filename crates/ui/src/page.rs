@@ -1,6 +1,7 @@
 //! A plugin's page, which takes the place of the prompt and the log until it is closed. state.rs knows what is on it and what the keys do,
 //! view.rs draws it, and here is what connects them with the window and the engine.
 mod chart;
+mod fit;
 mod form;
 mod graphic;
 mod picture;
