@@ -28,7 +28,7 @@ struct Origin<'a> {
 impl Word<'_> {
     /// A line for the driver itself, such as `#extension`.
     pub fn is_directive(&self) -> bool {
-        self.text.starts_with('#')
+        self.text.len() > 2 && self.text.starts_with('#')
     }
 }
 
@@ -40,11 +40,12 @@ pub struct Joined {
 
 impl Joined {
     pub fn new(source: &str) -> Joined {
+        // A `\r` alone ends a line as well.
+        let source = source.replace("\r\n", "\n").replace('\r', "\n");
         let (mut text, mut lines) = (String::with_capacity(source.len()), vec![]);
         for line in source.split_inclusive('\n') {
             lines.push(text.len());
-            let end = line.trim_end_matches(['\n', '\r']);
-            text += end.strip_suffix('\\').filter(|_| end.len() < line.len()).unwrap_or(line);
+            text += line.strip_suffix("\\\n").unwrap_or(line);
         }
         Joined { text, lines }
     }
@@ -106,11 +107,16 @@ impl Joined {
                 _ if !on => {}
                 "define" => p.define(rest).ok_or_else(|| odd("this #define can't be read"))?,
                 "undef" => drop(rest.first().map(|name| p.macros.remove(name.text))),
-                "version" | "extension" | "pragma" => {
+                "version" | "extension" => {
+                    // The driver gets this line as it is, so it must be one, and without a comment in it.
                     let last = line[line.len() - 1];
-                    out.push(Word { text: &self.text[line[0].at..last.at + last.text.len()], ..self.word(&line[0]) });
+                    let text = &self.text[line[0].at..last.at + last.text.len()];
+                    if !text.bytes().all(|c| matches!(c, b' '..=b'~' | b'\t')) || text.contains('/') {
+                        return Err(odd("this line has something in it that doesn't belong there"));
+                    }
+                    out.push(Word { text, ..self.word(&line[0]) });
                 }
-                "line" => {}
+                "line" | "pragma" => {}
                 "error" => return Err(odd("the shader says it can't be used here (#error)")),
                 _ => return Err(odd(&format!("#{command} isn't known"))),
             }
@@ -119,7 +125,12 @@ impl Joined {
             return Err("an #if has no #endif".into());
         }
         p.expand(code, &mut out, 0)?;
-        Ok(out)
+        // What isn't GLSL could mean something else to the driver than here.
+        let known = |w: &Word| w.is_directive() || w.text.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.+-/*%<>[](){}^|&~=!:;,?".contains(&c));
+        match out.iter().find(|w| !known(w)) {
+            Some(w) => Err(format!("line {}: “{}” isn't part of GLSL", w.line, w.text.escape_debug())),
+            None => Ok(out),
+        }
     }
 }
 
@@ -405,6 +416,16 @@ mod tests {
     fn a_word_cut_by_a_backslash() {
         same("whi\\\nle(true){}\nx", "while\n(true){}\nx");
         same("#define W whi\\\r\nle\nW", "\n\nwhile");
+    }
+
+    #[test]
+    fn nothing_passes_that_only_the_driver_would_read() {
+        same("a; // b\rc;\r\nd;", "a;\nc;\nd;");
+        same("#pragma x\rwhile (true) {}\n#extension GL_X : enable\rb", "\nwhile (true) {}\n#extension GL_X : enable\nb");
+        same("f\u{b}(\u{c}x)", "f(x)");
+        for bad in ["é", "a # b", "a \\ b", "\"", "\0", "x\u{a0}y", "#extension GL_X /*\n*/ : enable", "#version 300 es \u{1} x"] {
+            assert!(done(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

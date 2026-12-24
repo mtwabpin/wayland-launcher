@@ -21,7 +21,7 @@ pub fn tokens(source: &str) -> Vec<Token<'_>> {
                 i += 1;
                 continue;
             }
-            c if c.is_ascii_whitespace() => {
+            c if c.is_ascii_whitespace() || c == 0x0B => {
                 i += 1;
                 continue;
             }
@@ -70,9 +70,12 @@ fn number(b: &[u8]) -> usize {
         .unwrap_or(b.len())
 }
 
-/// The value of a number as written in GLSL: `64`, `1.`, `0.5f`, `10u`.
+/// The value of a number as written in GLSL: `64`, `1.`, `0.5f`, `10u`. None for a name, such as `nan`, and for `010`, which is 8.
 pub fn value(text: &str) -> Option<f64> {
-    text.trim_end_matches(['f', 'F', 'u', 'U']).parse().ok()
+    let number = text.trim_end_matches(['f', 'F', 'u', 'U']);
+    let digits = number.bytes().all(|c| c.is_ascii_digit());
+    let plain = number.starts_with(|c: char| c.is_ascii_digit() || c == '.') && !(digits && number.len() > 1 && number.starts_with('0'));
+    if plain { number.parse().ok() } else { None }
 }
 
 pub fn is_name(text: &str) -> bool {
@@ -126,9 +129,19 @@ mod tests {
     fn splits_code_and_skips_comments() {
         assert_eq!(texts("a+=1.5e-3/*x*/;// for(\ni++ >= .5"), ["a", "+=", "1.5e-3", ";", "i", "++", ">=", ".5"]);
         assert_eq!(texts("/* never closed for("), [""; 0]);
-        assert_eq!(texts("é for"), ["é", "for"]);
+        assert_eq!(texts("é for\u{b}("), ["é", "for", "("]);
         let t = tokens("#define A b\nc");
         assert_eq!(t.iter().map(|t| (t.text, t.directive)).collect::<Vec<_>>(), [("#", 1), ("define", 1), ("A", 1), ("b", 1), ("c", 0)]);
+    }
+
+    #[test]
+    fn reads_numbers_only() {
+        for (text, v) in [("64", 64.0), ("1.", 1.0), (".5f", 0.5), ("10u", 10.0), ("0", 0.0), ("0.5", 0.5), ("1e3", 1000.0)] {
+            assert_eq!(value(text), Some(v), "{text}");
+        }
+        for text in ["nan", "NaN", "inf", "infinity", "010", "0x10", "+5", "", "f"] {
+            assert_eq!(value(text), None, "{text}");
+        }
     }
 
     #[test]

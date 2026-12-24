@@ -596,6 +596,8 @@ mod tests {
             "int i; for (i = 0; i < 9; i++) {}",
             "const int N = 4; { int N = 2000000000; for (int i = 0; i < N; i++) x++; }",
             "const int N = 4; { int a, N; for (int i = 0; i < N; i++) x++; }",
+            "int nan = 2000000; for (int i = 0; i < nan; i++) x++;",
+            "for (int i = 07777; i < 7777; i++) x++;",
             "for (int i = 0; i < 256; i++) for (int j = 0; j < 256; j++) x++;",
         ] {
             assert_eq!(asks(&body(s)).unwrap().0, 1, "{s}");
@@ -651,6 +653,7 @@ mod tests {
         refused("float a[5000];", "too big");
         refused("struct S { vec4 a[100]; }; S s[100];", "too big");
         refused("float a[1 << 20];", "length");
+        refused("const int nan = 9999; float a[nan];", "too big");
         assert!(guard("const float a[5000];").is_ok());
         for s in ["for (int i = 0)", "while true {}", "for (int i = 0; bool b = true;) {}", "do {} if (true);", "for (int i = 0; i < 9) {}"] {
             assert!(guard(&body(s)).is_err(), "{s}");

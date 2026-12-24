@@ -113,6 +113,7 @@ pub fn answer(memory: u64) -> String {
     let peak = status.split("VmHWM:").nth(1).and_then(|s| s.split_whitespace().next()).unwrap_or("0");
     match result {
         Ok(()) => format!("fine {peak}"),
-        Err(e) => format!("wrong {e}"),
+        // It has to fit into the pipe, because nobody reads before the end. A file full of mistakes makes a long list.
+        Err(e) => format!("wrong {}", e.chars().take(4000).collect::<String>()),
     }
 }
