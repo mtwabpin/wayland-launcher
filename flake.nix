@@ -38,6 +38,11 @@
         };
       };
 
+      nixosModules.default = import ./nix/module.nix { inherit self name; };
+      homeModules.default = import ./nix/module.nix { inherit self name; home = true; };
+
+      checks.${system} = import ./nix/checks.nix { inherit self name pkgs; otherNixpkgs = nixpkgs-rust; };
+
       devShells.${system}.default = pkgs.mkShell {
         nativeBuildInputs = lib.attrValues newerRust ++ (with pkgs; [
           pkg-config cmake mold
