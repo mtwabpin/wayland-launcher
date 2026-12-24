@@ -4,6 +4,7 @@ mod icons;
 mod keys;
 mod log;
 mod look;
+mod page;
 mod panel;
 #[cfg(debug_assertions)]
 mod sample;
