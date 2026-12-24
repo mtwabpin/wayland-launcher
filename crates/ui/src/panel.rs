@@ -472,6 +472,11 @@ impl Panel {
         cx.notify();
     }
 
+    /// The most that the panel can fill.
+    pub fn room(&self) -> Size<Pixels> {
+        self.window.as_ref().map(|w| w.size).unwrap_or_default()
+    }
+
     /// Puts text into the prompt, with the caret at its end.
     pub fn fill(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.window else { return };
@@ -964,10 +969,10 @@ impl Panel {
 }
 
 /// The last line of the panel: keys, and what they do.
-pub(crate) fn hints(keys: &[(&'static str, &'static str)], look: &Look) -> Div {
-    let hint = |(key, text): &(&'static str, &'static str)| {
-        let key = div().font_family(MONO).font_weight(FontWeight::MEDIUM).text_color(look.fg).child(*key);
-        div().flex().items_baseline().gap(px(5.)).child(key).child(*text)
+pub(crate) fn hints(keys: &[(&str, &str)], look: &Look) -> Div {
+    let hint = |(key, text): &(&str, &str)| {
+        let key = div().font_family(MONO).font_weight(FontWeight::MEDIUM).text_color(look.fg).child(key.to_string());
+        div().flex().items_baseline().gap(px(5.)).child(key).child(text.to_string())
     };
     div()
         .flex()
