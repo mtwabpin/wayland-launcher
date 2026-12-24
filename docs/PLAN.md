@@ -1,6 +1,7 @@
 # Wayland launcher: plan
 
-Working title. Status: milestone 0 approved on 2026-12-24. Later milestones are still a draft.
+Working title. Status on 2026-12-24: milestone 0 is over, and the owner wants the real launcher as fast as possible. Work goes through the
+milestones without waiting for approval between them.
 
 **Interactive mockup:** `docs/mockup/index.html`, open it in a browser. It shows the prompt, log, pages and shaders with sample data.
 It is there to choose the look and window style, not code to build on.
@@ -179,15 +180,18 @@ The Kit version is pinned and updated on purpose, not automatically.
 app's process. We want both languages in separate workers. Its permission and page design are worth studying before milestone 2.
 
 ```
-crates/core        commands, parser, log, timers, config. No GTK, no Wayland
-crates/plugin-api  manifest, permissions, page format, shared test cases
-crates/worker      Lua and QuickJS, sandbox
-crates/desktop     apps, windows, D-Bus services
+crates/core        shared types, engine, prompt parser, log, themes, config, socket messages. No GPUI, no Wayland
+crates/apps        desktop entries, icons, search, starting programs
+crates/tools       calculator, units, dates, timers, "$" commands
+crates/plugins     manifest, permissions, Lua and QuickJS workers, sandbox
+crates/desktop     windows, media, sound, network, session, clipboard
 crates/shader      header parser, GLSL renderer, image export
 crates/wallpaper   background process
-crates/ui          GPUI window and pages
-crates/cli         command line
+crates/app         puts the providers together, without a window
+crates/ui          GPUI window and pages. The only crate that touches GPUI
+crates/cli         the `launcher` command
 ```
+Apps, tools, desktop control and the plugin host are all a `Provider` (`crates/core/src/provider.rs`): search results, commands, output to the log.
 
 **Compositors:** Umbriel first, then niri, Hyprland, Sway, KDE and COSMIC, which list layer-shell support. GNOME doesn't, so there it
 opens as a normal window and wallpapers are exported images.
@@ -205,8 +209,17 @@ opens as a normal window and wallpapers are exported images.
 
 Milestone 1 replaces Noctalia's launcher. Milestone 4 needs only milestone 0, so it can run beside 1 and 2.
 
-**Agents (herdr):** one agent for milestone 0, which splits it into parallel subagents. After that at most three, in separate git worktrees: core and plugins, UI and pages,
-shaders and wallpaper. `plugin-api` and the messages between processes are agreed first, because all three depend on them.
+**Tracks:** one lead agent and one subagent per track, each in its own git worktree: UI, apps, core, tools, plugins, shaders and wallpaper, desktop
+control, Nix. All start at once, whatever milestone they belong to. The interfaces in `crates/core` are agreed first and changed only by the lead.
+
+**Drops for the owner to try**, each with a git tag. One that is ready earlier ships earlier.
+| Tag | What it adds |
+|---|---|
+| `drop-1` | Opens apps: search with icons, most used first, `$` commands, calculator, the look of the mockup |
+| `drop-2` | Milestone 1 complete, with the NixOS module |
+| `drop-3` | Plugins and pages |
+| `drop-4` | Shaders and wallpaper |
+| `drop-5` | Desktop control |
 
 ## 9. Testing
 - Core parsers: unit tests, plus random input for the prompt, pipes and manifests.
@@ -218,7 +231,7 @@ shaders and wallpaper. `plugin-api` and the messages between processes are agree
 ## 10. Risks
 | Risk | Answer |
 |---|---|
-| Scope: this is a large project | Each milestone is useful alone. Nothing from a later one starts early |
+| Scope: this is a large project | Each drop is useful alone. The tracks share only the interfaces in `crates/core` |
 | GPUI changes often, or a Linux feature is incomplete | Pinned version, one crate that touches it, tested in milestone 0 with GTK4 as fallback |
 | Animated wallpapers drain the battery | Still picture by default on battery |
 | `exec` weakens the sandbox | Named programs only, clear warning, off by default |

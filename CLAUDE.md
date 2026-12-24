@@ -8,9 +8,11 @@ Read `docs/PLAN.md` first. It holds the decisions, the milestones and what "done
 - **Work in parallel where parts don't depend on each other.** Use as many subagents as you need when it gets the work done faster: you
   decide the number. Give each its own folder or git worktree and a clear, separate task. Check their results yourself before you call
   something done.
-- **Share the machine:** 12 threads and 30 GB of memory, used by the owner and other agents. Cap each build with `CARGO_BUILD_JOBS=4`,
-  and don't run two GPUI builds at once. Check the load before you start more, and run no more builds at once than the processor and
-  memory can take. Final measurements run alone.
+- **Share the machine:** 12 threads and 30 GB of memory, used by the owner and other agents. Our builds may use up to 8 threads in total.
+  Only one GPUI build at a time, in one shared target folder. Check the load before you start more. Final measurements run alone.
+- **Speed matters:** the owner wants a launcher they can use soon. Ship small working drops (docs/PLAN.md section 8), merge often, keep `main`
+  working. Each track tests its own crate, and each merge gets one short end-to-end run in the nested compositor.
+- **Interfaces** between crates are in `crates/core`. Only the lead changes them. The name of the launcher is only in `launcher_core::NAME`.
 - **This is the owner's live desktop** (compositor Umbriel, shell Noctalia).
   - Test in a nested or headless compositor first. Use the real session only for short checks that need it.
   - Every test window and wallpaper closes itself after a few seconds, even if it hangs. Never take exclusive keyboard focus without that.
