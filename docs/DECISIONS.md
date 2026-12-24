@@ -11,6 +11,8 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **Only the centred panel** for now. The side and full-screen styles of the mockup stay possible later, as the plan says.
 - **The settings of a wallpaper say what one sees:** koi has 0 to 3 fish near the surface. Before, it was minutes of rest (`rest`), a leftover from the
   app it comes from. A value saved under that name is ignored.
+- **The small pictures of the wallpapers are drawn once and come with the launcher**, with the settings each wallpaper starts with, in the
+  standard dark theme. Other settings or colours only show in the large preview: so the page is complete at once.
 - **Pinned apps are the most used ones** until the user pins some. In the mockup they are fixed.
 - **Descriptions count in the search only from four letters on**, and after names: otherwise "the" finds nearly every command.
 - **Keys are safe from about 20 ms after the launcher key.** Before that the compositor is still starting `launcher toggle`, and no program can catch them.

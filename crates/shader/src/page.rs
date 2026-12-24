@@ -1,6 +1,6 @@
 //! The page “Wallpaper”: a gallery, a preview, settings and buttons. Only what is on it; `provider` does what the user asks for there.
 use crate::gallery::Entry;
-use crate::{Choice, Saved, photo};
+use crate::{Choice, Saved, photo, thumbs::Small};
 use launcher_core::page::{Body, Button, Card, Field, Input, Page, Picture, Tile};
 use launcher_core::{Line, Tone};
 use serde_json::Value;
@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 pub const ID: u64 = 1;
 const EVERY: &str = "All monitors";
-/// More than any small picture has.
-const MAX_PICTURE: u64 = 4 << 20;
+/// The shader that shows a picture of the user's.
+const PHOTO: &str = "photo";
 
 /// What a change on the page means for the rest.
 #[derive(Debug, PartialEq)]
@@ -23,7 +23,7 @@ pub enum Change {
 }
 
 pub struct State {
-    list: Vec<(Entry, PathBuf)>,
+    list: Vec<(Entry, Small)>,
     pictures: Vec<Option<Picture>>,
     monitors: Vec<String>,
     /// Where it goes. None: on every monitor.
@@ -43,11 +43,11 @@ pub struct State {
 
 /// The shader in the list that this is.
 fn id(c: &Choice) -> &str {
-    if c.shader.starts_with("photo:") { "photo" } else { &c.shader }
+    if c.shader.starts_with("photo:") { PHOTO } else { &c.shader }
 }
 
 impl State {
-    pub fn new(list: Vec<(Entry, PathBuf)>, monitors: Vec<String>, saved: Saved, values: BTreeMap<String, f32>) -> State {
+    pub fn new(list: Vec<(Entry, Small)>, monitors: Vec<String>, saved: Saved, values: BTreeMap<String, f32>) -> State {
         let mut s = State {
             pictures: vec![None; list.len()], list, monitors, monitor: None, saved, values, at: 0, sent: 0, changed: BTreeMap::new(), round: 0, message: None,
         };
@@ -60,7 +60,7 @@ impl State {
     }
 
     /// Other shaders, or another theme. What the user did stays.
-    pub fn new_list(&mut self, list: Vec<(Entry, PathBuf)>) {
+    pub fn new_list(&mut self, list: Vec<(Entry, Small)>) {
         let at = self.entry().map(|e| e.id.clone()).unwrap_or_default();
         self.pictures = vec![None; list.len()];
         self.list = list;
@@ -70,13 +70,24 @@ impl State {
 
     /// True when there are new ones.
     pub fn new_pictures(&mut self) -> bool {
-        let mut new = false;
-        for ((_, path), picture) in self.list.iter().zip(&mut self.pictures).filter(|p| p.1.is_none()) {
-            let small = std::fs::metadata(path).is_ok_and(|m| m.len() < MAX_PICTURE);
-            *picture = small.then(|| std::fs::read(path).ok()).flatten().map(|bytes| Picture(bytes.into()));
+        let (mut new, photo) = (false, self.photo().and_then(|p| Small::of_photo(&p)));
+        for ((e, small), picture) in self.list.iter().zip(&mut self.pictures).filter(|p| p.1.is_none()) {
+            let small = if e.id == PHOTO { photo.as_ref() } else { Some(small) };
+            *picture = small.and_then(Small::read).map(|bytes| Picture(bytes.into()));
             new |= picture.is_some();
         }
         new
+    }
+
+    /// The photo behind the tile of the same name: the one chosen here, else the one that is on.
+    pub fn photo(&self) -> Option<PathBuf> {
+        self.choice_of(&self.list.iter().find(|e| e.0.id == PHOTO)?.0).photo
+    }
+
+    /// What has a tile here and isn't in the gallery, as `Gallery::find` wants it: shaders from elsewhere, and the photo.
+    pub fn others(&self) -> Vec<String> {
+        let elsewhere = self.list.iter().map(|e| &e.0.id).filter(|id| id.contains(['/', ':'])).cloned();
+        elsewhere.chain(self.photo().map(|p| format!("photo:{}", p.display()))).collect()
     }
 
     /// True when the page has to say something else now.
@@ -141,7 +152,10 @@ impl State {
 
     /// The shader the user looks at, with its settings: those made here, else those it is shown with.
     fn choice(&self) -> Choice {
-        let Some(e) = self.entry() else { return Choice::default() };
+        self.entry().map(|e| self.choice_of(e)).unwrap_or_default()
+    }
+
+    fn choice_of(&self, e: &Entry) -> Choice {
         let mut c = self.changed.get(&e.id).cloned().unwrap_or_else(|| {
             let saved = || self.now().into_iter().chain(&self.saved.all).chain(self.saved.monitors.values());
             saved().find(|c| id(c) == e.id).cloned().unwrap_or_default()
@@ -157,7 +171,7 @@ impl State {
         match self.choice() {
             Choice { photo: None, .. } if e.header.needs_photo => Err("Choose a photo first, in the settings below.".into()),
             // As the command `wallpaper` does it, so that both mean the same picture.
-            Choice { photo: Some(p), params, .. } if e.id == "photo" => Ok(Choice { shader: format!("photo:{}", p.display()), params, photo: None }),
+            Choice { photo: Some(p), params, .. } if e.id == PHOTO => Ok(Choice { shader: format!("photo:{}", p.display()), params, photo: None }),
             c => Ok(c),
         }
     }
@@ -187,7 +201,12 @@ impl State {
         }
         let Some(e) = self.entry() else { return Change::Nothing };
         match (param, value) {
-            (Some("photo"), Value::String(path)) => choice.photo = (!path.trim().is_empty()).then(|| crate::provider::full(path)),
+            (Some("photo"), Value::String(path)) => {
+                choice.photo = (!path.trim().is_empty()).then(|| crate::provider::full(path));
+                if e.id == PHOTO {
+                    self.pictures[self.at] = None;
+                }
+            }
             (Some(param), value) => {
                 let Some(p) = e.header.params.iter().find(|p| p.id == param) else { return Change::Nothing };
                 let number = match value {
@@ -201,6 +220,7 @@ impl State {
         }
         self.changed.insert(choice.shader.clone(), choice);
         self.message = None;
+        self.new_pictures();
         Change::Look
     }
 
@@ -237,7 +257,8 @@ impl State {
         if every {
             "In use".into()
         } else if names.is_empty() {
-            String::new()
+            // Without a picture its tile would look like one that failed to load.
+            if shader == PHOTO { "Your own".into() } else { String::new() }
         } else {
             format!("On {}", names.join(", "))
         }
@@ -262,7 +283,7 @@ impl State {
     pub fn preview(&self) -> Card {
         let c = self.choice();
         let source = match &c.photo {
-            Some(p) if c.shader == "photo" => format!("photo:{}", p.display()),
+            Some(p) if c.shader == PHOTO => format!("photo:{}", p.display()),
             Some(p) => format!("{} photo:{}", c.shader, p.display()),
             None => c.shader,
         };
@@ -316,11 +337,13 @@ fn card(id: &str, column: u8, title: &str, body: Body) -> Card {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Gallery;
+    use crate::{Gallery, Look};
+    use launcher_core::theme::Theme;
     use serde_json::json;
 
     fn state(monitors: &[&str], saved: Saved) -> State {
-        let list = Gallery { folders: vec![] }.list().into_iter().map(|e| (e, PathBuf::from("/nowhere"))).collect();
+        let (gallery, look) = (Gallery { folders: vec![] }, Look::from(&Theme::default()));
+        let list = gallery.list().into_iter().map(|e| (e.clone(), Small::find(&gallery, &e.id, &look).unwrap())).collect();
         State::new(list, monitors.iter().map(|m| m.to_string()).collect(), saved, BTreeMap::new())
     }
     fn choice(shader: &str, params: &[(&str, f32)]) -> Choice {
@@ -332,7 +355,7 @@ mod tests {
     }
     fn notes(s: &State) -> Vec<(String, String)> {
         let Body::Gallery { tiles, .. } = s.gallery().body else { panic!() };
-        tiles.into_iter().filter(|t| !t.note.is_empty()).map(|t| (t.id, t.note)).collect()
+        tiles.into_iter().filter(|t| !t.note.is_empty() && t.note != "Your own").map(|t| (t.id, t.note)).collect()
     }
 
     #[test]
@@ -380,6 +403,30 @@ mod tests {
         s.change("0/rain/photo", &json!("/x/a b.png"));
         assert_eq!(s.wish().unwrap().photo, Some("/x/a b.png".into()));
         assert!(matches!(s.preview().body, Body::Shader { source, .. } if source == "rain photo:/x/a b.png"));
+    }
+
+    #[test]
+    fn every_tile_has_its_picture_at_once() {
+        let mut s = state(&[], Saved::default());
+        let tiles = |s: &State| {
+            let Body::Gallery { tiles, .. } = s.gallery().body else { panic!() };
+            tiles
+        };
+        let empty: Vec<_> = tiles(&s).into_iter().filter(|t| t.picture.is_none()).map(|t| (t.id, t.note)).collect();
+        assert_eq!(empty, [("photo".into(), "Your own".into())]);
+        assert!(s.others().is_empty() && !s.new_pictures());
+        // Its tile shows the photo, as soon as somebody has made it small.
+        let photo = std::env::temp_dir().join(format!("tile-{}.jpg", std::process::id()));
+        std::fs::write(&photo, "a photo").unwrap();
+        s.select_id("photo");
+        assert_eq!(s.change("0/photo/photo", &json!(photo.to_str().unwrap())), Change::Look);
+        assert_eq!(s.others(), [format!("photo:{}", photo.display())]);
+        std::fs::remove_file(photo).unwrap();
+        // A photo in another shader isn't one of its own.
+        s.select_id("rain");
+        s.change("0/rain/photo", &json!("/x/b.png"));
+        assert_eq!(s.others().len(), 1);
+        assert!(tiles(&s).iter().all(|t| t.picture.is_some() || t.id == "photo"));
     }
 
     #[test]

@@ -2,9 +2,8 @@
 //! Passes without doing anything where there is no graphics card.
 use launcher_core::theme::Theme;
 use launcher_shader::egl::{Egl, Target};
-use launcher_shader::{Preview, Renderer, Scene, Shot, dmabuf};
+use launcher_shader::{Gallery, Look, Preview, Renderer, Scene, Shot, dmabuf, thumbs};
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
@@ -156,30 +155,28 @@ fn ends_when_the_window_does() {
 }
 
 /// A preview of a new shader starts with its small picture, and who moves on quickly doesn't wait for those in between.
-fn small_picture_comes_first(home: &Path) {
-    let program = home.join("program");
-    std::fs::write(&program, format!("#!/bin/sh\nexport XDG_CACHE_HOME='{}'\nexec '{PROGRAM}' \"$@\"\n", home.join("cache").display())).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+#[test]
+fn small_picture_comes_first() {
+    if Egl::new(Target::Surfaceless).is_err() {
+        return;
+    }
     let (tx, shots) = channel();
-    let p = Preview::start_as(&program, true, move |shot| drop(tx.send((Instant::now(), shot)))).unwrap();
+    let p = Preview::start_as(Path::new(PROGRAM), true, move |shot| drop(tx.send((Instant::now(), shot)))).unwrap();
     let next = || shots.recv_timeout(Duration::from_secs(20)).expect("an answer");
     let show = |shader: &str| {
-        // Its own size, so the pixels are those of the file.
-        assert!(p.show(&Scene { shader: shader.into(), text: None, width: 480, height: 270, fps: 0.0, ..scene("") }));
+        assert!(p.show(&Scene { shader: shader.into(), text: None, width: 480, height: 300, fps: 0.0, ..scene("") }));
         Instant::now()
     };
-    let list = launcher_shader::Gallery::default();
     let small = |shader: &str| {
-        let look = launcher_shader::Look::from(&Theme::default());
-        let file = launcher_shader::thumbs::path(&list.find(shader).unwrap(), &look);
-        let mut pixels = image(&home.join("cache/launcher/shaders").join(file.file_name().unwrap()));
+        let source = Gallery { folders: vec![] }.find(shader).unwrap();
+        let mut pixels = thumbs::pixels(&source, &Look::from(&Theme::default()), (480, 300)).unwrap();
         pixels.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
         pixels
     };
     show("koi");
     let (_, Shot::Buffers { buffers, .. }) = next() else { panic!("buffers first") };
     let (_, Shot::Frame(n)) = next() else { panic!("the small picture") };
-    assert!(buffers[n].read(270).unwrap() == small("koi"));
+    assert!(buffers[n].read(300).unwrap() == small("koi"));
     assert!(matches!(next().1, Shot::Frame(m) if m == 1 - n));
     let passed = ["jellyfish", "earth", "humpback", "dunes"];
     for shader in passed {
@@ -190,7 +187,7 @@ fn small_picture_comes_first(home: &Path) {
     let first = loop {
         // On a busy computer one of those before can be on its way already.
         let (at, Shot::Frame(n)) = next() else { panic!("the small picture") };
-        if buffers[n].read(270).unwrap() == wanted {
+        if buffers[n].read(300).unwrap() == wanted {
             break at;
         }
     };
@@ -199,42 +196,46 @@ fn small_picture_comes_first(home: &Path) {
     assert!(shots.recv_timeout(Duration::from_millis(300)).is_err());
 }
 
-/// Red, green, blue, alpha of a PNG.
-fn image(file: &Path) -> Vec<u8> {
-    launcher_shader::photo::load(file, 9999).unwrap().rgba
-}
-
 #[test]
 fn small_pictures_are_made_once() {
     if Egl::new(Target::Surfaceless).is_err() {
         return;
     }
     let home = std::env::temp_dir().join(format!("thumbs-{}", std::process::id()));
-    let own = home.join("data/launcher/shaders");
+    let (own, elsewhere, photo) = (home.join("data/launcher/shaders"), home.join("elsewhere.frag"), home.join("a photo.jpg"));
     std::fs::create_dir_all(&own).unwrap();
     std::fs::write(own.join("mine.frag"), "void mainImage(out vec4 c, in vec2 p) { c = accent; }").unwrap();
     std::fs::write(own.join("bad.frag"), "void mainImage(out vec4 c, in vec2 p) { c = nope; }").unwrap();
+    std::fs::write(&elsewhere, "void mainImage(out vec4 c, in vec2 p) { c = vec4(p.y > .5 * resolution.y, 0., 0., 1.); }").unwrap();
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../shader/shaders/small/jellyfish.jpg"), &photo).unwrap();
     let run = || {
         let mut c = Command::new(PROGRAM);
-        c.arg("thumbs").env("XDG_CACHE_HOME", home.join("cache")).env("XDG_DATA_HOME", home.join("data"));
+        c.args(["thumbs", "--also", elsewhere.to_str().unwrap(), "--also", &format!("photo:{}", photo.display())]);
+        c.env("XDG_CACHE_HOME", home.join("cache")).env("XDG_DATA_HOME", home.join("data"));
         let out = c.env("XDG_CONFIG_HOME", home.join("config")).env("XDG_STATE_HOME", home.join("state")).output().unwrap();
         assert!(out.status.success(), "{out:?}");
         String::from_utf8(out.stdout).unwrap()
     };
-    let start = Instant::now();
     assert!(run().contains("bad:1:"));
-    eprintln!("all small pictures in {:?}", start.elapsed());
     let files = || {
         let mut files: Vec<_> = std::fs::read_dir(home.join("cache/launcher/shaders")).unwrap().map(|f| f.unwrap()).collect();
         files.sort_by_key(|f| f.file_name());
-        files.iter().map(|f| (f.file_name().into_string().unwrap(), f.metadata().unwrap().modified().unwrap())).collect::<Vec<_>>()
+        files.iter().map(|f| (f.path(), f.metadata().unwrap().modified().unwrap())).collect::<Vec<_>>()
     };
     let first = files();
-    // All but "photo", which needs one, and the broken one. And mine.
-    assert_eq!(first.len(), launcher_shader::gallery::BUILTIN.len(), "{first:?}");
-    assert!(first.iter().any(|f| f.0.starts_with("mine-")) && first.iter().all(|f| f.0.ends_with(".png")));
+    let names: Vec<_> = first.iter().map(|f| f.0.file_name().unwrap().to_str().unwrap().split('-').next().unwrap()).collect();
+    // Only what isn't part of the program, and not the broken one.
+    assert_eq!(names, ["elsewhere", "mine", "photo"]);
+    let read = |file: &Path| {
+        let picture = launcher_shader::photo::load(file, 9999).unwrap();
+        assert_eq!(picture.size, thumbs::SIZE);
+        picture.rgba
+    };
+    let red = |y: usize| read(&first[0].0)[(y * 320 + 160) * 4];
+    assert!(red(20) > 240 && red(180) < 15, "{} above, {} below", red(20), red(180));
+    let off: u64 = read(&first[2].0).iter().zip(read(&photo)).map(|(a, b)| a.abs_diff(b) as u64).sum();
+    assert!(off < 5 * 320 * 200 * 4, "a photo looks like itself, but it is {off} off");
     run();
     assert_eq!(first, files());
-    small_picture_comes_first(&home);
     std::fs::remove_dir_all(home).unwrap();
 }
