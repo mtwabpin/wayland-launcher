@@ -93,7 +93,9 @@ impl Provider for Sample {
             }
             "$ wait" => {
                 let (tx, rx) = std::sync::mpsc::channel();
-                out.on_stop(move || drop(tx.send(())));
+                out.on_stop(move || {
+                    let _ = tx.send(());
+                });
                 let stopped = rx.recv_timeout(Duration::from_secs(20)).is_ok();
                 println!("stopped {stopped}");
             }

@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Does the window work? Drives it with real keys in a throwaway compositor and says ok or FAIL for each point.
 #   crates/ui/check.sh [folder for screenshots]      after `cargo build -p launcher-cli -p launcher-ui`
+# UI_BIN: a folder with other programs to test.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
-: "${TMPDIR:=/tmp}"; export bin=${CARGO_TARGET_DIR:-$root/target}/debug
+: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-${CARGO_TARGET_DIR:-$root/target}/debug}
 
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true
+  # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
+  wtype -s 90000 & sleep 0.2
   swaybg -i "$shots/wallpaper.png" >/dev/null 2>&1 & sleep 0.5
   "$bin/launcher-ui" --seconds 40 --show --sample "$shots/icons" > "$shots/log" 2>&1 & pid=$!
   until_yes 10 mapped; sleep 0.6; shot home
@@ -15,7 +18,28 @@ inside() {
   wtype -k Down; sleep 0.1; wtype -k Return; sleep 0.6
   say "Down and Enter open the second result, with a token" grep -qE '^activated Files with a token of [1-9]' "$shots/log"
   say "then the window hides" not mapped
+  say "hidden, it still runs" kill -0 $pid
   say "hidden, it needs no processor time: $(cpu 2) ms in 2 s" test "$(cpu 2)" -lt 5
+
+  # The real program: apps from desktop entries, the socket and the command.
+  kill $pid; wait $pid 2>/dev/null || true
+  mkdir -p "$XDG_DATA_HOME/applications"
+  printf '[Desktop Entry]\nType=Application\nName=Zebra test\nExec=touch %s/started\n' "$shots" > "$XDG_DATA_HOME/applications/zebra.desktop"
+  "$bin/launcher-ui" --seconds 40 > "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
+  say "without --show it starts hidden" not mapped
+  "$bin/launcher" toggle; say "toggle opens it" until_yes 3 mapped; sleep 0.4
+  wtype zebr; sleep 0.3; shot real; wtype -k Return
+  say "Enter starts a real program" until_yes 3 test -e "$shots/started"
+  say "and hides the window" until_yes 3 not mapped
+  "$bin/launcher" toggle; until_yes 3 mapped; sleep 0.3
+  wtype zebr; sleep 0.2; wtype -k Escape; sleep 0.3
+  say "Esc with text keeps the window" mapped; shot cleared
+  wtype -k Escape; say "Esc without text hides it" until_yes 3 not mapped
+  "$bin/launcher" toggle; until_yes 3 mapped; sleep 0.3
+  wtype '$ echo one; echo two'; sleep 0.2; wtype -k Return; sleep 0.8
+  say "a command keeps the window" mapped; shot command
+  "$bin/launcher" toggle; say "toggle hides it" until_yes 3 not mapped
+  "$bin/launcher" quit; sleep 0.8; say "quit ends it" not kill -0 $pid
 }
 
 mapped() { umbriel layers 2>/dev/null | grep -q launcher; }
@@ -30,7 +54,7 @@ cpu() { # milliseconds of processor time in so many seconds
 
 if [[ ${1:-} == inside ]]; then inside; echo "the end"; exit; fi
 
-export shots; shots=$(realpath -m "${1:-$TMPDIR/ui-check}"); mkdir -p "$shots/icons"
+export shots; shots=$(realpath -m "${1:-$TMPDIR/ui-check}"); mkdir -p "$shots/icons"; rm -f "$shots/started"
 magick -size 1920x1080 gradient:'#3a6ea5-#d9a441' \( -size 24x24 xc:black -fill white -draw 'rectangle 0,0 11,11 rectangle 12,12 23,23' -write mpr:t +delete -size 1920x1080 tile:mpr:t \) \
   -compose blend -define compose:args=45 -composite -depth 8 "$shots/wallpaper.png"
 magick -size 256x256 radial-gradient:orange-red "$shots/icons/Firefox.png"
