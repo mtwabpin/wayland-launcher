@@ -17,8 +17,8 @@ Choices made while building, one line each with the reason. The big ones (langua
   usually about 13 ms, but 60 ms were seen on a very busy computer. No program can catch them. From the moment the launcher knows, none is lost.
 - **The launcher key stays `spawn launcher toggle`.** Umbriel can also report a key to a running program, through the desktop portal, which would
   close that gap. But it wants a first approval by a person at the keyboard, so it wasn't tried yet, and may come later as an option.
-- **While Super is still down from opening, the compositor's shortcuts are off for at most 0.6 s** (from drop 3), so that quick typing can't close
-  a window. In that time the launcher key itself counts as a letter, because Umbriel doesn't tell which key it is.
+- **Letters typed while Super is still down go to the compositor's shortcuts,** as with any program. Switching the shortcuts off for a moment was tried
+  and left out: in 6 of 25 rounds letters were lost in the middle, when the window took over the keyboard.
 - **Plugins are off until their sandbox is closed** (setting `plugins`). A review found ways out of it, and a warning protects nobody. They come
   back when each of those is closed and tested, and the reviewer has tried again.
 - **Official plugins lie beside the launcher, switched off** (from drop 3). `plugin add todo` switches one on and asks for its permissions: nothing
@@ -36,6 +36,8 @@ Choices made while building, one line each with the reason. The big ones (langua
   Frankfurter's blend of many central banks: about 200 currencies instead of the European Central Bank's 30.
 - **The weather doesn't show up while typing**, only as a command: otherwise the plugin would see everything that is typed.
 - **“poweroff”, “reboot” and “logout” always ask first,** also when “poweroff now” is typed as a whole: one rule without exceptions, and it costs one Enter.
+- **A program can answer that question with `launcher run "poweroff now"` while it is on the screen.** Whoever can do this can also switch the
+  computer off directly.
 - **GPUI is a fixed package and goes into the cache,** so a new version compiles in minutes. The public build may take 180 minutes, because GPUI is lost
   when the job ends before it is uploaded.
 - **Enter on a sum keeps the answer in the log, as in the mockup.** Copying is the first of the other actions: the row says so, and nothing
@@ -56,6 +58,13 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **Programs that a plugin starts end with the call,** so that nothing goes on that the user can't see.
 - **A folder replaced by a copy counts as another plugin** and asks again.
 - **No second lock for official plugins in a folder that the user can write to:** whoever can write there can change the launcher beside them too.
+- **No plugin runs from a folder that another one may write to.** The one whose code could be changed is refused, at every start, and asks again later.
+- **What plugins may do with files:** nothing whose name begins with a dot, and never the home itself. They write no programs, no `.desktop` files, and
+  nothing in folders that programs, settings or services are started or read from. Asked at every start. A project with a Makefile can still be
+  changed, and the question says so.
+- **A plugin that is switched on again must lie in the same folder as when the user agreed,** or it asks again. While it is off its folder isn't held
+  open, so that a disk can be unmounted.
+- **A yes counts only for what the question showed:** this folder, these permissions, and what was said about old data.
 - **A plugin whose folder is a link into the Nix store asks again when a new configuration gives it another folder.** Its data stays. A list of
   permissions in the settings may come later, if somebody needs it.
 - **A plugin that nobody agreed to has no commands**, because their names could be those of apps. `plugin add` asks.

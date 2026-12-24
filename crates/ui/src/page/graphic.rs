@@ -192,7 +192,7 @@ pub fn short(v: f32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{across, short};
 
     #[test]
     fn numbers_for_people() {

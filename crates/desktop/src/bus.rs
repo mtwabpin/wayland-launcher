@@ -99,6 +99,7 @@ pub fn explain(who: &str, error: &zbus::Error) -> String {
             fdo::Error::ServiceUnknown(_) | fdo::Error::NameHasNoOwner(_) | fdo::Error::UnknownObject(_) => format!("{who} isn't available on this computer"),
             fdo::Error::NoReply(_) | fdo::Error::TimedOut(_) | fdo::Error::Timeout(_) => format!("{who} doesn't answer"),
             fdo::Error::AccessDenied(_) | fdo::Error::InteractiveAuthorizationRequired(_) => format!("{who} doesn't allow this"),
+            fdo::Error::UnknownMethod(_) | fdo::Error::UnknownInterface(_) | fdo::Error::UnknownProperty(_) => format!("{who} can't do this here"),
             other => format!("{who} refused: {}", plain(&other.to_string())),
         },
         zbus::Error::MethodError(_, Some(text), _) => format!("{who} refused: {}", plain(text)),

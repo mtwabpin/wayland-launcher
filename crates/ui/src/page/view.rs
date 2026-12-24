@@ -384,7 +384,7 @@ fn key_name(key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{key_name, widths};
 
     #[test]
     fn keys_and_columns() {

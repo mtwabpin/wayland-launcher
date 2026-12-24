@@ -135,7 +135,8 @@ fn list(command: &str, mut known: Vec<Known>, what: &str, out: &Output) {
     known.sort_by(|a, b| (!a.connected, u8::MAX - a.level.unwrap_or(0), &a.name).cmp(&(!b.connected, u8::MAX - b.level.unwrap_or(0), &b.name)));
     let about = |k: &Known| {
         let level = k.level.map(|n| format!("{what} {n} %"));
-        [k.connected.then(|| "connected".to_string()), level].into_iter().flatten().collect::<Vec<_>>().join(", ")
+        let about = [k.connected.then(|| "connected".to_string()), level].into_iter().flatten().collect::<Vec<_>>().join(", ");
+        if about.is_empty() { "not connected".into() } else { about }
     };
     out.block(Block::List(known.iter().map(|k| row(command, &k.name, about(k))).collect()));
 }
@@ -186,8 +187,9 @@ impl Network {
 
     fn vpn(&self, text: &str, out: &Output) -> Result<(), String> {
         let known = self.ask(async |bus| vpns(&bus).await)?;
-        if known.is_empty() {
-            return Err("NetworkManager knows no VPN. Add one in the network settings".into());
+        if known.is_empty() && text.is_empty() {
+            out.text("This computer knows no VPN yet. Add one in the network settings");
+            return Ok(());
         }
         if text.is_empty() {
             list("vpn", known, "", out);
@@ -462,7 +464,7 @@ mod tests {
 
         assert_eq!(said("wifi"), "Wi-Fi is off. “wifi on” switches it on");
         assert_eq!(said("wifi on"), "Wi-Fi is on");
-        assert_eq!(rows(&desk, "wifi"), ["Home | signal 71 %", "Café \"Sol\" | "]);
+        assert_eq!(rows(&desk, "wifi"), ["Home | signal 71 %", "Café \"Sol\" | not connected"]);
         assert_eq!(said("wifi home"), "Connected to Home");
         assert_eq!(asked(), ["up /known/home /card/wifi"]);
         assert_eq!(rows(&desk, "wifi")[0], "Home | connected, signal 71 %");
@@ -473,7 +475,7 @@ mod tests {
 
         asked();
         world.lock().unwrap().up = None;
-        assert_eq!(rows(&desk, "vpn"), ["Work | "]);
+        assert_eq!(rows(&desk, "vpn"), ["Work | not connected"]);
         assert_eq!(said("vpn work"), "Connected to Work");
         assert_eq!(rows(&desk, "vpn"), ["Work | connected"]);
         assert_eq!(said("vpn work"), "Disconnected from Work");
@@ -564,7 +566,7 @@ mod tests {
         });
         assert_eq!(said("bluetooth"), "Bluetooth is off. “bluetooth on” switches it on");
         assert_eq!(said("bluetooth on"), "Bluetooth is on");
-        assert_eq!(rows(&desk, "bluetooth"), ["Headphones | battery 64 %", "Keyboard | "]);
+        assert_eq!(rows(&desk, "bluetooth"), ["Headphones | battery 64 %", "Keyboard | not connected"]);
         assert_eq!(said("bluetooth head"), "Connected to Headphones");
         assert_eq!(rows(&desk, "bluetooth")[0], "Headphones | connected, battery 64 %");
         assert_eq!(said("bluetooth \"Headphones\""), "Disconnected from Headphones");
