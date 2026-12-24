@@ -63,5 +63,6 @@ The cache is filled by a [GitHub workflow](.github/workflows/cache.yml) after ea
 The programs load your system's graphics driver. We only test them with the nixpkgs in [flake.nix](flake.nix), so a much older or newer NixOS may fail there.
 
 ## Licence
-Our code is [GPL-3.0-or-later](LICENSE). The shaders in `docs/mockup/shaders.js`, `spikes/wallpaper/shaders` and `spikes/ui/shaders` are converted from
+Our code is [GPL-3.0-or-later](LICENSE). The shaders in `crates/shader/shaders` (all but `photo.frag`),
+`docs/mockup/shaders.js`, `spikes/wallpaper/shaders` and `spikes/ui/shaders` are converted from
 Kolahal's shared shaders and stay under the MIT licence, with their notice in or next to each file.
