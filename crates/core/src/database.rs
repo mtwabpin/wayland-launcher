@@ -1,4 +1,5 @@
 //! The log on disk, in SQLite. One thread does all the work, so nobody waits for the disk except to read old entries.
+//! After damage to the file the newest entries can be missing: they stay in the damaged file, which is kept under another name.
 use crate::{Block, Entry, EntryId, State, Store};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -8,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const FILE: &str = "log.db";
 /// One step for each version of the file, never changed once released. `user_version` counts how many were done.
@@ -30,7 +31,9 @@ struct Limits {
 const LIMITS: Limits = Limits { days: 180, bytes: 100 << 20, lines: 10_000 };
 /// Of a single entry that is larger than this, only the end is kept.
 const MAX_ENTRY: usize = 1 << 20;
+/// Old entries are removed after this long without work, or while there is always work, after `LONGEST`.
 const IDLE: Duration = Duration::from_secs(20);
+const LONGEST: Duration = Duration::from_secs(3600);
 
 pub struct Database {
     ops: Mutex<Option<Sender<Op>>>,
@@ -197,24 +200,29 @@ impl Work {
     fn run(mut self, inbox: &Receiver<Op>) {
         // Something may have to be tidied up.
         let mut dirty = true;
+        let mut since = Instant::now();
         loop {
             // Without a time limit when there is nothing to do, so that an idle launcher doesn't wake up.
             let first = if dirty { inbox.recv_timeout(IDLE) } else { inbox.recv().map_err(|_| RecvTimeoutError::Disconnected) };
-            match first {
-                Ok(op) => {
-                    let batch: Vec<Op> = std::iter::once(op).chain(inbox.try_iter().take(500)).collect();
-                    dirty |= self.batch(&batch);
+            let end = matches!(first, Err(RecvTimeoutError::Disconnected));
+            if let Ok(op) = first {
+                if !dirty {
+                    since = Instant::now();
                 }
-                Err(e) => {
-                    if dirty {
-                        let result = tidy(&self.db, self.limits);
-                        self.check(result);
-                        dirty = false;
-                    }
-                    if e == RecvTimeoutError::Disconnected {
-                        return;
-                    }
+                let batch: Vec<Op> = std::iter::once(op).chain(inbox.try_iter().take(500)).collect();
+                dirty |= self.batch(&batch);
+                // A command that runs for days is saved so often that there is never a quiet moment.
+                if since.elapsed() < LONGEST {
+                    continue;
                 }
+            }
+            if dirty {
+                let result = tidy(&self.db, self.limits);
+                self.check(result);
+                dirty = false;
+            }
+            if end {
+                return;
             }
         }
     }
@@ -416,7 +424,6 @@ mod tests {
     use crate::testing::Folder;
     use crate::{Line, Source};
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Instant;
 
     fn entry(id: EntryId, state: State, lines: usize) -> Entry {
         let now = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
@@ -587,5 +594,38 @@ mod tests {
         other.execute_batch("COMMIT").unwrap();
         drop(other);
         assert_eq!(db.load(None, 1000).len(), 500);
+    }
+
+    /// Not a check, but numbers: `cargo test -p launcher-core -- --ignored --nocapture big_log`
+    #[test]
+    #[ignore]
+    fn big_log() {
+        let dir = Folder::new();
+        let db = good(&dir.0);
+        for i in 1..=50_000 {
+            // Mostly short answers, and now and then a long output.
+            db.save(&entry(i, State::Done, if i % 50 == 0 { 400 } else { 4 }));
+            db.typed(&format!("line {i}"));
+            if i % 5000 == 0 {
+                db.flush();
+            }
+        }
+        let time = |what: &str, work: &mut dyn FnMut()| {
+            let start = Instant::now();
+            work();
+            println!("{what}: {:?}", start.elapsed());
+        };
+        time("end", &mut || db.flush());
+        drop(db);
+        println!("{} MB", fs::metadata(dir.0.join(FILE)).unwrap().len() >> 20);
+        let mut db = None;
+        time("open", &mut || db = Some(good(&dir.0)));
+        let db = db.unwrap();
+        time("newest id", &mut || assert_eq!(db.load(None, 1).len(), 1));
+        time("50 entries", &mut || assert_eq!(db.load(None, 50).len(), 50));
+        time("50 old entries", &mut || assert_eq!(db.load(Some(100), 50).len(), 50));
+        time("500 typed lines", &mut || assert_eq!(db.history(500).len(), 500));
+        let file = open(&dir.0.join(FILE)).unwrap();
+        time("tidying up", &mut || tidy(&file, LIMITS).unwrap());
     }
 }
