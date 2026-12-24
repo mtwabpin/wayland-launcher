@@ -7,7 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+launcher-apps.workspace = true
 launcher-core.workspace = true
+libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # Reads the time zone data of the system, so that new rules arrive with system updates.

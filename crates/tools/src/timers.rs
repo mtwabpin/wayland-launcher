@@ -4,10 +4,11 @@
 use crate::dates::{self, Length, short_length};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
-use launcher_core::{Action, Block, Engine, Event, Icon, Item, Kind, Line, Output, Source, Tone, entry::clean};
+use launcher_core::{NAME, Action, Block, Engine, Event, Icon, Item, Kind, Line, Output, Source, Tone, entry::clean};
 use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
 use rustix::time::{ClockId, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec, clock_gettime, timerfd_create, timerfd_settime};
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
@@ -161,6 +162,11 @@ fn plain(text: &str, tone: Tone) -> Block {
     Block::Text(vec![Line::toned(text, tone)])
 }
 
+/// `eprintln` would panic when nobody can hear it, on a full disk for example.
+fn complain(what: String) {
+    let _ = writeln!(std::io::stderr(), "{NAME}: {what}");
+}
+
 pub struct Timers {
     file: PathBuf,
     list: Mutex<List>,
@@ -196,7 +202,7 @@ impl Timers {
             Err(e) => {
                 let aside = self.file.with_extension("broken");
                 let _ = std::fs::rename(&self.file, &aside);
-                eprintln!("The list of timers can't be read, so it is empty now. The old one is in {}: {e}", aside.display());
+                complain(format!("The list of timers can't be read, so it is empty now. The old one is in {}: {e}", aside.display()));
                 return;
             }
         };
@@ -216,7 +222,7 @@ impl Timers {
             std::fs::rename(new, &self.file)
         };
         if let Err(e) = write() {
-            eprintln!("The timers couldn't be saved, a restart would lose them: {}: {e}", self.file.display());
+            complain(format!("The timers couldn't be saved, a restart would lose them: {}: {e}", self.file.display()));
         }
     }
 
