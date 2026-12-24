@@ -22,6 +22,7 @@ use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, 
 use memory::Memory;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
@@ -214,6 +215,11 @@ impl Inner {
         });
         Ok(())
     }
+}
+
+/// The environment for a program that another part of the launcher starts in `dir`: the launcher's own, without what is only meant for the launcher.
+pub fn child_environment(dir: &Path) -> Vec<(OsString, OsString)> {
+    start::environment(&Env::current(), dir, None).0
 }
 
 /// Runs an Exec line of an app, with an address to open if there is one.
@@ -618,17 +624,29 @@ mod tests {
         assert!(good(&format!("{}Net Zwei\u{7}", more("web", "Rename…"))).contains("called Net Zwei"));
         assert_eq!((titles(&apps, "zwei"), titles(&apps, "web")), (vec!["Net Zwei".to_string()], vec!["Net Zwei".into()]));
 
-        // The list on the screen follows without another key press.
+        // The list on the screen follows without another key press. A slow round may show less first, so only the last list counts.
         let search = engine.search("mail");
-        let shown = || loop {
-            if let launcher_core::Event::Results { search: number, items } = events.recv_blocking().unwrap() && number == search {
-                return items.into_iter().map(|i| i.title).collect::<Vec<_>>();
+        let shows = |wanted: &[&str]| {
+            let start = Instant::now();
+            let mut last = vec![];
+            while start.elapsed() < Duration::from_secs(5) {
+                match events.try_recv() {
+                    Ok(launcher_core::Event::Results { search: number, items }) if number == search => {
+                        last = items.into_iter().map(|i| i.title).collect::<Vec<_>>();
+                        if last == wanted {
+                            return;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => std::thread::sleep(Duration::from_millis(1)),
+                }
             }
+            panic!("shows {last:?} and not {wanted:?}");
         };
-        assert_eq!(shown(), ["Mail"]);
-        for (line, after) in [("rename mail Post", vec!["Post"]), ("hide mail", vec![]), ("unhide mail", vec!["Post"]), ("rename mail", vec!["Mail"])] {
+        shows(&["Mail"]);
+        for (line, after) in [("rename mail Post", &["Post"][..]), ("hide mail", &[]), ("unhide mail", &["Post"]), ("rename mail", &["Mail"])] {
             engine.submit(line).unwrap();
-            assert_eq!(shown(), after, "{line}");
+            shows(after);
         }
 
         // Kept after a restart, and undone.

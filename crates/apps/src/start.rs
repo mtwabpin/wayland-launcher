@@ -21,7 +21,8 @@ const OURS: &[&str] = &[
     "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "MANAGERPID", "MANAGERPIDFDID", "NOTIFY_SOCKET", "LISTEN_FDS", "LISTEN_FDNAMES",
     "LISTEN_PID", "LISTEN_PIDFDID", "WATCHDOG_PID", "WATCHDOG_USEC", "MEMORY_PRESSURE_WATCH", "MEMORY_PRESSURE_WRITE", "CREDENTIALS_DIRECTORY",
     "RUNTIME_DIRECTORY", "STATE_DIRECTORY", "CACHE_DIRECTORY", "LOGS_DIRECTORY", "CONFIGURATION_DIRECTORY", "RUST_LOG", "RUST_BACKTRACE",
-    "OLDPWD", "SHLVL", "_",
+    // These describe the terminal or the shell that the launcher was started from.
+    "COLUMNS", "LINES", "OLDPWD", "SHLVL", "_",
 ];
 
 /// The environment for a program: the launcher's, without what is only meant for the launcher.
@@ -198,7 +199,7 @@ mod tests {
         let ours = env(&[
             ("HOME", "/h"), ("LANG", ""), ("XDG_ACTIVATION_TOKEN", "old"), ("DESKTOP_STARTUP_ID", "old"), ("NOTIFY_SOCKET", "/n"), ("X_LAUNCH_TOKEN", "t"),
             ("LD_LIBRARY_PATH", "/ours"), ("LAUNCHER_ORIG_LD_LIBRARY_PATH", "/theirs"), ("GDK_BACKEND", "ours"), ("LAUNCHER_ORIG_GDK_BACKEND", ""),
-            ("LD_PRELOAD", "/theirs.so"), ("PWD", "/ours"),
+            ("LD_PRELOAD", "/theirs.so"), ("PWD", "/ours"), ("COLUMNS", "80"),
         ]);
         let mut got = environment(&ours, Path::new("/h"), Some("new")).0;
         got.sort();
