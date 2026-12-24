@@ -288,6 +288,10 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                     None => file.wrong(name, value, "a command such as \"foot -e\" or a list of words"),
                 }
             }
+            "plugins" => match value.get_ref() {
+                DeValue::Boolean(b) => config.plugins = *b,
+                _ => file.wrong(name, value, "true or false"),
+            },
             "aliases" => {
                 let Some(table) = file.table(name, value) else { continue };
                 for (key, value) in entries(table) {
@@ -316,7 +320,7 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                     }
                 }
             }
-            _ => file.unknown(key, "", &["theme", "glass", "results", "terminal", "aliases", "wallpaper"]),
+            _ => file.unknown(key, "", &["theme", "glass", "results", "terminal", "plugins", "aliases", "wallpaper"]),
         }
     }
 }
@@ -440,6 +444,12 @@ mod tests {
         assert_eq!(format!("{:?}", c.aliases), r#"{"a": "x", "b": "z && y", "gs": "$ git status | cat 'x"}"#);
         assert_eq!((c.wallpaper.max_fps, c.wallpaper.battery, c.wallpaper.idle), (30, OnBattery::Slow, 0));
         assert_eq!(p.read("terminal = ['foot', '-e']").config.terminal, ["foot", "-e"]);
+        // Only a plain `true` switches plugins on.
+        assert!(p.read("plugins = true").config.plugins && !p.read("").config.plugins);
+        for wrong in ["'true'", "1", "'on'", "[true]"] {
+            let l = p.read(&format!("plugins = {wrong}"));
+            assert!(!l.config.plugins && l.problems[0].contains("true or false"), "{wrong} {:?}", l.problems);
+        }
     }
 
     #[test]

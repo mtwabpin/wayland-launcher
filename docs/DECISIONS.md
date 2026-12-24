@@ -13,8 +13,10 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **Descriptions count in the search only from four letters on**, and after names: otherwise "the" finds nearly every command.
 - **Keys typed in the first moment after the launcher key can still reach the program below.** The compositor first has to start `launcher toggle`:
   usually about 13 ms, but 60 ms were seen on a very busy computer. No program can catch them. From the moment the launcher knows, none is lost.
-- **While Super is still held after opening, the compositor's shortcuts are off until it is released** (planned): otherwise quick typing can
-  close a window. The launcher key itself still closes the launcher.
+- **While Super is still down from opening, the compositor's shortcuts are off for at most 0.6 s** (from drop 3), so that quick typing can't close
+  a window. In that time the launcher key itself counts as a letter, because Umbriel doesn't tell which key it is.
+- **Plugins are off until their sandbox is closed** (setting `plugins`). A review found ways out of it, and a warning protects nobody. They come
+  back when each of those is closed and tested, and the reviewer has tried again.
 - **Official plugins lie beside the launcher, switched off** (from drop 3). `plugin add todo` switches one on and asks for its permissions: nothing
   runs or shows up in the search that the user didn't choose, and an update of the launcher updates them.
 - **A plugin may ask for "any website"**, with a plain warning. The feed reader needs it, because the user adds the addresses. Computers in the

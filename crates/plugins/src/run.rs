@@ -106,9 +106,13 @@ impl Run {
         let main = plugin.manifest.as_ref().map_or("", |m| &m.main);
         let lang = if main.ends_with(".js") { "js" } else { "lua" };
         let source = api::source(plugin, main).map_err(Stop::Error)?;
+        // The only place that starts a worker.
+        let off = || if host.off() { Err(Stop::NoStart(crate::OFF.into())) } else { Ok(()) };
+        off()?;
         let mut worker = host.spawner.spawn(lang).map_err(Stop::NoStart)?;
         worker.wait_ready(&wake).map_err(Stop::Worker)?;
         host.watch(&plugin.id, &wake);
+        off()?; // Switched off before this run was in the list of those to stop.
         let (screen, end) = (Screen::new(target, wake.clone()), Instant::now());
         let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, activation: Activation::default(), worker, asked: false, used: Used::default(), end };
         let limits = host.limits();

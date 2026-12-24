@@ -25,7 +25,7 @@ mod values;
 mod web;
 
 pub use http::Http;
-pub use plugins::{Options, Plugins};
+pub use plugins::{OFF, Off, Options, Plugins};
 
 /// The provider's name in the engine.
 pub const ID: &str = "plugins";

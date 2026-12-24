@@ -9,7 +9,7 @@ use crate::run::{Limits, Run};
 use launcher_core::{Engine, Event, PageEvent};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
@@ -86,6 +86,8 @@ pub struct Host {
     pub db: Db,
     pub http: Http,
     pub spawner: Spawner,
+    /// The setting `plugins` was switched off: nothing is read and no worker starts.
+    off: AtomicBool,
     work: Duration,
     pub engine: OnceLock<Weak<Engine>>,
     plugins: RwLock<BTreeMap<String, Arc<Plugin>>>,
@@ -102,7 +104,7 @@ pub struct Host {
 impl Host {
     pub fn new(folder: PathBuf, own: Vec<PathBuf>, db: Db, http: Http, worker: &Path, work: Duration) -> Result<Host, String> {
         Ok(Host {
-            folder, own, db, http, work, spawner: Spawner::new(worker), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(),
+            folder, own, db, http, work, spawner: Spawner::new(worker), off: AtomicBool::new(false), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(),
             pages: Mutex::default(), last_page: AtomicU64::new(0), active: Mutex::default(), bell: Wake::new()?,
         })
     }
@@ -141,6 +143,9 @@ impl Host {
 
     /// Read all plugin folders again.
     pub fn reload(&self) {
+        if self.off() {
+            return self.replace(BTreeMap::new());
+        }
         let mut all = BTreeMap::new();
         let mut folders: Vec<(PathBuf, bool)> = std::fs::read_dir(&self.folder)
             .map(|d| d.flatten().map(|e| (e.path(), false)).filter(|(p, _)| p.is_dir()).collect())
@@ -158,6 +163,11 @@ impl Host {
             // The first one wins: the installed ones come before those that are linked.
             all.entry(p.id.clone()).or_insert(p);
         }
+        self.replace(all);
+    }
+
+    /// The new list. What is no longer in it stops.
+    fn replace(&self, all: BTreeMap<String, Arc<Plugin>>) {
         let old = std::mem::replace(&mut *self.plugins.write().unwrap(), all);
         for (id, p) in old {
             if self.plugin(&id).is_none_or(|new| !Arc::ptr_eq(&new, &p)) {
@@ -166,6 +176,19 @@ impl Host {
         }
         self.drop_waiting(None);
         self.bell.ring();
+    }
+
+    pub fn off(&self) -> bool {
+        self.off.load(Ordering::SeqCst)
+    }
+    /// Switched off, everything stops at once and the list is empty.
+    pub fn switch(&self, on: bool) {
+        if self.off.swap(!on, Ordering::SeqCst) == on {
+            self.reload();
+            if let Some(e) = self.engine().upgrade() {
+                e.refresh_commands();
+            }
+        }
     }
 
     fn read(&self, folder: PathBuf, linked: bool) -> Plugin {

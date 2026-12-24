@@ -179,6 +179,7 @@ impl Own {
             ("results", c.results.to_string()),
             ("terminal", terminal),
             ("aliases", c.aliases.len().to_string()),
+            ("plugins", if c.plugins { "on, experimental" } else { "off" }.into()),
             ("wallpaper.max_fps", c.wallpaper.max_fps.to_string()),
             ("wallpaper.battery", format!("{:?}", c.wallpaper.battery).to_lowercase()),
             ("wallpaper.idle", c.wallpaper.idle.to_string()),
