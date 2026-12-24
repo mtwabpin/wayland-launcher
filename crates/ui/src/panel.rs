@@ -40,6 +40,8 @@ pub struct Panel {
     /// Keys from before the window was there.
     pub early: Vec<Keystroke>,
     opening: bool,
+    /// The count of `Keys::grabs` when it opened.
+    grab: u32,
     window: Option<Open>,
 
     pub text: String,
@@ -146,9 +148,13 @@ pub fn found(panel: &Entity<Panel>, found: Found, cx: &mut App) {
 }
 
 pub fn show(panel: &Entity<Panel>, text: Option<String>, cx: &mut App) {
+    let text = text.or(renew(panel, cx));
     let (opening, handle, keyboard) = panel.update(cx, |p, _| {
         let opening = p.opening || p.window.is_some();
         p.opening = true;
+        if !opening {
+            p.grab = p.keys.as_ref().map_or(0, Keys::grabs);
+        }
         (opening, p.window.as_ref().map(|w| w.handle), p.keyboard)
     });
     if opening {
@@ -211,9 +217,23 @@ pub fn show(panel: &Entity<Panel>, text: Option<String>, cx: &mut App) {
             if let Some(handle) = handle {
                 let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.hide(Some(window), cx)));
             }
+            if let Some(text) = renew(&panel, cx) {
+                show(&panel, Some(text), cx);
+            }
         });
     })
     .detach();
+}
+
+/// Closes a window that was hidden and shown again before it was there: it lies below the new surface of `keys`. Its text goes to the next one.
+fn renew(panel: &Entity<Panel>, cx: &mut App) -> Option<String> {
+    let p = panel.read(cx);
+    let (handle, text) = (p.window.as_ref()?.handle, p.text.clone());
+    if p.keys.as_ref()?.grabs() == p.grab {
+        return None;
+    }
+    let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.close(Some(window), cx)));
+    Some(text)
 }
 
 /// The first window of a program loads the graphics driver, the fonts and the shaders, which can take seconds. So this one, a pixel
@@ -281,6 +301,7 @@ impl Panel {
             finds,
             early: vec![],
             opening: false,
+            grab: 0,
             window: None,
             text: String::new(),
             search: 0,
