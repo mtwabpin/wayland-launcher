@@ -31,9 +31,6 @@ use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
     wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
 };
-use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
-    zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1, zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
-};
 use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
 use wayland_protocols::xdg::xdg_output::zv1::client::{
     zxdg_output_manager_v1::ZxdgOutputManagerV1,
@@ -55,11 +52,6 @@ const LIMIT_FIRST: Duration = Duration::from_secs(30);
 /// graphics, which took 2.5 seconds on a busy computer.
 const PATIENCE: Duration = Duration::from_secs(5);
 const PATIENCE_FIRST: Duration = Duration::from_secs(15);
-/// The launcher key is usually one together with Super, and the first letters often come before Super is up again. The compositor would take
-/// them for its own shortcuts, and Super+Q may close a window. So as long as Super is still down its shortcuts are off, but not longer than
-/// this: then the launcher key closes the launcher again. We can't do that ourselves, since we never learn which key it is.
-pub const HELD: Duration = Duration::from_millis(600);
-
 pub enum Found {
     Key(Keystroke),
     /// A click beside the window, or no window came.
@@ -83,7 +75,6 @@ pub struct Keys {
     wake: Arc<OwnedFd>,
     screens: Arc<Mutex<Vec<(i32, i32)>>>,
     answered: Arc<AtomicBool>,
-    held: Arc<AtomicBool>,
 }
 
 impl Keys {
@@ -91,7 +82,7 @@ impl Keys {
     pub fn start(found: impl Fn(Found) + Send + 'static) -> Option<Keys> {
         let (orders, todo) = mpsc::channel();
         let wake = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).ok()?);
-        let keys = Keys { orders, wake, screens: Arc::default(), answered: Arc::default(), held: Arc::default() };
+        let keys = Keys { orders, wake, screens: Arc::default(), answered: Arc::default() };
         let (own, (ready, wait)) = (keys.clone(), mpsc::channel());
         let run = move || {
             let Some((mut state, queue)) = State::new(Box::new(found), &own) else { return };
@@ -138,11 +129,6 @@ impl Keys {
         self.order(Order::Warm);
     }
 
-    /// Super is still down since the launcher was opened, a moment ago.
-    pub fn held(&self) -> bool {
-        self.held.load(Relaxed)
-    }
-
     /// Width and height of every screen, as windows see them.
     pub fn screens(&self) -> Vec<(i32, i32)> {
         self.screens.lock().unwrap().iter().copied().filter(|s| s.0 > 0 && s.1 > 0).collect()
@@ -166,12 +152,6 @@ struct State {
     outputs: Vec<Output>,
     screens: Arc<Mutex<Vec<(i32, i32)>>>,
     covers: Vec<Cover>,
-    seat: WlSeat,
-    inhibit: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
-    /// While it is there, the compositor's shortcuts are off.
-    inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
-    held: Arc<AtomicBool>,
-    opened: Instant,
     /// The compositor has given us the keyboard, and who waits for that.
     got: bool,
     waiting: Vec<mpsc::SyncSender<()>>,
@@ -220,7 +200,7 @@ impl State {
         let pool = shm.create_pool(memory.as_fd(), 4, &handle, ());
         let buffer = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Argb8888, &handle, ());
         pool.destroy();
-        let seat: WlSeat = globals.bind(&handle, 1..=5, ()).ok()?;
+        let _seat: WlSeat = globals.bind(&handle, 1..=5, ()).ok()?;
         let mut state = State {
             found,
             compositor: globals.bind(&handle, 1..=5, ()).ok()?,
@@ -235,11 +215,6 @@ impl State {
             outputs: vec![],
             screens: keys.screens.clone(),
             covers: vec![],
-            seat,
-            inhibit: globals.bind(&handle, 1..=1, ()).ok(),
-            inhibitor: None,
-            held: keys.held.clone(),
-            opened: Instant::now(),
             got: false,
             waiting: vec![],
             since: None,
@@ -292,15 +267,14 @@ impl State {
                 }
             }
             if self.got || self.since.is_none() {
-                self.waiting.drain(..).for_each(|done| drop(done.try_send(())));
+                for done in self.waiting.drain(..) {
+                    let _ = done.try_send(());
+                }
             }
             if self.since.is_some_and(|s| s.elapsed() > self.patience) {
                 crate::trace("no window came");
                 self.release();
                 (self.found)(Found::Outside);
-            }
-            if self.held.load(Relaxed) && self.opened.elapsed() > HELD {
-                self.super_is(false);
             }
             if self.answered.swap(false, Relaxed) {
                 self.asked = None;
@@ -315,7 +289,7 @@ impl State {
             }
             self.connection.flush().ok()?;
             let Some(reading) = queue.prepare_read() else { continue };
-            let soon = if self.held.load(Relaxed) { HELD / 10 } else if self.since.is_some() { ASK / 4 } else { ASK };
+            let soon = if self.since.is_some() { ASK / 4 } else { ASK };
             let left = self.shown.or(self.asked).map(|_| Timespec { tv_sec: soon.as_secs() as i64, tv_nsec: soon.subsec_nanos() as i64 });
             let server = reading.connection_fd();
             let mut fds = [PollFd::new(&server, PollFlags::IN), PollFd::new(wake, PollFlags::IN)];
@@ -347,10 +321,10 @@ impl State {
             return;
         }
         crate::trace("grab");
-        self.opened = Instant::now();
-        self.since = Some(self.opened);
+        let now = Instant::now();
+        self.since = Some(now);
         self.got = false;
-        self.shown = Some(self.opened + ASK);
+        self.shown = Some(now + ASK);
         let outputs: Vec<_> = self.outputs.iter().map(|o| (Some(o.name), Some(o.output.clone()))).collect();
         let outputs = if outputs.is_empty() || self.viewporter.is_none() { vec![(None, None)] } else { outputs };
         for (i, (name, output)) in outputs.into_iter().enumerate() {
@@ -364,9 +338,6 @@ impl State {
                 layer.set_size(1, 1);
             }
             layer.set_keyboard_interactivity(if i == 0 { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
-            if i == 0 {
-                self.inhibitor = self.inhibit.as_ref().map(|m| m.inhibit_shortcuts(&surface, &self.seat, &self.handle, ()));
-            }
             surface.commit();
             self.covers.push(Cover { output: name, surface, layer, viewport });
         }
@@ -374,17 +345,9 @@ impl State {
 
     fn release(&mut self) {
         self.since = None;
-        self.super_is(false);
         self.covers.drain(..).for_each(Cover::remove);
         if let Some(Some(c)) = &mut self.compose {
             c.reset();
-        }
-    }
-
-    fn super_is(&mut self, down: bool) {
-        self.held.store(down, Relaxed);
-        if !down && let Some(inhibitor) = self.inhibitor.take() {
-            inhibitor.destroy();
         }
     }
 
@@ -513,8 +476,6 @@ impl Dispatch<WlKeyboard, ()> for State {
             wl_keyboard::Event::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {
                 if let Some(layout) = &mut state.layout {
                     layout.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
-                    let down = layout.mod_name_is_active(xkb::MOD_NAME_LOGO, xkb::STATE_MODS_DEPRESSED);
-                    state.super_is(down && !state.covers.is_empty() && state.opened.elapsed() < HELD);
                 }
             }
             wl_keyboard::Event::Key { key, state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } => state.pressed(key),
@@ -604,8 +565,6 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
 }
 
 delegate_noop!(State: WlCompositor);
-delegate_noop!(State: ZwpKeyboardShortcutsInhibitManagerV1);
-delegate_noop!(State: ignore ZwpKeyboardShortcutsInhibitorV1);
 delegate_noop!(State: WlShmPool);
 delegate_noop!(State: ZwlrLayerShellV1);
 delegate_noop!(State: WpViewporter);

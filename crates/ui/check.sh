@@ -37,6 +37,18 @@ inside() {
   wtype -k Tab -k Tab; sleep 0.2; shot pin; wtype -k Return
   say "Tab chooses a pinned app and Enter opens it" until_yes 3 grep -q '^activated Terminal' "$shots/log-sample"
 
+  # A question before something that can't be undone, which the sample puts into the prompt after "off". And a result that isn't chosen by itself.
+  kill $pid; wait $pid 2>/dev/null || true; start "$shots/log-careful" --show --sample "$shots/icons"
+  wtype off -k Return -k Return; sleep 1; shot question
+  say "two quick Enters ask, but don't answer" asked; wtype -k Escape; sleep 0.2
+  wtype off -P Return -s 1500 -p Return; sleep 0.2
+  say "nor does one that is held down" asked; wtype -k Return
+  say "one after reading does" until_yes 3 grep -qx 'ran off now' "$shots/log-careful"; sleep 0.3
+  wtype hand; sleep 0.4; shot by-hand; wtype -k Return; sleep 0.4
+  say "a result that fits only somehow isn't chosen by itself" not grep -q '^activated By hand' "$shots/log-careful"
+  wtype hand; sleep 0.4; wtype -k Down; sleep 0.1; wtype -k Return
+  say "but the arrow key can choose it" until_yes 3 grep -q '^activated By hand' "$shots/log-careful"
+
   # The real program: apps from desktop entries, the socket and the command.
   kill $pid; wait $pid 2>/dev/null || true
   # Only made-up ones: a test must not start what is installed here.
@@ -141,6 +153,7 @@ start() { local log=$1; shift; "$bin/launcher-ui" --seconds 40 "$@" > "$log" 2>&
 line() { wtype "$1"; sleep 0.2; wtype -k Return; }
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
 not() { ! "$@"; }
+asked() { grep -qx 'ran off' "$shots/log-careful" && ! grep -qx 'ran off now' "$shots/log-careful"; }
 ended() { local p; p=$(cat "$1") && [[ $p =~ ^[0-9]+$ ]] && ! kill -0 "$p"; }
 # Types it with the keys after it in one go. The row counts from 250 ms after it was drawn, so a round that took longer says nothing.
 quick() {
@@ -173,7 +186,7 @@ magick -size 1920x1080 gradient:'#3a6ea5-#d9a441' \( -size 24x24 xc:black -fill 
 magick -size 256x256 radial-gradient:orange-red "$shots/icons/Firefox.png"
 echo '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="12" width="56" height="42" rx="6" fill="#2563a8"/><path d="M4 24h56" stroke="#fff" stroke-width="3"/></svg>' > "$shots/icons/Files.svg"
 printf '[general]\nxwayland = false\nautostart = []\n[appearance.blur]\nenabled = true\nclient_requests = true\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$shots/nested.toml"
-"$root/tools/nested" -t 240 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
+"$root/tools/nested" -t 270 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
 grep -v '^the end$' "$shots/said" || true
 grep -q '^the end$' "$shots/said" || { echo "  FAIL  it stopped before the end"; exit 1; }
 echo "screenshots: $shots"

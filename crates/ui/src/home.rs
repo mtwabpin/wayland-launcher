@@ -74,7 +74,9 @@ impl Panel {
                 .hover(|b| b.bg(look.hover))
                 .child(self.tile(item, 42., 11., look.surface, window, cx))
                 .child(div().w_full().truncate().text_center().text_size(px(13.)).child(item.title.clone()))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| drop(this.open_menu(other.clone(), cx))))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                    this.open_menu(other.clone(), cx);
+                }))
                 .on_click(cx.listener(move |this, _, window, cx| this.activate(own.clone(), 0, window, cx)))
         };
         let buttons: Vec<_> = pins.iter().enumerate().map(button).collect();
@@ -139,7 +141,7 @@ impl Panel {
             .children(note)
             .child(time(e.at));
         // The line keeps its place, whether it is chosen or not.
-        let line = div().border_t_1().border_color(look.hover).pt(px(8.)).when(e.blocks.is_empty(), |l| l.pb(px(8.))).child(line);
+        let line = div().border_t_1().border_color(look.hover).pt(px(8.)).when(e.blocks.iter().all(empty), |l| l.pb(px(8.))).child(line);
         self.end(at, e.blocks.iter().all(empty), div().px(px(18.)).child(line))
     }
 

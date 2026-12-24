@@ -5,13 +5,10 @@ use gpui_kit::{Bounds, Pixels, Window};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use std::sync::{Arc, Mutex};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
     backend::{Backend, ObjectId},
     globals::{GlobalListContents, registry_queue_init},
     protocol::{wl_callback::{self, WlCallback}, wl_compositor::WlCompositor, wl_keyboard, wl_region::WlRegion, wl_registry, wl_seat, wl_surface::WlSurface},
-};
-use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
-    zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1, zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
 };
 use wayland_protocols::{
     ext::background_effect::v1::client::{
@@ -32,17 +29,6 @@ pub struct Wayland {
     seat: Option<wl_seat::WlSeat>,
     activation: Option<XdgActivationV1>,
     effects: Option<ExtBackgroundEffectManagerV1>,
-    inhibit: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
-}
-
-/// While it exists, the compositor's own shortcuts are off in our window.
-pub struct ShortcutsOff(ZwpKeyboardShortcutsInhibitorV1, Connection);
-
-impl Drop for ShortcutsOff {
-    fn drop(&mut self) {
-        self.0.destroy();
-        let _ = self.1.flush();
-    }
 }
 
 #[derive(Default)]
@@ -52,6 +38,8 @@ struct State {
     serial: Option<u32>,
     token: Option<String>,
     shown: bool,
+    /// How often Enter was pressed, less those that were asked for.
+    enters: u32,
 }
 
 impl Wayland {
@@ -70,7 +58,6 @@ impl Wayland {
             compositor: globals.bind(&handle, 1..=5, ()).ok()?,
             activation: globals.bind(&handle, 1..=1, ()).ok(),
             effects: globals.bind(&handle, 1..=1, ()).ok(),
-            inhibit: globals.bind(&handle, 1..=1, ()).ok(),
             seat,
             connection,
             queue: Mutex::new((queue, state)),
@@ -87,15 +74,25 @@ impl Wayland {
         }
     }
 
-    pub fn shortcuts_off(&self, surface: &WlSurface) -> Option<ShortcutsOff> {
-        let inhibitor = self.inhibit.as_ref()?.inhibit_shortcuts(surface, self.seat.as_ref()?, &self.handle, ());
-        Some(ShortcutsOff(inhibitor, self.connection.clone()))
-    }
-
     /// From now until `shown`: whether the picture that is drawn next has been on the screen.
     pub fn tell_when_shown(&self, surface: &WlSurface) {
         self.queue.lock().unwrap().1.shown = false;
         surface.frame(&self.handle, ());
+    }
+
+    /// Whether an Enter that GPUI reports comes from a finger. While the key is held down, GPUI makes up more of them.
+    pub fn entered(&self) -> bool {
+        self.drain();
+        let enters = &mut self.queue.lock().unwrap().1.enters;
+        let real = *enters > 0;
+        *enters = enters.saturating_sub(1);
+        real
+    }
+
+    /// A new window: what was pressed before is of no interest.
+    pub fn forget_enters(&self) {
+        self.drain();
+        self.queue.lock().unwrap().1.enters = 0;
     }
 
     pub fn shown(&self) -> bool {
@@ -175,6 +172,9 @@ impl Drop for Shape {
 
 impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
     fn event(state: &mut State, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
+        if let wl_keyboard::Event::Key { key: 28 | 96, state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } = event {
+            state.enters += 1;
+        }
         if let wl_keyboard::Event::Enter { serial, .. } | wl_keyboard::Event::Key { serial, .. } = event {
             state.serial = Some(serial);
         }
@@ -212,8 +212,6 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(_: &mut State, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<State>) {}
 }
 
-delegate_noop!(State: ZwpKeyboardShortcutsInhibitManagerV1);
-delegate_noop!(State: ignore ZwpKeyboardShortcutsInhibitorV1);
 delegate_noop!(State: WlCompositor);
 delegate_noop!(State: WlRegion);
 delegate_noop!(State: XdgActivationV1);
