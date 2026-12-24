@@ -6,6 +6,8 @@ come. "Launcher" is a working title.
 **It is early**, but usable:
 - **Search** for apps (most used first), open windows and commands. `pin`, `hide` and `rename` change what an app is called and where it shows
 - **Type** a sum (`18 * 1.21`), a conversion (`5 ft 3 in to cm`), a date (`next friday`), or `$` and a shell command. Answers and output stay in the log
+- **Files:** `find tax` looks for names of files and folders in Documents, Downloads, Pictures, Music, Videos and Desktop. `find` alone says how to
+  choose others. The names are only in memory, never on the disk
 - **Commands** for timers, reminders and a stopwatch, open windows, media players, themes, aliases. `help` lists them all
 - **Control the desktop:** volume and microphone, brightness, Wi-Fi, VPN, Bluetooth, power profile, battery, `lock` and `suspend`. `logout`, `reboot` and
   `poweroff` ask first. A clipboard history, off until you set `clipboard = true`

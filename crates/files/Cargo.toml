@@ -1,0 +1,21 @@
+[package]
+name = "launcher-files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+launcher-core.workspace = true
+launcher-apps.workspace = true
+rustix.workspace = true
+serde_json.workspace = true
+# All of these are in the launcher anyway, with these features.
+memchr = "=2.8.4"
+nucleo-matcher = { version = "=0.3.1", default-features = false, features = ["unicode-normalization", "unicode-casefold"] }
+percent-encoding = { version = "=2.3.2", default-features = false, features = ["std"] }
+zbus = { version = "=6.6.0", default-features = false, features = ["default-rt", "proxy", "service", "object-manager", "tracing"] }
+
+[dev-dependencies]
+async-channel.workspace = true

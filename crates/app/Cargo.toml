@@ -13,4 +13,5 @@ launcher-tools.workspace = true
 launcher-plugins.workspace = true
 launcher-shader.workspace = true
 launcher-desktop.workspace = true
+launcher-files.workspace = true
 async-channel.workspace = true

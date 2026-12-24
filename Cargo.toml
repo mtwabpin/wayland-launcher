@@ -18,6 +18,7 @@ launcher-plugins = { path = "crates/plugins" }
 launcher-wire = { path = "crates/wire" }
 launcher-shader = { path = "crates/shader" }
 launcher-desktop = { path = "crates/desktop" }
+launcher-files = { path = "crates/files" }
 launcher-app = { path = "crates/app" }
 async-channel = "=2.5.0"
 serde = { version = "1", features = ["derive"] }

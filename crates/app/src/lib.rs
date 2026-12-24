@@ -32,6 +32,7 @@ pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::
     let apps = Arc::new(launcher_apps::Apps::new());
     let mut providers: Vec<Arc<dyn Provider>> = vec![Arc::new(commands), Arc::new(launcher_tools::Tools::default()), apps.clone()];
     providers.extend(launcher_desktop::providers(Box::new(move |id| apps.of_window(id))));
+    providers.push(Arc::new(launcher_files::Files::default()));
     providers.push(Arc::new(launcher_shader::Shaders::default()));
     // Last, so that no plugin can take the name of a command of our own.
     let plugins = if config.plugins {
