@@ -54,9 +54,11 @@ thrice() { local i all=(); for i in 1 2 3; do launcher toggle & all+=($!); done;
 page() {
   local log="$shots/page-$i.log"; "$bin/launcher-ui" --seconds 30 --show --sample "$shots" > "$log" 2>&1 & pid=$!; await 10 mapped; sleep 0.3; slow
   wtype 'later page permissions'; sleep 0.2; wtype -k Return; await 3 not mapped; await 4 mapped; sleep 0.9
-  local good=0; click 404 436; until_yes 1 grep -q 'page Submit' "$log" || { good=1; shot "lost-$kind-$i"; }
+  # The first click may only take the page, because it has come late. One that hides the window is lost.
+  local good=0; click 404 436; agreed || { mapped && click 404 436 && agreed; } || { good=1; shot "lost-$kind-$i"; }
   kill $pid; wait $pid 2>/dev/null || true; return $good
 }
+agreed() { until_yes 1 grep -q 'page Submit' "$log"; }
 
 click() { wlrctl pointer move -9999 -9999; wlrctl pointer move "$1" "$2"; sleep 0.1; wlrctl pointer click left; }
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
