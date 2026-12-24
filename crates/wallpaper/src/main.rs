@@ -89,7 +89,7 @@ fn run(command: &str, mut a: Args) -> Result<String, String> {
         "set" => {
             let output = a.text("--output")?;
             let (photo, pairs) = (a.text("--photo")?.map(|p| full(&p)), a.all("--param")?);
-            let shader = spec(&a.word().ok_or("which shader? “list” shows them")?);
+            let shader = spec(&a.word().ok_or("Which shader? “list” shows them")?);
             let params = params(&shader, &pairs)?;
             Wallpaper::Set { output, shader, params, photo }
         }
@@ -110,7 +110,7 @@ fn run(command: &str, mut a: Args) -> Result<String, String> {
             Wallpaper::Power { power: Power { max_fps, battery, idle } }
         }
         "values" => Wallpaper::Values { values: numbers(&std::iter::from_fn(|| a.word()).collect::<Vec<_>>())? },
-        "send" => serde_json::from_str(&a.word().ok_or("send needs a message")?).map_err(|e| e.to_string())?,
+        "send" => serde_json::from_str(&a.word().ok_or("“send” needs a message")?).map_err(|e| e.to_string())?,
         "status" => Wallpaper::Status,
         "quit" => Wallpaper::Quit,
         "help" | "--help" | "-h" => return Ok(HELP.into()),
@@ -148,7 +148,7 @@ fn numbers(pairs: &[String]) -> Result<BTreeMap<String, f32>, String> {
         let (name, v) = p.split_once('=')?;
         Some((name.to_string(), v.parse::<f32>().ok().filter(|v| v.is_finite())?))
     };
-    pairs.iter().map(|p| read(p).ok_or_else(|| format!("a value looks like speed=0.5, not “{p}”"))).collect()
+    pairs.iter().map(|p| read(p).ok_or_else(|| format!("A value looks like speed=0.5, not “{p}”"))).collect()
 }
 
 fn list() -> String {
@@ -175,13 +175,13 @@ fn theme(a: &mut Args) -> Result<Theme, String> {
 }
 
 fn export(mut a: Args) -> Result<String, String> {
-    let out = PathBuf::from(a.text("-o")?.ok_or("export needs -o FILE.png")?);
+    let out = PathBuf::from(a.text("-o")?.ok_or("“export” needs -o FILE.png")?);
     let (pairs, values) = (a.all("--param")?, numbers(&a.all("--value")?)?);
     // "12s" reads well in a command, and is what the launcher's own command takes.
     let at = a.text("--at")?.map(|t| t.trim_end_matches('s').parse::<f64>().ok().filter(|t| (0.0..1e6).contains(t)).ok_or("--at needs seconds, such as 12"));
     let (size, hour, photo) = (size(&a.text("--size")?.unwrap_or("1920x1080".into()))?, a.number("--hour", 0.0, 24.0)?, a.text("--photo")?);
     let (look, transparent) = (Look::from(&theme(&mut a)?), a.flag("--transparent"));
-    let shader = spec(&a.word().ok_or("export which shader? “list” shows them")?);
+    let shader = spec(&a.word().ok_or("Which shader? “list” shows them")?);
     let order = Order {
         params: params(&shader, &pairs)?, values, at: at.transpose()?, hour: hour.map(|h| h as f32), photo: photo.map(|p| full(&p)), look, transparent,
         size, shader,

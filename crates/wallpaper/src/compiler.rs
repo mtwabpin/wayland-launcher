@@ -66,7 +66,7 @@ impl Compiler {
             while let Ok(job) = asked.recv() {
                 let result = match &renderer {
                     Ok(r) => compile(r, &gallery, &job),
-                    Err(e) => Err(format!("the graphics driver gave no second context: {e}")),
+                    Err(e) => Err(format!("The graphics driver gave no second context: {e}")),
                 };
                 // Compiling a big shader leaves over 100 MB of free but not returned memory behind.
                 unsafe { libc::malloc_trim(0) };

@@ -1,5 +1,6 @@
 //! Small pictures of the shaders for lists, kept in the cache folder. The wallpaper program makes them, everyone else only looks for them.
-use crate::{Gallery, Look, Order, Source, Studio, client};
+use crate::{Gallery, Look, Order, Source, Studio, client, why};
+use image::imageops::FilterType;
 use launcher_core::{paths, theme::Theme};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -25,6 +26,12 @@ pub fn path(shader: &Source, look: &Look) -> PathBuf {
     folder().join(format!("{}-{:016x}.png", shader.name, h.finish()))
 }
 
+/// The picture, if it is made, cut to fill `size`: red, green, blue, alpha, the top row first.
+pub fn pixels(shader: &Source, look: &Look, size: (u32, u32)) -> Option<Vec<u8>> {
+    let picture = image::open(path(shader, look)).ok()?;
+    Some(picture.resize_to_fill(size.0, size.1, FilterType::Triangle).into_rgba8().into_raw())
+}
+
 /// Those that still have to be made. A shader that needs a photo has none.
 fn missing(gallery: &Gallery, look: &Look) -> Vec<(String, PathBuf)> {
     let list = gallery.list().into_iter().filter(|e| !e.header.needs_photo);
@@ -39,11 +46,11 @@ pub fn request(gallery: &Gallery, theme: &Theme, mut made: impl FnMut()) -> Resu
     let theme = serde_json::to_string(theme).map_err(|e| e.to_string())?;
     let mut command = Command::new(client::program());
     let child = command.args(["thumbs", "--theme", &theme]).stdin(Stdio::null()).stdout(Stdio::piped()).spawn();
-    let mut child = child.map_err(|e| format!("can't start {}: {e}", client::program().display()))?;
+    let mut child = child.map_err(|e| format!("Can't start {}: {}", client::program().display(), why(&e)))?;
     BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok).filter(|l| l.starts_with(MADE)).for_each(|_| made());
     match child.wait() {
         Ok(s) if s.success() => Ok(()),
-        Ok(s) => Err(format!("making small pictures of the shaders failed: {s}")),
+        Ok(s) => Err(format!("Making small pictures of the shaders failed: {s}")),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -51,7 +58,7 @@ pub fn request(gallery: &Gallery, theme: &Theme, mut made: impl FnMut()) -> Resu
 /// What the other process does, with a line on standard output after each picture. One broken shader doesn't keep the others from their picture.
 pub fn make(gallery: &Gallery, look: &Look) -> Result<Vec<String>, String> {
     let (folder, missing) = (folder(), missing(gallery, look));
-    std::fs::create_dir_all(&folder).map_err(|e| format!("can't make {}: {e}", folder.display()))?;
+    std::fs::create_dir_all(&folder).map_err(|e| format!("Can't make {}: {}", folder.display(), why(&e)))?;
     let old = |f: &std::fs::DirEntry| f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > OLD));
     for file in std::fs::read_dir(&folder).into_iter().flatten().flatten().filter(old) {
         let _ = std::fs::remove_file(file.path());

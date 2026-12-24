@@ -53,6 +53,18 @@ fn rgba(c: u32) -> [f32; 4] {
     [part(16), part(8), part(0), 1.0]
 }
 
+/// Why something can't be done with a file, in words for people.
+pub fn why(e: &std::io::Error) -> String {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        NotFound => "this file doesn't exist".into(),
+        PermissionDenied => "this isn't allowed".into(),
+        StorageFull => "the disk is full".into(),
+        // Without " (os error 5)".
+        _ => e.to_string().split(" (os error").next().unwrap().into(),
+    }
+}
+
 /// The local date for `date` in shaders: year, month from 1, day, seconds since midnight. `hour` replaces the time of day.
 pub fn date(hour: Option<f32>) -> [f32; 4] {
     // SAFETY: both calls only write to `tm`.
@@ -68,11 +80,11 @@ pub fn date(hour: Option<f32>) -> [f32; 4] {
 /// Settings the way people type them: speed=0.5, fit=whole. The header knows the names and choices.
 pub fn settings<S: AsRef<str>>(header: &Header, pairs: &[S]) -> Result<BTreeMap<String, f32>, String> {
     let one = |pair: &str| {
-        let (name, value) = pair.split_once('=').ok_or_else(|| format!("a setting looks like speed=0.5, not “{pair}”"))?;
+        let (name, value) = pair.split_once('=').ok_or_else(|| format!("A setting looks like speed=0.5, not “{pair}”"))?;
         let Some(p) = header.params.iter().find(|p| p.id == name) else {
             let names: Vec<&str> = header.params.iter().map(|p| p.id.as_str()).collect();
             let has = if names.is_empty() { "it has no settings".into() } else { format!("it has {}", names.join(", ")) };
-            return Err(format!("this shader has no setting “{name}”, {has}"));
+            return Err(format!("This shader has no setting “{name}”, {has}"));
         };
         Ok((name.to_string(), p.read(value)?))
     };
@@ -81,6 +93,6 @@ pub fn settings<S: AsRef<str>>(header: &Header, pairs: &[S]) -> Result<BTreeMap<
 
 /// "3840x2160"
 pub fn size(text: &str) -> Result<(u32, u32), String> {
-    let (w, h) = text.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).ok_or_else(|| format!("a size looks like 3840x2160, not “{text}”"))?;
+    let (w, h) = text.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).ok_or_else(|| format!("A size looks like 3840x2160, not “{text}”"))?;
     if w == 0 || h == 0 || w > 16384 || h > 16384 { Err(format!("{text}: each side can be 1 to 16384 pixels")) } else { Ok((w, h)) }
 }

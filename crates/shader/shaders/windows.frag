@@ -13,13 +13,13 @@ vec4 sk_saturate(vec4 x){return clamp(x,0.,1.);}
 // @version 1.0
 // @license MIT
 // @tags scene, night, screen time
-// @param d1 0.0..1.0 = 0.4 Floor 1
-// @param d2 0.0..1.0 = 0.7 Floor 2
-// @param d3 0.0..1.0 = 0.3 Floor 3
-// @param d4 0.0..1.0 = 0.8 Floor 4
-// @param d5 0.0..1.0 = 0.5 Floor 5
-// @param d6 0.0..1.0 = 0.6 Floor 6
-// @param d7 0.0..1.0 = 0.9 Floor 7
+// @param d1 0.0..1.0 = 0.4 Lit windows on floor 1
+// @param d2 0.0..1.0 = 0.7 Lit windows on floor 2
+// @param d3 0.0..1.0 = 0.3 Lit windows on floor 3
+// @param d4 0.0..1.0 = 0.8 Lit windows on floor 4
+// @param d5 0.0..1.0 = 0.5 Lit windows on floor 5
+// @param d6 0.0..1.0 = 0.6 Lit windows on floor 6
+// @param d7 0.0..1.0 = 0.9 Lit windows on floor 7
 //
 // A block of seven floors seen from the street, the oldest day at the bottom and today on top, behind a
 // balcony rail in the accent color. Each floor has eight windows, and as many of them are lit as an

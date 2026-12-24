@@ -123,8 +123,8 @@ wtype -k Shift_L; sleep 0.1; yes "a key wakes it" '.idle|not' '.idle'; "$wall" p
 
 restore)
 echo "== after a restart"
-start; "$wall" power --idle 0 --max-fps 30; "$wall" set koi --param rest=0; sleep 0.5; stop; check "a clean end" "$(jq -r 'if .trying=={} then 1 else 0 end' "$state")" "trying $(jq -c .trying "$state")"
-start; sleep 1; yes "the same wallpaper and settings" '.screens[0]|(.shader=="koi" and .params.rest==0)' '.screens[0]|"\(.shader) \(.params)"'
+start; "$wall" power --idle 0 --max-fps 30; "$wall" set koi --param koi=0; sleep 0.5; stop; check "a clean end" "$(jq -r 'if .trying=={} then 1 else 0 end' "$state")" "trying $(jq -c .trying "$state")"
+start; sleep 1; yes "the same wallpaper and settings" '.screens[0]|(.shader=="koi" and .params.koi==0)' '.screens[0]|"\(.shader) \(.params)"'
 for i in 1 2; do "$wall" set mountains & sleep 0.15; kill -9 $pid; wait $pid 2>/dev/null; jq '.all.shader="mountains"|.trying.mountains='$i "$state" > "$state.x"; mv "$state.x" "$state"; [[ $i == 1 ]] && { start; sleep 0.5; yes "one crash: tried again" '.screens[0].shader=="mountains" and (.screens[0].plain|not)' '.screens[0].shader'; }; done 2> /dev/null
 start; sleep 1; yes "two crashes: stays off, and says why" '.screens[0].plain and (.error|test("took the wallpaper down twice"))' .error
 "$wall" set mountains; sleep 1; yes "until the user wants it again" '.screens[0].plain|not' '.screens[0].shader'; stop
@@ -152,17 +152,18 @@ m() { magick "$HOME/$1.png" -format '%[fx:mean]' info:; }; check "another theme"
 provider)
 echo "== as part of the launcher"
 launcher
-sleep 1; check "nothing chosen: no process" "$("$wall" status 2>&1 | grep -c 'no wallpaper is running')" "$("$wall" status 2>&1)"
+sleep 1; check "nothing chosen: no process" "$("$wall" status 2>&1 | grep -c 'No wallpaper is running')" "$("$wall" status 2>&1)"
 echo open >&3; echo "search wallpaper" >&3; for _ in {1..200}; do grep -q ' 13 with' "$HOME/said" && break; sleep 0.1; done; echo close >&3
 check "small pictures come one after another" "$(grep -c 'with a picture' "$HOME/said") >= 13" "$(grep 'with a picture' "$HOME/said" | tail -1)"
 say "wallpaper koi speed=0.5" > /dev/null; pid=$(get .pid); until_is "a command starts it" '.screens[0]|(.shader=="koi" and .params.speed==0.5)' '.screens[0]|[.shader,.params]'
-say "shader set rest=1" > /dev/null; until_is "a setting, the others stay" '.screens[0].params=={"rest":1,"speed":0.5}' '.screens[0].params'
+say "shader set koi=1" > /dev/null; until_is "a setting, the others stay" '.screens[0].params=={"koi":1,"speed":0.5}' '.screens[0].params'
 echo open >&3; until_is "stands still while the window is open" '.paused==["panel"]' '.paused'; still "really"; echo close >&3; until_is "and goes on" '.paused==[]' '.paused'
 for _ in {1..30}; do echo open; echo close; done >&3; sleep 1.5; until_is "the last of many wins" '.paused==[]' '.paused'
 picture p1; echo "theme light" >&3; sleep 2; picture p2; check "follows the theme" "$(differs p1 p2) > 0.05" "differs by $(differs p1 p2)"
 echo "      $(say '?wallpaper koi' | cut -c1-150)"; echo "      $(say 'wallpaper dance')"; say "wallpaper $HOME/bad.jpg" | sed 's/^/      /'
 t=$(say "shader list" | tail -n +2 | wc -l); check "a list with small pictures" "$t >= 14 && $(ls "$XDG_CACHE_HOME/launcher/shaders" | wc -l) >= 13" "$t shaders, $(ls "$XDG_CACHE_HOME/launcher/shaders" | wc -l) pictures"
 check "found with its picture" "$(say '?koi' | grep -c 'File(')" "$(say '?koi' | head -1 | cut -c1-60)"
+check "mistakes in plain words" "$(say "wallpaper nope" | grep -c 'There is no wallpaper called “nope”') == 1 && $(say "wallpaper /nowhere/a.png" | grep -c "Can't show /nowhere/a.png: this file doesn't exist") == 1" "$(say "wallpaper /nowhere/a.png" | tail -1 | cut -c1-120)"
 say "shader export contour -o $HOME/image.png" > /dev/null; check "an image of the monitor's size" "$(magick identify "$HOME/image.png" 2>&1 | grep -c 1920x1080)" "$(magick identify -format '%wx%h' "$HOME/image.png" 2>&1)"
 magick -size 300x200 xc:orange "$HOME/p.png"; say "wallpaper rain photo=$HOME/p.png" > /dev/null; sleep 1; picture rp; check "a shader over a photo" "$(magick "$HOME/rp.png" -resize 1x1! -format '%[fx:r>0.4&&r>2*b]' info:)" "mean $(magick "$HOME/rp.png" -resize 1x1! -format '%[pixel:p{0,0}]' info:)"; say "wallpaper koi" > /dev/null
 echo open >&3; until_is "open again" '.paused==["panel"]' '.paused'; kill -9 $who; wait $who 2>/dev/null; exec 3>&-
@@ -170,15 +171,15 @@ yes "the launcher crashed, the wallpaper stays" ".pid==$pid" .pid
 "$bin/examples/provider" < "$HOME/in" > "$HOME/said" 2>&1 & who=$!; exec 3> "$HOME/in"; until_is "the next one finds it and lets it go on" ".pid==$pid and .paused==[]" '[.pid,.paused]'
 exec 3>&-; wait $who; cp "$wall" "$HOME/launcher-wallpaper"; "$wall" quit; sleep 0.3; "$HOME/launcher-wallpaper" run --seconds 40 2>> "$HOME/log" & sleep 1; yes "another version runs" ".program==\"$HOME/launcher-wallpaper\"" .program
 "$bin/examples/provider" < "$HOME/in" > "$HOME/said" 2>&1 & who=$!; exec 3> "$HOME/in"; until_is "and is replaced" ".program==\"$wall\" and .screens[0].shader==\"koi\"" '[.program,.screens[0].shader]'
-say "wallpaper off" > /dev/null; sleep 0.5; check "off ends it" "$("$wall" status 2>&1 | grep -c 'no wallpaper is running')" "$("$wall" status 2>&1)"; exec 3>&-; wait $who ;;
+say "wallpaper off" > /dev/null; sleep 0.5; check "off ends it" "$("$wall" status 2>&1 | grep -c 'No wallpaper is running')" "$("$wall" status 2>&1)"; exec 3>&-; wait $who ;;
 page)
 echo "== the page"
 launcher; echo open >&3; echo wallpaper >&3; on_page "the gallery" 'gallery: .* of 15, at Some(0), \[\]'; on_page "a preview" 'preview: '; on_page "pictures come in" 'gallery: 14 pictures of 15'
-echo "select 5" >&3; on_page "another shader, only looked at" 'about: Jellyfish'; check "so there is no wallpaper yet" "$("$wall" status 2>&1 | grep -c 'no wallpaper is running')" "$("$wall" status 2>&1)"
+echo "select 5" >&3; on_page "another shader, only looked at" 'about: Jellyfish'; check "so there is no wallpaper yet" "$("$wall" status 2>&1 | grep -c 'No wallpaper is running')" "$("$wall" status 2>&1)"
 echo "enter koi" >&3; until_is "Enter uses it" '.screens[0].shader=="koi"' '.screens[0].shader'; on_page "and it is marked" 'gallery: .*koi In use'; on_page "nothing else to say" 'about: Koi | .*MIT$'
-picture q1; for i in {1..60}; do echo "change 0/koi/rest $((480 - 8 * i))"; done >&3; until_is "a slider changes it at once, while the window is open" '(.paused==["panel"]) and .screens[0].params.rest==0' '[.paused,.screens[0].params]'
-sleep 0.4; picture q2; check "for all to see" "$(differs q1 q2) > 0.0005" "differs by $(differs q1 q2)"; on_page "in the preview too" 'preview: koi {"rest": 0.0}'
-echo "button reset" >&3; until_is "back to its own settings" '.screens[0].params=={}' '.screens[0].params'; on_page "on the page as well" 'settings: .*"1/koi/rest", Slider { value: 480.0'
+picture q1; for n in $(seq 2.95 -0.05 0); do echo "change 0/koi/koi $n"; done >&3; until_is "a slider changes it at once, while the window is open" '(.paused==["panel"]) and .screens[0].params.koi==0' '[.paused,.screens[0].params]'
+sleep 0.4; picture q2; check "for all to see" "$(differs q1 q2) > 0.0005" "differs by $(differs q1 q2)"; on_page "in the preview too" 'preview: koi {"koi": 0.0}'
+echo "button reset" >&3; until_is "back to its own settings" '.screens[0].params=={}' '.screens[0].params'; on_page "on the page as well" 'settings: .*"1/koi/koi", Slider { value: 3.0'
 echo close >&3; echo "change animate false" >&3; until_is "Animate off" '.paused==["user"]' .paused; pid=$(get .pid); still "stands still"
 "$wall" quit; sleep 0.3; echo "wallpaper koi" >&3; until_is "also after the next start" '.paused==["user"]' .paused; echo "change animate true" >&3; until_is "and on again" '.paused==[]' .paused
 echo "enter photo" >&3; on_page "a photo has to be chosen" 'about: Photo .*Choose a photo first'; magick -size 300x200 xc:orange "$HOME/a b.png"; echo "change 1/photo/photo \"$HOME/a b.png\"" >&3; echo "button use" >&3
@@ -186,7 +187,7 @@ until_is "then it shows" '.screens[0].shader|startswith("photo:")' '.screens[0].
 for _ in {1..100}; do [[ -s "$HOME/Pictures/a b-1920x1080.png" ]] && break; sleep 0.1; done; check "an image, with the page closed" "$(grep -c 'page closed' "$HOME/said") == 1 && $(magick identify "$HOME/Pictures/a b-1920x1080.png" 2>&1 | grep -c 1920x1080)" "$(ls "$HOME/Pictures")"
 umbriel output-create VIRT-1 1280x720@60 > /dev/null; sleep 1; echo wallpaper >&3; on_page "two monitors: a choice" 'settings: .*"monitor", Choice { value: "All monitors", options: \["All monitors", "HEADLESS-1", "VIRT-1"\]'
 echo 'change monitor "VIRT-1"' >&3; echo "enter pond" >&3; until_is "one of them gets another" '[.screens[].shader|split(":")[0]]==["photo","pond"]' '[.screens[].shader|split("/")|last]'; on_page "as the page says" 'gallery: .*On HEADLESS-1.*On VIRT-1'
-echo 'change monitor "All monitors"' >&3; echo "button off" >&3; for _ in {1..50}; do "$wall" status > /dev/null 2>&1 || break; sleep 0.1; done; check "Turn off" "$("$wall" status 2>&1 | grep -c 'no wallpaper is running')" "$("$wall" status 2>&1)"
+echo 'change monitor "All monitors"' >&3; echo "button off" >&3; for _ in {1..50}; do "$wall" status > /dev/null 2>&1 || break; sleep 0.1; done; check "Turn off" "$("$wall" status 2>&1 | grep -c 'No wallpaper is running')" "$("$wall" status 2>&1)"
 echo "button desktop" >&3; sleep 0.3; check "See the desktop" "$(grep -c 'window hidden' "$HOME/said")" "$(tail -1 "$HOME/said" | cut -c1-60)"; exec 3>&-; wait $who ;;
 
 pointer)

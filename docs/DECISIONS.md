@@ -11,6 +11,8 @@ Choices made while building, one line each with the reason. The big ones (langua
   manager has marked aren't even read. One that sets no mark can't be told from other text.
 - **The confirmation of `logout` warns about unsaved work**: ending the session through logind works with every compositor, but programs can't ask.
 - **Only the centred panel** for now. The side and full-screen styles of the mockup stay possible later, as the plan says.
+- **The settings of a wallpaper say what one sees:** koi has 0 to 3 fish near the surface. Before, it was minutes of rest (`rest`), a leftover from the
+  app it comes from. A value saved under that name is ignored.
 - **Pinned apps are the most used ones** until the user pins some. In the mockup they are fixed.
 - **Descriptions count in the search only from four letters on**, and after names: otherwise "the" finds nearly every command.
 - **Keys typed in the first moment after the launcher key can still reach the program below.** The compositor first has to start `launcher toggle`:

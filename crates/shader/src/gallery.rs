@@ -1,5 +1,5 @@
 //! Where shaders come from: the ones built in, and files the user puts into the `shaders` folders.
-use crate::{Header, rgba};
+use crate::{Header, rgba, why};
 use launcher_core::paths;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -94,7 +94,7 @@ impl Gallery {
         if let Some((name, text)) = BUILTIN.iter().find(|(n, _)| *n == id) {
             return Ok(Source { name: (*name).into(), text: (*text).into(), path: None, builtin: true });
         }
-        Err(format!("there is no shader called “{spec}”"))
+        Err(format!("There is no shader called “{spec}”"))
     }
 
     /// Changes whenever a file is added, removed or saved.
@@ -117,12 +117,12 @@ fn is_shader(path: &Path) -> bool {
 }
 
 fn read(path: &Path) -> Result<String, String> {
-    let fail = |why: String| format!("can't read {}: {why}", path.display());
-    let info = std::fs::metadata(path).map_err(|e| fail(e.to_string()))?;
+    let fail = |why: String| format!("Can't read {}: {why}", path.display());
+    let info = std::fs::metadata(path).map_err(|e| fail(why(&e)))?;
     if !info.is_file() || info.len() > MAX_FILE {
         return Err(fail("it isn't a text file of less than 1 MB".into()));
     }
-    std::fs::read_to_string(path).map_err(|e| fail(e.to_string()))
+    std::fs::read_to_string(path).map_err(|e| fail(why(&e)))
 }
 
 #[cfg(test)]
