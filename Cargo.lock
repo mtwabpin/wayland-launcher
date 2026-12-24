@@ -3200,7 +3200,9 @@ version = "0.1.0"
 name = "launcher-tools"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "launcher-core",
+ "rustix",
  "serde_json",
 ]
 
@@ -3216,6 +3218,7 @@ dependencies = [
  "libc",
  "raw-window-handle",
  "resvg",
+ "serde_json",
  "wayland-client",
  "wayland-protocols",
 ]

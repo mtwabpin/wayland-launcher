@@ -302,7 +302,8 @@ impl Engine {
         let (word, rest) = parse::first_word(text);
         let mut call = Call { line: text.into(), rest: rest.into(), input, ..Call::default() };
         let provider = self.commands.lock().unwrap().by_name.get(word).copied();
-        if let Some(i) = provider {
+        // A shell line has its own rules for quotes.
+        if let Some(i) = provider.filter(|_| !text.starts_with('$')) {
             call.name = word.into();
             call.args = parse::words(rest)?;
             return self.providers[i].run(&call, out);
@@ -638,7 +639,7 @@ mod tests {
             "words"
         }
         fn commands(&self) -> Vec<CommandInfo> {
-            ["say", "up", "args", "fail", "wait", "forget"].map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() }).into()
+            ["say", "up", "args", "fail", "wait", "forget", "$"].map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() }).into()
         }
         fn accepts(&self, line: &str) -> bool {
             line.starts_with('$') || line.starts_with(|c: char| c.is_ascii_digit())

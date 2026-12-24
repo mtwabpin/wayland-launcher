@@ -4,21 +4,32 @@ mod icons;
 mod log;
 mod look;
 mod panel;
+#[cfg(debug_assertions)]
+mod sample;
 mod wayland;
 
 use gpui_kit::{QuitMode, layer_shell::KeyboardInteractivity, prelude::*};
-use launcher_core::{Event, NAME};
+use launcher_core::{Engine, Event, NAME};
 use panel::Panel;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 struct Args {
     show: bool,
     seconds: Option<f32>,
     keyboard: KeyboardInteractivity,
+    /// For tests: made-up apps with the icons in this folder, and no socket.
+    #[cfg(debug_assertions)]
+    sample: Option<std::path::PathBuf>,
 }
 
 fn args() -> Result<Args, String> {
-    let mut out = Args { show: false, seconds: None, keyboard: KeyboardInteractivity::OnDemand };
+    let mut out = Args {
+        show: false,
+        seconds: None,
+        keyboard: KeyboardInteractivity::OnDemand,
+        #[cfg(debug_assertions)]
+        sample: None,
+    };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -33,6 +44,8 @@ fn args() -> Result<Args, String> {
                     other => return Err(format!("--keyboard can be exclusive, on-demand or none, not {other}")),
                 }
             }
+            #[cfg(debug_assertions)]
+            "--sample" => out.sample = Some(value()?.into()),
             other => return Err(format!("unknown flag {other}. There are --show, --seconds N and --keyboard exclusive|on-demand|none")),
         }
     }
@@ -45,7 +58,24 @@ fn leave() -> ! {
     unsafe { libc::_exit(0) }
 }
 
+type Started = (Arc<Engine>, async_channel::Receiver<Event>);
+
+fn start(args: &Args) -> Started {
+    #[cfg(debug_assertions)]
+    if let Some(icons) = &args.sample {
+        return sample::start(icons.clone());
+    }
+    let _ = args;
+    launcher_app::start().unwrap_or_else(|e| {
+        eprintln!("{NAME}: {e}");
+        std::process::exit(1)
+    })
+}
+
 fn main() {
+    // A layer window gets the focus without it, and programs we start must not inherit it.
+    // SAFETY: no other thread is running yet.
+    unsafe { std::env::remove_var("XDG_ACTIVATION_TOKEN") };
     let args = args().unwrap_or_else(|e| {
         eprintln!("{NAME}: {e}");
         std::process::exit(2)
@@ -57,11 +87,11 @@ fn main() {
             leave()
         });
     }
+    let (engine, events) = start(&args);
     let app = gpui_kit::application().with_assets(look::Assets).with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         gpui_kit::init(cx);
         look::fonts(cx);
-        let (engine, events) = launcher_app::start();
         look::apply(&engine.config(), cx);
         let panel = cx.new(|cx| Panel::new(engine, args.keyboard, cx));
         if args.show {
@@ -73,6 +103,9 @@ fn main() {
                 let mut next = Some(first);
                 while let Some(event) = next {
                     if let Event::Quit = event {
+                        cx.update(|cx| panel::event(&panel, Event::Hide, cx));
+                        let engine = cx.update(|cx| panel.read(cx).engine.clone());
+                        cx.background_executor().spawn(async move { engine.end() }).await;
                         leave()
                     }
                     cx.update(|cx| panel::event(&panel, event, cx));
