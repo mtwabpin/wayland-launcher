@@ -21,10 +21,13 @@ mod process;
 mod run;
 mod screen;
 mod templates;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod time;
 mod values;
 mod web;
 
+pub use files::User;
 pub use http::Http;
 pub use plugins::{OFF, Off, Options, Plugins};
 

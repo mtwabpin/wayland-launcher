@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 use launcher_core::config::Config;
 use launcher_core::{Activation, Engine, Entry, Event, Item, State, store::Memory};
-use launcher_plugins::{Http, Options, Plugins};
+use launcher_plugins::{Http, Options, Plugins, User};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,7 @@ pub struct Launcher {
     pub dir: PathBuf,
     /// Events that were not about the entry somebody waited for.
     pub others: std::sync::Mutex<Vec<Event>>,
+    pub log: Arc<Memory>,
 }
 
 pub fn worker() -> PathBuf {
@@ -49,12 +50,30 @@ impl Launcher {
         Launcher::beside(None, dir, http, worker(), Duration::from_secs(5))
     }
     pub fn beside(shipped: Option<PathBuf>, dir: PathBuf, http: Http, worker: PathBuf, work: Duration) -> Launcher {
+        // Never the real home of whoever runs the tests.
+        let home = dir.join("home");
+        let user = User::new(|name| (name == "HOME").then(|| home.clone().into()), dir.join("etc"));
+        Launcher::of(user, shipped, dir, http, worker, work)
+    }
+    pub fn of(user: User, shipped: Option<PathBuf>, dir: PathBuf, http: Http, worker: PathBuf, work: Duration) -> Launcher {
+        Launcher::start(user, shipped, dir, http, worker, work, Arc::default())
+    }
+    /// End it and start a new one with the same files and log.
+    pub fn again(mut self, between: impl FnOnce(&Path)) -> Launcher {
+        let (dir, log) = (std::mem::take(&mut self.dir), self.log.clone());
+        drop(self);
+        between(&dir);
+        let home = dir.join("home");
+        let user = User::new(|name| (name == "HOME").then(|| home.clone().into()), dir.join("etc"));
+        Launcher::start(user, None, dir, Http::default(), worker(), Duration::from_secs(5), log)
+    }
+    fn start(user: User, shipped: Option<PathBuf>, dir: PathBuf, http: Http, worker: PathBuf, work: Duration, log: Arc<Memory>) -> Launcher {
         let home = dir.join("launcher");
         let options = Options { folder: home.join("plugins"), shipped, database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
-        let plugins = Arc::new(Plugins::new(options).unwrap());
+        let plugins = Arc::new(Plugins::of(user, options).unwrap());
         let config = Config { plugins: true, ..Config::default() }; // They are off by themselves.
-        let (engine, events) = Engine::new(config, Arc::new(Memory::default()), vec![plugins]);
-        Launcher { engine, events, dir, others: Default::default() }
+        let (engine, events) = Engine::new(config, log.clone(), vec![plugins]);
+        Launcher { engine, events, dir, others: Default::default(), log }
     }
 
     /// Put a plugin into the folder and let the launcher see it.
@@ -244,6 +263,15 @@ fn answer(mut out: impl Write, head: &str, body: &[u8]) -> Option<()> {
         ("/v1/forecast", _) => reply("200 OK", "", forecast().as_bytes()),
         ("/website", _) => reply("200 OK", "", br#"<html><link rel="stylesheet" href="x"><link rel="alternate" type="application/rss+xml" href="/feed"></html>"#),
         ("/feed", _) => reply("200 OK", "", FEED.as_bytes()),
+        // A good feed, then for a moment an empty one, then something else. Slow from the second time on.
+        ("/moment", _) => {
+            static TIMES: AtomicUsize = AtomicUsize::new(0);
+            let n = TIMES.fetch_add(1, Ordering::Relaxed);
+            if n > 0 {
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            reply("200 OK", "", [FEED, "<rss><channel><title>Moment</title></channel></rss>", "{}"][n.min(2)].as_bytes())
+        }
         _ => reply("404 Not Found", "", b"nothing here"),
     }
 }
