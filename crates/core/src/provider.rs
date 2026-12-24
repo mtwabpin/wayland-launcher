@@ -42,6 +42,11 @@ pub trait Provider: Send + Sync + 'static {
     fn keeps(&self, _line: &str) -> bool {
         true
     }
+    /// True for a command that must never reach the disk, not in the history and not in the log, because of what is typed after it. The window
+    /// still shows it. The engine asks for each command of a line, also for those behind an alias, and then none of the line is saved.
+    fn private(&self, _command: &str) -> bool {
+        false
+    }
     /// Run a command, on a thread of its own. Return when it is finished; write to `out` meanwhile. An error becomes a red line.
     fn run(&self, _call: &Call, _out: &Output) -> Result<(), String> {
         Err("this can't be run".into())
