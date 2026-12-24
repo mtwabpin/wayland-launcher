@@ -64,7 +64,7 @@ for s in color:#123456 dunes; do ctl shader "$s" > /dev/null; sleep 0.3; check "
 umbriel output-create VIRT-2 1280x720@60 > /dev/null; sleep 0.7
 check "a monitor added later gets the new one" "$(get '[.screens[]|select(.output=="VIRT-2" and .shader=="dunes")]|length') == 1" "$(get '.screens|map("\(.output) \(.shader)")|join(", ")')"
 ctl shader mountains VIRT-2 > /dev/null; check "one shader for one monitor" "$(get '[.screens[]|select(.output=="VIRT-2" and .shader=="mountains")]|length') == 1" "$(get '.screens|map("\(.output) \(.shader)")|join(", ")')"
-umbriel output-destroy VIRT-2
+umbriel output-destroy VIRT-2; rm -f "$bad"
 ctl shader contour > /dev/null; ctl max-fps 60 > /dev/null; sample; check "@fps 10 wins over --max-fps 60" "$n >= 19 && $n <= 21" "$n frames in 2 s"
 stop
 
