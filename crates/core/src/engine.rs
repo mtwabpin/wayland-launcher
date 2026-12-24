@@ -263,7 +263,9 @@ impl Engine {
             }
             Some(Action::Activate(data)) => {
                 let (me, title) = (self.clone(), item.title.clone());
-                let Some(p) = self.providers.iter().find(|p| p.id() == item.provider).cloned() else { return };
+                let Some(p) = self.providers.iter().find(|p| p.id() == item.provider).cloned() else {
+                    return self.failure(&title, "the part of the launcher that this row belongs to isn't there");
+                };
                 let run = move || match guard(|| p.activate(&data, &activation)) {
                     Ok(After::Hide) => me.shared.send(Event::Hide),
                     Ok(After::Stay) => {}
@@ -362,10 +364,11 @@ impl Engine {
         if let Some(i) = provider.filter(|_| !text.starts_with('$')) {
             call.name = word.into();
             call.args = if is_raw(text) { vec![] } else { parse::words(rest)? };
-            return self.providers[i].run(&call, out);
+            let p = &self.providers[i];
+            return p.run(&call, &out.of(p.id()));
         }
         match self.providers.iter().find(|p| p.accepts(text)) {
-            Some(p) => p.run(&call, out),
+            Some(p) => p.run(&call, &out.of(p.id())),
             None if word.contains(['|', '&']) => Err(format!("“{word}” isn't a command or an app. “|” and “&&” need a space on both sides")),
             None => {
                 let (commands, config) = (self.commands(), self.config());
@@ -393,7 +396,7 @@ impl Engine {
         self.shared.send(Event::Entry(Arc::new(entry.clone())));
         let running = Running::new(self.shared.clone(), entry, false, private);
         self.shared.running.lock().unwrap().insert(id, running.clone());
-        Output(running)
+        Output(running, "".into())
     }
 
     pub fn finish(&self, out: &Output, result: Result<(), String>) {
@@ -471,13 +474,13 @@ impl Engine {
     pub fn commands(&self) -> Vec<CommandInfo> {
         self.commands.lock().unwrap().all.clone()
     }
-    pub fn config(&self) -> Arc<crate::config::Config> {
-        self.shared.config.lock().unwrap().clone()
-    }
     /// The id of the provider that runs a command.
     pub(crate) fn runs(&self, command: &str) -> Option<&str> {
         let at = self.commands.lock().unwrap().by_name.get(command).copied()?;
         Some(self.providers[at].id())
+    }
+    pub fn config(&self) -> Arc<crate::config::Config> {
+        self.shared.config.lock().unwrap().clone()
     }
     pub fn set_config(&self, config: crate::config::Config) {
         let _one = self.configuring.lock().unwrap();
@@ -675,6 +678,7 @@ impl Shared {
 mod tests {
     use super::*;
     use crate::{Icon, Kind, store::Memory};
+    use serde_json::{Value, json};
 
     struct Echo;
     impl Provider for Echo {
@@ -798,13 +802,13 @@ mod tests {
             }
             Ok(())
         }
+        fn hint(&self, line: &str) -> Option<String> {
+            (line == "weather tokyo").then(|| "Type “plugin add weather” first".into())
+        }
         fn page_event(&self, page: u64, event: PageEvent) {
             self.0.lock().unwrap().push((page, event));
         }
     }
-        fn hint(&self, line: &str) -> Option<String> {
-            (line == "weather tokyo").then(|| "Type “plugin add weather” first".into())
-        }
 
     #[test]
     fn lines() {
@@ -843,11 +847,11 @@ mod tests {
         for (line, part) in [
             ("say a | fail | up", "Failed"), ("fail && say a", "Failed"), ("args \"a", "never closed"), ("args a |", "after the last"),
             ("me", "“me too”"), ("a 1", "“a "), ("args|up", "space on both sides"), ("bomb", "more than 100"),
+            ("wether tokyo", "isn't a command"), ("weather tokyo", "Type “plugin add weather” first"),
         ] {
             let State::Failed(e) = run(line).1 else { panic!("{line}") };
             assert!(e.contains(part), "{line}: {e}");
         }
-            ("wether tokyo", "isn't a command"), ("weather tokyo", "Type “plugin add weather” first"),
         let token = Activation { token: Some("t".into()) };
         assert_eq!(done(&rx, engine.submit_with("args 1 | up", token).unwrap()).0.text(), "TOKEN SOME(\"T\")");
         // The first half of a pipe can be stopped too.
@@ -861,6 +865,63 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(engine.log(None, 1)[0].id < id);
+    }
+
+    /// Enter on a row of a list in the log, and the other actions in its menu.
+    #[test]
+    fn rows_in_the_log_find_their_provider() {
+        struct Rows(&'static str);
+        impl Provider for Rows {
+            fn id(&self) -> &str {
+                self.0
+            }
+            fn commands(&self) -> Vec<CommandInfo> {
+                vec![CommandInfo { name: self.0.into(), usage: String::new(), about: String::new() }]
+            }
+            fn accepts(&self, line: &str) -> bool {
+                line == "$ two"
+            }
+            fn run(&self, _: &Call, out: &Output) -> Result<(), String> {
+                let row = |provider: &str| Item {
+                    id: String::new(), title: "row".into(), subtitle: String::new(), icon: Icon::None, kind: Kind::App, matched: vec![], score: 0,
+                    action: Action::Activate(json!(1)), more: vec![("More".into(), Action::Activate(json!(2)))], choice: Default::default(),
+                    provider: provider.into(),
+                };
+                let block = out.block(Block::List(vec![row("")]));
+                out.block(Block::List(vec![row("two"), row("gone")]));
+                out.set(block, Block::List(vec![row(""), row("")]));
+                Ok(())
+            }
+            fn activate(&self, data: &Value, _: &Activation) -> Result<After, String> {
+                Err(format!("{data} for {}", self.0))
+            }
+        }
+        let (engine, rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Rows("one")), Arc::new(Rows("two"))]);
+        let rows = |line: &str| -> Vec<Item> {
+            let blocks = done(&rx, engine.submit(line).unwrap()).0.blocks;
+            blocks.into_iter().flat_map(|b| if let Block::List(items) = b { items } else { vec![] }).collect()
+        };
+        let of = |items: &[Item]| items.iter().map(|i| i.provider.clone()).collect::<Vec<_>>();
+        let all = rows("one && two");
+        assert_eq!(of(&all), ["one", "one", "two", "gone", "two", "two", "two", "gone"]);
+        assert_eq!(of(&rows("$ two")), ["one", "one", "two", "gone"], "the first one that accepts it");
+        for (row, action, answer) in [(0, 0, "1 for one"), (0, 1, "2 for one"), (2, 0, "1 for two"), (3, 0, "isn't there"), (3, 1, "isn't there")] {
+            engine.activate(&all[row], action, Activation::default());
+            let start = Instant::now();
+            let said = loop {
+                match rx.try_recv() {
+                    Ok(Event::Entry(e)) => {
+                        if let State::Failed(why) = &e.state {
+                            break why.clone();
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => std::thread::sleep(Duration::from_millis(1)),
+                }
+                assert!(start.elapsed() < Duration::from_secs(5), "Enter on row {row} did nothing");
+            };
+            assert!(said.contains(answer), "{row} {action}: {said}");
+        }
     }
 
     /// `Engine::end` as the tools count on it to get rid of commands that ignore being stopped.

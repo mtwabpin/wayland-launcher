@@ -114,9 +114,9 @@ pub enum After {
     Stay,
 }
 
-/// Where a running command writes. Cheap to clone and usable from any thread. Block numbers count from 0 in the order they were added.
+/// Where a running command writes, and the id of the provider that runs it, or "". Cheap to clone and usable from any thread. Block numbers count from 0 in the order they were added.
 #[derive(Clone)]
-pub struct Output(pub(crate) Arc<Running>);
+pub struct Output(pub(crate) Arc<Running>, pub(crate) Arc<str>);
 
 impl Output {
     pub fn text(&self, text: &str) {
@@ -128,13 +128,24 @@ impl Output {
     pub fn big(&self, text: &str) {
         self.block(Block::Big(crate::entry::clean(text)));
     }
+    /// Several providers can write into one entry, as in “theme && windows”.
+    pub(crate) fn of(&self, provider: &str) -> Output {
+        Output(self.0.clone(), provider.into())
+    }
+    /// Enter on a row of a list goes to the provider that made it.
+    fn signed(&self, mut block: Block) -> Block {
+        if let Block::List(items) = &mut block {
+            items.iter_mut().filter(|i| i.provider.is_empty()).for_each(|i| i.provider = self.1.to_string());
+        }
+        block
+    }
     /// Add a block and get its number, for `set` and `append`.
     pub fn block(&self, block: Block) -> usize {
-        self.0.block(block)
+        self.0.block(self.signed(block))
     }
     /// Replace a block, for progress and lines that update in place.
     pub fn set(&self, number: usize, block: Block) {
-        self.0.set(number, block);
+        self.0.set(number, self.signed(block));
     }
     /// Add lines to a Text or Output block. The engine keeps the last 10,000 lines and sends updates in batches, so call it freely.
     pub fn append(&self, number: usize, lines: Vec<Line>) {
@@ -150,7 +161,7 @@ impl Output {
     }
     /// For a command before a "|": only the next one sees what it writes, but it is stopped together with this one.
     pub(crate) fn scratch(&self) -> Output {
-        let scratch = Output(self.0.scratch());
+        let scratch = Output(self.0.scratch(), self.1.clone());
         let running = scratch.0.clone();
         self.on_stop(move || running.stop());
         scratch
