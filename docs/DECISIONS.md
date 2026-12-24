@@ -89,6 +89,9 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **A page gets the keyboard only as the answer to the last thing the user did** (a line, a result, a button on a page, a key of the compositor with
   `run`), within a second, with nothing typed since, and once for each press. Every press has a number, which the page brings along. All
   other pages open below the prompt, and Ctrl+O, Tab, Down or a click takes them. Otherwise a slow command could catch what is meant for another.
+- **A page shows at most 1000 lines and 100,000 characters of text, code and grids,** 2000 in one line and 300 in a title or a cell, and says what
+  was left out. The window lays out all text for each frame, so more than that would make it stand still. Charts have no such limit yet.
+- **Of the news for a page the window reads only the newest,** because a plugin that is quicker than the window would fill the memory.
 - **Pages carry the bytes of a picture, not its path:** a path could point to another file by the time the window opens it.
 - **The branch `release` is moved by hand**, after a version was tested and is in the cache.
 - **The wallpaper stays when the launcher ends**, and the next one finds it again: it isn't part of the window.
