@@ -262,8 +262,9 @@ impl Engine {
                 self.shared.send(Event::Hide);
             }
             Some(Action::Activate(data)) => {
-                // The name of a file stays off the disk.
-                let (me, title, private) = (self.clone(), item.title.clone(), item.kind == crate::Kind::File);
+                // The name of a file stays off the disk, and so do words that were only typed.
+                let private = matches!(item.kind, crate::Kind::File | crate::Kind::Web);
+                let (me, title) = (self.clone(), item.title.clone());
                 let Some(p) = self.providers.iter().find(|p| p.id() == item.provider).cloned() else {
                     return self.failure(&title, "the part of the launcher that this row belongs to isn't there", private);
                 };
@@ -325,8 +326,9 @@ impl Engine {
 
     /// The same, for those who want to wait for the end: `Running::wait`.
     pub(crate) fn launch(self: &Arc<Self>, line: &str, source: Source, activation: Activation) -> Option<Output> {
-        let (private, keep) = (self.private(line), self.keeps(line));
-        let line: String = line.trim().chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+        // Cleaned first, or a sign that nobody sees would hide a private command.
+        let line: String = line.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+        let (private, keep, line) = (self.private(&line), self.keeps(&line), line.trim().to_string());
         if line.is_empty() {
             return None;
         }
@@ -412,6 +414,11 @@ impl Engine {
     /// A new log entry to write to, for work that didn't start from a line: a timer, a plugin. Call `finish` when it is done.
     pub fn entry(&self, input: &str, source: Source) -> Output {
         self.begin(input, source, false)
+    }
+
+    /// The same, but it never reaches the disk: for what goes on with a private entry, see `Output::private`.
+    pub fn private_entry(&self, input: &str, source: Source) -> Output {
+        self.begin(input, source, true)
     }
 
     fn begin(&self, input: &str, source: Source, private: bool) -> Output {
@@ -1062,10 +1069,12 @@ mod tests {
         let (engine, rx) = Engine::new(config, Arc::new(store), vec![Arc::new(Echo), Arc::new(Secret)]);
         for line in [
             "look xyzzy", "l xyzzy", "ll xyzzy", "echo xyzzy && look 1", "echo 1 && look xyzzy", "look xyzzy | echo", "look \"xyzzy", "echo 1 && && l xyzzy", " echo xyzzy",
+            "lo\u{1}ok xyzzy", "\u{1} echo xyzzy",
         ] {
-            assert!(!engine.keeps(line), "{line}");
+            let clean = line.replace('\u{1}', "");
+            assert!(!engine.keeps(&clean), "{line}");
             for source in [Source::User, Source::Timer] {
-                assert_eq!(done(&rx, engine.submit_from(line, source).unwrap()).0.input, line.trim(), "the window shows it");
+                assert_eq!(done(&rx, engine.submit_from(line, source).unwrap()).0.input, clean.trim(), "the window shows it");
             }
         }
         // In another place the word means nothing. A shell and an alias take the whole line as it is.
@@ -1073,14 +1082,20 @@ mod tests {
             assert!(engine.keeps(line), "{line}");
             done(&rx, engine.submit(line).unwrap());
         }
-        let file = Item { kind: Kind::File, action: Action::Activate(Value::Null), provider: "secret".into(), ..Echo.search(&Query::new("xyzzy.pdf")).remove(0) };
-        engine.activate(&file, 0, Activation::default());
-        let failed = loop {
-            if let Event::Entry(e) = rx.recv_blocking().unwrap() && e.input == "xyzzy.pdf" && e.state != State::Running {
-                break e;
-            }
-        };
-        assert!(matches!(&failed.state, State::Failed(why) if why.contains("can't be opened")));
+        for kind in [Kind::File, Kind::Web] {
+            let row = Item { kind, action: Action::Activate(Value::Null), provider: "secret".into(), ..Echo.search(&Query::new("xyzzy.pdf")).remove(0) };
+            engine.activate(&row, 0, Activation::default());
+            let failed = loop {
+                if let Event::Entry(e) = rx.recv_blocking().unwrap() && e.input == "xyzzy.pdf" && e.state != State::Running {
+                    break e;
+                }
+            };
+            assert!(matches!(&failed.state, State::Failed(why) if why.contains("can't be opened")));
+        }
+        // What a provider starts later for such a line.
+        let out = engine.launch(" echo", Source::User, Activation::default()).unwrap();
+        assert!(out.private() && out.scratch().private() && !engine.entry("a", Source::Timer).private());
+        engine.finish(&engine.private_entry("xyzzy", Source::Timer), Ok(()));
         engine.shared.store.flush();
         assert_eq!(engine.history(20).len(), 5);
         let files: Vec<Vec<u8>> = std::fs::read_dir(&dir.0).unwrap().map(|f| std::fs::read(f.unwrap().path()).unwrap()).collect();

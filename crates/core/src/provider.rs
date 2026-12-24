@@ -171,6 +171,11 @@ impl Output {
         self.on_stop(move || running.stop());
         scratch
     }
+    /// Nothing of this entry reaches the disk: the line began with a space, or holds something private. If you save the line yourself, start it
+    /// again later, or make another entry about it, keep that promise.
+    pub fn private(&self) -> bool {
+        self.0.private()
+    }
     /// The user asked to stop.
     pub fn stopped(&self) -> bool {
         self.0.stopped()
