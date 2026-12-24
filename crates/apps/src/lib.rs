@@ -12,6 +12,7 @@ mod start;
 #[cfg(test)]
 mod testing;
 mod url;
+mod web;
 
 pub use url::open_url;
 
@@ -46,6 +47,8 @@ struct Inner {
     state: PathBuf,
     saving: Mutex<()>,
     terminal: Mutex<Vec<String>>,
+    /// The address of a web search, empty when the user doesn't want any.
+    web: Mutex<String>,
     engine: OnceLock<Weak<Engine>>,
 }
 
@@ -89,6 +92,7 @@ impl Apps {
             state,
             saving: Mutex::default(),
             terminal: Mutex::default(),
+            web: Mutex::new(web::DEFAULT.into()),
             engine: OnceLock::new(),
         }))
     }
@@ -199,6 +203,18 @@ impl Inner {
         let length = |r: &Ready| if empty { 0 } else { r.title.len() };
         hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)).then(length(a.2).cmp(&length(b.2))));
         hits.into_iter().map(|(score, _, ready, matched)| (score, ready, matched)).collect()
+    }
+
+    /// Whether a line that starts with this word is a command or an alias.
+    fn runs(&self, word: &str) -> bool {
+        let engine = self.engine.get().and_then(Weak::upgrade);
+        engine.is_some_and(|e| e.config().aliases.contains_key(word) || e.commands().iter().any(|c| c.name == word))
+    }
+
+    fn search_web(&self, text: &str, activation: &Activation) -> Result<(), String> {
+        let address = web::address(&lock(&self.web), text)?;
+        let terminal = lock(&self.terminal).clone();
+        url::open(&self.env, &terminal, activation.token.as_deref(), &address)
     }
 
     fn apps(&self) -> Arc<Vec<Ready>> {
@@ -339,7 +355,9 @@ impl Provider for Apps {
         let text = query.text.trim_start();
         let text = text.strip_prefix("open ").filter(|t| !t.trim().is_empty()).unwrap_or(text);
         let apps = self.0.apps();
-        self.0.find(&apps, text, false).into_iter().take(MAX_RESULTS).map(|(score, ready, matched)| ready.item(score, matched)).collect()
+        let found = self.0.find(&apps, text, false).into_iter().take(MAX_RESULTS).map(|(score, ready, matched)| ready.item(score, matched));
+        let web = (!lock(&self.0.web).is_empty() && web::offers(&query.text, |word| self.0.runs(word))).then(|| web::row(&query.text));
+        found.chain(web).collect()
     }
 
     fn commands(&self) -> Vec<CommandInfo> {
@@ -350,8 +368,12 @@ impl Provider for Apps {
         self.0.command(call, out)
     }
 
-    /// The data only names an app and one of its actions. What to run always comes from the desktop file.
+    /// The data only names an app and one of its actions, or the words of a web search. What to run always comes from the desktop file.
     fn activate(&self, data: &Value, activation: &Activation) -> Result<After, String> {
+        if let Some(text) = data["web"].as_str() {
+            self.0.search_web(text, activation)?;
+            return Ok(After::Hide);
+        }
         let id = data["app"].as_str().unwrap_or_default();
         let apps = self.0.apps();
         let ready = apps.iter().find(|r| r.app.id == id).ok_or("this app is no longer installed")?;
@@ -389,8 +411,9 @@ mod tests {
         }
     }
 
+    /// Of the apps, without the row for the web.
     fn titles(apps: &Apps, text: &str) -> Vec<String> {
-        apps.search(&Query::new(text)).into_iter().map(|i| i.title).collect()
+        apps.search(&Query::new(text)).into_iter().filter(|i| i.kind == Kind::App).map(|i| i.title).collect()
     }
 
     /// A program that writes down how it was started: arguments, environment, state, open files.
@@ -572,6 +595,48 @@ mod tests {
         let apps = apps(&t);
         apps.opened();
         assert_eq!(titles(&apps, ""), ["Good"]);
+    }
+
+    #[test]
+    fn searches_the_web_last_and_only_when_asked() {
+        let t = Folder::new("web");
+        let out = witness(&t, "bin/browser");
+        // The strictest kind of entry: it puts the address into a longer argument.
+        entry(&t, "one/applications/b.desktop", "Browser", "Exec=browser --open=%u\nMimeType=x-scheme-handler/https;");
+        let apps = Arc::new(apps(&t));
+        apps.opened();
+        let config = Config { aliases: [("gs".to_string(), "web git status".to_string())].into(), ..Config::default() };
+        let (engine, events) = Engine::new(config, Arc::new(launcher_core::store::Memory::default()), vec![apps.clone()]);
+        let list = |text: &str| apps.search(&Query::new(text)).into_iter().map(|i| i.id).collect::<Vec<_>>();
+        assert_eq!((list("brow"), list("what's new?")), (vec!["b.desktop".to_string(), "web".into()], vec!["web".into()]));
+        for none in ["", "$ ls", "open browser", "gs x", "brow | browser"] {
+            assert!(!list(none).contains(&"web".into()), "{none}");
+        }
+        let opened = || {
+            let said = wait(&out);
+            std::fs::remove_file(&out).unwrap();
+            said.lines().find_map(|l| l.strip_prefix("arg:--open=")).unwrap().to_string()
+        };
+        // Through the engine, as the window does it.
+        let search = engine.search("a & $(b)");
+        let items = loop {
+            if let launcher_core::Event::Results { search: s, items } = events.recv_blocking().unwrap() && s == search {
+                break items;
+            }
+        };
+        assert!(!out.exists()); // Typing sent nothing.
+        engine.activate(items.last().unwrap(), 0, Activation { token: Some("tok".into()) });
+        while !matches!(events.recv_blocking().unwrap(), launcher_core::Event::Hide) {}
+        assert_eq!(opened(), "https://duckduckgo.com/?q=a%20%26%20%24%28b%29");
+        // By name, with the quotes that search engines know.
+        engine.submit("web \"two words\" more");
+        assert_eq!(opened(), "https://duckduckgo.com/?q=%22two%20words%22%20more");
+        engine.submit("gs");
+        assert_eq!(opened(), "https://duckduckgo.com/?q=git%20status");
+        // Switched off.
+        lock(&apps.0.web).clear();
+        assert_eq!(list("what's new?"), Vec::<String>::new());
+        assert!(apps.activate(&json!({ "web": "a" }), &Activation::default()).unwrap_err().contains("switched off"));
     }
 
     #[test]
@@ -866,7 +931,7 @@ mod tests {
             while start.elapsed() < Duration::from_secs(5) {
                 match events.try_recv() {
                     Ok(launcher_core::Event::Results { search: number, items }) if number == search => {
-                        last = items.into_iter().map(|i| i.title).collect::<Vec<_>>();
+                        last = items.into_iter().filter(|i| i.kind == Kind::App).map(|i| i.title).collect::<Vec<_>>();
                         if last == wanted {
                             return;
                         }
