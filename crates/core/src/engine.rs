@@ -32,6 +32,9 @@ pub enum Event {
     Show { token: Option<String>, text: Option<String> },
     Hide,
     Toggle { token: Option<String> },
+    /// Comes after every `Show` and `Toggle` from the socket: send something, or drop it, as soon as what is typed arrives in the prompt, or
+    /// at once when the window hides. The command that asked waits for it, but not for long.
+    Ready(std::sync::mpsc::SyncSender<()>),
     Config(Arc<crate::config::Config>),
     /// Open this page, or replace the one with the same provider and id.
     Page(Arc<Page>),
