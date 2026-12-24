@@ -262,30 +262,17 @@ fn answer(engine: &Arc<Engine>, request: Request, client: &mut Client) -> Respon
 mod tests {
     use super::*;
     use crate::ipc::{Connection, Failure};
+    use crate::testing::Folder;
     use crate::{Call, CommandInfo, Output, Provider, store::Memory};
     use std::sync::Barrier;
     use std::time::Instant;
 
-    struct Folder(PathBuf);
     impl Folder {
-        fn new() -> Folder {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let name = format!("{NAME}-server-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-            let dir = std::env::temp_dir().join(name);
-            fs::create_dir(&dir).unwrap();
-            fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
-            Folder(dir)
-        }
         fn socket(&self) -> PathBuf {
             self.0.join("test.sock")
         }
         fn ask(&self, request: &Request) -> Response {
             Connection::open_at(&self.socket()).unwrap().ask(request, Some(TIME)).unwrap()
-        }
-    }
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 

@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 launcher-core.workspace = true
 serde_json.workspace = true
+# Reads the time zone data of the system, so that new rules arrive with system updates.
+jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-zoneinfo"] }
 rustix.workspace = true
 
 [dev-dependencies]
