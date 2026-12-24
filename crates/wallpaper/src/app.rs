@@ -109,7 +109,7 @@ pub fn run(options: Options) -> Result<(), String> {
             std::thread::sleep(Duration::from_secs_f64(s));
             wake.quit();
             std::thread::sleep(Duration::from_secs(1));
-            eprintln!("still running a second after --seconds {s}, stopping hard");
+            say!("still running a second after --seconds {s}, stopping hard");
             // SAFETY: ends the process at once.
             unsafe { libc::_exit(124) }
         });
@@ -370,7 +370,7 @@ impl App {
                 self.refresh();
             }
             Err(e) => {
-                eprintln!("{e}");
+                say!("{e}");
                 self.saved.trying.remove(&key.shader);
                 self.save();
                 answer = failed(&e);
@@ -583,7 +583,7 @@ impl App {
                 }
             }
             if let Some(m) = message {
-                eprintln!("{m}");
+                say!("{m}");
             }
         }
     }
@@ -678,7 +678,7 @@ impl App {
         if !self.egl.lost() {
             return result;
         }
-        eprintln!("the graphics card was reset, starting again");
+        say!("the graphics card was reset, starting again");
         for s in &self.screens {
             if let Some(scene) = s.view.as_ref().and_then(|v| v.scene.as_ref()).filter(|s| !s.compiled.source.builtin) {
                 *self.saved.trying.entry(scene.key.shader.clone()).or_default() += 1;
