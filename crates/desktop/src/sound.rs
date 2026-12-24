@@ -1,9 +1,9 @@
 //! Volume, mute, and which speakers and microphone to use. Asks `wpctl`, the command of WirePlumber: linking PipeWire's library would make
 //! every launcher need it, also where there is no PipeWire.
-use crate::controls::{Group, percent, quoted};
+use crate::controls::{Group, called, percent, row};
 use crate::program::{self, Failed};
 use launcher_core::entry::clean;
-use launcher_core::{Action, Block, Call, Icon, Item, Kind, Output};
+use launcher_core::{Block, Call, Output};
 use std::time::Duration;
 
 const PATIENCE: Duration = Duration::from_secs(3);
@@ -82,13 +82,11 @@ impl Sound {
                 return Err(if side == Side::Output { "There is no sound output" } else { "There is no microphone" }.into());
             }
             devices.sort_by_key(|d| !d.chosen);
-            out.block(Block::List(devices.iter().map(|d| d.item(command)).collect()));
+            let about = |d: &Device| [if d.chosen { "in use, " } else { "" }, &if d.muted { "muted".into() } else { format!("{} %", d.volume) }].concat();
+            out.block(Block::List(devices.iter().map(|d| row(command, &d.name, about(d))).collect()));
             return Ok(());
         }
-        let small = name.to_lowercase();
-        let found = devices.iter().find(|d| d.name.to_lowercase() == small);
-        let found = found.or_else(|| devices.iter().find(|d| small.split_whitespace().all(|word| d.name.to_lowercase().contains(word))));
-        let found = found.ok_or_else(|| format!("Nothing here is called “{name}”. “{command}” lists what there is"))?;
+        let found = called(&devices, |d| &d.name, name).ok_or_else(|| format!("Nothing here is called “{name}”. “{command}” lists what there is"))?;
         self.ask(&["set-default", &found.id.to_string()])?;
         // PipeWire changes over a moment later, or not at all when the launcher runs with limited rights.
         let mut tries = 0..10;
@@ -130,24 +128,6 @@ fn devices(status: &str, side: Side) -> Vec<Device> {
     .collect()
 }
 
-impl Device {
-    fn item(&self, command: &str) -> Item {
-        let volume = if self.muted { "muted".into() } else { format!("{} %", self.volume) };
-        Item {
-            id: format!("{command}:{}", self.id),
-            title: self.name.clone(),
-            subtitle: if self.chosen { format!("in use, {volume}") } else { volume },
-            icon: Icon::Builtin("command".into()),
-            kind: Kind::Command,
-            matched: vec![],
-            score: 0,
-            action: Action::Run(format!("{command} {}", quoted(&self.name))),
-            more: vec![],
-            provider: String::new(),
-        }
-    }
-}
-
 impl Group for Sound {
     fn commands(&self) -> &[(&str, &str, &str)] {
         &[
@@ -174,6 +154,7 @@ impl Group for Sound {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controls::quoted;
     use crate::testing::{Log, run};
 
     const STATUS: &str = "PipeWire 'pipewire-0' [1.6.12, me@here, cookie:1]

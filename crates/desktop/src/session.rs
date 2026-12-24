@@ -1,8 +1,8 @@
 //! The session and the computer: lock, log out, suspend, reboot, power off, battery, brightness, power profile.
 use crate::bus::{Bus, Buses, explain};
-use crate::controls::{Group, percent, quoted};
+use crate::controls::{Group, percent, row};
 use launcher_core::entry::clean;
-use launcher_core::{Action, Block, Call, Engine, Entry, Event, Icon, Item, Kind, Output, Source, State};
+use launcher_core::{Block, Call, Engine, Entry, Event, Item, Output, Source, State};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -66,7 +66,7 @@ impl Session {
     }
 
     /// Something that logind does for the whole computer.
-    fn power(&self, method: &str, what: &str) -> Result<(), String> {
+    fn power(&self, method: &str, what: &str, out: &Output) -> Result<(), String> {
         let can: String = self.login(async |bus| bus.call(MANAGER, &format!("Can{method}"), &()).await)?;
         match can.as_str() {
             "na" => return Err(format!("This computer can't {what}")),
@@ -75,7 +75,9 @@ impl Session {
         }
         // "true": it may ask for a password, and typing that takes a while.
         let patient = Buses { patience: Duration::from_secs(60), ..self.buses.clone() };
-        patient.on_system(async |bus| bus.call(MANAGER, method, &true).await).map_err(|e| login_says(&e))
+        patient.on_system::<()>(async |bus| bus.call(MANAGER, method, &true).await).map_err(|e| login_says(&e))?;
+        out.text(&format!("Asked the computer to {what}"));
+        Ok(())
     }
 
     fn login<T>(&self, work: impl AsyncFnOnce(Bus) -> zbus::Result<T>) -> Result<T, String> {
@@ -191,18 +193,7 @@ impl Session {
             .collect();
         let active: String = properties.get("ActiveProfile").unwrap_or_default();
         if text.is_empty() {
-            let item = |name: &String| Item {
-                id: format!("profile:{name}"),
-                title: readable(name),
-                subtitle: if *name == active { "in use" } else { "" }.into(),
-                icon: Icon::Builtin("command".into()),
-                kind: Kind::Command,
-                matched: vec![],
-                score: 0,
-                action: Action::Run(format!("profile {}", quoted(name))),
-                more: vec![],
-                provider: String::new(),
-            };
+            let item = |name: &String| Item { title: readable(name), ..row("profile", name, if *name == active { "in use" } else { "" }.into()) };
             out.block(Block::List(known.iter().map(item).collect()));
             return Ok(());
         }
@@ -262,10 +253,10 @@ impl Group for Session {
         let text = call.args.join(" ");
         match call.name.as_str() {
             "lock" => self.lock(out),
-            "suspend" => self.power("Suspend", "sleep").map(|()| self.hide()),
+            "suspend" => self.power("Suspend", "sleep", out).map(|()| self.hide()),
             "logout" if self.sure(call, "log out", out)? => self.login(async |bus| bus.call(SESSION, "Terminate", &()).await),
-            "reboot" if self.sure(call, "restart the computer", out)? => self.power("Reboot", "restart"),
-            "poweroff" if self.sure(call, "switch the computer off", out)? => self.power("PowerOff", "switch off"),
+            "reboot" if self.sure(call, "restart the computer", out)? => self.power("Reboot", "restart", out),
+            "poweroff" if self.sure(call, "switch the computer off", out)? => self.power("PowerOff", "switch off", out),
             "battery" => self.battery(out),
             "brightness" => self.brightness(&text, out),
             "profile" => self.profile(&text, out),

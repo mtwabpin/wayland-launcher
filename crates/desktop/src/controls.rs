@@ -1,5 +1,5 @@
 //! The commands that control the desktop, in groups. One provider for all: each provider costs a thread.
-use launcher_core::{Call, CommandInfo, Engine, Output, Provider};
+use launcher_core::{Action, Call, CommandInfo, Engine, Icon, Item, Kind, Output, Provider};
 use std::sync::Weak;
 
 pub trait Group: Send + Sync + 'static {
@@ -12,6 +12,29 @@ pub trait Group: Send + Sync + 'static {
 /// A name as one word of a command line.
 pub fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// A line of a list: Enter runs the command with the name.
+pub fn row(command: &str, name: &str, about: String) -> Item {
+    Item {
+        id: format!("{command}:{name}"),
+        title: name.into(),
+        subtitle: about,
+        icon: Icon::Builtin("command".into()),
+        kind: Kind::Command,
+        matched: vec![],
+        score: 0,
+        action: Action::Run(format!("{command} {}", quoted(name))),
+        more: vec![],
+        provider: String::new(),
+    }
+}
+
+/// The one with this name, or the first that has all words of it.
+pub fn called<'a, T>(all: &'a [T], name: impl Fn(&T) -> &str, text: &str) -> Option<&'a T> {
+    let small = text.to_lowercase();
+    let has = |t: &&T| small.split_whitespace().all(|word| name(t).to_lowercase().contains(word));
+    all.iter().find(|t| name(t).to_lowercase() == small).or_else(|| all.iter().find(has))
 }
 
 /// The new value for "30", "30%", "+5" or "-5". Steps start from the present one.

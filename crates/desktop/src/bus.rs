@@ -55,7 +55,7 @@ impl Buses {
 
 /// A connection. Services are named by their name, path and interface.
 pub struct Bus(Connection);
-type Place<'a> = (&'a str, &'a str, &'a str);
+pub type Place<'a> = (&'a str, &'a str, &'a str);
 
 impl Bus {
     pub async fn call<B: Serialize + DynamicType, R: DeserializeOwned + Type>(&self, at: Place<'_>, method: &str, body: &B) -> zbus::Result<R> {
