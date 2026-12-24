@@ -210,8 +210,8 @@ impl Panel {
             }
             Block::Image(path) => {
                 let scale = window.scale_factor();
-                let image = self.icons.get(path, Room::Within((460. * scale) as u32, (320. * scale) as u32), cx);
-                row.children(image.map(|image| {
+                let image = self.icons.get(path, Room::Within((460. * scale) as u32, (320. * scale) as u32));
+                row.children(image.ready().map(|image| {
                     let size = image.size(0).map(|v| px(v.0 as f32 / scale));
                     img(image).w(size.width).h(size.height).rounded(px(10.)).my(px(4.))
                 }))

@@ -13,6 +13,7 @@ mod wayland;
 
 use gpui_kit::{QuitMode, layer_shell::KeyboardInteractivity, prelude::*};
 use launcher_core::{Engine, Event, NAME};
+use icons::Icons;
 use keys::Keys;
 use panel::Panel;
 use std::io::Write;
@@ -138,7 +139,8 @@ fn main() {
         let _ = wait.recv_timeout(Duration::from_millis(200));
     }
     let (engine, reports) = start(&args);
-    let events = on_time(reports, wanted.clone(), keys.clone());
+    let (icons, news) = Icons::new();
+    let events = on_time(reports, wanted.clone(), keys.clone(), icons.clone());
     let keyboard = args.keyboard.unwrap_or(if keys.is_some() { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::OnDemand });
     let app = gpui_kit::application().with_assets(look::Assets).with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
@@ -146,7 +148,7 @@ fn main() {
         look::fonts(cx);
         look::apply(&engine.config(), cx);
         let own = keys.clone();
-        let panel = cx.new(|cx| Panel::new(engine, keyboard, own, finds.clone(), wanted, cx));
+        let panel = cx.new(|cx| Panel::new(engine, keyboard, own, finds.clone(), wanted, icons, cx));
         if args.show {
             panel::show(&panel, None, cx);
         } else {
@@ -175,6 +177,14 @@ fn main() {
         cx.on_app_quit(move |cx| {
             lost(last.read(cx));
             async {}
+        })
+        .detach();
+        let drawing = panel.clone();
+        cx.spawn(async move |cx| {
+            while let Ok(()) = news.recv().await {
+                while news.try_recv().is_ok() {} // One new frame for all of them.
+                cx.update(|cx| drawing.update(cx, |_, cx| cx.notify()));
+            }
         })
         .detach();
         let typing = panel.clone();
@@ -207,7 +217,7 @@ fn main() {
 
 /// Looks at the events on a thread of its own before the window gets them, so that a busy window can't delay taking the keyboard.
 /// Toggle becomes Show or Hide on the way.
-fn on_time(events: async_channel::Receiver<Event>, wanted: Arc<AtomicBool>, keys: Option<Keys>) -> async_channel::Receiver<Event> {
+fn on_time(events: async_channel::Receiver<Event>, wanted: Arc<AtomicBool>, keys: Option<Keys>, icons: Icons) -> async_channel::Receiver<Event> {
     let (to, out) = async_channel::unbounded();
     std::thread::spawn(move || {
         while let Ok(event) = events.recv_blocking() {
@@ -235,6 +245,9 @@ fn on_time(events: async_channel::Receiver<Event>, wanted: Arc<AtomicBool>, keys
                     Some(keys) => keys.release(),
                     None => {}
                 }
+            }
+            if let Event::Results { search, items, .. } = &event {
+                icons.prepare(*search, items);
             }
             if to.try_send(event).is_err() {
                 return;
