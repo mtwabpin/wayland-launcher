@@ -3,9 +3,9 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 root=$(cd "$here/../.." && pwd)
 : "${TMPDIR:=/tmp}"
 export TMPDIR
-# Programs to test: UI_BIN, or what `nix build .#ui` makes.
+# Programs to test: UI_BIN, or what `nix build .#spike-ui` makes.
 if [[ -z ${UI_BIN:-} ]]; then
-  UI_BIN=$(nix build --no-link --print-out-paths --max-jobs 1 --cores 4 "$root#ui")/bin
+  UI_BIN=$(nix build --no-link --print-out-paths --max-jobs 1 --cores 4 "$root#spike-ui")/bin
 fi
 export UI_BIN
 kit=$UI_BIN/ui-testkit
