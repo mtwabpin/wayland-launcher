@@ -1293,7 +1293,7 @@ mod tests {
         // These have somebody who runs them, or who knows what to do about them.
         let known = [
             "say 1", "two 1", "say a | up", "say \"xyzzy && sya\"", "$ xyzzy | sya", "say 1 && $ xyzzy && sya", "$xyzzy", "2 && xyzzy", "weather tokyo",
-            "say 1 && weather tokyo", "longer 1", "fail xyzzy",
+            "say 1 && weather tokyo", "long 1", "fail xyzzy",
         ];
         for line in known {
             done(&rx, engine.submit(line).unwrap());
