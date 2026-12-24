@@ -6,7 +6,7 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}
-parts=(question late todo form charts pictures load shaders themes wallpaper)
+parts=(question late todo form charts pictures load shaders themes wallpaper outside)
 limit=70 # Seconds for one part.
 
 question() {
@@ -194,6 +194,31 @@ click() { wlrctl pointer move -9999 -9999; wlrctl pointer move $(($1 * 4 / 5)) $
 wheel() { wlrctl pointer move -9999 -9999; wlrctl pointer move 768 400; wlrctl pointer scroll "$1" 0; sleep 0.3; }
 bar() { cmp -s <(edge "$1") <(edge "$2"); } # Is the scroll bar of both screenshots at the same place?
 edge() { magick "$shots/$1.png" -crop 8x600+1474+250 +repage rgb:-; }
+outside() {
+  # Lines from outside, in the real program: a key of the compositor may open a page and write in it, a status bar may not.
+  export XDG_DATA_DIRS="$shots/none"
+  "$bin/launcher-ui" --seconds 60 --show > "$shots/outside.log" 2>&1 & pid=$!; await 10 mapped; sleep 0.5
+  run() { "$bin/launcher" run "$@" wallpaper > /dev/null 2>&1 || true; }
+  hidden() { "$bin/launcher" hide; await 3 not mapped; sleep 0.3; }
+  opened() { "$bin/launcher" toggle; await 3 mapped; }
+  begin() { : > "$shots/typed"; wtype '$ echo one'; }
+  finish() { wtype " two > '$shots/typed'"; sleep 0.3; wtype -k Return; sleep 0.6; } # The whole line has gone to the prompt, or it is lost.
+  whole() { say "$1" grep -qx 'one two' "$shots/typed"; }
+  wtype wallpaper; sleep 0.4; wtype -k Return; sleep 1; shot outside-page; wtype -k Escape; sleep 0.3
+
+  begin; sleep 1; run; sleep 0.8; finish; whole "a line from outside takes nothing from somebody who stops for a moment"
+  hidden; (for i in 1 2 3 4 5 6 7 8; do run; sleep 0.3; done) & bar=$!; sleep 1; opened; begin; sleep 0.8; finish; wait $bar
+  whole "nor does one that comes again and again, from before the window was open"
+  begin; sleep 0.3; run --show; sleep 0.8; finish; whole "nor one with --show while there is text"
+  sleep 0.5; run --show; sleep 0.8; begin; finish; whole "or while the prompt is empty"
+  hidden; "$bin/launcher" toggle; run --show; await 3 mapped; sleep 0.8; begin; finish; whole "or right after the user has opened the window"
+  hidden; run --show; await 3 mapped; sleep 1; shot outside-run
+  say "but with the window hidden, --show opens it with the page, which has the keyboard" top outside-page outside-run
+  "$bin/launcher" quit
+}
+
+top() { cmp -s <(line "$1") <(line "$2"); } # The same first line: the title of a page with the keyboard, or the prompt?
+line() { magick "$shots/$1.png" -crop 900x60+460+175 +repage rgb:-; }
 told() { local what; for what in "${@:-.}"; do grep -qE "^page .*$(sed 's/[(){}]/\\&/g' <<< "$what")" "$log" || return 1; done; }
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
 not() { ! "$@"; }

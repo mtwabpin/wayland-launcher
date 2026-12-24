@@ -33,7 +33,10 @@ pub enum Event {
     Show { token: Option<String>, text: Option<String> },
     Hide,
     Toggle { token: Option<String> },
-    /// Comes after every `Show` and `Toggle` from the socket: send something, or drop it, as soon as what is typed arrives in the prompt, or
+    /// `Show` for a line from outside, which waits for its `Activation::press`: `Engine::press` if the window was hidden until now, or else 0.
+    /// Only the window knows that in time.
+    Reveal(std::sync::mpsc::SyncSender<u64>),
+    /// Comes after every `Show`, `Toggle` and `Reveal` from the socket: send something, or drop it, as soon as what is typed arrives in the prompt, or
     /// at once when the window hides. The command that asked waits for it, but not for long.
     Ready(std::sync::mpsc::SyncSender<()>),
     Config(Arc<crate::config::Config>),
@@ -547,11 +550,11 @@ impl Engine {
         }
     }
 
-    /// The user starts something, with Enter, a click or a key of the compositor. The number is for `Activation::press`.
+    /// The user starts something, with Enter, a click or a key of the compositor (`Event::Reveal`). The number is for `Activation::press`.
     pub fn press(&self) -> u64 {
         self.turn.lock().unwrap().press(Instant::now())
     }
-    /// The user types something else, or turns to a page. No other page may take that away now.
+    /// The user types something else, turns to a page or hides the window. No other page may take that away now.
     pub fn typed(&self) {
         self.turn.lock().unwrap().typed();
     }
@@ -605,6 +608,7 @@ impl Engine {
     /// The window has hidden itself.
     pub fn closed(&self) {
         self.visible.store(false, Ordering::Relaxed);
+        self.typed(); // Whoever opens it again may want something else.
         for p in &self.providers {
             let p = p.clone();
             if let Err(e) = thread(move || p.closed()) {
@@ -1035,6 +1039,10 @@ mod tests {
         assert!(!takes(), "a plugin in the background");
         engine.page_event(&page, PageEvent::Tab(0));
         assert!(!takes(), "an event without a press");
+        let before = press();
+        engine.closed();
+        engine.submit_with("open", before);
+        assert!(!takes(), "the window was hidden meanwhile");
     }
 
     /// `Engine::end` as the tools count on it to get rid of commands that ignore being stopped.

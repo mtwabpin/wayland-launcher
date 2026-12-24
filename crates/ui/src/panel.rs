@@ -38,7 +38,7 @@ pub struct Panel {
     keys: Option<Keys>,
     finds: async_channel::Receiver<Found>,
     /// Keys from before the window was there.
-    pub early: Vec<Keystroke>,
+    early: Vec<Keystroke>,
     opening: bool,
     /// The count of `Keys::grabs` when it opened.
     grab: u32,

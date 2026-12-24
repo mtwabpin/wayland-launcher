@@ -70,9 +70,11 @@ fn a_day_with_the_launcher() {
     home.expect(&["run", "--wait", "echo", "a  b"], 0, "a  b\n");
     home.expect(&["run", "--wait", "fail now"], 1, "now\nIt broke");
     home.expect(&["run", "fail now"], 0, "");
+    home.expect(&["run", "--show", "--wait", "echo", "--wait"], 0, "--wait\n");
+    home.expect(&["status"], 0, "shown");
     home.expect(&["quit"], 0, "");
     home.expect(&["status"], 1, "isn't running");
-    let expected = [r#"Toggle { token: Some("t2") }"#, r#"Show { token: None, text: Some("fire fox") }"#, "Hide"];
+    let expected = [r#"Toggle { token: Some("t2") }"#, r#"Show { token: None, text: Some("fire fox") }"#, "Hide", "Reveal(SyncSender { .. })"];
     assert_eq!(home.events()[1..], expected);
 
     // Started by `show` with a text: the text arrives too.
@@ -86,7 +88,7 @@ fn wrong_use_and_a_broken_window() {
     let home = Home::new("wrong");
     home.expect(&["dance"], 2, "no command “dance”");
     home.expect(&["toggle", "x"], 2, "doesn't take “x”");
-    home.expect(&["run", "--wait"], 2, "needs a line");
+    home.expect(&["run", "--wait", "--show"], 2, "needs a line");
     home.expect(&["help"], 0, "Usage: launcher");
     home.expect(&["version"], 0, env!("CARGO_PKG_VERSION"));
     fs::write(home.0.join("broken"), "").unwrap();

@@ -3,12 +3,12 @@
 use std::time::{Duration, Instant};
 
 /// A page that comes later than this has to be taken. Whoever asked for it may be about to type something else by then.
-pub const SOON: Duration = Duration::from_secs(1);
+const SOON: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(crate) struct Turn {
     count: u64,
-    /// The last Enter, click or call from outside, as long as a page may answer it.
+    /// The last Enter or click, as long as a page may answer it.
     last: Option<(u64, Instant)>,
 }
 
