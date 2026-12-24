@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 /// Scores in the groups the apps use. An app that starts with the text comes before a command that does.
 const EXACT: i32 = 1500;
 const START: i32 = 790;
-const ABOUT: i32 = 590;
+/// Words of its description come after everything that is found by name.
+const ABOUT: i32 = 90;
 /// What the log calls a message about the settings.
 const SETTINGS: &str = "settings";
 
@@ -305,7 +306,7 @@ fn search(text: &str, engine: &Engine) -> Vec<Item> {
             EXACT
         } else if c.name.to_lowercase().starts_with(&typed) {
             START
-        } else if !alias && typed.chars().count() > 2 && c.about.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(&typed)) {
+        } else if !alias && typed.chars().count() > 3 && c.about.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(&typed)) {
             ABOUT
         } else {
             continue;
@@ -339,6 +340,9 @@ fn help(engine: &Engine, about: &str, out: &Output) -> Result<(), String> {
     if let Some(c) = all.iter().find(|c| c.name == about) {
         out.text(format!("{} {}", c.name, c.usage).trim_end());
         out.dim(&c.about);
+        if c.name == "history" {
+            out.dim("A line that starts with a space runs, but isn't kept: not here, and not in the log once the launcher has restarted.");
+        }
         known = true;
     }
     if let Some(line) = config.aliases.get(about) {
@@ -491,6 +495,8 @@ mod tests {
         };
         assert_eq!(titles("theme ro"), ["theme rose-pine", "theme ro"]);
         assert_eq!(titles("theme gruvbox"), ["theme gruvbox", "theme gruvbox-light"]);
+        // Short words are in too many descriptions.
+        assert_eq!((titles("the"), titles("colo")), (vec!["theme".to_string()], vec!["theme".to_string()]));
     }
 
     #[test]

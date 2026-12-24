@@ -545,7 +545,7 @@ impl Panel {
 
     /// A line was run: the prompt is empty again and the log shows what comes of it.
     fn ran(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
-        if !line.starts_with(char::is_whitespace) {
+        if self.engine.keeps(&line) {
             self.history.retain(|l| *l != line);
             self.history.insert(0, line);
         }
@@ -816,6 +816,8 @@ impl Panel {
             Kind::Window => "Window",
             Kind::History => "History",
             Kind::Plugin => "Plugin",
+            Kind::Web => "Web",
+            Kind::Wallpaper => "Wallpaper",
         };
         let title = div()
             .min_w_0()
@@ -876,6 +878,8 @@ impl Panel {
                 Kind::Window => "window",
                 Kind::History => "history",
                 Kind::Plugin => "plugin",
+                Kind::Web => "search",
+                Kind::Wallpaper => "app",
             },
         };
         let line = if side > 36. { 24. } else { 20. };
