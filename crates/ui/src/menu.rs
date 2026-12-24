@@ -30,7 +30,10 @@ impl Panel {
             (false, false, "down") | (true, false, "n") | (false, false, "tab") => menu.at = (menu.at + 1) % n,
             (false, false, "up") | (true, false, "p") | (false, true, "tab") => menu.at = (menu.at + n - 1) % n,
             (false, false, "left" | "escape") => self.menu = None,
-            (false, false, "enter") => self.menu_do(menu.at, window, cx),
+            (false, _, "enter") => {
+                let at = menu.at;
+                self.menu_do(at, window, cx)
+            }
             _ => {
                 self.menu = None;
                 return false;

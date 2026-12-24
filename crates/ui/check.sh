@@ -100,17 +100,18 @@ inside() {
   rm -f "$shots/sent"; sleep 0.5; "$bin/launcher" toggle; until_yes 3 mapped; sleep 0.4
   wtype 'qq secret1'; sleep 0.4; shot web; wtype -k Return; kept "Enter alone"
   wtype 'qq secret2' -k Return; kept "Enter right after the last letter"
-  wtype 'qq secret3' -k Down -k Return; kept "an arrow key and Enter before the row was there"
-  wtype 'qq secret4'; sleep 0.4; wtype -k Tab; sleep 0.1; wtype -k Return; kept "Tab and Enter"
-  wtype 'qq secret5'; sleep 0.4; wlrctl pointer move -9999 -9999; wlrctl pointer move 768 220; wlrctl pointer move 5 3; sleep 0.2; shot web-pointer; wtype -k Return; kept "a pointer over the row and Enter"
-  wtype 'qq secret6'; sleep 0.4; wtype -k Down; sleep 0.1; wtype x; sleep 0.4; shot web-letter; wtype -k Return; kept "another letter after choosing the row"
-  wtype 'qq secret7'; sleep 0.4; wtype -k Next; sleep 0.1; wtype -M ctrl n -m ctrl; sleep 0.1; wtype -k Return; kept "other keys that move the choice"
+  quick secret3 -k Down -k Return; kept "an arrow key and Enter before the row was there"
+  quick secret9 -s 100 -k Down -s 30 -k Return; kept "or before anybody can have read it"
+  wtype 'qq secret4'; sleep 0.8; wtype -k Tab; sleep 0.1; wtype -k Return; kept "Tab and Enter"
+  wtype 'qq secret5'; sleep 0.8; wlrctl pointer move -9999 -9999; wlrctl pointer move 768 220; wlrctl pointer move 5 3; sleep 0.2; shot web-pointer; wtype -k Return; kept "a pointer over the row and Enter"
+  wtype 'qq secret6'; sleep 0.8; wtype -k Down; sleep 0.1; wtype x; sleep 0.4; shot web-letter; wtype -k Return; kept "another letter after choosing the row"
+  wtype 'qq secret7'; sleep 0.8; wtype -k Next; sleep 0.1; wtype -M ctrl n -m ctrl; sleep 0.1; wtype -k Return; kept "other keys that move the choice"
   "$bin/launcher" hide; until_yes 3 not mapped; "$bin/launcher" toggle & wtype 'qq secret8' -k Down -k Return; kept "all of that while the window opens"
   "$bin/launcher" show; until_yes 3 mapped; sleep 0.3; wtype -k Escape; sleep 0.2; "$bin/launcher" show; until_yes 3 mapped; sleep 0.3
   wtype 'zeb'; sleep 0.4; wtype -k Down; sleep 0.1; shot web-second; wtype -k Escape; sleep 0.2
-  wtype 'qq words1'; sleep 0.4; wtype -k Down; sleep 0.1; shot web-chosen; wtype -k Return
+  wtype 'qq words1'; sleep 0.8; wtype -k Down; sleep 0.1; shot web-chosen; wtype -k Return
   say "the arrow key and Enter search the web" until_yes 3 grep -q 'words1$' "$shots/sent"; until_yes 3 not mapped
-  "$bin/launcher" show; until_yes 3 mapped; sleep 0.3; wtype 'qq words2'; sleep 0.4
+  "$bin/launcher" show; until_yes 3 mapped; sleep 0.3; wtype 'qq words2'; sleep 0.8
   wlrctl pointer move -9999 -9999; wlrctl pointer move 768 220; wlrctl pointer click left
   say "so does a click" until_yes 3 grep -q 'words2$' "$shots/sent"
   "$bin/launcher" show; until_yes 3 mapped; sleep 0.3; wtype 'web words3' -k Return
@@ -141,6 +142,15 @@ line() { wtype "$1"; sleep 0.2; wtype -k Return; }
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
 not() { ! "$@"; }
 ended() { local p; p=$(cat "$1") && [[ $p =~ ^[0-9]+$ ]] && ! kill -0 "$p"; }
+# Types it with the keys after it in one go. The row counts from 250 ms after it was drawn, so a round that took longer says nothing.
+quick() {
+  local i from
+  for ((i = 0; i < 10; i++)); do
+    from=${EPOCHREALTIME/./}; wtype "qq $1" "${@:2}"; ((${EPOCHREALTIME/./} - from >= 240000)) || return 0
+    sleep 0.5; rm -f "$shots/sent"; "$bin/launcher" show; wtype -k Escape; sleep 0.2; "$bin/launcher" show; until_yes 3 mapped; sleep 0.3
+  done
+  echo "  skip  the computer is too busy to type quickly"
+}
 kept() { sleep 0.6; say "nothing goes to the web: $1" test ! -e "$shots/sent"; rm -f "$shots/sent"; }
 window() { umbriel windows 2>/dev/null | grep -q "$1"; }
 until_yes() { local i; for ((i = 0; i < $1 * 20; i++)); do "${@:2}" && return; sleep 0.05; done; }

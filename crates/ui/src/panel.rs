@@ -1,6 +1,6 @@
 //! The panel: prompt, results, the log and key hints. One for the whole life of the program; its window comes and goes.
 use crate::icons::{Icons, Room};
-use crate::keys::{Found, Keys};
+use crate::keys::{Found, HELD, Keys};
 use crate::log::{Log, items};
 use crate::look::{MONO, Look, SANS, icon};
 use crate::menu::Menu;
@@ -10,7 +10,7 @@ use gpui_kit::layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::{prelude::*, *};
 use launcher_core::{Action, Activation, Engine, EntryId, Event, Icon, Item, Kind, NAME, Source, State};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::{Duration, Instant}};
 
 const WIDTH: f32 = 840.;
 const HEIGHT: f32 = 620.;
@@ -22,6 +22,8 @@ const MARGIN: f32 = 20.;
 pub(crate) const ROW: f32 = 46.;
 /// A key that is about the results waits for them this long.
 const LONGEST: Duration = Duration::from_millis(500);
+/// Nobody reads a new row in less time. A key or a click that comes sooner was meant for something else.
+const READ: Duration = Duration::from_millis(250);
 /// How many entries of the log are read at once.
 const PAGE: usize = 60;
 
@@ -52,10 +54,12 @@ pub struct Panel {
     picked: bool,
     /// The key at hand was typed before its results could be seen.
     blind: bool,
+    /// Since when the row that searches the web has been on the screen: for which search, in which place, and the time.
+    web_row: Option<(u64, usize, Instant)>,
     /// Enter, or another key that needs the results, was pressed before they were there. It waits, and so does what was typed after it.
     waiting: Vec<Keystroke>,
     /// Something was activated, and neither has the window hidden nor an answer come. A second Enter must not start it twice.
-    sent: bool,
+    pub sent: bool,
     /// Most used apps, shown while the prompt is empty, and the one chosen with Tab.
     pub pins: Vec<Item>,
     pub pin: Option<usize>,
@@ -198,7 +202,7 @@ pub fn show(panel: &Entity<Panel>, text: Option<String>, cx: &mut App) {
 
 /// The first window of a program loads the graphics driver, the fonts and the shaders, which can take seconds. So this one, a pixel
 /// without color below everything else, comes and goes at the start, and the first real one is as quick as the others.
-pub fn warm_up(cx: &mut App) {
+pub fn warm_up(keys: Option<Keys>, cx: &mut App) {
     struct Warm;
     impl Render for Warm {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -221,9 +225,10 @@ pub fn warm_up(cx: &mut App) {
         ..Default::default()
     };
     crate::trace("warming up");
-    cx.open_window(options, |window, cx| {
-        window.on_next_frame(|window, _| {
+    cx.open_window(options, move |window, cx| {
+        window.on_next_frame(move |window, _| {
             crate::trace("warm");
+            keys.iter().for_each(Keys::warm);
             window.remove_window();
         });
         cx.new(|_| Warm)
@@ -268,6 +273,7 @@ impl Panel {
             selected: None,
             picked: false,
             blind: false,
+            web_row: None,
             waiting: vec![],
             sent: false,
             pins: vec![],
@@ -350,16 +356,29 @@ impl Panel {
 
     /// The window goes on with what keys.rs has begun: the compositor's shortcuts are off while Super is still down.
     fn until_released(&self, off: ShortcutsOff, window: &mut Window, cx: &mut Context<Self>) {
+        // They come back on time even if this thread hangs.
+        let (released, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let _ = wait.recv_timeout(HELD);
+            drop(off);
+        });
         let still = |this: &mut Self, window: &mut Window, _: &mut Context<Self>| {
             this.window.is_some() && this.keys.as_ref().is_some_and(Keys::held) && (!window.is_window_active() || window.modifiers().platform)
         };
         cx.spawn_in(window, async move |this, cx| {
-            while this.update_in(cx, still).unwrap_or(false) {
+            // Twice, because a window may learn that it has the keyboard before it learns which keys are down.
+            let mut up = 0;
+            while up < 2 {
+                up = if this.update_in(cx, still).unwrap_or(false) { 0 } else { up + 1 };
                 cx.background_executor().timer(Duration::from_millis(20)).await;
             }
-            drop(off);
+            drop(released);
         })
         .detach();
+        #[cfg(debug_assertions)]
+        if std::env::var_os(format!("{}_HANG", NAME.to_uppercase())).is_some() {
+            std::thread::sleep(Duration::from_secs(3600)); // For keys.sh.
+        }
     }
 
     /// Only a window that is on the screen can take the keyboard. Letting go of it earlier would give it to the program below. Compositors
@@ -665,11 +684,25 @@ impl Panel {
         self.items.iter().position(|i| i.kind != Kind::Web)
     }
 
+    /// Whether the user can have read the row that searches the web. Until then it is as if it weren't there.
+    fn web_read(&self) -> bool {
+        !self.blind && self.web_row.is_some_and(|(search, _, since)| search == self.search && since.elapsed() >= READ)
+    }
+
     /// The next or the previous result, around the end. `arrow`: only the arrow keys get to the search of the web.
     fn step(&mut self, down: bool, arrow: bool, cx: &mut Context<Self>) {
-        let web = arrow && !self.blind;
+        let web = arrow && self.web_read();
         let open: Vec<usize> = (0..self.items.len()).filter(|i| web || self.items[*i].kind != Kind::Web).collect();
         let at = open.iter().position(|i| Some(*i) == self.selected);
+        // It may also lie below what is shown. Then this key shows it, and the next one can choose it.
+        let edge = if down { at.is_none_or(|at| at + 1 == open.len()) } else { at.is_none_or(|at| at == 0) };
+        if arrow && edge && self.web_row.is_none_or(|(search, ..)| search != self.search)
+            && let Some(row) = self.items.iter().position(|i| i.kind == Kind::Web)
+            && let Some(open) = &self.window
+        {
+            open.results.scroll_to_item(row, ScrollStrategy::Nearest);
+            return cx.notify();
+        }
         let to = match (at, down) {
             (Some(at), true) => (at + 1) % open.len(),
             (Some(at), false) => (at + open.len() - 1) % open.len(),
@@ -973,6 +1006,9 @@ impl Panel {
         let look = Look::of(cx);
         let chosen = self.selected == Some(i);
         let web = item.kind == Kind::Web;
+        if web && self.answered == self.search && self.web_row.is_none_or(|(search, at, _)| (search, at) != (self.search, i)) {
+            self.web_row = Some((self.search, i, Instant::now()));
+        }
         let answer = item.kind == Kind::Answer;
         let kind = match item.kind {
             Kind::App => "App",
@@ -1033,7 +1069,7 @@ impl Panel {
                 }
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(item) = this.items.get(i).cloned() {
+                if let Some(item) = this.items.get(i).filter(|item| item.kind != Kind::Web || this.web_read()).cloned() {
                     this.activate(item, 0, window, cx);
                 }
             }));
@@ -1102,6 +1138,13 @@ impl Panel {
             let some: Vec<_> = some.into_iter().filter(|(key, _)| *key != "Tab" || items(entry).next().is_some()).collect();
             return hints(&some, look);
         }
+        let chosen = self.selected.and_then(|i| self.items.get(i));
+        let enter = match chosen.map(|item| item.kind) {
+            Some(Kind::Answer) => "keep in log",
+            Some(Kind::Web) => "search the web",
+            Some(Kind::App | Kind::File | Kind::Window) => "open",
+            _ => "run",
+        };
         match self.text.trim().is_empty() {
             true if !self.log.entries.is_empty() => {
                 hints(&[("↑", "last command"), ("↓", "the log"), ("help", "everything you can type"), ("Esc", "close")], look)
@@ -1112,10 +1155,10 @@ impl Panel {
                 Some(_) => hints(&[("Enter", "search the web"), ("Esc", "clear")], look),
                 None => hints(&[("↓ Enter", "search the web"), ("Esc", "clear")], look),
             },
-            false if self.selected.and_then(|i| self.items.get(i)).is_some_and(|i| !i.more.is_empty()) => {
-                hints(&[("↑ ↓", "choose"), ("Enter", "run"), ("Tab", "complete"), ("→", "more"), ("Esc", "clear")], look)
+            false if chosen.is_some_and(|i| !i.more.is_empty()) => {
+                hints(&[("↑ ↓", "choose"), ("Enter", enter), ("Tab", "complete"), ("→", "more"), ("Esc", "clear")], look)
             }
-            false => hints(&[("↑ ↓", "choose"), ("Enter", "run"), ("Tab", "complete"), ("Esc", "clear")], look),
+            false => hints(&[("↑ ↓", "choose"), ("Enter", enter), ("Tab", "complete"), ("Esc", "clear")], look),
         }
     }
 }
