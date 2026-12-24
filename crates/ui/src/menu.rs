@@ -77,7 +77,7 @@ impl Panel {
                 .when(menu.at == i, |r| r.bg(look.surface))
                 .child(div().min_w_0().truncate().child(name))
                 .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                    if this.pointer_moved(event) && let Some(menu) = &mut this.menu && menu.at != i {
+                    if this.pointer_moved(event, cx) && let Some(menu) = &mut this.menu && menu.at != i {
                         menu.at = i;
                         cx.notify();
                     }

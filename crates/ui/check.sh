@@ -99,6 +99,17 @@ inside() {
   wtype -k Escape; sleep 0.2; say "Esc goes back to the prompt" mapped
   wtype -k Escape; say "and once more hides the window" until_yes 3 not mapped
 
+  # A pointer that only lies there marks nothing. The newest entry of the log is there, without its time.
+  entry() { grim -g '356,298 744x24' "$shots/$1.png"; }
+  wlrctl pointer move -9999 -9999; "$bin/launcher" show; until_yes 3 mapped; sleep 0.4; entry line-alone; "$bin/launcher" hide; until_yes 3 not mapped
+  wlrctl pointer move 640 310; "$bin/launcher" show; until_yes 3 mapped; sleep 0.4; entry line-below
+  say "a pointer that lies on the log marks nothing" cmp -s "$shots/line-alone.png" "$shots/line-below.png"
+  wlrctl pointer move 2 0; sleep 0.1; wlrctl pointer move 2 0; sleep 0.3; entry line-moved
+  say "one that moves does" not cmp -s "$shots/line-alone.png" "$shots/line-moved.png"
+  wtype x -k BackSpace; sleep 0.3; entry line-typed
+  say "until the next key" cmp -s "$shots/line-alone.png" "$shots/line-typed.png"
+  wlrctl pointer move -9999 -9999; "$bin/launcher" hide; until_yes 3 not mapped
+
   # A click outside, with the pointer on the wallpaper; one inside doesn't hide it.
   "$bin/launcher" toggle; until_yes 3 mapped; sleep 0.4
   wlrctl pointer move -9999 -9999; wlrctl pointer move 768 150; wlrctl pointer click left; sleep 0.4

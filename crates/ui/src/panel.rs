@@ -90,6 +90,8 @@ struct Open {
     settled: bool,
     /// Where the pointer was last seen.
     pointer: Option<Point<Pixels>>,
+    /// It has moved since the last key. One that only lies there marks nothing, whatever comes to lie below it.
+    pointing: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -342,6 +344,7 @@ impl Panel {
             had_focus: false,
             settled: false,
             pointer: None,
+            pointing: false,
             _subscriptions: subscriptions,
         });
         self.log.fresh();
@@ -746,6 +749,9 @@ impl Panel {
 
     /// True when the key was ours.
     fn key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(open) = &mut self.window {
+            open.pointing = false;
+        }
         let Some(open) = self.window.as_ref().filter(|w| w.handle == window.window_handle()) else { return false };
         // An Enter held down counts once, and none counts for a text that nobody can have read yet.
         if key.key == "enter" && !self.blind {
@@ -1059,7 +1065,7 @@ impl Panel {
             .rounded(px(10.))
             .cursor_pointer()
             .when(chosen, |r| r.bg(look.surface))
-            .when(web && !chosen, |r| r.hover(|r| r.bg(look.hover)))
+            .when(web && !chosen && self.pointing(), |r| r.hover(|r| r.bg(look.hover)))
             .child(self.tile(&item, 32., 8., if chosen { look.bg } else { look.surface }, window, cx))
             .child(
                 div().flex_1().min_w_0().flex().items_baseline().gap(px(10.)).child(title).child(
@@ -1071,7 +1077,7 @@ impl Panel {
             // then open what happens to be there.
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 // The pointer may lie there by chance, which is no reason to send something to the web. A click is.
-                if this.pointer_moved(event) && !web && this.selected != Some(i) {
+                if this.pointer_moved(event, cx) && !web && this.selected != Some(i) {
                     (this.selected, this.picked) = (Some(i), true);
                     cx.notify();
                 }
@@ -1089,9 +1095,16 @@ impl Panel {
         Some(row.into_any_element())
     }
 
-    pub fn pointer_moved(&mut self, event: &MouseMoveEvent) -> bool {
-        let before = self.window.as_mut().and_then(|w| w.pointer.replace(event.position));
-        before.is_some_and(|p| p != event.position)
+    pub fn pointer_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+        let Some(open) = &mut self.window else { return false };
+        let moved = open.pointer.replace(event.position).is_some_and(|p| p != event.position);
+        if moved && !std::mem::replace(&mut open.pointing, true) {
+            cx.notify();
+        }
+        moved
+    }
+    pub fn pointing(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| w.pointing)
     }
 
     /// The icon of an item on its rounded square. Icons from files bring their own shape.
@@ -1226,6 +1239,9 @@ impl Render for Panel {
         let look = Look::of(cx);
         let content = div()
             .id("panel")
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.pointer_moved(event, cx);
+            }))
             .flex_1()
             .min_h_0()
             .flex()
