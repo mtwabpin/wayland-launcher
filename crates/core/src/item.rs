@@ -70,6 +70,7 @@ pub enum Icon {
     #[default]
     None,
     /// One of the window's own line icons: "command", "sum", "terminal", "window", "file", "plugin", "history".
+    /// An empty name: its icon isn't looked for yet, so its place stays empty.
     Builtin(String),
     /// An SVG or PNG file. Whoever makes the item looks up theme icons, not the window.
     File(PathBuf),

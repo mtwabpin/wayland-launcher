@@ -9,7 +9,7 @@ self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && 
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true
   # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
-  wtype -s 220000 & sleep 0.2
+  wtype -s 290000 & sleep 0.2
   swaybg -c '#5a7a6a' >/dev/null 2>&1 & sleep 0.3
   memory & local watch=$!
 
@@ -17,7 +17,7 @@ inside() {
   start permissions; wtype 'page permissions'; sleep 0.2
   wtype -k Return -k Return -k Down -k Return -k space -k Tab -k Return; sleep 0.2
   say "keys typed on do nothing to a question" not told Submit
-  sleep 0.8; wtype -k Return -k space -k Return; sleep 0.3; shot permissions
+  start question; page permissions; wtype -k Return -k space -k Return; sleep 0.3; shot permissions
   say "Enter alone doesn't agree" not told
   wtype -k Down -k space -k Down -k Return; sleep 0.3; shot permissions-folder
   say "Enter in a field of the question only goes on" not told Submit
@@ -31,8 +31,28 @@ inside() {
   wtype 'later page permissions'; sleep 0.2; wtype -k Return; until_yes 3 not mapped
   for i in $(seq 25); do wtype -k Return -k Tab -k space; sleep 0.05; done; until_yes 3 mapped; sleep 0.3
   say "nor while the window opens with a question" test "$(grep -c '^page Submit' "$log")" = 1
-  click 505 545; sleep 0.3; shot permissions-click
+  wtype -k Tab; sleep 0.7; click 505 545; sleep 0.3; shot permissions-click
   say "a click on Allow agrees" test "$(grep -c '^page Submit' "$log")" = 2
+
+  # A page that comes late leaves the keyboard to the prompt.
+  start late; wtype 'slow page todo'; sleep 0.2; wtype -k Return; sleep 0.3; wtype '$ an'; sleep 2; shot late
+  wtype oth; sleep 0.2; say "what is typed when a page comes doesn't go to the page" not told
+  wtype -M ctrl -k o -m ctrl; sleep 0.2; shot late-taken; wtype -k Down; wtype n; sleep 0.2; say "Ctrl O takes the page" told 'Key("n")'
+  wtype -k Escape; sleep 0.3; wtype er; sleep 0.2; wtype -k Return; sleep 0.4
+  say "and the line is whole when the page is closed" grep -qx 'ran \$ another' "$log"
+  start late-alone; wtype 'slow page todo'; sleep 0.2; wtype -k Return; sleep 2.3; shot late-alone
+  wtype n; sleep 0.2; say "a late page doesn't take the first letter either" not told; wtype -k BackSpace; sleep 0.2
+  click 906 455; sleep 0.3; say "a click takes it, and does nothing else" not told; shot late-clicked # On a button.
+  wtype -k Down; wtype n; sleep 0.2; say "then it gets the keys" told 'Key("n")'
+  start late-escape; wtype 'slow page todo'; sleep 0.2; wtype -k Return; sleep 2.3; wtype -k Escape; sleep 0.3
+  say "Esc closes a late page" told Closed; say "but not the window" mapped
+  wtype 'slow page todo'; sleep 0.2; wtype -k Return; sleep 2.3; wtype '$ x'; sleep 0.2; wtype -k Return; sleep 0.4; shot late-log
+  start behind; wtype 'slow page todo'; sleep 0.2; wtype -k Return; sleep 0.2; page form; wtype ' Lovelace'; sleep 1.5; shot behind
+  wtype ' too'; sleep 0.6; say "it doesn't take another page away" told 'String("Ada Lovelace too")'
+  wtype -k Escape; sleep 0.4; shot behind-comes; wtype -k Tab; sleep 0.3; wtype -k Down; wtype n; sleep 0.2
+  say "but comes when that one is closed" told 'Key("n")'
+
+  start long; page long; sleep 0.5; shot long; wtype n; say "far too much text doesn't hold up the window" until_yes 1 told 'Key("n")'
 
   start todo; page todo; shot todo
   wtype dent; sleep 0.3; shot todo-search
@@ -160,7 +180,7 @@ magick -size 1200x500 gradient:'#d9a441-#3a6ea5' "$shots/files/wide.png"
 magick -size 300x600 plasma:'#8ec07c-#282828' "$shots/files/tall.png"
 cp "$root/crates/ui/samples/too-large.png" "$shots/files/bomb.png" # 20000 x 9000 in 22 KB. Making it needs 3 GB of memory.
 printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$shots/nested.toml"
-"$root/tools/nested" -t 220 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
+"$root/tools/nested" -t 290 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
 grep -v '^the end$' "$shots/said" || true
 grep -q '^the end$' "$shots/said" || { echo "  FAIL  it stopped before the end"; exit 1; }
 echo "screenshots: $shots"

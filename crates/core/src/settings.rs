@@ -11,6 +11,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use toml::de::{DeTable, DeValue};
 
+/// All settings at the top of the file. The command “config” shows each of them.
+pub const KEYS: [&str; 10] = ["theme", "glass", "results", "terminal", "web_search", "clipboard", "plugins", "aliases", "wallpaper", "files"];
 pub const FILE: &str = "config.toml";
 const THEMES: &str = "themes";
 const CHOSEN: &str = "chosen.json";
@@ -343,7 +345,24 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                     }
                 }
             }
-            _ => file.unknown(key, "", &["theme", "glass", "results", "terminal", "web_search", "clipboard", "plugins", "aliases", "wallpaper"]),
+            "files" => {
+                let Some(table) = file.table(name, value) else { continue };
+                for (key, value) in entries(table) {
+                    if key.get_ref() != "folders" {
+                        file.unknown(key, " of [files]", &["folders"]);
+                        continue;
+                    }
+                    let folder = |v: &Spanned<DeValue>| match v.get_ref() {
+                        DeValue::String(s) if s.starts_with('/') || s.starts_with("~/") || s == "~" => Some(s.to_string()),
+                        _ => None,
+                    };
+                    match value.get_ref() {
+                        DeValue::Array(all) if all.iter().all(|v| folder(v).is_some()) => config.files.folders = Some(all.iter().filter_map(folder).collect()),
+                        _ => file.wrong("folders", value, "a list of folders such as [\"~/Documents\", \"/data/photos\"]"),
+                    }
+                }
+            }
+            _ => file.unknown(key, "", &KEYS),
         }
     }
     if doubtful {
@@ -477,6 +496,13 @@ mod tests {
         assert_eq!((c.wallpaper.max_fps, c.wallpaper.battery, c.wallpaper.idle), (30, OnBattery::Slow, 0));
         assert_eq!(p.read("terminal = ['foot', '-e']").config.terminal, ["foot", "-e"]);
         assert!(p.read("clipboard = true").config.clipboard && p.read("clipboard = 1").problems[0].contains("true or false, not 1"));
+        let folders = |text: &str| p.read(&format!("[files]\nfolders = {text}")).config.files.folders;
+        assert_eq!(folders("['~', '~/A b', '/data']").unwrap(), ["~", "~/A b", "/data"]);
+        assert_eq!((folders("[]"), p.read("[files]").config.files.folders), (Some(vec![]), None));
+        for wrong in ["'~/A'", "['A']", "['~/A', 1]", "['~other/A']", "['']"] {
+            assert_eq!(folders(wrong), None);
+            assert!(p.settings().read().problems[0].contains("line 2: “folders” must be a list of folders"), "{wrong}");
+        }
         for (address, fine) in [
             ("", true), ("https://a.example/find?q=%s&l=en", true), ("http://a.example/?q=%s", false), ("https://a.example/", false),
             ("https://a.example/?q=%s%s", false), ("https://a.example/?q=%s x", false), ("https://a.example/?q=%s\\u0007", false),

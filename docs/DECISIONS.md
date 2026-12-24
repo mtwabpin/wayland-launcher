@@ -9,6 +9,7 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **The clipboard history is off by default**: most desktop shells keep one, and a second one only doubles the copies of private text.
 - **It stays in memory, and shows only after the word `clipboard`**, never in the log, because the log is on the disk. Copies that a password
   manager has marked aren't even read. One that sets no mark can't be told from other text.
+- **No small pictures in the list of the clipboard:** decoding a picture of up to 16 MB for an icon takes too long.
 - **The confirmation of `logout` warns about unsaved work**: ending the session through logind works with every compositor, but programs can't ask.
 - **Only the centred panel** for now. The side and full-screen styles of the mockup stay possible later, as the plan says.
 - **The settings of a wallpaper say what one sees:** koi has 0 to 3 fish near the surface. Before, it was minutes of rest (`rest`), a leftover from the
@@ -91,5 +92,8 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **The plugin worker is a program of its own, built on its own.** The launcher contains no Lua or JavaScript, and GPUI isn't compiled again.
 - **A small web client of our own for plugins**, on top of `ureq-proto` and `rustls`: the complete one would have changed libraries under GPUI.
 - **No change to GPUI.** Opening takes about 70 ms in a release build, so sharing its pipelines between windows isn't needed.
+- **Between starts the launcher remembers where icons are, not the pictures** (`icons.json` in the cache folder, at most 1 MB). It checks each path
+  like a new one, and reads the pictures while the graphics start, so they are in the first picture anyway.
+- **While an icon is looked for, its place stays empty.** The grey sign only means that there is none, so nothing flashes.
 - **`tools/build` instead of cargo in the shared folder:** cargo mixed up two checkouts, and drop 1 got the wrong window.
 - **The cache also holds the compiled GPUI** (493 MB of 5 GB), so that a build on GitHub takes minutes and not an hour.

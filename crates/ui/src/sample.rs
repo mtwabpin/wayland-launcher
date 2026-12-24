@@ -119,12 +119,14 @@ impl Provider for Sample {
         out
     }
     fn accepts(&self, line: &str) -> bool {
-        line.starts_with('$') || ["page ", "later "].iter().any(|p| line.starts_with(p)) || ["12 * 7.5", "off", "off now"].contains(&line)
+        line.starts_with('$') || ["page ", "later ", "slow "].iter().any(|p| line.starts_with(p)) || ["12 * 7.5", "off", "off now"].contains(&line)
     }
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
         println!("ran {}", call.line);
         let span = |text: &str, tone| Span { text: text.into(), tone, bold: false };
         let (later, line) = call.line.strip_prefix("later ").map_or((false, call.line.as_str()), |l| (true, l));
+        // "slow page todo" takes a while, as something from the internet does.
+        let line = line.strip_prefix("slow ").inspect(|_| std::thread::sleep(Duration::from_millis(1500))).unwrap_or(line);
         // "page busy todo" sends all its cards again and again, as a clock does.
         let name = line.strip_prefix("page ").unwrap_or_default();
         let (busy, name) = name.strip_prefix("busy ").map_or((false, name), |name| (true, name));
