@@ -22,7 +22,7 @@ fn main() {
             "?" | "!" => {
                 let number = engine.search(text);
                 let items = loop {
-                    if let Event::Results { search, items } = events.recv_blocking().unwrap() && search == number {
+                    if let Event::Results { search, items, .. } = events.recv_blocking().unwrap() && search == number {
                         break items;
                     }
                 };
