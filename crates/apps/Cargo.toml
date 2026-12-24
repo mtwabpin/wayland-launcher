@@ -8,4 +8,7 @@ publish.workspace = true
 
 [dependencies]
 launcher-core.workspace = true
+libc = "=0.2.192"
+nucleo-matcher = { version = "=0.3.1", default-features = false, features = ["unicode-normalization", "unicode-casefold"] }
+serde.workspace = true
 serde_json.workspace = true
