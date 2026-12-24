@@ -17,6 +17,8 @@ pub struct Policy {
     pub mem_mib: u64,
     pub max_output: usize,
     pub max_messages: usize,
+    /// File bytes read for one run. Without it a plugin keeps the launcher busy until the time limit.
+    pub max_read: usize,
 }
 
 impl Default for Policy {
@@ -28,6 +30,7 @@ impl Default for Policy {
             mem_mib: 64,
             max_output: 1024 * 1024,
             max_messages: 10_000,
+            max_read: 16 * 1024 * 1024,
         }
     }
 }
@@ -303,7 +306,7 @@ impl Worker {
             return report;
         }
         let mut logs: Vec<String> = Vec::new();
-        let (mut bytes, mut messages) = (0, 0);
+        let (mut bytes, mut messages, mut read) = (0, 0, 0);
         self.times.sent = now_ns();
         let deadline = self.times.sent + (p.time_ms + p.grace_ms) * 1_000_000;
         let first = proto::frame(proto::START, &[script])
@@ -331,7 +334,14 @@ impl Worker {
                     let since = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
                     Ok(since.as_secs_f64().to_le_bytes().to_vec())
                 }
-                proto::READ_FILE => read_allowed(p.folder.as_deref(), &body),
+                proto::READ_FILE => {
+                    let data = read_allowed(p.folder.as_deref(), &body);
+                    read += data.as_ref().map_or(0, Vec::len);
+                    if read > p.max_read {
+                        return self.stop(End::Flood, String::new(), logs);
+                    }
+                    data
+                }
                 proto::DONE if body.len() >= 17 => {
                     let time = |i: usize| u64::from_le_bytes(body[i..i + 8].try_into().unwrap());
                     (self.times.script_start, self.times.script_end) = (time(1), time(9));
