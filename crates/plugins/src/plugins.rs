@@ -225,7 +225,7 @@ fn prepare(host: &Arc<Host>, plugin: &Arc<Plugin>) {
 }
 
 /// What the log says when somebody wants a plugin and the setting is off.
-pub const OFF: &str = "Plugins are off. To use them, remove “plugins = false” from config.toml and restart the launcher";
+pub const OFF: &str = "Plugins are off. To use them, remove “plugins = false” from config.toml";
 
 /// Takes the place of `Plugins` while the setting `plugins` is off. Nothing of a plugin is read or started: this only answers.
 pub struct Off;

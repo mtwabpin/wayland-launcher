@@ -133,8 +133,8 @@ in
         (pkgs.writeShellScriptBin "planted" "exec ${pkgs.coreutils}/bin/sleep 1000")
         (pkgs.makeDesktopItem { name = "org.example.Planted"; desktopName = "Planted"; exec = "planted"; })
       ];
-      programs.${name} = { enable = true; settings.aliases.pl = "open Planted"; };
-      specialisation.plugins.configuration.programs.${name}.settings.plugins = true;
+      programs.${name} = { enable = true; settings = { plugins = false; aliases.pl = "open Planted"; }; };
+      specialisation.plugins.configuration.programs.${name}.settings = lib.mkForce { aliases.pl = "open Planted"; }; # plugins as they are by default
       systemd.user.targets.compositor.unitConfig = { BindsTo = "graphical-session.target"; Wants = "graphical-session.target"; };
       systemd.user.services.sway = {
         path = [ pkgs.bash ];
@@ -156,14 +156,14 @@ in
       user("systemctl --user start sway")
       ready()
 
-      with subtest("plugins are off, those in the user's folder and the bundled ones"):
+      with subtest("switched off, no plugin runs, neither one in the user's folder nor a bundled one"):
           for line in ["plugin", "plugin allow planted", "plugin add todo"]:
               assert "Plugins are off" in run(line, machine.fail)
           run("hello VM", machine.fail)
           open_and_hide()
           assert workers() == 0
 
-      with subtest("with the setting, none runs before the user agreed"):
+      with subtest("by default the bundled ones are listed, and none runs before the user agreed"):
           machine.succeed("/run/current-system/specialisation/plugins/bin/switch-to-configuration test")
           user("systemctl --user restart ${name}")
           ready()
