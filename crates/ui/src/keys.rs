@@ -46,8 +46,10 @@ use xkbcommon::xkb;
 /// time. If it doesn't, the program ends, which gives everything back.
 const ASK: Duration = Duration::from_secs(1);
 const LIMIT: Duration = Duration::from_secs(6);
-/// If no window has taken the keyboard after this time, something is wrong and the user gets it back.
-const PATIENCE: Duration = Duration::from_secs(3);
+/// If no window has taken the keyboard after this time, something is wrong and the user gets it back. The first window also loads the
+/// graphics, which took 2.5 seconds on a busy computer.
+const PATIENCE: Duration = Duration::from_secs(5);
+const PATIENCE_FIRST: Duration = Duration::from_secs(15);
 
 pub enum Found {
     Key(Keystroke),
@@ -139,6 +141,7 @@ struct State {
     covers: Vec<Cover>,
     /// Since when we have the keyboard, until the window has it.
     since: Option<Instant>,
+    patience: Duration,
     /// When the window should next be asked whether it still works, while it is shown.
     shown: Option<Instant>,
     /// When it was asked and hasn't answered since.
@@ -197,6 +200,7 @@ impl State {
             screens: keys.screens.clone(),
             covers: vec![],
             since: None,
+            patience: PATIENCE_FIRST,
             shown: None,
             asked: None,
             answered: keys.answered.clone(),
@@ -229,6 +233,7 @@ impl State {
                         // Everything the compositor sent us before it gave the keyboard to the window.
                         queue.roundtrip(self).ok()?;
                         if self.since.take().is_some() {
+                            self.patience = PATIENCE;
                             for cover in &self.covers {
                                 cover.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
                                 cover.surface.commit();
@@ -239,7 +244,7 @@ impl State {
                     }
                 }
             }
-            if self.since.is_some_and(|s| s.elapsed() > PATIENCE) {
+            if self.since.is_some_and(|s| s.elapsed() > self.patience) {
                 crate::trace("no window came");
                 self.release();
                 (self.found)(Found::Outside);
@@ -286,8 +291,7 @@ impl State {
         }
         crate::trace("grab");
         self.since = Some(Instant::now());
-        // Not at once: at the very start the window needs time for the graphics.
-        self.shown = Some(Instant::now() + PATIENCE);
+        self.shown = Some(Instant::now() + self.patience);
         let outputs: Vec<_> = self.outputs.iter().map(|o| (Some(o.name), Some(o.output.clone()))).collect();
         let outputs = if outputs.is_empty() || self.viewporter.is_none() { vec![(None, None)] } else { outputs };
         for (i, (name, output)) in outputs.into_iter().enumerate() {

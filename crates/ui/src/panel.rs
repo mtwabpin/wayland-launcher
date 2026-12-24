@@ -53,6 +53,8 @@ pub struct Panel {
     history: Vec<String>,
     recalled: Option<usize>,
     pub log: Log,
+    /// A plugin's page, which takes the place of the prompt and the log. Hiding the window keeps it.
+    pub page: Option<crate::page::Open>,
     loading: bool,
 }
 
@@ -255,6 +257,7 @@ impl Panel {
             history: vec![],
             recalled: None,
             log: Log::new(vec![], true),
+            page: None,
             loading: false,
         };
         panel.load_older(cx);
@@ -309,6 +312,7 @@ impl Panel {
         self.watch_scrolling(cx);
         self.engine.opened();
         self.fill(&text.unwrap_or_default(), window, cx);
+        self.page_focus(window, cx);
         for key in std::mem::take(&mut self.early) {
             self.caught(&key, window, cx);
         }
@@ -355,6 +359,11 @@ impl Panel {
 
     /// A key that didn't come through the window.
     fn caught(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page.is_some() {
+            // As if it had been typed into the window, once this one is drawn and can take it.
+            let key = key.clone();
+            return window.defer(cx, move |window, cx| drop(window.dispatch_keystroke(key, cx)));
+        }
         if self.window.is_none() || self.key(key, window, cx) {
             return;
         }
@@ -415,6 +424,7 @@ impl Panel {
             Event::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             // Not `hide`: it may be wanted again since then.
             Event::Hide => self.close(window, cx),
+            Event::Page(_) | Event::Card { .. } | Event::ClosePage { .. } => self.page_changed(event, window, cx),
             Event::Config(config) => crate::look::apply(&config, cx),
             _ => return, // Pages come later. The others never get here.
         }
@@ -447,7 +457,9 @@ impl Panel {
         let Some(open) = &self.window else { return };
         open.input.update(cx, |input, cx| {
             input.set_value(text.to_string(), window, cx);
-            input.focus(window, cx);
+            if self.page.is_none() {
+                input.focus(window, cx);
+            }
         });
         self.changed(text.to_string(), cx);
     }
@@ -568,9 +580,12 @@ impl Panel {
 
     /// True when the key was ours.
     fn key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(open) = &self.window else { return false };
+        let Some(open) = self.window.as_ref().filter(|w| w.handle == window.window_handle()) else { return false };
+        if self.page.is_some() {
+            return self.page_key(key, window, cx);
+        }
         let input = open.input.read(cx);
-        if open.handle != window.window_handle() || input.is_composing() {
+        if input.is_composing() {
             return false;
         }
         let selection = !input.selected_value().is_empty();
@@ -738,6 +753,7 @@ impl Panel {
             .px(px(8.))
             .pt(px(10.))
             .pb(px(18.))
+            .when(self.nothing(), |d| d.child(div().px(px(10.)).text_color(Look::of(cx).dim).child("Nothing found")))
             .child(uniform_list("results", self.items.len(), rows).track_scroll(scroll).h(px(height)))
     }
 
@@ -748,6 +764,7 @@ impl Panel {
         let answer = item.kind == Kind::Answer;
         let kind = match item.kind {
             Kind::App => "App",
+            Kind::Command if self.text.trim_start().starts_with('$') => "Shell",
             Kind::Command => "Command",
             Kind::Answer => "Keep in log",
             Kind::File => "File",
@@ -830,9 +847,15 @@ impl Panel {
             .into_any_element()
     }
 
+    /// The search is over and has found nothing.
+    fn nothing(&self) -> bool {
+        self.items.is_empty() && self.answered == self.search
+    }
+
     fn foot(&self, look: &Look) -> impl IntoElement + use<> {
         match self.text.trim().is_empty() {
             true => hints(&[("↑", "last command"), ("help", "everything you can type"), ("Esc", "close")], look),
+            false if self.nothing() => hints(&[("Esc", "clear")], look),
             false => hints(&[("↑ ↓", "choose"), ("Enter", "run"), ("Tab", "complete"), ("Esc", "clear")], look),
         }
     }
@@ -873,7 +896,7 @@ fn highlighted(item: &Item, look: &Look) -> StyledText {
 }
 
 impl Render for Panel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(open) = &self.window else { return div() };
         crate::trace("draw");
         let (input, results, shape, most) = (open.input.clone(), open.results.clone(), open.shape.clone(), open.size);
@@ -888,11 +911,11 @@ impl Render for Panel {
             .rounded(px(RADIUS))
             .border_1()
             .border_color(look.border)
-            .bg(look.glass)
-            .child(self.bar(&input, &look));
-        let content = match self.text.trim().is_empty() {
-            true => content.child(self.home(cx)),
-            false => content.child(self.list(&results, cx)),
+            .bg(look.glass);
+        let content = match (self.page.is_some(), self.text.trim().is_empty()) {
+            (true, _) => content.child(self.page_view(window, cx)),
+            (_, true) => content.child(self.bar(&input, &look)).child(self.home(cx)).child(self.foot(&look)),
+            (_, false) => content.child(self.bar(&input, &look)).child(self.list(&results, cx)).child(self.foot(&look)),
         };
         div().size_full().flex().flex_col().items_center().p(px(EDGE)).font_family(SANS).text_size(px(15.)).line_height(relative(1.45)).text_color(look.fg).child(
             div()
@@ -913,7 +936,7 @@ impl Render for Panel {
                     .absolute()
                     .inset_0(),
                 )
-                .child(content.child(self.foot(&look))),
+                .child(content),
         )
     }
 }
