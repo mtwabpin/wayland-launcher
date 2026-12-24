@@ -1,9 +1,12 @@
 //! A message bus of its own for each test. Nothing here can start a service or knows the user's bus.
 use crate::bus::Buses;
+use crate::controls::Group;
+use launcher_core::{Call, Engine, Entry, Source, store::Memory};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use zbus::Connection;
 use zbus::connection::Builder;
@@ -66,5 +69,42 @@ impl Drop for TestBus {
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Runs a command as the engine would, and gives the text it left in the log.
+pub fn run(group: &impl Group, line: &str) -> Result<String, String> {
+    let (name, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let args = if rest.starts_with('"') { vec![rest[1..rest.len() - 1].replace("\\\"", "\"")] } else { rest.split_whitespace().map(String::from).collect() };
+    let call = Call { line: line.into(), name: name.into(), args, rest: rest.into(), ..Call::default() };
+    let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
+    let out = engine.entry(line, Source::User);
+    group.run(&call, &out)?;
+    engine.finish(&out, Ok(()));
+    Ok(engine.log(None, 1).first().map(Entry::text).unwrap_or_default())
+}
+
+/// A file that pretended programs write to.
+pub struct Log(PathBuf);
+
+impl Log {
+    pub fn new() -> Log {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        Log(std::env::temp_dir().join(format!("log-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
+    }
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    /// What was written since the last time.
+    pub fn take(&self) -> String {
+        let text = std::fs::read_to_string(&self.0).unwrap_or_default();
+        let _ = std::fs::remove_file(&self.0);
+        text
+    }
+}
+
+impl Drop for Log {
+    fn drop(&mut self) {
+        self.take();
     }
 }

@@ -38,14 +38,13 @@ fn show(buses: &Buses, title: &str, text: &str) -> zbus::Result<()> {
     let title = shorten(&clean(title), 200);
     let text = shorten(&text.lines().map(clean).collect::<Vec<_>>().join("\n"), 2000);
     buses.on_session(async |bus| {
-        let ask = bus.call_method(Some(SERVICE), PATH, Some(SERVICE), "GetCapabilities", &()).await?;
-        let can: Vec<String> = ask.body().deserialize()?;
+        let can: Vec<String> = bus.call((SERVICE, PATH, SERVICE), "GetCapabilities", &()).await?;
         // Where the server understands markup, "a < b" would otherwise lose its end.
         let text = if can.iter().any(|c| c == "body-markup") { escape(&text) } else { text };
         let (actions, hints) = (Vec::<&str>::new(), HashMap::<&str, Variant>::new());
         let (replaces, icon, server_decides) = (0u32, "", -1i32);
         let body = (NAME, replaces, icon, title.as_str(), text.as_str(), actions, hints, server_decides);
-        bus.call_method(Some(SERVICE), PATH, Some(SERVICE), "Notify", &body).await.map(drop)
+        bus.call::<_, u32>((SERVICE, PATH, SERVICE), "Notify", &body).await.map(drop)
     })
 }
 
