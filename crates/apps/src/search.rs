@@ -195,6 +195,40 @@ mod tests {
         }
     }
 
+    /// Strange names and texts, and 500 apps: no panic, marks inside the name, and quick enough for every key press.
+    #[test]
+    fn takes_anything_and_stays_quick() {
+        let long = "x".repeat(300);
+        let pieces = ["a", "fire", "Fox", " ", "-", "ß", "İ", "é", "e\u{301}", "\u{1f600}", "漢字", "\u{200d}", "9", "OFF", &long];
+        let mut seed = 7_u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize
+        };
+        let mut make = |most: usize| (0..next() % most).map(|_| pieces[next() % pieces.len()]).collect::<String>();
+        let names: Vec<String> = (0..500).map(|_| make(8)).collect();
+        let texts: Vec<Texts> = names.iter().map(|n| Texts::new(&app(n, "Web Browser", &["Internet", "Explorer"], "some-program %u"), n)).collect();
+        for _ in 0..300 {
+            let mut search = Search::new(&make(5));
+            if search.words.is_empty() {
+                continue;
+            }
+            for (name, texts) in names.iter().zip(&texts) {
+                let Some(hit) = search.hit(texts) else { continue };
+                assert!((LOOSE..=EXACT + 15).contains(&hit.score) && hit.matched.iter().all(|&m| (m as usize) < name.chars().count()));
+            }
+        }
+        let time = |text: &str| {
+            let start = std::time::Instant::now();
+            let mut search = Search::new(text);
+            texts.iter().for_each(|t| drop(search.hit(t)));
+            start.elapsed()
+        };
+        let best = ["f", "fire", "frfx", "browser fire fox"].map(|text| (0..5).map(|_| time(text)).min().unwrap());
+        println!("500 apps: {best:?}");
+        assert!(best.iter().all(|t| t.as_millis() < 5), "{best:?}");
+    }
+
     #[test]
     fn marks_the_letters() {
         let marks = |text: &str, name: &str| {

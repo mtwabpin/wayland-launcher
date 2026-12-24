@@ -4,6 +4,7 @@ use crate::exec;
 use launcher_core::entry::clean;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, Metadata};
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -11,6 +12,9 @@ use std::path::{Path, PathBuf};
 const MAX_FILE: u64 = 1024 * 1024;
 const MAX_FILES: usize = 20_000;
 const MAX_DEPTH: usize = 6;
+/// Longer names and too many keywords only slow the search down.
+const MAX_TEXT: usize = 300;
+const MAX_KEYWORDS: usize = 200;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct App {
@@ -139,7 +143,10 @@ pub fn load(found: &[Found], session: &Session) -> Vec<App> {
         if seen.contains(&f.id) {
             continue;
         }
-        let Ok(text) = fs::read(&f.file) else { continue };
+        let mut text = vec![];
+        if fs::File::open(&f.file).and_then(|file| file.take(MAX_FILE).read_to_end(&mut text)).is_err() {
+            continue;
+        }
         match read(&String::from_utf8_lossy(&text), session) {
             Ok(app) => {
                 seen.insert(&f.id);
@@ -181,7 +188,8 @@ pub fn read(text: &str, session: &Session) -> Result<Option<App>, String> {
     {
         return Ok(None);
     }
-    let shown = |group: &Group, key: &str| clean(localised(group, key, session).as_deref().unwrap_or_default().trim());
+    let short = |text: &str| clean(text).trim().chars().take(MAX_TEXT).collect::<String>();
+    let shown = |group: &Group, key: &str| short(&localised(group, key, session).unwrap_or_default());
     let command = |group: &Group| {
         let exec = text_value(group.get("Exec").ok_or("no Exec line")?);
         exec::parse(&exec).map(|_| exec)
@@ -190,12 +198,12 @@ pub fn read(text: &str, session: &Session) -> Result<Option<App>, String> {
     if name.is_empty() {
         return Err("no Name".into());
     }
-    let mut keywords: Vec<String> = localised_raw(main, "Keywords", session).map_or(vec![], list).iter().map(|k| clean(k)).collect();
-    let untranslated = clean(&main.get("Name").map(|n| text_value(n)).unwrap_or_default());
+    let mut keywords: Vec<String> = localised_raw(main, "Keywords", session).map_or(vec![], list).iter().take(MAX_KEYWORDS).map(|k| short(k)).collect();
+    let untranslated = short(&main.get("Name").map(|n| text_value(n)).unwrap_or_default());
     if untranslated != name {
         keywords.push(untranslated);
     }
-    keywords.retain(|k| !k.trim().is_empty());
+    keywords.retain(|k| !k.is_empty());
     let actions = main.get("Actions").map_or(vec![], |a| list(a)).into_iter().filter_map(|id| {
         let group = groups.get(format!("Desktop Action {id}").as_str())?;
         let name = Some(shown(group, "Name")).filter(|n| !n.is_empty())?;

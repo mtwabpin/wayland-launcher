@@ -3,6 +3,7 @@
 use crate::desktop::groups;
 use crate::env::Env;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -141,7 +142,9 @@ fn in_theme(theme: &str, icons: &[PathBuf], wanted: &HashMap<&str, Vec<&str>>) -
     let mut out = Candidates::new();
     let Some(index) = index(theme, icons) else { return out };
     let index = groups(&index);
-    let roots: Vec<PathBuf> = icons.iter().map(|d| d.join(theme)).filter(|d| d.is_dir()).collect();
+    // Most packages bring only a few of the hundreds of folders in the index: one look at each root saves asking for the others.
+    let inside = |root: &Path| fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.file_name()).collect::<HashSet<_>>();
+    let roots: Vec<_> = icons.iter().map(|d| d.join(theme)).map(|root| (inside(&root), root)).collect();
     let about = index.get("Icon Theme");
     let dirs = ["Directories", "ScaledDirectories"].iter().filter_map(|k| about?.get(k)).flat_map(|d| d.split(','));
     let mut seen = HashSet::new();
@@ -158,7 +161,8 @@ fn in_theme(theme: &str, icons: &[PathBuf], wanted: &HashMap<&str, Vec<&str>>) -
             (false, _) if pixels >= WANTED => 10_000 + pixels - WANTED,
             (false, _) => 20_000 + WANTED - pixels,
         };
-        roots.iter().for_each(|root| list(&root.join(dir), wanted, &mut out, rank));
+        let top = OsStr::new(dir.split('/').next().unwrap_or_default());
+        roots.iter().filter(|r| r.0.contains(top)).for_each(|r| list(&r.1.join(dir), wanted, &mut out, rank));
     }
     out
 }
