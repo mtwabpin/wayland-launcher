@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Do pages work? Drives the made-up ones of sample/pages.rs with real keys in a throwaway compositor and says ok or FAIL for each point.
+#   crates/ui/pages.sh [folder for screenshots]      after `tools/build`
+# UI_BIN: a folder with other programs to test.
+set -euo pipefail
+self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
+: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}
+
+inside() {
+  umbriel msg cheatsheet-close >/dev/null 2>&1 || true
+  # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
+  wtype -s 90000 & sleep 0.2
+  swaybg -c '#5a7a6a' >/dev/null 2>&1 & sleep 0.3
+
+  # Typing on must never say yes to a plugin.
+  start permissions; wtype 'page permissions'; sleep 0.2
+  wtype -k Return -k Return -k Down -k Return -k space -k Tab -k Return; sleep 0.2
+  say "keys typed on do nothing to a question" not told Submit
+  sleep 0.8; wtype -k Return -k space -k Return; sleep 0.3; shot permissions
+  say "Enter alone doesn't agree" not told
+  wtype -k Down -k space -k Down -k Return; sleep 0.3; shot permissions-folder
+  say "Enter in a field of the question only goes on" not told Submit
+  wtype -k Return; sleep 0.3
+  say "Allow agrees, with what was chosen" told 'Submit .*"files": String("/home"), "net": Bool(false)'
+  wtype -k Escape; sleep 0.3
+  say "Esc closes the page, and says so once" test "$(grep -c '^page Closed' "$log")" = 1
+  shot closed; say "and the window stays" mapped
+
+  start todo; page todo; shot todo
+  wtype dent; sleep 0.3; shot todo-search
+  wtype -k Return; sleep 0.2; say "Enter in the search takes the first one" told 'Row { card: "tasks", row: "call", button: None }'
+  wtype -k BackSpace -k BackSpace -k BackSpace -k BackSpace; sleep 0.1
+  wtype -k Down -k space; sleep 0.2; say "space ticks a row" told 'Check { card: "tasks", row: "milk", on: true }'; shot todo-ticked
+  wtype -k Down -k Right -k Return; sleep 0.2; say "a button of a row" told 'Row { card: "tasks", row: "call", button: Some("remove") }'
+  wtype n; sleep 0.2; say "a key of the page" told 'Key("n")'
+  wtype -k Tab; wtype Eggs; sleep 0.6; say "typed text is reported after a moment" told 'Change { card: "add", field: "new", value: String("Eggs") }'
+  wtype ' and'; wtype -k Return; sleep 0.4; shot todo-added
+  say "Enter sends the form, after the change" test "$(grep -E '^page (Change|Submit)' "$log" | tail -2 | grep -oE 'Change|Submit|"Eggs and"' | paste -sd' ')" = 'Change "Eggs and" Submit "Eggs and"'
+  wtype Bread; sleep 0.5; say "then the field is empty, with the focus" told 'value: String("Bread")'
+  wtype -M ctrl -k Tab -m ctrl; sleep 0.3; say "Ctrl Tab" told 'Tab(1)'; shot todo-tab
+  wtype -k Tab -k Tab -k Return; sleep 0.2; say "the button of the page" told 'Button("clear")'
+
+  start form; page form; shot form
+  wtype -k Tab -k Down; wtype -k Down; wtype -k Tab -k Right; sleep 0.2
+  say "right in a choice" told 'field: "size", value: String("Large")'; shot form-choice
+  wtype -k Tab -k Left -k Left -k Left -k Tab -k Right -k Prior -k Tab -k Left; sleep 0.3; shot form-slider
+  say "a long choice, a date and a slider" told 'String("Time zone number 30")' 'String("2026-12-25")' 'Number(0.35)'
+  wtype -k Tab -k space -k Tab; sleep 0.3; shot form-end
+  wtype /tmp/x; wtype -k Return; sleep 0.3
+  say "all values" told 'Submit .*"loud": Bool(true), "name": String("Ada"), .*"photo": String("/tmp/x")'
+  wtype -k Escape; sleep 0.3; wtype fi; sleep 0.3; shot after; say "typing goes to the prompt again" mapped
+
+  start charts; page charts; shot charts
+  wtype -k Right -k Right; sleep 0.2; say "right in a chart" told 'Select { card: "rain", index: 5 }'; shot charts-selected
+  wtype -k Tab -k Tab -k Tab -k Right -k Return; sleep 0.3; shot charts-sorted
+  wtype -k Down; for i in $(seq 14); do wtype -k Down; done; sleep 0.3; shot charts-table
+  start pictures; page pictures; sleep 1; shot pictures
+  wtype -k Right; sleep 0.2; say "the next picture" told 'Select { card: "walls", index: 3 }'
+  wtype -k Return; sleep 0.2; say "Enter chooses it" told 'Row { card: "walls", row: "t3", button: None }'
+  wtype -k Next -k Next; sleep 0.3; shot pictures-end
+  start shaders; page shaders; sleep 2; shot shaders1; sleep 0.5; shot shaders2
+  say "a shader moves" not cmp -s "$shots/shaders1.png" "$shots/shaders2.png"
+  preview() { pgrep -P $pid -f 'launcher-wallpaper preview'; }
+  say "it has a process of its own" preview
+  wtype -k Escape; sleep 0.5; say "which ends with the page" not preview
+  start game; page game; shot game
+  wtype -k space; sleep 0.2; say "a game gets its keys" told 'Key("space")'
+  say "and needs no processor time while nothing changes: $(cpu 2) ms in 2 s" test "$(cpu 2)" -lt 5
+}
+
+start() {
+  if [[ -n ${pid:-} ]]; then kill "$pid"; wait "$pid" 2>/dev/null || true; fi
+  log="$shots/$1.log"; "$bin/launcher-ui" --seconds 40 --show --sample "$shots/files" > "$log" 2>&1 & pid=$!
+  until_yes 10 mapped; sleep 0.5
+}
+page() { wtype "page $1"; sleep 0.2; wtype -k Return; sleep 0.7; }
+told() { local what; for what in "${@:-.}"; do grep -qE "^page .*$(sed 's/[(){}]/\\&/g' <<< "$what")" "$log" || return 1; done; }
+mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
+not() { ! "$@"; }
+until_yes() { local i; for ((i = 0; i < $1 * 20; i++)); do "${@:2}" && return; sleep 0.05; done; }
+say() { local text=$1; shift; if "$@" >/dev/null 2>&1; then echo "  ok    $text"; else echo "  FAIL  $text"; fi; }
+shot() { grim "$shots/$1.png"; }
+cpu() { # milliseconds of processor time in so many seconds
+  local a b; a=$(awk '{ s += $1 } END { print s }' /proc/$pid/task/*/schedstat); sleep "$1"
+  b=$(awk '{ s += $1 } END { print s }' /proc/$pid/task/*/schedstat); echo $(((b - a) / 1000000))
+}
+
+if [[ ${1:-} == inside ]]; then inside; echo "the end"; exit; fi
+
+export shots; shots=$(realpath -m "${1:-$TMPDIR/ui-pages}"); mkdir -p "$shots/files"
+magick -size 1200x500 gradient:'#d9a441-#3a6ea5' "$shots/files/wide.png"
+magick -size 300x600 plasma:'#8ec07c-#282828' "$shots/files/tall.png"
+magick -size 20000x9000 xc:red "$shots/files/bomb.png"
+printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$shots/nested.toml"
+"$root/tools/nested" -t 120 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
+grep -v '^the end$' "$shots/said" || true
+grep -q '^the end$' "$shots/said" || { echo "  FAIL  it stopped before the end"; exit 1; }
+echo "screenshots: $shots"
+! grep -q FAIL "$shots/said"
