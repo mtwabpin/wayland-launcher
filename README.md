@@ -9,7 +9,8 @@ come. "Launcher" is a working title.
 - **Commands** for timers, reminders and a stopwatch, open windows, media players, themes, aliases. `help` lists them all
 - **Control the desktop:** volume and microphone, brightness, Wi-Fi, VPN, Bluetooth, power profile, battery, `lock` and `suspend`. `logout`, `reboot` and
   `poweroff` ask first. A clipboard history, off until you set `clipboard = true`
-- **Live wallpapers:** `wallpaper` opens a page with a gallery, a preview and the settings of each one
+- **Live wallpapers:** `wallpaper` opens a page with a gallery, a preview and the settings of each one. Shader files from elsewhere work too, but take only
+  ones you trust: they run on your graphics card, and a heavy one can slow down or freeze the desktop
 - **By keyboard:** `↓` in the empty prompt goes into the log, `→` at the end of the line lists what else can be done with a result
 - **Not finished:** plugins are off. They are experimental, and the sandbox they run in is still being fixed. While the setting `plugins` is off,
   no plugin is read or started
