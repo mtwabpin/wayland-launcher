@@ -69,6 +69,8 @@ You can type at once: the launcher takes the keyboard before its window is drawn
 can a letter still reach the program below: usually about 13 ms, but 60 ms were seen on a very busy computer. Letters that you type while Super is
 still down go to the compositor's shortcuts, as in any program.
 
+A key can also open a page: `spawn launcher run --show wallpaper`. Without `--show` the line runs in the background and the window stays as it is.
+
 The module starts the launcher with your session, as the user service `launcher`, so that the key only has to show the window. It restarts it after a
 crash. With `programs.launcher.autostart = false` there is no service, and the first press starts it. This needs a session that starts
 `graphical-session.target`, as Umbriel does. If yours doesn't, let the compositor run `launcher start`.
