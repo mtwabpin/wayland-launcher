@@ -4,12 +4,12 @@ A plugin adds commands, search results, timers and pages. It is a folder with a 
 through the functions below, and only what the user agreed to.
 
     plugin                    what is installed, and what comes with the launcher
-    plugin add todo           use one that comes with the launcher: todo, notes, weather, feeds
+    plugin add todo           use one that comes with the launcher, such as todo, notes, weather or feeds
     plugin new hello          make a plugin to start from (“plugin new hello js” for JavaScript)
     plugin add ~/code/hello   use a folder from somewhere else
     plugin info hello         what it does and may do. Also: allow, deny, enable, disable, set, log, remove, reload
 
-Save a file and the next run uses it. A mistake that stops the plugin from loading shows up in the log. The four that come with the launcher
+Save a file and the next run uses it. A mistake that stops the plugin from loading shows up in the log. The ones that come with the launcher
 use nothing but what this page describes: read them in `plugins/`.
 
 ## plugin.toml
@@ -67,8 +67,12 @@ timer("refresh", () => log("checked"));
 on("opened", () => {});
 search(text => [{ title: "Rain in " + text, run: ["rain", text] }]);
 ```
-Calls wait for their answer; there is nothing to `await`. Lua counts from 1 and JavaScript from 0. A failed call raises an error; catch it with
-`pcall` or `try`. Tones: normal, dim, accent, good, warn, error, info.
+Calls wait for their answer; there is nothing to `await`. Lua counts from 1 and JavaScript from 0. Lua has its `string`, `table`, `math`, `utf8`
+and `coroutine`, but no `os`, `io` or `debug`. Text or a number that a command returns is shown in the log. `call.rest` is exactly what the user
+typed, `args` its words without quotes. Tones: normal, dim, accent, good, warn, error, info.
+
+A failed call raises an error, which ends the run and is shown to the user. Catch it with `pcall` or `try`. In Lua its text starts with the place,
+“main.lua:24: ”, which `text:gsub("^[^:]+:%d+: ", "")` takes away. `error("There is no such city", 0)` shows the user this line and no place.
 
 | Function | |
 |---|---|
@@ -77,8 +81,8 @@ Calls wait for their answer; there is nothing to `await`. Lua counts from 1 and 
 | `store.get(key)`, `store.set(key, value)`, `store.remove(key)`, `store.keys(start)` | Its own data, 5 MB. Values are anything JSON can hold |
 | `store.add(list, value)`, `store.all(list)` | A list in the store. `add` returns the key; `all` returns `{ key, value }` in order |
 | `json.encode(value)`, `json.decode(text)` | In Lua, `null` stands for an empty place in a list |
-| `time.now()`, `time.format(at, "%H:%M", zone)`, `time.parts(at, zone)`, `time.from(parts, zone)`, `time.parse(text, zone)` | Seconds since 1970. Without a zone it is the user's time |
-| `http.get(url, options)`, `http.json(url, options)`, `http.post(url, body, options)`, `http.request(options)` | Only https, only the hosts in the manifest. Options: `query = { city = "New York" }`, `headers`, `cache = "30m"`, `timeout` in seconds; `request` also `url`, `method`, `body`. Returns `{ status, ok, headers, body }`, `http.json` the content |
+| `time.now()`, `time.format(at, "%H:%M", zone)`, `time.parts(at, zone)`, `time.from(parts, zone)`, `time.parse(text, zone)` | Seconds since 1970. Without a zone such as "Europe/Amsterdam" it is the user's time. Formats as in `date`: %Y %m %d %-d %H %M %a %A %b %B. `parse` reads "2026-12-24", "2026-12-24 18:30", "2026-12-24T17:30:00Z" and dates of mails and feeds |
+| `http.get(url, options)`, `http.json(url, options)`, `http.post(url, body, options)`, `http.request(options)` | Only https, only the hosts in the manifest. Options: `query = { city = "New York" }`, `headers`, `cache = "30m"`, `timeout` in seconds; `request` also `url`, `method`, `body`. Returns `{ status, ok, headers, body }`, `http.json` only the content. All of them raise an error when nobody answers; `http.json` also when the status isn't 200 to 299 or the content isn't JSON |
 | `feed.parse(text)` | RSS and Atom: `{ title, link, items }`, each item with `id`, `title`, `link`, `date` and `text` without HTML. `time.parse` reads the dates |
 | `files.folders()`, `files.list(path)`, `files.read(path)`, `files.write(path, text)` | Paths are inside the first chosen folder, or whole ones inside any of them |
 | `exec(program, args, { input, folder, timeout })` | Returns `{ ok, code, out, err }` |
@@ -86,7 +90,9 @@ Calls wait for their answer; there is nothing to `await`. Lua counts from 1 and 
 | `require("name")` | `name.lua` or `name.js` beside the main file. JavaScript modules set `exports` |
 
 **Rows** in `out.list` and search results: `title`, `subtitle`, and one of `run = { "command", "argument" }` (its own commands), `copy`, `open` or
-`data`, which goes to `on("activate", f)`. `more = { ... }` are further actions. Search results also take `score`, 0 to 900.
+`data`, which goes to `on("activate", f)` (nothing to list in `events`). `copy` and `open` need their permissions. `more` is a list of further
+actions, each with a `title`. Search results also take a `score` up to 900; without one it is 500. Apps have 0 to 1000 by how well their name fits,
+names of commands 1500 and sums 2000. A search may use `http` if that answers within its 1.5 seconds.
 
 ## Pages
 ```lua
@@ -109,22 +115,24 @@ command("todo", show)
 ```
 The plugin keeps running while its page is open, so variables stay. `page.open` again replaces the page, `page.card(id, card)` changes one card,
 `page.close()` closes it. A page opens only from a command, a result or another page. It has `title`, `tabs`, `tab`, `columns` (1 or 2), `cards`,
-`buttons = { { id, label, tone } }`, `keys = { { key = "space", label = "Pause" } }` and `every`, the seconds between ticks.
+`buttons = { { id = "add", label = "Add", tone = "accent" } }`, `keys = { { key = "space", label = "Pause" } }` and `every`, the seconds between ticks. New settings
+reach it when it is opened again.
 
 | Card | With |
 |---|---|
 | `text = ...` | `tone` |
-| `stat = 12`, `progress = 0.5` | `label` |
-| `list = rows` | `search`, `empty`. A row is text or `{ id, title, subtitle, note, check, buttons }` |
+| `stat = 12` (or a text), `progress = 0.5` | `label` |
+| `list = rows` | `search`, `empty`. A row is text, or has `title` and any of `id`, `subtitle`, `note`, `check = false`, `buttons` |
 | `table = rows` | `head`, `sort` |
-| `chart = "line"`, `"bars"` or `"dots"` | `series = { 1, 2 }` or `{ { name, values } }`, `labels`, `unit`, `selected` |
-| `form = fields` | `submit`. A field has `id`, `label`, `help` and its value: `text` (`hint`, `lines`), `choice` (`options`), `switch`, `date`, `slider` (`min`, `max`, `step`) |
+| `chart = "line"`, `"bars"` or `"dots"` | `series = { 1, 2 }` or `{ { name = "Rain", values = { 1, 2 } } }`, `labels`, `unit`, `selected` |
+| `form = fields` | `submit`. A field has `id`, `label`, `help` and its value: `text = ""` (`hint`, `lines`), `choice = "a"` (`options = { "a", "b" }`), `switch = true`, `date = "2026-12-24"` or `slider = 5` (`min`, `max`, `step`) |
 | `code = ...` | `language` |
 | `grid = ...` | Text in fixed squares, for games and clocks |
 | `image = "a.png"`, `shader = "a.frag"` | A file beside the main one. Shaders are GLSL with `void mainImage(out vec4 color, in vec2 p)` and take `params = { rain = 0.5 }`; a picture has 4 MB at most |
 
 What the user typed in a form stays when the page changes. A field takes your value when it differs from the last one you sent, and after
 `submit` the next version of the form sets all its fields. Text sends `change` after a short pause, so don't replace the form in answer to it.
+`change` brings one field: keep the others in variables if you calculate with several.
 
 Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `row(row, button, card)`, `check(row, on, card)`, `select(index, card)`,
 `change(field, value, card)`, `submit(values, card)`, `tab(number)`, `key(name)`, `tick()` (only while the window is visible) and `closed()`.

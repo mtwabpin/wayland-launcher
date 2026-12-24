@@ -143,11 +143,15 @@ impl Host {
         let folder = self.shipped.as_ref()?.join(name);
         (manifest::is_word(name) && folder.join("plugin.toml").is_file()).then_some(folder)
     }
+    /// One that the user hasn't added, by its exact name.
+    pub fn offer(&self, name: &str) -> Option<Plugin> {
+        let folder = self.official(name).filter(|_| self.plugin(name).is_none())?;
+        Some(self.read(folder, true)).filter(|p| p.manifest.is_some())
+    }
     /// Those that the user hasn't added.
     pub fn available(&self) -> Vec<Plugin> {
         let Some(all) = self.shipped.as_ref().and_then(|s| std::fs::read_dir(s).ok()) else { return vec![] };
-        let mut all: Vec<Plugin> = all.flatten().filter_map(|e| self.official(&e.file_name().to_string_lossy())).map(|f| self.read(f, true)).collect();
-        all.retain(|p| p.manifest.is_some() && self.plugin(&p.id).is_none());
+        let mut all: Vec<Plugin> = all.flatten().filter_map(|e| self.offer(&e.file_name().to_string_lossy())).collect();
         all.sort_by(|a, b| a.id.cmp(&b.id));
         all
     }

@@ -125,14 +125,14 @@ pub fn open(run: &mut Run, link: &str) -> Result<(), String> {
 }
 
 fn output(run: &mut Run, a: &Args) -> Answer {
-    let (id, name) = (run.plugin.id.clone(), run.plugin.name().to_string());
+    let plugin = run.plugin.clone();
     if a.name == "out.set" {
         let number = a.number(0, "number")? as usize;
         let kind = a.text(1, "kind")?;
         let args = Args { name: &format!("out.{}", clean(&kind)), list: a.list.get(2..).unwrap_or_default() };
-        return run.screen.set(number, block(&kind, &args, &id, &name)?).map(|_| Value::Null);
+        return run.screen.set(number, block(&kind, &args, &plugin)?).map(|_| Value::Null);
     }
-    let made = block(&a.name["out.".len()..], a, &id, &name)?;
+    let made = block(&a.name["out.".len()..], a, &plugin)?;
     run.screen.block(made).map(Value::from)
 }
 

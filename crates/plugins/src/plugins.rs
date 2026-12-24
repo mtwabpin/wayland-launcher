@@ -8,7 +8,7 @@ use crate::process::{End, Wake};
 use crate::run::{Limits, Run, Stop};
 use crate::screen::Target;
 use crate::{api, ask, manage, page, values};
-use launcher_core::{Activation, After, Call, CommandInfo, Engine, Item, NAME, Output, PageEvent, Provider, Query, Source, paths};
+use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, PageEvent, Provider, Query, Source, paths};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -145,13 +145,30 @@ fn search_one(host: &Arc<Host>, plugin: &Arc<Plugin>, text: &str, wake: &Arc<Wak
     let result = result.and_then(|mut run| {
         let value = run.event("event", "search", vec![text.into()], Limits::SEARCH);
         offline = run.used.offline;
-        values::items(&value?, &plugin.id, plugin.name()).map_err(Stop::Error)
+        values::items_of(&value?, plugin).map_err(Stop::Error)
     });
     prepare(host, plugin);
     if let Some(line) = unattended(host, plugin, "search", &result.as_ref().map(drop).map_err(Stop::clone), offline) {
         tell(host, plugin, "search", line);
     }
     result.unwrap_or_default()
+}
+
+/// Whoever types “weather” wants the weather, and can't know that “plugin add weather” comes first.
+fn offer(p: Plugin) -> Item {
+    let about = p.manifest.as_ref().map_or("", |m| &m.about);
+    Item {
+        title: format!("Add {}", p.name()),
+        subtitle: format!("{about}. This plugin comes with {NAME}"),
+        icon: Icon::Builtin("plugin".into()),
+        kind: Kind::Plugin,
+        score: 900,
+        action: Action::Activate(json!({ "add": p.id })),
+        id: format!("{}:add:{}", crate::ID, p.id),
+        matched: vec![],
+        more: vec![],
+        provider: crate::ID.into(),
+    }
 }
 
 /// Have a worker ready for the next key.
@@ -202,7 +219,10 @@ impl Provider for Plugins {
             }
         }
         wakes.iter().for_each(|w| w.stop());
-        if query.cancelled() { vec![] } else { found.into_values().flatten().collect() }
+        if query.cancelled() {
+            return vec![];
+        }
+        found.into_values().flatten().chain(self.host.offer(query.text.trim()).map(offer)).collect()
     }
 
     fn commands(&self) -> Vec<CommandInfo> {
@@ -234,6 +254,10 @@ impl Provider for Plugins {
 
     /// Enter on a result or a row that a plugin made.
     fn activate(&self, data: &Value, activation: &Activation) -> Result<After, String> {
+        if let Some(id) = data["add"].as_str() {
+            self.host.engine().upgrade().ok_or("the launcher is ending")?.submit_with(&format!("{} add {id}", manage::COMMAND), activation.clone());
+            return Ok(After::Stay);
+        }
         let Some(id) = data["plugin"].as_str() else { return Ok(After::Stay) }; // It does nothing.
         let plugin = self.host.plugin(id).ok_or_else(|| format!("the plugin “{id}” isn't there any more"))?;
         plugin.ready()?;

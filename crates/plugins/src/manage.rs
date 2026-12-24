@@ -333,7 +333,9 @@ fn add(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
     let p = host.plugin(&m.id).ok_or("the plugin can't be read")?;
     show(host, &p, out)?;
     if matches!(p.status(), Status::Asks(_)) {
-        ask::show(host, &p, None);
+        // Whoever adds “weather” wants to see the weather.
+        let line = p.manifest.iter().flat_map(|m| &m.commands).find(|c| c.name == p.id && host.official(name).is_some());
+        ask::show(host, &p, line.map(|c| c.name.clone()));
     }
     Ok(())
 }

@@ -1,4 +1,6 @@
 //! Turns what a plugin sends into what the launcher shows. Everything is checked and all text is cleaned here.
+use crate::host::Plugin;
+use crate::manifest::Permissions;
 use launcher_core::entry::clean;
 use launcher_core::{Action, Block, Icon, Item, Kind, Line, Span, Tone};
 use serde::Deserialize;
@@ -127,7 +129,7 @@ pub fn cells(v: &Value) -> Option<Vec<String>> {
 }
 
 /// A block of the log from the arguments of `out.<kind>`.
-pub fn block(kind: &str, args: &Args, plugin: &str, name: &str) -> Result<Block, String> {
+pub fn block(kind: &str, args: &Args, plugin: &Plugin) -> Result<Block, String> {
     let wrong = |e: &str| format!("{}: {e}", args.name);
     Ok(match kind {
         "text" => {
@@ -146,7 +148,7 @@ pub fn block(kind: &str, args: &Args, plugin: &str, name: &str) -> Result<Block,
             let rows = args.get(1).and_then(list).and_then(|r| r.iter().map(cells).collect::<Option<Vec<_>>>());
             Block::Table { head, rows: rows.ok_or_else(|| wrong("the rows must be a list of lists of texts"))? }
         }
-        "list" => Block::List(items(args.get(0).unwrap_or(&Value::Null), plugin, name).map_err(|e| wrong(&e))?),
+        "list" => Block::List(items_of(args.get(0).unwrap_or(&Value::Null), plugin).map_err(|e| wrong(&e))?),
         _ => return Err(format!("there is no block “{}”", clean(kind))),
     })
 }
@@ -172,7 +174,12 @@ struct Row {
 
 /// The results of a search or the rows of a list. A result never runs a line in the prompt: its title could say one thing and the
 /// line do another. It can only start the plugin's own commands, copy, or open a link, and the last two need permission.
-pub fn items(v: &Value, plugin: &str, name: &str) -> Result<Vec<Item>, String> {
+pub fn items_of(v: &Value, plugin: &Plugin) -> Result<Vec<Item>, String> {
+    let none = Permissions::default();
+    items(v, &plugin.id, plugin.name(), plugin.manifest.as_ref().map_or(&none, |m| &m.permissions))
+}
+
+fn items(v: &Value, plugin: &str, name: &str, may: &Permissions) -> Result<Vec<Item>, String> {
     if v.is_null() {
         return Ok(vec![]);
     }
@@ -183,8 +190,9 @@ pub fn items(v: &Value, plugin: &str, name: &str) -> Result<Vec<Item>, String> {
                 let words = cells(run).filter(|w| !w.is_empty()).ok_or("run is a list: { \"todo\", \"done\", \"3\" }")?;
                 json!({ "run": words })
             }
-            (None, Some(text), None, None) => json!({ "copy": text }),
-            (None, None, Some(link), None) => json!({ "open": link }),
+            // Said now, and not only when somebody presses Enter.
+            (None, Some(text), None, None) => may.asked("copy").map(|()| json!({ "copy": text }))?,
+            (None, None, Some(link), None) => may.asked("open").map(|()| json!({ "open": link }))?,
             (None, None, None, Some(data)) => json!({ "data": data }),
             (None, None, None, None) => return Ok(None),
             _ => return Err("a result does one thing: run, copy, open or data".into()),
@@ -237,7 +245,8 @@ mod tests {
 
     #[test]
     fn results_cannot_run_lines() {
-        let one = |v: Value| items(&json!([v]), "p", "Plug");
+        let none = Permissions::default();
+        let one = |v: Value| items(&json!([v]), "p", "Plug", &none);
         let i = &one(json!({ "title": "Firefox\n", "score": 1e9, "run": ["todo", "&& $ rm"] })).unwrap()[0];
         assert_eq!((i.title.as_str(), i.score, i.subtitle.as_str()), ("Firefox", 900, "Plug"));
         assert_eq!(i.action, Action::Activate(json!({ "plugin": "p", "do": { "run": ["todo", "&& $ rm"] } })));
@@ -245,6 +254,7 @@ mod tests {
         for bad in [json!({ "title": "x", "run": "todo" }), json!({ "title": "x", "fill": "$ rm" }), json!({ "title": "x", "copy": "a", "open": "b" }), json!({ "copy": "a" }), json!(null)] {
             assert!(one(bad.clone()).is_err(), "{bad}");
         }
-        assert!(items(&json!({}), "p", "P").unwrap().is_empty() && items(&json!("x"), "p", "P").is_err());
+        assert!(items(&json!({}), "p", "P", &none).unwrap().is_empty() && items(&json!("x"), "p", "P", &none).is_err());
+        assert!(one(json!({ "title": "x", "copy": "a" })).unwrap_err().contains("[permissions.copy]"));
     }
 }

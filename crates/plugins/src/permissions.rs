@@ -24,7 +24,7 @@ impl Permissions {
         let mut add = |id, title, detail: String, why: &str, warning| all.push(Want { id, title, detail, why: why.into(), warning });
         if let Some(p) = &self.internet {
             if p.hosts.iter().any(|h| h == "*") {
-                let warning = "It can send what it knows to any website. It can't reach computers in your own network.";
+                let warning = "It could also send what it knows to any website: what you type into it, and what it stores. It can't reach computers in your own network.";
                 add("internet", "Internet", "Any website".into(), &p.why, Some(warning.into()));
             } else {
                 add("internet", "Internet", format!("Only {}", p.hosts.join(", ")), &p.why, None);
@@ -77,8 +77,8 @@ impl Permissions {
         all
     }
 
-    /// Is this in plugin.toml, and is it switched on? The error is for the plugin's author or the user.
-    pub fn check(&self, choice: &Choice, id: &'static str) -> Result<(), String> {
+    /// Is this in plugin.toml? The error is for the plugin's author.
+    pub fn asked(&self, id: &str) -> Result<(), String> {
         let asked = match id {
             "internet" => self.internet.is_some(),
             "search" => self.search.is_some(),
@@ -89,9 +89,11 @@ impl Permissions {
             "exec" => self.exec.is_some(),
             _ => false,
         };
-        if !asked {
-            return Err(format!("not allowed: plugin.toml has no [permissions.{id}]"));
-        }
+        if asked { Ok(()) } else { Err(format!("not allowed: plugin.toml has no [permissions.{id}]")) }
+    }
+    /// And is it switched on, too?
+    pub fn check(&self, choice: &Choice, id: &'static str) -> Result<(), String> {
+        self.asked(id)?;
         if !choice.on || !choice.allowed.contains(id) || self.more_than(choice.agreed.as_ref().unwrap_or(&Permissions::default())).contains(&id) {
             return Err(format!("not allowed: the permission “{id}” is switched off"));
         }
