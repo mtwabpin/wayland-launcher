@@ -2,13 +2,14 @@
 use crate::api;
 use crate::host::{Host, Plugin};
 use crate::places::Place;
-use crate::process::{End, MEMORY, Wake, Worker};
+use crate::process::{End, GONE, MEMORY, Wake, Worker};
 use crate::screen::{Screen, Target};
 use launcher_core::Activation;
 use launcher_core::entry::clean;
 use launcher_wire::{self as wire, Event, Start};
 use serde_json::Value;
 use std::sync::Arc;
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 /// How much one event may use.
@@ -37,6 +38,41 @@ const GRACE: Duration = Duration::from_millis(50);
 /// A worker that lets the launcher wait this many times as long without using its time isn't busy but stuck.
 const PATIENCE: u32 = 5;
 
+/// How long a worker may take to start. It needs some 10 ms, but the kernel can hold up every new sandbox for many seconds when the computer is
+/// very busy, and then waiting is better than an error. After `SLOW` the user reads why nothing happens.
+const START: Duration = Duration::from_secs(30);
+const SLOW: Duration = Duration::from_secs(3);
+
+/// A worker that is ready for its script.
+fn start(host: &Host, lang: &'static str, wake: &Wake, slow: impl FnOnce()) -> Result<Worker, Stop> {
+    let (began, mut slow) = (Instant::now(), Some(slow));
+    let order = host.spawner.order(lang).map_err(Stop::NoStart)?;
+    let mut worker = None;
+    loop {
+        if wake.stopped() {
+            return Err(Stop::Worker(End::Stopped));
+        }
+        if began.elapsed() >= START {
+            return Err(Stop::Slow);
+        }
+        if began.elapsed() >= SLOW && let Some(slow) = slow.take() {
+            slow();
+        }
+        match &mut worker {
+            None => match order.recv_timeout(Duration::from_millis(10)) {
+                Ok(new) => worker = Some(new.map_err(Stop::NoStart)?),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(Stop::NoStart(GONE.into())),
+            },
+            Some(new) => match new.wait_ready(began + if slow.is_some() { SLOW } else { START }, wake) {
+                Ok(()) => return Ok(worker.take().expect("just used")),
+                Err(End::TimeLimit) => {}
+                Err(end) => return Err(Stop::Worker(end)),
+            },
+        }
+    }
+}
+
 /// The processor time that this thread has used.
 fn ours() -> Duration {
     let mut t: libc::timespec = unsafe { std::mem::zeroed() };
@@ -55,6 +91,8 @@ pub enum Stop {
     Worker(End),
     /// There was no worker at all.
     NoStart(String),
+    /// Nor here, but only because the computer was too busy.
+    Slow,
 }
 
 impl Stop {
@@ -70,6 +108,7 @@ impl Stop {
             Stop::Memory => format!("{name} needed more than {MEMORY} MB of memory and was stopped"),
             Stop::Flood => format!("{name} wrote or asked too much and was stopped"),
             Stop::NoStart(why) => format!("{name} could not start: {why}"),
+            Stop::Slow => format!("{name} didn't start within {} s, because the computer is very busy. Try again", START.as_secs()),
             Stop::Worker(End::Stopped) => return None,
             Stop::Worker(End::Refused(why)) => format!("{name} didn't run, because its sandbox could not be closed: {}", clean(why)),
             Stop::Worker(end) => format!("{name} crashed ({})", describe(end)),
@@ -98,6 +137,8 @@ pub struct Run {
     _place: Place,
     /// The user started this, so it may open a page.
     pub asked: bool,
+    /// What the user typed for this must not reach the disk. What the plugin stores itself is its own business.
+    pub private: bool,
     /// Counts for the event at hand.
     pub used: Used,
     end: Instant,
@@ -116,6 +157,13 @@ pub struct Used {
 }
 
 impl Run {
+    /// A line for the plugin's own log, which is on the disk.
+    pub fn note(&self, line: &str) {
+        if !self.private {
+            self.host.note(&self.plugin, line);
+        }
+    }
+
     /// Start a worker and let it read the plugin's main file.
     pub fn new(host: &Arc<Host>, plugin: &Arc<Plugin>, target: Target, wake: Arc<Wake>, place: Place, limits: Limits) -> Result<Run, Stop> {
         // First, so that nobody can switch it off unnoticed while its worker starts.
@@ -129,8 +177,13 @@ impl Run {
         // The only place that starts a worker.
         let off = || if host.off() { Err(Stop::NoStart(crate::OFF.into())) } else { Ok(()) };
         off()?;
-        let mut worker = host.spawner.spawn(lang).map_err(Stop::NoStart)?;
-        worker.wait_ready(&wake).map_err(Stop::Worker)?;
+        let private = match &target {
+            Target::Entry(out) => out.private(),
+            Target::Later { private, .. } => *private,
+            Target::Nowhere => false,
+        };
+        let screen = Screen::new(target, wake.clone()); // Before the start, so that Stop reaches it.
+        let worker = start(host, lang, &wake, || screen.slow())?;
         if plugin.ready().is_err() {
             return Err(Stop::Worker(End::Stopped));
         }
@@ -143,8 +196,7 @@ impl Run {
             return Err(Stop::NoStart(reach.unwrap_or("its folder was exchanged. Try again".into())));
         }
         off()?; // Switched off before this run was in the list of those to stop.
-        let (screen, end) = (Screen::new(target, wake.clone()), Instant::now());
-        let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, activation: Activation::default(), worker, _place: place, asked: false, used: Used::default(), end, total: Duration::ZERO };
+        let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, activation: Activation::default(), worker, _place: place, asked: false, private, used: Used::default(), end: Instant::now(), total: Duration::ZERO };
         let start = Start { file: main.into(), source, settings: host.settings(plugin), ms: limits.work.as_millis() as u64 };
         run.send(wire::START, &serde_json::to_vec(&start).expect("JSON"), limits)?;
         Ok(run)

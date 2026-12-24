@@ -34,12 +34,11 @@ pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::
     providers.extend(launcher_desktop::providers(Box::new(move |id| apps.of_window(id))));
     providers.push(Arc::new(launcher_shader::Shaders::default()));
     // Last, so that no plugin can take the name of a command of our own.
-    let plugins = if config.plugins {
-        launcher_plugins::Plugins::new(launcher_plugins::Options::default()).map(|p| providers.push(Arc::new(p)))
-    } else {
+    // With `plugins = false` it reads and starts nothing, until the setting changes.
+    let plugins = launcher_plugins::Plugins::new(launcher_plugins::Options::default()).map(|p| providers.push(Arc::new(p)));
+    if plugins.is_err() {
         providers.push(Arc::new(launcher_plugins::Off));
-        Ok(())
-    };
+    }
     let (log, problem) = Database::open(&paths::state());
     let (engine, events) = Engine::new(config, Arc::new(log), providers);
     if let Some(p) = problem {

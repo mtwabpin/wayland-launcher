@@ -154,15 +154,15 @@ impl Background {
         let source = Source::Plugin { id: plugin.id.clone(), why: why.clone() };
         let target = match job.kind {
             "check" => Target::Nowhere,
-            _ => Target::Later { engine: host.engine(), input: plugin.name().into(), source, made: None },
+            _ => Target::Later { engine: host.engine(), input: plugin.name().into(), source, private: false, made: None },
         };
         let limits = Limits { total: Limits::LATER, ..host.limits() };
         let mut run = match Run::new(host, &plugin, target, wake, place, limits) {
             Ok(run) => run,
             Err(stop) if job.kind == "check" => return stop.describe(plugin.name()).into_iter().for_each(|line| tell(host, &plugin, &why, line)),
             Err(stop) => {
-                self.ended(job, began, false);
-                return unattended(host, &plugin, &why, &Err(stop), false).into_iter().for_each(|line| tell(host, &plugin, &why, line));
+                self.ended(job, began, stop == Stop::Slow);
+                return unattended(host, &plugin, &why, &Err(stop), false, false).into_iter().for_each(|line| tell(host, &plugin, &why, line));
             }
         };
         if job.kind == "check" {
@@ -170,7 +170,7 @@ impl Background {
         }
         let result = run.event(job.kind, &job.name, vec![], limits).map(drop);
         self.ended(job, began, result.is_err() && run.used.offline);
-        let told = unattended(host, &plugin, &why, &result, run.used.offline);
+        let told = unattended(host, &plugin, &why, &result, run.used.offline, false);
         // In the entry that it made itself every error is shown.
         let line = result.err().and_then(|stop| stop.describe(plugin.name())).filter(|_| run.screen.made());
         run.screen.finish(told.or(line));
@@ -218,20 +218,27 @@ impl When {
 }
 
 /// Keep count of a run that nobody watched. Returns what the user should read about it.
-pub fn unattended(host: &Host, plugin: &Plugin, why: &str, result: &Result<(), Stop>, offline: bool) -> Option<String> {
+pub fn unattended(host: &Host, plugin: &Plugin, why: &str, result: &Result<(), Stop>, offline: bool, private: bool) -> Option<String> {
     let line = match result {
         Ok(()) => return host.count(plugin, None),
         Err(stop) => stop.describe(plugin.name())?,
     };
-    host.note(plugin, &format!("{why}: {line}"));
-    // Without internet every plugin that needs it fails. That says nothing about the plugin.
-    if offline { None } else { host.count(plugin, Some(&line)) }
+    if !private {
+        host.note(plugin, &format!("{why}: {line}"));
+    }
+    // Without internet every plugin that needs it fails, and on a stalled computer every one. That says nothing about the plugin.
+    if offline || *result == Err(Stop::Slow) { None } else { host.count(plugin, Some(&line)) }
 }
 
 /// An entry in the log about something that went wrong.
 pub fn tell(host: &Host, plugin: &Plugin, why: &str, line: String) {
+    tell_as(host, plugin, why, line, false);
+}
+/// `private`: it must not reach the disk.
+pub fn tell_as(host: &Host, plugin: &Plugin, why: &str, line: String, private: bool) {
     if let Some(engine) = host.engine().upgrade() {
-        let out = engine.entry(plugin.name(), Source::Plugin { id: plugin.id.clone(), why: why.into() });
+        let source = Source::Plugin { id: plugin.id.clone(), why: why.into() };
+        let out = if private { engine.private_entry(plugin.name(), source) } else { engine.entry(plugin.name(), source) };
         engine.finish(&out, Err(crate::plugins::sentence(line)));
     }
 }

@@ -19,7 +19,7 @@ pub struct Config {
     /// Keep a history of the clipboard, in memory only. Passwords stay out only when the program they come from marks them as secret: some
     /// password managers don't.
     pub clipboard: bool,
-    /// Run plugins. Off until the holes that a review found in their sandbox are closed.
+    /// Run plugins, once the user has added them and agreed to what they ask for. Off: nothing of a plugin is read or started.
     pub plugins: bool,
     pub wallpaper: Power,
     pub files: Files,
@@ -62,7 +62,7 @@ impl Default for Config {
     fn default() -> Config {
         Config {
             theme: Theme::default(), glass: 0.14, aliases: BTreeMap::new(), terminal: vec![], results: 8,
-            web_search: "https://duckduckgo.com/?q=%s".into(), clipboard: false, plugins: false, wallpaper: Power::default(), files: Files::default(),
+            web_search: "https://duckduckgo.com/?q=%s".into(), clipboard: false, plugins: true, wallpaper: Power::default(), files: Files::default(),
         }
     }
 }

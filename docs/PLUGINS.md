@@ -71,6 +71,9 @@ Calls wait for their answer; there is nothing to `await`. Lua counts from 1 and 
 and `coroutine`, but no `os`, `io` or `debug`. Text or a number that a command returns is shown in the log. `call.rest` is exactly what the user
 typed, `args` its words without quotes. Tones: normal, dim, accent, good, warn, error, info.
 
+A line that begins with a space is private: nothing of it reaches the disk, also not what the plugin shows, its errors, or answers from the web
+that it asked to keep. What you put into the store or a file yourself stays.
+
 A failed call raises an error, which ends the run and is shown to the user. Catch it with `pcall` or `try`. In Lua its text starts with the place,
 “main.lua:24: ”, which `text:gsub("^[^:]+:%d+: ", "")` takes away. `error("There is no such city", 0)` shows the user this line and no
 place, and so does `throw "There is no such city"` in JavaScript, where `e.message` never has the place.
@@ -118,6 +121,10 @@ The plugin keeps running while its page is open, so variables stay. `page.open` 
 `page.close()` closes it. A page opens only from a command, a result or another page. It has `title`, `tabs`, `tab`, `columns` (1 or 2), `cards`,
 `buttons = { { id = "add", label = "Add", tone = "accent" } }`, `keys = { { key = "space", label = "Pause" } }` and `every`, the seconds between ticks. New settings
 reach it when it is opened again.
+
+A page that comes more than a second after Enter, or after the user typed on, is shown without the keyboard until the user takes it. The window
+shows about 1000 lines and 100,000 letters of text, code and grids together, 2000 letters in a line and 300 in a title or cell, and says how
+much it left out. Values of fields and options are never cut. When several versions of a card wait for the window, only the newest is shown.
 
 | Card | With |
 |---|---|

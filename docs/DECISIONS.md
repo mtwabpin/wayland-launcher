@@ -6,6 +6,8 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **Power off, restart and log out ask first**, and a second Enter within 30 seconds does it. Lock and suspend run at once, because nothing is lost by them.
 - **The confirmed form ("poweroff now") isn't kept in the history**, so Up and Enter can't switch the computer off.
 - **A line that starts with a space isn't kept**, neither in the history nor in the log on disk, as in most shells: for lines with something private in them.
+- **A private timer or reminder stays in the file of timers**, or a restart would lose it, but nothing about it goes into the saved log. While
+  one is pending, listing and stopping timers isn't saved either, because the answer has its name in it.
 - **The clipboard history is off by default**: most desktop shells keep one, and a second one only doubles the copies of private text.
 - **It stays in memory, and shows only after the word `clipboard`**, never in the log, because the log is on the disk. Copies that a password
   manager has marked aren't even read. One that sets no mark can't be told from other text.
@@ -24,10 +26,15 @@ Choices made while building, one line each with the reason. The big ones (langua
   close that gap. But it wants a first approval by a person at the keyboard, so it wasn't tried yet, and may come later as an option.
 - **Letters typed while Super is still down go to the compositor's shortcuts,** as with any program. Switching the shortcuts off for a moment was tried
   and left out: in 6 of 25 rounds letters were lost in the middle, when the window took over the keyboard.
-- **Plugins are off until their sandbox is closed** (setting `plugins`). A review found ways out of it, and a warning protects nobody. They come
-  back when each of those is closed and tested, and the reviewer has tried again.
+- **Plugins were off in drops 2 and 3 and are on from drop 4** (setting `plugins`). A review had found ways around their permissions, and a warning
+  protects nobody. Each of those is closed and has a test, and the reviewer has tried again. With `plugins = false` nothing of a plugin is read
+  or started.
 - **Official plugins lie beside the launcher, switched off** (from drop 3). `plugin add todo` switches one on and asks for its permissions: nothing
   runs or shows up in the search that the user didn't choose, and an update of the launcher updates them.
+- **A plugin has 30 seconds to start,** because the kernel can hold up a new sandbox for many seconds on a busy computer, and an error would blame
+  the plugin.
+- **Only plugins that come with the launcher may show shaders on a page.** A heavy one can hang the graphics card, and with it the desktop, and no
+  sandbox helps against that.
 - **A plugin may ask for "any website"**, with a plain warning. The feed reader needs it, because the user adds the addresses. Computers in the
   user's own network stay out of reach.
 - **The question for permissions ignores keys and clicks for its first half second and has nothing focused**, so that nobody agrees by typing on
@@ -86,9 +93,14 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **A result says how sure Enter has to be** (`Item::choice`): chosen by itself, only by hand, or only after a quarter of a second on the
   screen. A word in the description of a command is no reason to run it, and what can't be undone must not happen to somebody who types
   ahead. A plugin can't say this about its own results.
-- **A page gets the keyboard only as the answer to the last thing the user did** (a line, a result, a button on a page, a key of the compositor with
-  `run`), within a second, with nothing typed since, and once for each press. Every press has a number, which the page brings along. All
-  other pages open below the prompt, and Ctrl+O, Tab, Down or a click takes them. Otherwise a slow command could catch what is meant for another.
+- **A page gets the keyboard only as the answer to the last thing the user did** (a line, a result, a button on a page), within a second, with nothing
+  typed and the window not hidden since, and once for each press. Every press has a number, which the page brings along. All other pages open
+  below the prompt, and Ctrl+O, Tab, Down or a click takes them. Otherwise a slow command could catch what is meant for another.
+- **`launcher run` is no press, only `launcher run --show` is, and only while the window is hidden:** a status bar may run a line every second,
+  also while the user types a password. With `--show` it is a key of the compositor, or something that opens the window in plain sight.
+- **A page shows at most 1000 lines and 100,000 characters of text, code and grids,** 2000 in one line and 300 in a title or a cell, and says what
+  was left out. The window lays out all text for each frame, so more than that would make it stand still. Charts have no such limit yet.
+- **Of the news for a page the window reads only the newest,** because a plugin that is quicker than the window would fill the memory.
 - **Pages carry the bytes of a picture, not its path:** a path could point to another file by the time the window opens it.
 - **The branch `release` is moved by hand**, after a version was tested and is in the cache.
 - **The wallpaper stays when the launcher ends**, and the next one finds it again: it isn't part of the window.

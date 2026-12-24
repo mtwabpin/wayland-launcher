@@ -14,11 +14,11 @@ use ashpd::desktop::file_chooser::{FileChooserProxy, SelectedFiles};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{prelude::*, *};
 use launcher_core::page::{Input, Page, PageEvent};
-use launcher_core::{Activation, Event, SOON};
+use launcher_core::{Activation, Event};
 use picture::Pictures;
 use shader::Shaders;
 use state::{Did, Name, State, Stop};
-use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration, time::Instant};
+use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 /// Text is reported to the plugin when nothing was typed for this long.
 const PAUSE: Duration = Duration::from_millis(300);
@@ -43,8 +43,6 @@ pub struct Open {
     asleep: bool,
     /// The user has run something else since, so it no longer takes the room of the log.
     pub aside: bool,
-    /// It may take the keyboard, but came while there was no window.
-    came: Option<Instant>,
 }
 
 /// A text field of the Kit. It belongs to one window, so there are new ones each time the launcher is shown.
@@ -103,15 +101,14 @@ impl Panel {
             Event::Page(page) => {
                 let page = Arc::unwrap_or_clone(page);
                 // It is open without the keyboard, and the user has asked for it again.
-                let again = self.page.as_ref().is_some_and(|o| o.asleep && o.is(&page.provider, page.id)) && self.engine.takes(page.press);
+                let asleep = self.page.as_ref().is_some_and(|o| o.asleep && o.is(&page.provider, page.id));
+                let again = window.is_some() && asleep && self.engine.takes(page.press);
                 match self.page_of(&page.provider, page.id) {
                     Some(open) => open.state.replace(page),
                     None => self.page_new(page, window.is_some(), cx),
                 }
                 if again && let Some(window) = window.as_deref_mut() {
                     self.page_wake(window, cx);
-                } else if again && let Some(open) = &mut self.page {
-                    open.came = Some(Instant::now());
                 }
             }
             Event::Card { provider, page, card } => match self.page_of(&provider, page) {
@@ -140,7 +137,7 @@ impl Panel {
     }
 
     fn page_new(&mut self, page: Page, window: bool, cx: &mut Context<Self>) {
-        let takes = self.engine.takes(page.press);
+        let takes = window && self.engine.takes(page.press); // Without a window, `page_focus` decides.
         let mut open = Open {
             state: State::new(page),
             focus: cx.focus_handle(),
@@ -152,9 +149,8 @@ impl Panel {
             shaders: Shaders::default(),
             reveal: Rc::default(),
             drag: None,
-            asleep: !takes || !window, // Without a window, `page_focus` decides.
+            asleep: !takes,
             aside: false,
-            came: (takes && !window).then(Instant::now),
         };
         if open.asleep {
             open.state.focus = None;
@@ -198,7 +194,7 @@ impl Panel {
     /// The user takes the page.
     pub fn page_wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.page else { return };
-        (open.asleep, open.came, open.drag) = (false, None, None);
+        (open.asleep, open.drag) = (false, None);
         self.engine.typed(); // What was started before must not take this page away again.
         open.state.reopened();
         self.page_sync(window, cx);
@@ -224,12 +220,15 @@ impl Panel {
 
     /// In a new window: make its text fields, and give the page the keyboard if it had it.
     pub fn page_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let typing = !self.early.is_empty();
+        // The window may be opening for a page that has come already, and that may wait behind an older one.
+        if let Some(mut new) = self.behind.take_if(|b| self.engine.takes(b.state.page.press)) {
+            new.asleep = false;
+            self.page_end(true, cx);
+            self.page = Some(new);
+            self.page_pictures(cx);
+        }
         if let Some(open) = &mut self.page {
-            // One that came a moment ago is why the window opens. Of an older one the user may know nothing.
-            if let Some(came) = open.came.take() {
-                open.asleep = typing || came.elapsed() >= SOON;
-            }
+            open.asleep = open.asleep && !self.engine.takes(open.state.page.press);
             open.texts.clear();
             open.drag = None;
             match open.asleep {

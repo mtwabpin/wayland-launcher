@@ -6,7 +6,7 @@ use crate::manage;
 use crate::manifest::Permissions;
 use launcher_core::entry::clean;
 use launcher_core::page::{Body, Button, Card, Field, Input, Page};
-use launcher_core::{Activation, Line, PageEvent, Tone};
+use launcher_core::{Activation, Line, Output, PageEvent, Tone};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -41,6 +41,11 @@ fn shown(p: &Plugin) -> Option<Shown> {
 /// `press`: of the user, see `Activation`.
 pub fn show(host: &Host, p: &Plugin, line: Option<String>, press: u64) {
     show_with(host, p, line, press, None);
+}
+
+/// The line that runs once the user agreed. The space in front says that it stays private, as it did the first time.
+pub fn again(line: &str, out: &Output) -> String {
+    if out.private() { format!(" {line}") } else { line.into() }
 }
 
 fn show_with(host: &Host, p: &Plugin, line: Option<String>, press: u64, problem: Option<&str>) {

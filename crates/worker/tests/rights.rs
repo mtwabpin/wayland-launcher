@@ -156,7 +156,7 @@ fn nobody_inherits() {
     assert!(!l.run("rain").text().contains("planted"));
     l.text("plugin remove rain yes");
     l.text(&format!("plugin add {}", new.display()));
-    assert!(l.asks("rain") && l.error("rain").contains("isn't a command"));
+    assert!(l.asks("rain") && l.error("rain").contains("needs your permission first"));
     l.text("plugin allow rain");
     assert_eq!(l.text("rain"), "nil no");
 
@@ -168,7 +168,7 @@ fn nobody_inherits() {
     std::fs::rename(l.dir.join("launcher/plugins/mist"), l.dir.join("gone too")).unwrap();
     l.text("plugin reload");
     l.install("mist", &toml, &[("main.lua", &lua)]);
-    assert!(l.asks("mist") && l.error("mist").contains("isn't a command"));
+    assert!(l.asks("mist") && l.error("mist").contains("needs your permission first"));
 
     // Exchanged from one moment to the next, before the launcher looks again. The question names the folder and what is in it for the new one.
     l.text("plugin allow mist exec");

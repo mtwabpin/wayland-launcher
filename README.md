@@ -1,7 +1,7 @@
 # Wayland launcher
 
-A keyboard-first launcher for Wayland, in Rust: one prompt, a lasting log and GLSL shader wallpapers, with Lua and JavaScript plugins to
-come. "Launcher" is a working title.
+A keyboard-first launcher for Wayland, in Rust: one prompt, a lasting log, sandboxed Lua and JavaScript plugins, and GLSL shader
+wallpapers. "Launcher" is a working title.
 
 **It is early**, but usable:
 - **Search** for apps (most used first), open windows and commands. `pin`, `hide` and `rename` change what an app is called and where it shows
@@ -12,8 +12,8 @@ come. "Launcher" is a working title.
 - **Live wallpapers:** `wallpaper` opens a page with a gallery, a preview and the settings of each one. Shader files from elsewhere work too, but take only
   ones you trust: they run on your graphics card, and a heavy one can slow down or freeze the desktop
 - **By keyboard:** `↓` in the empty prompt goes into the log, `→` at the end of the line lists what else can be done with a result
-- **Not finished:** plugins are off. They are experimental, and the sandbox they run in is still being fixed. While the setting `plugins` is off,
-  no plugin is read or started
+- **Plugins**, still experimental, for todos, notes, the weather, news and currencies, or your own. Each runs in a sandbox, after you agreed to what
+  it asks for
 
 - [docs/PLAN.md](docs/PLAN.md): what it will be, and the milestones
 - [docs/mockup/index.html](docs/mockup/index.html): the look, as an interactive page. Open it in a browser
@@ -69,6 +69,9 @@ You can type at once: the launcher takes the keyboard before its window is drawn
 can a letter still reach the program below: usually about 13 ms, but 60 ms were seen on a very busy computer. Letters that you type while Super is
 still down go to the compositor's shortcuts, as in any program.
 
+A key can also open a page: `spawn launcher run --show wallpaper`. Unlike `toggle`, it needs a launcher that is running already. Without `--show` the line
+runs in the background and the window stays as it is.
+
 The module starts the launcher with your session, as the user service `launcher`, so that the key only has to show the window. It restarts it after a
 crash. With `programs.launcher.autostart = false` there is no service, and the first press starts it. This needs a session that starts
 `graphical-session.target`, as Umbriel does. If yours doesn't, let the compositor run `launcher start`.
@@ -89,8 +92,9 @@ programs.launcher.settings = {
 The programs load your system's graphics driver. We only test them with the nixpkgs in [flake.nix](flake.nix), so a much older or newer NixOS may fail there.
 
 ## Plugins
-Off, until you set `plugins = true` in `config.toml`, or `programs.launcher.settings.plugins = true` on NixOS, and restart the launcher
-(`systemctl --user restart launcher`, or `launcher quit`). Five come with it, and none runs before you add it and agree to what it asks for:
+On, but none runs before you add it and agree to what it asks for. To switch them all off, set `plugins = false` in `config.toml`, or
+`programs.launcher.settings.plugins = false` on NixOS. It takes effect at once.
+Five come with it:
 
 | | | Asks for |
 |---|---|---|

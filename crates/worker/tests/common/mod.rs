@@ -73,8 +73,7 @@ impl Launcher {
         let home = dir.join("launcher");
         let options = Options { folder: home.join("plugins"), shipped, database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
         let plugins = Arc::new(Plugins::of(user, options).unwrap());
-        let config = Config { plugins: true, ..Config::default() }; // They are off by themselves.
-        let (engine, events) = Engine::new(config, log.clone(), vec![plugins.clone()]);
+        let (engine, events) = Engine::new(Config::default(), log.clone(), vec![plugins.clone()]);
         Launcher { engine, plugins, events, dir, others: Default::default(), log }
     }
 
@@ -85,11 +84,11 @@ impl Launcher {
     }
 
     pub fn event(&self) -> Event {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(60); // The kernel alone can hold up a new sandbox for 10.
         loop {
             match self.events.try_recv() {
                 Ok(e) => return e,
-                Err(_) if Instant::now() > end => panic!("nothing happened for 20 seconds"),
+                Err(_) if Instant::now() > end => panic!("nothing happened for 60 seconds"),
                 Err(_) => std::thread::sleep(Duration::from_micros(200)),
             }
         }
@@ -163,7 +162,7 @@ pub fn write(folder: &Path, id: &str, manifest: &str, files: &[(&str, &str)]) {
 pub fn wait(what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
     while !done() {
-        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        assert!(start.elapsed() < Duration::from_secs(60), "{what}");
         std::thread::sleep(Duration::from_millis(1));
     }
 }

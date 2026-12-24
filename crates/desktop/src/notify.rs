@@ -12,7 +12,8 @@ const PATH: &str = "/org/freedesktop/Notifications";
 /// More than this at once is a plugin gone wild.
 const WAITING: usize = 20;
 
-/// Shows a desktop notification, soon. Never waits: without a notification server it writes a line to stderr instead.
+/// Shows a desktop notification, soon. Never waits: without a notification server it writes a line to stderr instead. The system keeps such
+/// lines, so they don't say what the notification was about.
 pub fn notify(title: &str, text: &str) {
     static QUEUE: OnceLock<SyncSender<(String, String)>> = OnceLock::new();
     let queue = QUEUE.get_or_init(|| {
@@ -20,7 +21,7 @@ pub fn notify(title: &str, text: &str) {
         let work = move || {
             for (title, text) in waiting {
                 if let Err(e) = show(&Buses::current(), &title, &text) {
-                    complain(format!("can't show the notification “{}”: {e}", shorten(&title, 60)));
+                    complain(format!("can't show a notification: {e}"));
                 }
             }
         };
@@ -30,7 +31,7 @@ pub fn notify(title: &str, text: &str) {
         queue
     });
     if queue.try_send((title.into(), text.into())).is_err() {
-        complain(format!("too many notifications at once, “{}” is left out", shorten(&clean(title), 60)));
+        complain("too many notifications at once, one is left out");
     }
 }
 
@@ -63,6 +64,7 @@ fn shorten(text: &str, most: usize) -> String {
 mod tests {
     use super::*;
     use crate::testing::TestBus;
+    use std::process::Command;
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::time::{Duration, Instant};
 
@@ -107,6 +109,21 @@ mod tests {
             show(&bus.buses(), "", &"ä".repeat(100_000)).unwrap();
             assert_eq!(seen.recv().unwrap().2.chars().count(), 2001);
         }
+    }
+
+    #[test]
+    fn complaints_say_nothing_about_the_text() {
+        const AGAIN: &str = "TEST_COMPLAINTS";
+        if std::env::var_os(AGAIN).is_some() {
+            (0..1000).for_each(|_| notify("xyzzy", "plugh"));
+            return std::thread::sleep(Duration::from_millis(500));
+        }
+        // Another process, because the test program keeps this one's stderr.
+        let mut again = Command::new(std::env::current_exe().unwrap());
+        again.args(["--exact", "notify::tests::complaints_say_nothing_about_the_text", "--nocapture"]);
+        let said = String::from_utf8(again.env(AGAIN, "").output().unwrap().stderr).unwrap();
+        assert!(["can't show a notification: ", "too many"].iter().all(|part| said.contains(part)), "{said}");
+        assert!(!["xyzzy", "plugh"].iter().any(|word| said.contains(word)), "{said}");
     }
 
     #[test]
