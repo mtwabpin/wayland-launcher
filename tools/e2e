@@ -31,6 +31,7 @@ wtype -k Escape; sleep 0.3 # Closes the compositor's own welcome.
 
 ok "toggle starts it" "launcher toggle && until_ shown"
 picture 1-empty
+wlrctl pointer move -9999 -9999; wlrctl pointer move 700 330; sleep 0.2 # Rests on the second row, which must not select it.
 wtype fire; picture 2-search
 wtype -k Return
 ok "Enter starts the app" "until_ '[[ -s $E2E_DIR/args ]]' && grep -qx -- '--name firefox' $E2E_DIR/args"

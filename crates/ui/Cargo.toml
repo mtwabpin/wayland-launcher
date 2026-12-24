@@ -10,6 +10,7 @@ publish.workspace = true
 launcher-core.workspace = true
 launcher-app.workspace = true
 async-channel.workspace = true
+serde_json.workspace = true
 # The only crate that may touch GPUI. Kit and backend versions move on purpose, never by themselves.
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
 # Icons are decoded here, off the window's thread. The same versions as in GPUI, whose features they get.
