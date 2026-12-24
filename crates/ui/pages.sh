@@ -40,7 +40,7 @@ late() {
   say "and the line is whole when the page is closed" grep -qx 'ran \$ another' "$log"
   start late-alone; wtype 'slow page todo'; sleep 0.2; wtype -k Return; sleep 2.3; shot late-alone
   wtype n; sleep 0.2; say "a late page doesn't take the first letter either" not told; wtype -k BackSpace; sleep 0.2
-  click 906 455; sleep 0.3; say "a click takes it, and does nothing else" not told; shot late-clicked # On a button.
+  click 906 440; sleep 0.3; say "a click takes it, and does nothing else" not told; shot late-clicked # On a button.
   wtype -k Down; wtype n; sleep 0.2; say "then it gets the keys" told 'Key("n")'
   start late-escape; wtype 'slow page todo'; sleep 0.2; wtype -k Return; sleep 2.3; wtype -k Escape; sleep 0.3
   say "Esc closes a late page" told Closed; say "but not the window" mapped
