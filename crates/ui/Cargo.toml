@@ -12,6 +12,14 @@ launcher-app.workspace = true
 async-channel.workspace = true
 # The only crate that may touch GPUI. Kit and backend versions move on purpose, never by themselves.
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
+# Icons are decoded here, off the window's thread. The same versions as in GPUI, whose features they get.
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+resvg = { version = "=0.49.0", default-features = false }
+# On GPUI's own Wayland connection: activation tokens and the blur region, which GPUI doesn't offer.
+wayland-client = "=0.31.15"
+wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }
+raw-window-handle = "=0.6.2"
+libc = "=0.2.189"
 
 [[bin]]
 name = "launcher-ui"
