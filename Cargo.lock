@@ -3182,6 +3182,7 @@ dependencies = [
  "jiff",
  "launcher-core",
  "rustix",
+ "serde",
  "serde_json",
 ]
 

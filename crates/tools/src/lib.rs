@@ -1,16 +1,33 @@
 //! Tools: calculator, units, dates, timers, and shell commands with "$".
 use launcher_core::{Action, Call, CommandInfo, Icon, Item, Kind, Output, Provider, Query};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 mod ansi;
 mod calc;
 mod dates;
 mod number;
 pub mod shell;
+mod timers;
 mod units;
 mod zones;
 
-#[derive(Default)]
-pub struct Tools;
+pub struct Tools {
+    timers: Arc<timers::Timers>,
+}
+
+impl Default for Tools {
+    fn default() -> Tools {
+        Tools::keeping_timers_in(launcher_core::paths::state().join("timers.json"))
+    }
+}
+
+impl Tools {
+    /// For tests, which must not touch the user's timers.
+    pub fn keeping_timers_in(file: PathBuf) -> Tools {
+        Tools { timers: timers::Timers::new(file) }
+    }
+}
 
 /// A question that a line asks, answered.
 struct Answer {
@@ -79,9 +96,17 @@ impl Provider for Tools {
         "tools"
     }
 
-    fn start(&self, _engine: std::sync::Weak<launcher_core::Engine>) {
+    fn start(&self, engine: std::sync::Weak<launcher_core::Engine>) {
+        self.timers.start(engine);
         // Reading the list of time zones takes a moment, so not while someone types.
         std::thread::spawn(zones::prepare);
+    }
+
+    fn opened(&self) {
+        self.timers.wake();
+    }
+    fn closed(&self) {
+        self.timers.wake();
     }
 
     fn commands(&self) -> Vec<CommandInfo> {
@@ -92,6 +117,9 @@ impl Provider for Tools {
             info("convert", "<amount> to <unit>", "Convert units. Also without the word: 5 ft 3 in to cm, 20 c to f, 1 GB in MiB"),
             info("date", "[<date>]", "A date, or a sum with dates: next friday, today + 3 weeks, days until 24 dec"),
             info("time", "[<city>]", "The time here or in another place: time tokyo, 15:00 london in new york"),
+            info("timer", "[<length> [<name>] | stop [<name>]]", "Count down in the log: timer 10m tea. Alone, it lists all timers and reminders"),
+            info("remind", "<when> <what>", "A notification at a time: remind 15:30 call, remind tomorrow 9:00 water the plants"),
+            info("stopwatch", "[<name>]", "Count up until you stop it"),
         ]
     }
 
@@ -122,6 +150,9 @@ impl Provider for Tools {
         if let Some(command) = shell_command(&call.line) {
             return shell::Shell::default().run(command, call.input.as_deref(), out);
         }
+        if matches!(call.name.as_str(), "timer" | "remind" | "stopwatch") {
+            return self.timers.run(&call.name, &call.rest, &call.line, out);
+        }
         let found = if call.name.is_empty() { answer(&call.line, false) } else { asked(&call.name, &call.rest) };
         let found = found.ok_or_else(|| format!("“{}” can't be calculated", call.line))??;
         out.big(&found.shown);
@@ -136,11 +167,10 @@ impl Provider for Tools {
 mod tests {
     use super::*;
     use launcher_core::{Block, Engine, State, store::Memory};
-    use std::sync::Arc;
 
     #[test]
     fn through_the_engine() {
-        let tools = Tools;
+        let tools = Tools::keeping_timers_in(std::env::temp_dir().join("tools-test-timers.json"));
         let first = |text: &str| tools.search(&Query::new(text)).into_iter().next();
         let item = first("1000 * 1.5 +").unwrap();
         assert_eq!((item.title.as_str(), item.score, item.action), ("1,500", 2000, Action::Copy("1500".into())));
