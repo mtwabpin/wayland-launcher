@@ -82,9 +82,12 @@ fn run(command: &str, mut a: Args) -> Result<String, String> {
             return preview::run(pixels).map(|()| String::new());
         }
         "thumbs" => {
-            let look = Look::from(&theme(&mut a)?);
+            let (look, also, ready) = (Look::from(&theme(&mut a)?), a.all("--also")?, a.text("--ready")?);
             a.finish()?;
-            return thumbs::make(&Gallery::default(), &look).map(|problems| problems.join("\n"));
+            if let Some(folder) = ready {
+                return thumbs::make_ready(&PathBuf::from(folder)).map(|()| String::new());
+            }
+            return thumbs::make(&Gallery::default(), &look, &also).map(|problems| problems.join("\n"));
         }
         "set" => {
             let output = a.text("--output")?;
