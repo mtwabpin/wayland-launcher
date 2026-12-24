@@ -1,5 +1,6 @@
 //! Connects the window, the providers and the log. The window calls these functions and listens to `Event`s; nothing here blocks it.
 use crate::entry::{Block, Entry, EntryId, Line, Source, State, Tone};
+use crate::page::{Card, Page, PageEvent};
 use crate::provider::{Activation, After, Call, CommandInfo, Output, Provider, Query};
 use crate::store::Store;
 use crate::{Action, Item};
@@ -20,8 +21,8 @@ pub enum Event {
     Results { search: u64, items: Vec<Item> },
     /// A new entry, or a new version of one the window has.
     Entry(Arc<Entry>),
-    /// New lines at the end of a block of an entry. `dropped` lines at its start are gone.
-    Lines { id: EntryId, block: usize, lines: Vec<Line>, dropped: usize },
+    /// A block of an entry changed: first take `replaced` lines from its end, then add `lines`, then take `dropped` from its start.
+    Lines { id: EntryId, block: usize, lines: Vec<Line>, dropped: usize, replaced: usize },
     Removed(EntryId),
     Cleared,
     /// Put this text into the prompt.
@@ -31,6 +32,14 @@ pub enum Event {
     Hide,
     Toggle { token: Option<String> },
     Config(Arc<crate::config::Config>),
+    /// Open this page, or replace the one with the same provider and id.
+    Page(Arc<Page>),
+    /// Replace one card of an open page, so that focus and scrolling stay.
+    Card { provider: String, page: u64, card: Card },
+    ClosePage { provider: String, page: u64 },
+    /// A desktop notification, and an http(s) address for the browser. The window hands both to `launcher_app::outside`.
+    Notify { title: String, text: String },
+    Open(String),
     Quit,
 }
 
@@ -290,13 +299,34 @@ impl Engine {
     /// The window is about to show.
     pub fn opened(&self) {
         self.visible.store(true, Ordering::Relaxed);
-        for p in self.providers.iter().cloned() {
+        for p in &self.providers {
+            let p = p.clone();
             std::thread::spawn(move || p.opened());
+        }
+    }
+
+    pub fn page(&self, provider: &str, page: Page) {
+        self.send(Event::Page(Arc::new(Page { provider: provider.into(), ..page })));
+    }
+    pub fn card(&self, provider: &str, page: u64, card: Card) {
+        self.send(Event::Card { provider: provider.into(), page, card });
+    }
+    pub fn close_page(&self, provider: &str, page: u64) {
+        self.send(Event::ClosePage { provider: provider.into(), page });
+    }
+    pub fn page_event(&self, page: &Page, event: PageEvent) {
+        if let Some(p) = self.providers.iter().find(|p| p.id() == page.provider).cloned() {
+            let id = page.id;
+            std::thread::spawn(move || p.page_event(id, event));
         }
     }
     /// The window has hidden itself.
     pub fn closed(&self) {
         self.visible.store(false, Ordering::Relaxed);
+        for p in &self.providers {
+            let p = p.clone();
+            std::thread::spawn(move || p.closed());
+        }
     }
     pub fn visible(&self) -> bool {
         self.visible.load(Ordering::Relaxed)
@@ -367,7 +397,14 @@ struct Pending {
     block: usize,
     lines: Vec<Line>,
     dropped: usize,
+    replaced: usize,
     since: Option<Instant>,
+}
+
+impl Pending {
+    fn is_empty(&self) -> bool {
+        self.lines.is_empty() && self.replaced == 0
+    }
 }
 
 impl Running {
@@ -391,10 +428,12 @@ impl Running {
         self.shared.send(Event::Entry(Arc::new(entry.clone())));
         out
     }
-    pub(crate) fn append(self: &Arc<Self>, number: usize, lines: Vec<Line>) {
+    pub(crate) fn rewrite(self: &Arc<Self>, number: usize, last: usize, lines: Vec<Line>) {
         let mut state = self.entry.lock().unwrap();
         let (entry, pending) = &mut *state;
         let Some(Block::Text(all) | Block::Output(all)) = entry.blocks.get_mut(number) else { return };
+        let last = last.min(all.len());
+        all.truncate(all.len() - last);
         all.extend(lines.iter().cloned());
         let dropped = all.len().saturating_sub(MAX_LINES);
         all.drain(..dropped);
@@ -402,6 +441,10 @@ impl Running {
             self.flush(pending);
         }
         pending.block = number;
+        // What the window hasn't seen yet can go quietly.
+        let unseen = last.min(pending.lines.len());
+        pending.lines.truncate(pending.lines.len() - unseen);
+        pending.replaced += last - unseen;
         pending.lines.extend(lines);
         pending.dropped += dropped;
         // The first lines go out at once, later ones in batches. A helper sends the last batch.
@@ -414,7 +457,7 @@ impl Running {
                     loop {
                         std::thread::sleep(BATCH);
                         let pending = &mut me.entry.lock().unwrap().1;
-                        if pending.lines.is_empty() {
+                        if pending.is_empty() {
                             pending.since = None;
                             return;
                         }
@@ -427,9 +470,10 @@ impl Running {
         }
     }
     fn flush(&self, pending: &mut Pending) {
-        if !pending.lines.is_empty() {
+        if !pending.is_empty() {
             let (lines, dropped) = (std::mem::take(&mut pending.lines), std::mem::take(&mut pending.dropped));
-            self.shared.send(Event::Lines { id: self.id, block: pending.block, lines, dropped });
+            let replaced = std::mem::take(&mut pending.replaced);
+            self.shared.send(Event::Lines { id: self.id, block: pending.block, lines, dropped, replaced });
         }
     }
     pub(crate) fn stopped(&self) -> bool {
@@ -483,7 +527,7 @@ mod tests {
             }]
         }
         fn commands(&self) -> Vec<CommandInfo> {
-            ["echo", "count", "wait", "crash"].map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() }).into()
+            ["echo", "count", "wait", "crash", "bar"].map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() }).into()
         }
         fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
             match call.name.as_str() {
@@ -491,6 +535,11 @@ mod tests {
                 "count" => {
                     let b = out.block(Block::Output(vec![]));
                     (0..12_000).for_each(|i| out.append(b, vec![Line::plain(&i.to_string())]));
+                }
+                "bar" => {
+                    let b = out.block(Block::Output(vec![Line::plain("start")]));
+                    (0..3000).for_each(|i| out.rewrite(b, (i > 0) as usize, vec![Line::plain(&format!("{i}%"))]));
+                    out.append(b, vec![Line::plain("end")]);
                 }
                 "wait" => {
                     let (tx, rx) = std::sync::mpsc::channel();
@@ -515,7 +564,8 @@ mod tests {
                         return (Entry::clone(&e), window);
                     }
                 }
-                Event::Lines { id: i, lines, dropped, .. } if i == id => {
+                Event::Lines { id: i, lines, dropped, replaced, .. } if i == id => {
+                    window.truncate(window.len() - replaced);
                     window.extend(lines);
                     window.drain(..dropped);
                 }
@@ -543,6 +593,8 @@ mod tests {
         assert_eq!(engine.submit("  "), None);
         let (e, window) = done(&rx, engine.submit("count").unwrap());
         assert_eq!((window.len(), window[0].text().as_str(), e.text().lines().count()), (MAX_LINES, "2000", MAX_LINES));
+        let (e, window) = done(&rx, engine.submit("bar").unwrap());
+        assert_eq!((e.text().as_str(), window.len(), window[1].text().as_str()), ("start\n2999%\nend", 3, "2999%"));
         let id = engine.submit("wait").unwrap();
         engine.stop(id);
         assert_eq!(done(&rx, id).0.state, State::Stopped);

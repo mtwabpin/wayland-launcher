@@ -2,6 +2,11 @@
 use launcher_core::{Engine, Event, Provider, config::Config, server, store::Memory};
 use std::sync::Arc;
 
+/// Things the window can't do itself: `Event::Notify` and `Event::Open`.
+pub fn outside(event: &Event) {
+    let _ = event; // The desktop track fills this in.
+}
+
 /// Start the launcher and its socket. `Error::Running` when there is one in this Wayland session already: say so and end.
 /// Call `Engine::end` at the very end.
 pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::Error> {

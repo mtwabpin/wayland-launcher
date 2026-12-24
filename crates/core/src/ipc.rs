@@ -1,8 +1,10 @@
 //! Messages to the running launcher: one JSON object per line over `paths::socket("")`, and one line back.
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -36,8 +38,17 @@ pub enum Wallpaper {
     /// Several reasons can hold at once ("panel", "battery"). It moves again when none is left.
     Pause { why: String },
     Resume { why: String },
-    Set { #[serde(default)] output: Option<String>, shader: String, #[serde(default)] params: std::collections::BTreeMap<String, f32> },
-    MaxFps { fps: u32 },
+    /// `shader`: a name from the gallery, a path, "color:#1d2021", "photo:/path/to/picture.jpg" or "off". Without `output`: every monitor.
+    /// The same shader again only changes its parameters.
+    Set {
+        #[serde(default)] output: Option<String>,
+        shader: String,
+        #[serde(default)] params: BTreeMap<String, f32>,
+        #[serde(default)] photo: Option<PathBuf>,
+    },
+    Power { power: crate::config::Power },
+    /// Live numbers by name: "weather.rain" = 0.4. A parameter with `@follow weather.rain` takes them.
+    Values { values: BTreeMap<String, f32> },
     Theme { theme: crate::theme::Theme },
     Status,
     Quit,
@@ -60,7 +71,7 @@ impl Connection {
         Connection::open_at(&path)
     }
 
-    pub(crate) fn open_at(path: &std::path::Path) -> Result<Connection, Failure> {
+    pub(crate) fn open_at(path: &Path) -> Result<Connection, Failure> {
         let stream = UnixStream::connect(path).map_err(|e| match e.kind() {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => Failure::NotRunning,
             _ => Failure::Other(format!("can't connect to {}: {e}", path.display())),
