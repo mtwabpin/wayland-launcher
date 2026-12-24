@@ -12,6 +12,7 @@ mod manage;
 mod manifest;
 mod page;
 mod permissions;
+mod places;
 mod plugins;
 #[cfg(feature = "testing")]
 pub mod process;

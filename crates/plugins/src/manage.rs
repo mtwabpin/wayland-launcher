@@ -90,17 +90,28 @@ fn state(p: &Plugin) -> &'static str {
 
 fn list(host: &Host, out: &Output) -> Result<(), String> {
     let all = host.plugins();
-    if all.is_empty() {
-        out.text("No plugins yet. “plugin new hello” makes one to start from.");
-        return Ok(());
+    if !all.is_empty() {
+        table(&all, out);
     }
+    let more: Vec<Line> = host.available().iter().map(|p| {
+        let about = p.manifest.as_ref().map_or("", |m| &m.about);
+        Line(vec![span(format!("plugin add {}", p.id), Tone::Accent), span(format!("  {about}"), Tone::Dim)])
+    }).collect();
+    if !more.is_empty() {
+        out.block(Block::Text([vec![Line::plain("These come with the launcher:")], more].concat()));
+    } else if all.is_empty() {
+        out.text("No plugins yet. “plugin new hello” makes one to start from.");
+    }
+    Ok(())
+}
+
+fn table(all: &[Arc<Plugin>], out: &Output) {
     let row = |p: &Arc<Plugin>| {
         let (version, about) = p.manifest.as_ref().map_or(("", p.error.as_str()), |m| (&m.version, &m.about));
         vec![p.id.clone(), p.name().into(), version.into(), state(p).into(), clean(about)]
     };
     let head = ["Plugin", "Name", "Version", "State", "About"].map(String::from).into();
     out.block(Block::Table { head, rows: all.iter().map(row).collect() });
-    Ok(())
 }
 
 fn span(text: impl Into<String>, tone: Tone) -> Span {
@@ -297,16 +308,26 @@ fn new(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
     Ok(())
 }
 
-/// Use a plugin from where somebody is working on it.
+/// Use a plugin that comes with the launcher, or one from where somebody is working on it.
 fn add(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
-    let path = home(args.first().ok_or("which folder? Type “plugin add ~/code/hello”")?);
-    let folder = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+    let name = args.first().ok_or("which one? Type “plugin add todo” for one that comes with the launcher, or “plugin add ~/code/hello” for a folder")?;
+    let (folder, link) = match host.official(name) {
+        Some(folder) => (folder, PathBuf::from(name)),
+        None => {
+            let path = home(name);
+            if !path.is_absolute() {
+                return Err(format!("no plugin “{}” comes with the launcher. For your own, write the whole path of its folder, from / or ~", clean(name)));
+            }
+            let folder = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+            (folder.clone(), folder)
+        }
+    };
     let text = std::fs::read_to_string(folder.join("plugin.toml")).map_err(|e| format!("{}: {e}", folder.join("plugin.toml").display()))?;
     let m = manifest::parse(&text)?;
     if let Some(p) = host.plugin(&m.id) {
         return Err(format!("there is a plugin “{}” already, in {}", m.id, p.folder.display()));
     }
-    host.db.link(&folder, true)?;
+    host.db.link(&link, true)?;
     host.reload();
     refresh(host);
     let p = host.plugin(&m.id).ok_or("the plugin can't be read")?;
@@ -323,7 +344,8 @@ fn remove(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), St
         return Err(format!("{what} Type “plugin remove {} yes” if you want that", p.id));
     }
     if p.linked {
-        host.db.link(&p.folder, false)?;
+        let name = host.shipped.as_ref().and_then(|s| p.folder.strip_prefix(s).ok());
+        host.db.link(name.unwrap_or(&p.folder), false)?;
     } else {
         // Its own folder and nothing else, even if somebody put a link there.
         let meta = p.folder.symlink_metadata().map_err(|e| e.to_string())?;

@@ -298,7 +298,7 @@ fn search_results() {
 #[test]
 fn managing() {
     let l = Launcher::new(folder(), Http::default());
-    assert!(l.text("plugin").contains("No plugins yet"));
+    assert!(l.text("plugin").contains("These come with the launcher"));
     for lang in ["lua", "js"] {
         l.text(&format!("plugin new hello-{lang} {lang}"));
         let e = l.run(&format!("hello-{lang} world"));

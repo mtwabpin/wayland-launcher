@@ -183,6 +183,9 @@ fn clock(a: &Args) -> Answer {
 struct WebOptions {
     url: Option<String>,
     method: Option<String>,
+    /// Added to the address, with every special character written as it must be.
+    #[serde(deserialize_with = "texts")]
+    query: BTreeMap<String, String>,
     #[serde(deserialize_with = "texts")]
     headers: BTreeMap<String, String>,
     body: Option<Value>,
@@ -233,7 +236,7 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
         };
         let method = o.method.unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
         let timeout = Duration::from_secs_f64(o.timeout.filter(|t| t.is_finite()).unwrap_or(15.0).clamp(0.1, 60.0));
-        let url = o.url.ok_or("http.request: there is no url")?;
+        let url = http::with_query(&o.url.ok_or("http.request: there is no url")?, &o.query)?;
         Ok((http::Request { method: method.clone(), url, headers, body, timeout }, age.filter(|_| method == "GET"), rules))
     };
     let (mut request, age, rules) = match prepare(run) {

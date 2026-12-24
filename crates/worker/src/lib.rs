@@ -1,4 +1,5 @@
 //! Runs inside the worker process: close the sandbox, start the language, run what the host sends.
+mod feed;
 mod io;
 mod js;
 mod lua;
@@ -99,6 +100,7 @@ pub fn main_with(native: Native) {
 }
 
 fn run(prepare: impl Fn(&Engine)) -> Result<(), String> {
+    sandbox::undumpable()?;
     let args: Vec<String> = std::env::args().collect();
     let [_, lang, mem, host] = args.as_slice() else { return Err("bad arguments".into()) };
     let mem: u64 = mem.parse().map_err(|_| "bad arguments")?;

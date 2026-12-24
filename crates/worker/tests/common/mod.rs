@@ -21,6 +21,11 @@ pub fn worker() -> PathBuf {
     env!("CARGO_BIN_EXE_launcher-worker").into()
 }
 
+/// The official plugins, in this repository.
+pub fn shipped() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins").canonicalize().unwrap()
+}
+
 pub fn folder() -> PathBuf {
     static NUMBER: AtomicUsize = AtomicUsize::new(0);
     let n = NUMBER.fetch_add(1, Ordering::Relaxed);
@@ -37,7 +42,7 @@ impl Launcher {
     /// `work`: how long a command may work.
     pub fn with(dir: PathBuf, http: Http, worker: PathBuf, work: Duration) -> Launcher {
         let home = dir.join("launcher");
-        let options = Options { folder: home.join("plugins"), database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
+        let options = Options { folder: home.join("plugins"), shipped: Some(shipped()), database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
         let plugins = Arc::new(Plugins::new(options).unwrap());
         let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![plugins]);
         Launcher { engine, events, dir, others: Default::default() }
@@ -184,6 +189,10 @@ fn answer(mut out: impl Write, head: &str, body: &[u8]) -> Option<()> {
             std::thread::sleep(Duration::from_secs(3));
             None
         }
+        ("/hang", _) => {
+            std::thread::sleep(Duration::from_secs(60));
+            None
+        }
         ("/drip", _) => {
             write!(out, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n").ok()?;
             for _ in 0..30 {
@@ -213,9 +222,28 @@ fn answer(mut out: impl Write, head: &str, body: &[u8]) -> Option<()> {
         }
         ("/packed", _) => reply("200 OK", "Content-Encoding: gzip\r\n", b"\x1f\x8b"),
         ("/empty", _) => write!(out, "HTTP/1.1 204 No Content\r\n\r\n").ok(),
+        ("/v1/search", query) if query.contains("name=Nowhere") => reply("200 OK", "", br#"{"generationtime_ms":0.1}"#),
+        ("/v1/search", query) => {
+            let name = if query.contains("name=New+York") { "New York" } else { "Utrecht" };
+            reply("200 OK", "", format!(r#"{{"results":[{{"id":1,"name":"{name}","latitude":52.09083,"longitude":5.12222,"country":"The Netherlands"}}]}}"#).as_bytes())
+        }
+        ("/v1/forecast", _) => reply("200 OK", "", forecast().as_bytes()),
+        ("/website", _) => reply("200 OK", "", br#"<html><link rel="stylesheet" href="x"><link rel="alternate" type="application/rss+xml" href="/feed"></html>"#),
         ("/feed", _) => reply("200 OK", "", FEED.as_bytes()),
         _ => reply("404 Not Found", "", b"nothing here"),
     }
+}
+
+/// As Open-Meteo answers: two days, with rain from the hour after next, for three hours.
+fn forecast() -> String {
+    let hour = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() / 3600 * 3600;
+    let times: Vec<u64> = (0..48).map(|i| hour + i * 3600 - 7200).collect();
+    let rain: Vec<f64> = (0..48).map(|i| match i { 4 => 0.5, 5 => 2.5, 6 => 1.0, _ => 0.0 }).collect();
+    serde_json::json!({
+        "timezone": "UTC", "current": { "time": hour, "temperature_2m": 11.4, "apparent_temperature": 9.0, "weather_code": 61, "wind_speed_10m": 18.4 },
+        "hourly": { "time": times, "temperature_2m": vec![10.6; 48], "precipitation": rain, "weather_code": vec![3; 48] },
+        "daily": { "time": [hour, hour + 86400], "weather_code": [61, 3], "temperature_2m_max": [12.5, 13.0], "temperature_2m_min": [10.5, null], "precipitation_sum": [10.5, 0.0] },
+    }).to_string()
 }
 
 pub const FEED: &str = r#"<?xml version="1.0"?><rss version="2.0"><channel><title>News</title>

@@ -1,6 +1,7 @@
 //! One run of a plugin: its worker, the clock, the limits, and the answers to what it asks.
 use crate::api;
 use crate::host::{Host, Plugin};
+use crate::places::Place;
 use crate::process::{End, MEMORY, Wake, Worker};
 use crate::screen::{Screen, Target};
 use launcher_core::Activation;
@@ -23,6 +24,8 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// For what nobody waits for: these stand in line.
+    pub const LATER: Duration = Duration::from_secs(60);
     pub const SEARCH: Limits = Limits { work: Duration::from_millis(150), total: Duration::from_millis(1500), bytes: 1 << 20, calls: 1000 };
 }
 
@@ -82,11 +85,14 @@ pub struct Run {
     /// Lets the browser come to the front, once.
     pub activation: Activation,
     worker: Worker,
+    /// After the worker, so that it is free when that is gone.
+    _place: Place,
     /// The user started this, so it may open a page.
     pub asked: bool,
     /// Counts for the event at hand.
     pub used: Used,
     end: Instant,
+    total: Duration,
 }
 
 #[derive(Default)]
@@ -102,7 +108,7 @@ pub struct Used {
 
 impl Run {
     /// Start a worker and let it read the plugin's main file.
-    pub fn new(host: &Arc<Host>, plugin: &Arc<Plugin>, target: Target, wake: Arc<Wake>) -> Result<Run, Stop> {
+    pub fn new(host: &Arc<Host>, plugin: &Arc<Plugin>, target: Target, wake: Arc<Wake>, place: Place) -> Result<Run, Stop> {
         let main = plugin.manifest.as_ref().map_or("", |m| &m.main);
         let lang = if main.ends_with(".js") { "js" } else { "lua" };
         let source = api::source(plugin, main).map_err(Stop::Error)?;
@@ -110,7 +116,7 @@ impl Run {
         worker.wait_ready(&wake).map_err(Stop::Worker)?;
         host.watch(&plugin.id, &wake);
         let (screen, end) = (Screen::new(target, wake.clone()), Instant::now());
-        let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, activation: Activation::default(), worker, asked: false, used: Used::default(), end };
+        let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, activation: Activation::default(), worker, _place: place, asked: false, used: Used::default(), end, total: Duration::ZERO };
         let limits = host.limits();
         let start = Start { file: main.into(), source, settings: host.settings(plugin), ms: limits.work.as_millis() as u64 };
         run.send(wire::START, &serde_json::to_vec(&start).expect("JSON"), limits)?;
@@ -127,7 +133,7 @@ impl Run {
     }
 
     fn send(&mut self, kind: u8, body: &[u8], limits: Limits) -> Result<Value, Stop> {
-        self.end = Instant::now() + limits.total;
+        (self.end, self.total) = (Instant::now() + limits.total, limits.total);
         let (before, mut waited) = (self.worker.used(), Duration::ZERO);
         let (mut bytes, mut calls) = (0, 0);
         self.worker.write(kind, &[body], Instant::now() + limits.work * PATIENCE, &self.wake).map_err(Stop::Worker)?;
@@ -198,7 +204,7 @@ impl Run {
                 Ok(v) => return Ok(v),
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(Stop::Error("this part of the launcher crashed".into())),
                 Err(_) if self.wake.stopped() => return Err(Stop::Worker(End::Stopped)),
-                Err(_) if self.left().is_zero() => return Err(Stop::TimeLimit(self.host.limits().total)),
+                Err(_) if self.left().is_zero() => return Err(Stop::TimeLimit(self.total)),
                 Err(_) => {}
             }
         }

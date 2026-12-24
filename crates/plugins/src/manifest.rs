@@ -203,8 +203,12 @@ fn time_of_day(s: &str) -> Option<u32> {
     Some(part(h, 23)? * 60 + part(m, 59)?)
 }
 
-/// "api.example.org", or "*.example.org" for everything below it. Whole countries, addresses and this computer are out.
+/// "api.example.org", "*.example.org" for everything below it, or "*" for all websites. Whole countries, addresses and this computer
+/// are out.
 fn is_host_rule(rule: &str) -> bool {
+    if rule == "*" {
+        return true;
+    }
     let name = rule.strip_prefix("*.").unwrap_or(rule);
     let label = |l: &str| {
         !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
@@ -389,7 +393,7 @@ fn check_permissions(r: &Reader, at: Range<usize>, p: &mut Permissions) -> Resul
             return Err(r.error(at, "the internet permission needs its hosts: hosts = [\"api.example.org\"]"));
         }
         if let Some(bad) = i.hosts.iter().find(|h| !is_host_rule(h)) {
-            let help = "a host is written “api.example.org”, or “*.example.org” for everything below it";
+            let help = "a host is written “api.example.org”, or “*.example.org” for everything below it. “*” means every website";
             return Err(r.inside(at, bad, format!("“{bad}” can't be used: {help}")));
         }
     }
@@ -466,7 +470,6 @@ why = "Gets the forecast"
             ("at = \"07:30\"", "", 17, "either every"),
             ("\"Amsterdam\"", "[1]", 21, "default"),
             ("\"Gets the forecast\"", "\" \"", 27, "reason"),
-            ("*.example.org", "*", 26, "“*”"),
             ("*.example.org", "*.org", 26, "“*.org”"),
             ("*.example.org", "127.0.0.1", 26, "127.0.0.1"),
             ("*.example.org", "printer.local", 26, "printer.local"),
@@ -499,10 +502,10 @@ why = "Gets the forecast"
 
     #[test]
     fn hosts() {
-        for good in ["example.org", "a.b.example.org", "*.example.org", "xn--bcher-kva.example"] {
+        for good in ["*", "example.org", "a.b.example.org", "*.example.org", "xn--bcher-kva.example"] {
             assert!(is_host_rule(good), "{good}");
         }
-        for bad in ["", "*", "*.com", "com", "Example.org", "example.org:80", "https://example.org", "example.org/", "a@example.org", "[::1]", "10.0.0.1", "*.*.org", "a..org", "x.localhost", "example.org."] {
+        for bad in ["", "**", "*.com", "com", "Example.org", "example.org:80", "https://example.org", "example.org/", "a@example.org", "[::1]", "10.0.0.1", "*.*.org", "a..org", "x.localhost", "example.org."] {
             assert!(!is_host_rule(bad), "{bad}");
         }
     }

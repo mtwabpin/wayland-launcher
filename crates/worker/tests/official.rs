@@ -1,0 +1,187 @@
+//! The plugins that come with the launcher, with a small server in place of the internet.
+mod common;
+use common::{Launcher, folder, server};
+use launcher_core::page::{Body, Input, Row};
+use launcher_core::{Event, Page, PageEvent};
+use launcher_plugins::Http;
+use serde_json::json;
+use std::sync::Arc;
+
+fn launcher(id: &str) -> Launcher {
+    let l = Launcher::new(folder(), Http::with_server(server().0));
+    assert!(l.text("plugin").contains(&format!("plugin add {id}")));
+    l.text(&format!("plugin add {id}"));
+    let asks = l.others.lock().unwrap().iter().any(|e| matches!(e, Event::Page(p) if p.by == "Permissions"));
+    assert!(asks);
+    l.text(&format!("plugin allow {id}"));
+    l
+}
+fn page(l: &Launcher) -> Arc<Page> {
+    l.wait(|e| if let Event::Page(p) = e { Some(p.clone()) } else { None })
+}
+fn open(l: &Launcher, line: &str) -> Arc<Page> {
+    l.engine.submit(line);
+    page(l)
+}
+fn send(l: &Launcher, p: &Page, event: PageEvent) -> Arc<Page> {
+    l.engine.page_event(p, event);
+    page(l)
+}
+fn rows(p: &Page) -> Vec<Row> {
+    p.cards.iter().find_map(|c| if let Body::List { rows, .. } = &c.body { Some(rows.clone()) } else { None }).unwrap_or_else(|| panic!("{p:?}"))
+}
+fn titles(p: &Page) -> Vec<String> {
+    rows(p).into_iter().map(|r| r.title).collect()
+}
+fn row(card: &str, row: &str, button: Option<&str>) -> PageEvent {
+    PageEvent::Row { card: card.into(), row: row.into(), button: button.map(Into::into) }
+}
+fn submit(card: &str, values: &[(&str, &str)]) -> PageEvent {
+    PageEvent::Submit { card: card.into(), values: values.iter().map(|(k, v)| (k.to_string(), json!(v))).collect() }
+}
+
+#[test]
+fn todo() {
+    let l = launcher("todo");
+    assert_eq!(l.text("todo Water the plants later"), "Added to your list: later");
+    assert_eq!(l.text("todo Buy a cable tomorrow"), "Added to your list: tomorrow");
+    assert_eq!(l.text("todo Tomorrow"), "Added to your list: today");
+    assert_eq!(l.text("todo Pay the rent 2020-01-31"), "Added to your list: overdue since 31 jan");
+    assert!(l.error("todo x 2026-02-30").contains("isn't a date"));
+    let p = open(&l, "todo");
+    assert_eq!(titles(&p), ["Pay the rent", "Tomorrow", "Buy a cable", "Water the plants"]);
+    let p = send(&l, &p, submit("new", &[("text", " Call "), ("due", "Today")]));
+    assert_eq!(rows(&p)[2].title, "Call");
+    let p = send(&l, &p, PageEvent::Check { card: "list".into(), row: rows(&p)[0].id.clone(), on: true });
+    assert_eq!(titles(&p), ["Tomorrow", "Call", "Buy a cable", "Water the plants"]);
+    let p = send(&l, &p, row("list", &rows(&p)[0].id, Some("delete")));
+    assert_eq!((rows(&p).len(), p.buttons[0].label.as_str()), (3, "Bring back “Tomorrow”"));
+    let p = send(&l, &p, PageEvent::Button("undo".into()));
+    assert_eq!((rows(&p).len(), p.buttons.len()), (4, 0));
+    let p = send(&l, &p, PageEvent::Tab(1));
+    assert_eq!((titles(&p), rows(&p)[0].check), (vec!["Pay the rent".to_string()], Some(true)));
+    let found = l.search("cable");
+    assert_eq!((found[0].title.as_str(), found[0].subtitle.as_str()), ("Buy a cable", "Tomorrow · Todo"));
+}
+
+#[test]
+fn notes() {
+    let l = launcher("notes");
+    assert!(l.text("note Wifi code is 1234").contains("Kept"));
+    l.text("note Second");
+    let p = open(&l, "notes");
+    assert_eq!(rows(&p).len(), 2);
+    let wifi = rows(&p).into_iter().find(|r| r.title.starts_with("Wifi")).unwrap();
+    let text = |p: &Page| if let Body::Form { fields, .. } = &p.cards[1].body && let Input::Text { value, .. } = &fields[0].input { value.clone() } else { panic!("{p:?}") };
+    let card = || l.wait(|e| if let Event::Card { card, .. } = e { Some(card.clone()) } else { None });
+    let p = send(&l, &p, row("list", &wifi.id, None));
+    assert_eq!(text(&p), "Wifi code is 1234");
+    // While the user writes only the list changes.
+    l.engine.page_event(&p, PageEvent::Change { card: "note".into(), field: "text".into(), value: json!("Wifi\n5678") });
+    assert!(matches!(card().body, Body::List { rows, .. } if rows[0].title == "Wifi"));
+    let p = send(&l, &p, PageEvent::Button("new".into()));
+    assert_eq!(text(&p), "");
+    l.engine.page_event(&p, submit("note", &[("text", "Third")]));
+    assert!(matches!(card().body, Body::List { rows, .. } if rows.len() == 3));
+    let p = send(&l, &p, row("list", &wifi.id, Some("delete")));
+    assert_eq!(rows(&p).len(), 2);
+    let p = send(&l, &p, PageEvent::Button("undo".into()));
+    assert_eq!((rows(&p).len(), text(&p)), (3, "Wifi\n5678".into()));
+    assert_eq!(l.search("n WIFI")[0].title, "Wifi");
+}
+
+#[test]
+fn weather() {
+    let l = launcher("weather");
+    let p = open(&l, "weather");
+    let wrong = send(&l, &p, submit("city", &[("name", "Nowhere")]));
+    assert!(matches!(&wrong.cards[0].body, Body::Text(t) if t[0].text().contains("no place called “Nowhere”")));
+    let p = send(&l, &p, submit("city", &[("name", "New York")]));
+    assert_eq!((p.title.as_str(), p.buttons.len()), ("New York, The Netherlands", 1));
+    assert!(matches!(&p.cards[0].body, Body::Stat { value, label, .. } if value == "11°" && label == "Light rain, feels like 9°, wind 18 km/h"), "{:?}", p.cards[0]);
+    let Body::Text(rain) = &p.cards[1].body else { panic!("{p:?}") };
+    assert!(rain[0].text().starts_with("Rain from ") && rain[0].text().contains("heaviest around"), "{}", rain[0].text());
+    let Body::Chart { series, labels, selected, .. } = &p.cards[2].body else { panic!("{p:?}") };
+    assert_eq!((&series[0].values[..5], labels.len(), *selected), (&[Some(0.0), Some(0.0), Some(0.5), Some(2.5), Some(1.0)][..], 24, Some(0)));
+    let p = send(&l, &p, PageEvent::Select { card: "rain".into(), index: 3 });
+    assert!(matches!(&p.cards[3].body, Body::Text(t) if t[0].text().ends_with("11°, overcast, 2.5 mm")), "{:?}", p.cards[3]);
+    let p = send(&l, &p, PageEvent::Tab(1));
+    assert!(matches!(&p.cards[1].body, Body::Table { rows, .. } if rows.len() == 2 && rows[1][2] == "?"));
+    assert_eq!(open(&l, "weather").title, "New York, The Netherlands"); // The city is remembered.
+}
+
+#[test]
+fn feeds() {
+    let l = launcher("feeds");
+    assert!(l.error("feeds add news.example.org/json").contains("not a feed"));
+    assert_eq!(l.text("feeds add news.example.org/website"), "Added News");
+    let p = open(&l, "feeds");
+    assert_eq!((titles(&p), rows(&p)[0].note.as_str()), (vec!["Second".to_string(), "First & best".into()], "new"));
+    l.engine.page_event(&p, row("news", &rows(&p)[1].id, None));
+    l.wait(|e| matches!(e, Event::Open { url, .. } if url == "https://news.example.org/1").then_some(()));
+    let p = send(&l, &p, PageEvent::Tab(1));
+    assert_eq!(rows(&p)[0].subtitle, "https://news.example.org/feed");
+    let p = send(&l, &p, submit("add", &[("address", "news.example.org/json")]));
+    assert!(matches!(&p.cards[0].body, Body::Text(t) if t[0].text().contains("not a feed")));
+    assert_eq!(l.search("f best")[0].title, "First & best");
+    let p = send(&l, &p, row("feeds", &rows(&p)[0].id, Some("delete")));
+    assert!(rows(&p).is_empty());
+    l.text("plugin remove feeds yes");
+    assert!(l.text("plugin").contains("plugin add feeds"));
+}
+
+/// The same code, with the timers as commands, because no test can wait for them.
+#[test]
+fn reminders() {
+    let l = Launcher::new(folder(), Http::with_server(server().0));
+    for (id, main, timer) in [("weather", "main.lua", "rain"), ("todo", "main.js", "remind")] {
+        let from = common::shipped().join(id);
+        let code = std::fs::read_to_string(from.join(main)).unwrap().replace(&format!("timer(\"{timer}\""), &format!("command(\"{timer}\""));
+        let toml = std::fs::read_to_string(from.join("plugin.toml")).unwrap().replace("[[timer]]", "[[command]]");
+        let toml = toml.replace("every = \"30m\"\n", "").replace("at = \"09:00\"\n", "");
+        let to = l.dir.join("launcher/plugins").join(id);
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(to.join(main), code).unwrap();
+        std::fs::write(to.join("plugin.toml"), toml).unwrap();
+        l.text("plugin reload");
+        l.text(&format!("plugin allow {id}"));
+    }
+    let told = || std::mem::take(&mut *l.others.lock().unwrap()).into_iter().find_map(|e| if let Event::Notify { title, text, .. } = e { Some((title, text)) } else { None });
+    assert_eq!(l.text("rain"), ""); // No city yet.
+    let p = open(&l, "weather");
+    send(&l, &p, submit("city", &[("name", "Utrecht")]));
+    assert!(l.text("rain").starts_with("Utrecht, The Netherlands: Rain from "));
+    assert!(told().unwrap().1.starts_with("Rain from "));
+    assert_eq!((l.text("rain"), told()), (String::new(), None)); // Once is enough.
+
+    l.text("remind");
+    assert_eq!(told(), None);
+    l.text("todo Read later");
+    l.text("todo Call");
+    l.text("todo Pay 2020-01-31");
+    l.text("remind");
+    assert_eq!(told().unwrap(), ("Todo: 2 for today".into(), "Pay\nCall".into()));
+}
+
+/// The real services still answer the way the plugins expect. Needs the internet.
+#[test]
+#[ignore]
+fn on_the_internet() {
+    let l = Launcher::new(folder(), Http::default());
+    for id in ["weather", "feeds"] {
+        l.text(&format!("plugin add {id}"));
+        l.text(&format!("plugin allow {id}"));
+    }
+    l.others.lock().unwrap().clear();
+    let p = open(&l, "weather New York");
+    assert_eq!(p.title, "New York, United States");
+    println!("{:?}\n{:?}\n{:?}", p.cards[0].body, p.cards[1].body, p.cards[3].body);
+    assert!(matches!(&p.cards[2].body, Body::Chart { labels, .. } if labels.len() == 24));
+    let p = send(&l, &p, PageEvent::Tab(1));
+    assert!(matches!(&p.cards[1].body, Body::Table { rows, .. } if rows.len() == 7));
+    println!("{}", l.text("feeds add blog.rust-lang.org"));
+    println!("{}", l.text("feeds add https://nixos.org/blog/announcements-rss.xml"));
+    let p = open(&l, "feeds");
+    assert!(rows(&p).len() > 5);
+    rows(&p).iter().take(4).for_each(|r| println!("{} | {} | {}", r.title, r.subtitle, r.note));
+}
