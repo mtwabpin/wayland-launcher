@@ -34,8 +34,10 @@ fn once(l: &Launch, script: &[u8], p: &Policy) -> Report {
     Worker::spawn(l, p).expect("spawn").run(script, p)
 }
 
-/// The steps of one run, in order. The first five end before the worker's own code matters.
-const STEPS: &[(&str, fn(&Times) -> f64)] = &[
+type Step = (&'static str, fn(&Times) -> f64);
+
+/// The steps of one run, in order, then the totals.
+const STEPS: &[Step] = &[
     ("clone, with the namespaces", |t| ms(t.spawn, t.child)),
     ("exec", |t| ms(t.child, t.execed)),
     ("load the program, to main()", |t| ms(t.execed, t.steps[0])),

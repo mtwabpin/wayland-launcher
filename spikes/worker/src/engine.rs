@@ -18,12 +18,19 @@ fn check_time() {
     }
 }
 
+/// Waiting for the host counts too, and neither engine sees it.
+fn ask(kind: u8, body: &[u8]) -> Result<Vec<u8>, String> {
+    let answer = proto::ask(kind, body);
+    check_time();
+    answer
+}
+
 fn read_file(path: &str) -> Result<Vec<u8>, String> {
-    proto::ask(proto::READ_FILE, path.as_bytes())
+    ask(proto::READ_FILE, path.as_bytes())
 }
 
 fn now() -> Result<f64, String> {
-    let b = proto::ask(proto::NOW, &[])?;
+    let b = ask(proto::NOW, &[])?;
     Ok(f64::from_le_bytes(b.try_into().map_err(|_| "bad answer")?))
 }
 
