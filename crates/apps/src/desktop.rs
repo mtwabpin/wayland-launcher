@@ -4,6 +4,7 @@ use crate::exec;
 use launcher_core::entry::clean;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, Metadata};
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -11,6 +12,9 @@ use std::path::{Path, PathBuf};
 const MAX_FILE: u64 = 1024 * 1024;
 const MAX_FILES: usize = 20_000;
 const MAX_DEPTH: usize = 6;
+/// Longer names and too many keywords only slow the search down.
+const MAX_TEXT: usize = 300;
+const MAX_KEYWORDS: usize = 200;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct App {
@@ -29,6 +33,10 @@ pub struct App {
     pub dir: String,
     pub terminal: bool,
     pub actions: Vec<DesktopAction>,
+    /// False for helpers that only open files or links, and for apps of other desktops.
+    pub shown: bool,
+    /// Which kinds of files and links it opens: "text/html", "x-scheme-handler/https".
+    pub mimes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -127,7 +135,7 @@ fn stamp(m: &Metadata) -> (u64, u64, i64, i64, u64) {
     (m.dev(), m.ino(), m.mtime().wrapping_mul(1_000_000_000).wrapping_add(m.mtime_nsec()), m.ctime(), m.len())
 }
 
-/// The apps to show. A file that hides itself also hides the ones with the same id in later folders. A broken one doesn't.
+/// The installed apps. A file that is marked as deleted also hides the ones with the same id in later folders. A broken one doesn't.
 pub fn load(found: &[Found], session: &Session) -> Vec<App> {
     let mut seen = HashSet::new();
     let mut apps = vec![];
@@ -135,11 +143,14 @@ pub fn load(found: &[Found], session: &Session) -> Vec<App> {
         if seen.contains(&f.id) {
             continue;
         }
-        let Ok(text) = fs::read(&f.file) else { continue };
+        let mut text = vec![];
+        if fs::File::open(&f.file).and_then(|file| file.take(MAX_FILE).read_to_end(&mut text)).is_err() {
+            continue;
+        }
         match read(&String::from_utf8_lossy(&text), session) {
-            Ok(shown) => {
+            Ok(app) => {
                 seen.insert(&f.id);
-                apps.extend(shown.map(|app| App { id: f.id.clone(), file: f.file.clone(), ..app }));
+                apps.extend(app.map(|app| App { id: f.id.clone(), file: f.file.clone(), ..app }));
             }
             Err(why) => eprintln!("{}: skipped {}: {why}", launcher_core::NAME, f.file.display()),
         }
@@ -147,26 +158,29 @@ pub fn load(found: &[Found], session: &Session) -> Vec<App> {
     apps
 }
 
-type Group<'a> = HashMap<&'a str, &'a str>;
+pub type Group<'a> = HashMap<&'a str, &'a str>;
 
-/// One file. None: a valid entry that shouldn't be shown here.
-pub fn read(text: &str, session: &Session) -> Result<Option<App>, String> {
+/// The groups of a desktop entry, and of all files that look like one. What makes no sense is left out.
+pub fn groups(text: &str) -> HashMap<&str, Group<'_>> {
     let mut groups: HashMap<&str, Group> = HashMap::new();
-    let mut current = "";
-    for line in text.trim_start_matches('\u{feff}').lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-        } else if let Some(name) = line.strip_prefix('[') {
-            current = name.strip_suffix(']').ok_or("a group name without its end")?;
-            groups.entry(current).or_default();
-        } else if let (Some((key, value)), Some(group)) = (line.split_once('='), groups.get_mut(current)) {
+    let mut current = None;
+    for line in text.trim_start_matches('\u{feff}').lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+        if let Some(name) = line.strip_prefix('[') {
+            current = name.strip_suffix(']').map(|name| groups.entry(name).or_default());
+        } else if let (Some((key, value)), Some(group)) = (line.split_once('='), &mut current) {
             group.insert(key.trim_end(), value.trim_start());
         }
     }
+    groups
+}
+
+/// One file. None: a valid entry, but not of an app that can be started here.
+pub fn read(text: &str, session: &Session) -> Result<Option<App>, String> {
+    let groups = groups(text);
     let main = groups.get("Desktop Entry").ok_or("no [Desktop Entry] group")?;
     let is = |key: &str| main.get(key).is_some_and(|v| *v == "true");
     let kind = main.get("Type").copied().unwrap_or("Application"); // Required, but some leave it out.
-    if is("Hidden") || is("NoDisplay") || kind != "Application" || !wanted(main, session) {
+    if is("Hidden") || kind != "Application" {
         return Ok(None);
     }
     if let Some(program) = main.get("TryExec").map(|v| text_value(v)).filter(|v| !v.is_empty())
@@ -174,7 +188,8 @@ pub fn read(text: &str, session: &Session) -> Result<Option<App>, String> {
     {
         return Ok(None);
     }
-    let shown = |group: &Group, key: &str| clean(localised(group, key, session).as_deref().unwrap_or_default().trim());
+    let short = |text: &str| clean(text).trim().chars().take(MAX_TEXT).collect::<String>();
+    let shown = |group: &Group, key: &str| short(&localised(group, key, session).unwrap_or_default());
     let command = |group: &Group| {
         let exec = text_value(group.get("Exec").ok_or("no Exec line")?);
         exec::parse(&exec).map(|_| exec)
@@ -183,12 +198,12 @@ pub fn read(text: &str, session: &Session) -> Result<Option<App>, String> {
     if name.is_empty() {
         return Err("no Name".into());
     }
-    let mut keywords: Vec<String> = localised_raw(main, "Keywords", session).map_or(vec![], list).iter().map(|k| clean(k)).collect();
-    let untranslated = clean(&main.get("Name").map(|n| text_value(n)).unwrap_or_default());
+    let mut keywords: Vec<String> = localised_raw(main, "Keywords", session).map_or(vec![], list).iter().take(MAX_KEYWORDS).map(|k| short(k)).collect();
+    let untranslated = short(&main.get("Name").map(|n| text_value(n)).unwrap_or_default());
     if untranslated != name {
         keywords.push(untranslated);
     }
-    keywords.retain(|k| !k.trim().is_empty());
+    keywords.retain(|k| !k.is_empty());
     let actions = main.get("Actions").map_or(vec![], |a| list(a)).into_iter().filter_map(|id| {
         let group = groups.get(format!("Desktop Action {id}").as_str())?;
         let name = Some(shown(group, "Name")).filter(|n| !n.is_empty())?;
@@ -201,6 +216,8 @@ pub fn read(text: &str, session: &Session) -> Result<Option<App>, String> {
         exec: command(main)?,
         dir: main.get("Path").map(|p| text_value(p)).unwrap_or_default(),
         terminal: is("Terminal"),
+        shown: !is("NoDisplay") && wanted(main, session),
+        mimes: main.get("MimeType").map_or(vec![], |m| list(m)),
         actions: actions.collect(),
         name,
         keywords,
@@ -261,7 +278,7 @@ fn text_value(raw: &str) -> String {
     out
 }
 
-fn list(raw: &str) -> Vec<String> {
+pub fn list(raw: &str) -> Vec<String> {
     let (mut out, mut item) = (vec![], String::new());
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {
@@ -315,7 +332,7 @@ mod tests {
     #[test]
     fn hides_what_it_should() {
         let shown = |extra: &str, desktops| {
-            read(&format!("[Desktop Entry]\nName=A\nExec=a\n{extra}"), &session(&[], desktops)).unwrap().is_some()
+            read(&format!("[Desktop Entry]\nName=A\nExec=a\n{extra}"), &session(&[], desktops)).unwrap().is_some_and(|a| a.shown)
         };
         assert!(shown("", "") && shown("NoDisplay=false\nHidden=false", ""));
         for hidden in ["Hidden=true", "NoDisplay=true", "Type=Link", "TryExec=/nowhere/a", "TryExec=not-installed", "OnlyShowIn=KDE;"] {

@@ -7,6 +7,9 @@ use std::path::PathBuf;
 pub struct Env(pub Vec<(OsString, OsString)>);
 
 impl Env {
+    pub fn current() -> Env {
+        Env(std::env::vars_os().collect())
+    }
     /// None when it isn't set, and when it is empty: the freedesktop specifications want both treated alike.
     pub fn get(&self, name: &str) -> Option<&OsStr> {
         self.0.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_os_str()).filter(|v| !v.is_empty())
