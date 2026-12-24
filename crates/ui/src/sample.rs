@@ -59,6 +59,13 @@ impl Provider for Sample {
         if let (Some(card), Some(engine)) = (pages::answer(&event), self.1.get().and_then(Weak::upgrade)) {
             engine.card("sample", page, card);
         }
+        if let (PageEvent::Button(button), Some(engine)) = (event, self.1.get().and_then(Weak::upgrade))
+            && button == "clear"
+        {
+            engine.send(Event::Hide);
+            std::thread::sleep(Duration::from_secs(1));
+            engine.send(Event::Show { token: None, text: None });
+        }
     }
     fn search(&self, query: &Query) -> Vec<Item> {
         let text = query.text.trim().to_lowercase();
@@ -89,13 +96,20 @@ impl Provider for Sample {
         out
     }
     fn accepts(&self, line: &str) -> bool {
-        line.starts_with('$') || line.starts_with("page ") || line == "12 * 7.5"
+        line.starts_with('$') || ["page ", "later "].iter().any(|p| line.starts_with(p)) || line == "12 * 7.5"
     }
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
         println!("ran {}", call.line);
         let span = |text: &str, tone| Span { text: text.into(), tone, bold: false };
-        if let Some(page) = call.line.strip_prefix("page ").and_then(|name| pages::page(name, &self.0)) {
-            self.1.get().and_then(Weak::upgrade).ok_or("too late")?.page("sample", page);
+        let (later, line) = call.line.strip_prefix("later ").map_or((false, call.line.as_str()), |l| (true, l));
+        if let Some(page) = line.strip_prefix("page ").and_then(|name| pages::page(name, &self.0)) {
+            let engine = self.1.get().and_then(Weak::upgrade).ok_or("too late")?;
+            if later {
+                engine.send(Event::Hide);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            engine.page("sample", page);
+            engine.send(Event::Show { token: None, text: None });
             return Ok(());
         }
         match call.line.as_str() {
