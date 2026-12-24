@@ -42,13 +42,7 @@ pub fn address(template: &str, text: &str) -> Result<String, String> {
     if template.is_empty() {
         return Err("searching the web is switched off: web_search is empty in the settings".into());
     }
-    let mut words = String::new();
-    for byte in text.trim().bytes() {
-        match byte {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => words.push(byte.into()),
-            _ => words += &format!("%{byte:02X}"),
-        }
-    }
+    let words = crate::url::encoded(text.trim().as_bytes(), false);
     if words.is_empty() {
         return Err("say what to search for: web rust traits".into());
     }

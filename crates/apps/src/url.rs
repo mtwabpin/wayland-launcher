@@ -1,9 +1,12 @@
-//! Links go to the default browser: its desktop entry comes from the mimeapps.list files (MIME applications specification), and it starts like any app.
+//! The default app for a link or a file: its desktop entry comes from the mimeapps.list files (MIME applications specification), and it starts like any
+//! app.
 use crate::desktop::{self, App, Session, data_dirs, groups, list};
 use crate::env::Env;
+use crate::exec::Opens;
 use crate::file;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 /// Opens an http or https address in the default browser. The error is a sentence for the user.
 pub fn open_url(url: &str, token: Option<&str>) -> Result<(), String> {
@@ -13,8 +16,8 @@ pub fn open_url(url: &str, token: Option<&str>) -> Result<(), String> {
 pub fn open(env: &Env, terminal: &[String], token: Option<&str>, url: &str) -> Result<(), String> {
     let kind = check(url)?;
     let apps = desktop::load(&desktop::find(&data_dirs(env)), &Session::new(env));
-    let browser = choose(env, &apps, kind).ok_or("this link can't be opened: no browser is installed")?;
-    crate::start_app(env, terminal, browser, &browser.exec, Some(url), token).map_err(|why| format!("{} couldn't open the link: {why}", browser.name))
+    let browser = choose(&defaults(env), &apps, kind).ok_or("this link can't be opened: no browser is installed")?;
+    crate::start_app(env, terminal, browser, &browser.exec, Some(Opens::Link(url)), token).map_err(|why| format!("{} couldn't open the link: {why}", browser.name))
 }
 
 /// Links come from plugins and from the network, so only what a browser is for goes through: no file:, no other app's scheme, no option of the browser.
@@ -34,11 +37,33 @@ fn check(url: &str) -> Result<&'static str, String> {
     Ok(kind)
 }
 
-fn choose<'a>(env: &Env, apps: &'a [App], kind: &str) -> Option<&'a App> {
-    let files: Vec<String> = lists(env).into_iter().filter_map(|f| file::read(&f).ok()).collect();
+/// "file:///data/a%20b". Every sign that could mean something to an address or a shell is encoded.
+pub fn file_address(path: &Path) -> String {
+    format!("file://{}", encoded(path.as_os_str().as_bytes(), true))
+}
+
+pub fn encoded(bytes: &[u8], is_path: bool) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(byte.into()),
+            b'/' if is_path => out.push('/'),
+            _ => out += &format!("%{byte:02X}"),
+        }
+    }
+    out
+}
+
+/// What the mimeapps.list files say, the most important first.
+pub fn defaults(env: &Env) -> Vec<String> {
+    lists(env).into_iter().filter_map(|f| file::read(&f).ok()).collect()
+}
+
+/// The default app for a kind of file or link, or else one that says it can open it.
+pub fn choose<'a>(defaults: &[String], apps: &'a [App], kind: &str) -> Option<&'a App> {
     let mut removed = HashSet::new();
     let mut added = vec![];
-    for file in &files {
+    for file in defaults {
         let groups = groups(file);
         let ids = |group: &str| groups.get(group).and_then(|g| g.get(kind)).map_or(vec![], |ids| list(ids));
         if let Some(app) = ids("Default Applications").iter().find_map(|id| apps.iter().find(|a| a.id == *id)) {
@@ -49,7 +74,7 @@ fn choose<'a>(env: &Env, apps: &'a [App], kind: &str) -> Option<&'a App> {
         removed.extend(ids("Removed Associations"));
     }
     let added = added.iter().find_map(|id| apps.iter().find(|a| a.id == *id));
-    added.or_else(|| apps.iter().find(|a| a.links.iter().any(|m| m == kind) && !removed.contains(&a.id)))
+    added.or_else(|| apps.iter().find(|a| a.types.iter().any(|m| m == kind) && !removed.contains(&a.id)))
 }
 
 /// The most important first. A file for one desktop comes before the common one in each folder.

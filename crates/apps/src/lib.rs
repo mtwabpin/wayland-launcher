@@ -4,7 +4,9 @@ mod desktop;
 mod env;
 mod exec;
 mod file;
+mod files;
 mod icons;
+mod kinds;
 mod memory;
 mod scope;
 mod search;
@@ -14,7 +16,8 @@ mod testing;
 mod url;
 mod web;
 
-pub use url::open_url;
+pub use files::{open_file, open_terminal};
+pub use url::{file_address, open_url};
 
 use desktop::{App, Found, Session};
 use env::Env;
@@ -291,10 +294,10 @@ pub fn child_environment(dir: &Path) -> Vec<(OsString, OsString)> {
     start::environment(&Env::current(), dir, None).0
 }
 
-/// Runs an Exec line of an app, with an address to open if there is one.
-fn start_app(ours: &Env, terminal: &[String], app: &App, exec: &str, url: Option<&str>, token: Option<&str>) -> Result<(), String> {
+/// Runs an Exec line of an app.
+fn start_app(ours: &Env, terminal: &[String], app: &App, exec: &str, opens: Option<exec::Opens>, token: Option<&str>) -> Result<(), String> {
     let file = app.file.to_string_lossy();
-    let mut args = exec::expand(exec, &exec::Fields { icon: &app.icon, name: &app.name, file: &file, url })?;
+    let mut args = exec::expand(exec, &exec::Fields { icon: &app.icon, name: &app.name, file: &file, opens })?;
     let path = ours.dirs("PATH", "");
     let mut program = exec::find(&args[0], &path).map_err(|missing| match missing {
         exec::Missing::NotThere => format!("the program {} isn't installed", args[0]),

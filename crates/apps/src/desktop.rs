@@ -15,6 +15,8 @@ const MAX_TEXT: usize = 300;
 const MAX_KEYWORDS: usize = 200;
 /// Longer lists of actions don't fit a menu, and longer lines, paths and names of icons aren't meant to be used.
 const MAX_ACTIONS: usize = 30;
+/// Players and office programs name hundreds.
+const MAX_TYPES: usize = 1000;
 const MAX_VALUE: usize = 10_000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -36,8 +38,8 @@ pub struct App {
     pub actions: Vec<DesktopAction>,
     /// False for helpers that only open files or links, and for apps of other desktops.
     pub shown: bool,
-    /// Which web links it opens: "x-scheme-handler/https".
-    pub links: Vec<String>,
+    /// What it opens: "text/plain", "x-scheme-handler/https".
+    pub types: Vec<String>,
     /// The app id its windows have, when that isn't its own id.
     pub window: String,
 }
@@ -247,7 +249,7 @@ pub fn read(text: &str, session: &Session) -> Result<Option<App>, String> {
         dir: main.get("Path").map(|p| text_value(p)).unwrap_or_default(),
         terminal: is("Terminal"),
         shown: !is("NoDisplay") && wanted(main, session),
-        links: main.get("MimeType").map_or(vec![], |m| list(m)).into_iter().filter(|m| m.starts_with("x-scheme-handler/http")).take(MAX_ACTIONS).collect(),
+        types: main.get("MimeType").map_or(vec![], |m| list(m)).into_iter().take(MAX_TYPES).collect(),
         window: main.get("StartupWMClass").map(|w| short(w)).unwrap_or_default(),
         actions: actions.take(MAX_ACTIONS).collect(),
         name,
@@ -402,7 +404,7 @@ mod tests {
         let actions: String = (0..1000).map(|i| format!("[Desktop Action {i}]\nName=a\nExec=a\n")).collect();
         let ids: String = (0..1000).map(|i| format!("{i};")).collect();
         let app = read(format!("Exec=a\nActions={ids}\nMimeType={}\nKeywords={}\nIcon={}\n{actions}", many("x-scheme-handler/http;"), many("k;"), many("i"))).unwrap().unwrap();
-        assert_eq!((app.actions.len(), app.links.len(), app.keywords.len(), app.icon.len()), (MAX_ACTIONS, MAX_ACTIONS, MAX_KEYWORDS, 10_000));
+        assert_eq!((app.actions.len(), app.types.len(), app.keywords.len(), app.icon.len()), (MAX_ACTIONS, MAX_TYPES, MAX_KEYWORDS, 10_000));
         assert!(read(format!("Exec=a {}", many("x"))).unwrap_err().contains("too long"));
     }
 

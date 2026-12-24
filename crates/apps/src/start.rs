@@ -200,7 +200,7 @@ pub fn terminal(wanted: &[String], path: &[PathBuf]) -> Result<(PathBuf, Vec<Str
         return Ok((file, if wanted.len() == 1 { with(name, known(base)) } else { wanted.to_vec() }));
     }
     let found = TERMINALS.iter().find_map(|(name, args)| Some((crate::exec::find(name, path).ok()?, with(name, args))));
-    found.ok_or_else(|| "it needs a terminal and none was found. Set one with `terminal` in the settings".into())
+    found.ok_or_else(|| "no terminal was found. Set one with `terminal` in the settings".into())
 }
 
 #[cfg(test)]

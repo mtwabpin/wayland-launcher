@@ -81,23 +81,44 @@ pub struct Fields<'a> {
     pub icon: &'a str,
     pub name: &'a str,
     pub file: &'a str,
-    /// The address to open.
-    pub url: Option<&'a str>,
+    pub opens: Option<Opens<'a>>,
+}
+
+/// What the program should open.
+#[derive(Clone, Copy)]
+pub enum Opens<'a> {
+    Link(&'a str),
+    /// By its address, and by its path for programs that only know those. None when the path isn't text.
+    File(&'a str, Option<&'a str>),
+}
+
+impl<'a> Opens<'a> {
+    fn address(self) -> &'a str {
+        match self {
+            Opens::Link(address) | Opens::File(address, _) => address,
+        }
+    }
+    fn path(self) -> Result<&'a str, String> {
+        match self {
+            Opens::Link(address) => Ok(address),
+            Opens::File(_, path) => path.ok_or_else(|| "its path has signs that aren't text, and this app can't be given such a path".into()),
+        }
+    }
 }
 
 /// `sh -c "browser %u"` hands the address to a shell, and one with `$(...)` in it would run commands. Quotes can't help, because the line may have its
-/// own around the code. So an address that becomes part of a longer argument may only have signs that mean nothing to a shell.
-fn harmless(url: &str) -> Result<(), String> {
-    match url.chars().find(|c| !c.is_ascii_alphanumeric() && !":/?=._~%+,@#-".contains(*c)) {
-        Some(c) => Err(format!("its desktop file puts the address into a longer command, where the “{}” in it could do harm", c.escape_debug())),
+/// own around the code. So an address or a path that becomes part of a longer argument may only have signs that mean nothing to a shell.
+fn harmless(what: &str) -> Result<(), String> {
+    match what.chars().find(|c| !c.is_ascii_alphanumeric() && !":/?=._~%+,@#-".contains(*c)) {
+        Some(c) => Err(format!("its desktop file puts the name into a longer command, where the “{}” in it could do harm", c.escape_debug())),
         None => Ok(()),
     }
 }
 
-/// The program and its arguments, never empty. Without an address %f, %F, %u and %U go away.
+/// The program and its arguments, never empty. With nothing to open %f, %F, %u and %U go away.
 pub fn expand(line: &str, fields: &Fields) -> Result<Vec<String>, String> {
     let mut out = vec![];
-    let mut url = fields.url;
+    let mut opens = fields.opens;
     for word in words(line)? {
         // A word of only codes disappears with them. An empty one that was written as "" stays.
         let codes = !word.is_empty() && word.iter().all(|p| matches!(p, Part::Code(_)));
@@ -112,12 +133,13 @@ pub fn expand(line: &str, fields: &Fields) -> Result<Vec<String>, String> {
                     out.push("--icon".into());
                     text.push_str(fields.icon);
                 }
-                Part::Code('f' | 'F' | 'u' | 'U') => {
-                    let url = url.take().unwrap_or_default(); // Only one of these codes is allowed, so only the first counts.
+                Part::Code(code @ ('f' | 'F' | 'u' | 'U')) => {
+                    let Some(opens) = opens.take() else { continue }; // Only one of these codes is allowed, so only the first counts.
+                    let what = if matches!(code, 'f' | 'F') { opens.path()? } else { opens.address() };
                     if !alone {
-                        harmless(url)?;
+                        harmless(what)?;
                     }
-                    text.push_str(url);
+                    text.push_str(what);
                 }
                 Part::Code(_) => {} // Codes that are no longer in use.
             }
@@ -129,7 +151,9 @@ pub fn expand(line: &str, fields: &Fields) -> Result<Vec<String>, String> {
     if out.first().is_none_or(String::is_empty) {
         return Err("the Exec line names no program".into());
     }
-    out.extend(url.map(String::from)); // It has no code for it. GLib adds it at the end too.
+    if let Some(opens) = opens {
+        out.push(opens.path()?.into()); // It has no code for it. GLib adds it at the end too.
+    }
     Ok(out)
 }
 
@@ -162,7 +186,7 @@ mod tests {
     use super::*;
 
     fn run(line: &str) -> Vec<String> {
-        expand(line, &Fields { icon: "my icon", name: "Größe; $(x) \"y\"", file: "/a b/c.desktop", url: None }).unwrap()
+        expand(line, &Fields { icon: "my icon", name: "Größe; $(x) \"y\"", file: "/a b/c.desktop", opens: None }).unwrap()
     }
 
     #[test]
@@ -195,14 +219,21 @@ mod tests {
     #[test]
     fn puts_the_address_in() {
         let url = "https://example.org/?a=%u b;$(x)\"";
-        let with = |line: &str| expand(line, &Fields { url: Some(url), ..Fields::default() }).unwrap();
+        let with = |line: &str| expand(line, &Fields { opens: Some(Opens::Link(url)), ..Fields::default() }).unwrap();
         assert_eq!(with("a %u b"), ["a", url, "b"]);
         assert_eq!(with("a b"), ["a", "b", url]);
+
+        let file = |line: &str, path| expand(line, &Fields { opens: Some(Opens::File("file:///a%20b", path)), ..Fields::default() });
+        for (line, last) in [("a %u", "file:///a%20b"), ("a --x=%U", "--x=file:///a%20b"), ("a %f", "/a b"), ("a", "/a b")] {
+            assert_eq!(file(line, Some("/a b")).unwrap(), ["a", last], "{line}");
+        }
+        assert!(file("a --x=%f", Some("/a b")).is_err(), "a space");
+        assert_eq!((file("a %u", None).is_ok(), file("a %F", None).is_err(), file("a", None).is_err()), (true, true, true));
     }
 
     #[test]
     fn an_address_inside_a_longer_argument_has_to_be_harmless() {
-        let with = |line: &str, url: &str| expand(line, &Fields { url: Some(url), ..Fields::default() });
+        let with = |line: &str, url: &str| expand(line, &Fields { opens: Some(Opens::Link(url)), ..Fields::default() });
         let good = "https://user@a.example:80/a-b_c~d/%20,+x?q=1.5#top";
         assert_eq!(with("a --open=%U %u", good).unwrap(), ["a", &format!("--open={good}")]);
         assert_eq!(with(r#"sh -c "b '%u' c""#, good).unwrap()[2], format!("b '{good}' c"));
