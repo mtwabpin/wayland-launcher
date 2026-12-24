@@ -419,3 +419,20 @@ fn a_tick_is_no_press() {
     let second = page(&l);
     assert_eq!((second.title.as_str(), second.press), ("Second", 0));
 }
+
+/// The page behind the question belongs to the press on “Allow”, or it would open without the keyboard.
+#[test]
+fn allow_is_a_press() {
+    let (toml, lua) = ("[[command]]\nname = 'two'\n", "command('two', function() page.open { title = 'Mine', cards = { { text = 'x' } } } end)");
+    let l = Launcher::bare(folder(), Http::default());
+    l.install("two", toml, &[("main.lua", lua)]);
+    l.text("plugin allow two");
+    l.install("two", &format!("{toml}[permissions.copy]\nwhy = 'x'\n"), &[("main.lua", lua)]);
+    let press = |press| Activation { press, ..Default::default() };
+    l.engine.submit_with("two", press(5));
+    let question = page(&l);
+    assert_eq!((question.by.as_str(), question.press), ("Permissions", 5));
+    l.engine.page_event_with(&question, PageEvent::Submit { card: "permissions".into(), values: [("copy".to_string(), json!(true))].into() }, press(6));
+    let mine = page(&l);
+    assert_eq!((mine.title.as_str(), mine.press), ("Mine", 6));
+}
