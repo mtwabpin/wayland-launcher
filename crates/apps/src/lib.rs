@@ -41,8 +41,9 @@ struct Inner {
     helpers: Mutex<Arc<Vec<Ready>>>,
     /// The files the list was made from. Held while loading, so that two loads don't cross.
     found: Mutex<Vec<Found>>,
+    /// A copy of what is in `state`. Searches need it, so it is never held while the disk works.
     memory: Mutex<Memory>,
-    /// Held while writing the file. Searches need `memory`, so that one is never held that long.
+    state: PathBuf,
     saving: Mutex<()>,
     terminal: Mutex<Vec<String>>,
     engine: OnceLock<Weak<Engine>>,
@@ -72,12 +73,18 @@ impl Apps {
     }
 
     fn with(env: Env, state: PathBuf) -> Apps {
+        // An empty memory does no harm: it is never saved over a file that couldn't be read.
+        let memory = Memory::read(&state).unwrap_or_else(|e| {
+            note(&format!("{} can't be read: {e}", state.display()));
+            Memory::default()
+        });
         Apps(Arc::new(Inner {
             env,
             apps: Mutex::default(),
             helpers: Mutex::default(),
             found: Mutex::default(),
-            memory: Mutex::new(Memory::load(state)),
+            memory: Mutex::new(memory),
+            state,
             saving: Mutex::default(),
             terminal: Mutex::default(),
             engine: OnceLock::new(),
@@ -143,10 +150,9 @@ impl Inner {
     }
 
     /// Something the user wants to have different. Shown at once, and kept.
-    fn change(&self, change: impl FnOnce(&mut Memory)) -> Result<(), String> {
+    fn change(&self, change: impl Fn(&mut Memory)) -> Result<(), String> {
         let _no_loading = lock(&self.found);
-        change(&mut lock(&self.memory));
-        let saved = self.save();
+        let saved = self.remember(change);
         let (apps, helpers) = (self.apps(), self.helpers());
         let all = || apps.iter().chain(helpers.iter());
         let icons: HashMap<&str, &Icon> = all().map(|r| (r.app.icon.as_str(), &r.icon)).collect();
@@ -154,13 +160,15 @@ impl Inner {
         if let Some(engine) = self.engine.get().and_then(Weak::upgrade) {
             engine.search_again(); // The list on the screen is from before.
         }
-        saved.map_err(|e| format!("this works until the launcher ends, but it couldn't be saved: {e}"))
+        saved.map_err(|e| format!("this works until the launcher ends, but it couldn't be saved in {}: {e}", self.state.display()))
     }
 
-    fn save(&self) -> std::io::Result<()> {
+    /// In the file, or at least in the memory of this launcher.
+    fn remember(&self, change: impl Fn(&mut Memory)) -> std::io::Result<()> {
         let _one_at_a_time = lock(&self.saving);
-        let copy = lock(&self.memory).clone();
-        copy.save()
+        let updated = Memory::update(&self.state, &change);
+        let mut memory = lock(&self.memory);
+        updated.map(|new| *memory = new).inspect_err(|_| change(&mut memory))
     }
 
     /// The apps that fit, best first, each with its score and the letters of its name that matched. All of them for an empty text.
@@ -207,12 +215,11 @@ impl Inner {
         };
         let terminal = lock(&self.terminal).clone();
         start_app(&self.env, &terminal, app, exec, None, activation.token.as_deref()).map_err(|why| format!("{what} couldn't start: {why}"))?;
-        lock(&self.memory).opened(&app.id, memory::now());
-        let me = self.clone();
-        // Without room for another thread the count stays unsaved until the next one. The app is running, and that is what matters.
+        // Without room for another thread this start isn't counted. The app is running, and that is what matters.
+        let (me, id) = (self.clone(), app.id.clone());
         let _ = std::thread::Builder::new().spawn(move || {
-            if let Err(e) = me.save() {
-                note(&format!("can't remember that an app was opened: {e}"));
+            if let Err(e) = me.remember(|m| m.opened(&id, memory::now())) {
+                note(&format!("can't save that an app was opened: {e}"));
             }
         });
         Ok(())
@@ -506,6 +513,29 @@ mod tests {
         let apps = apps(&t);
         apps.opened();
         assert_eq!(titles(&apps, ""), ["Good"]);
+    }
+
+    #[test]
+    fn changes_from_another_session_stay() {
+        let t = Folder::new("sessions");
+        for id in ["a", "b"] {
+            entry(&t, &format!("one/applications/{id}.desktop"), id, "Exec=a");
+        }
+        let (one, two) = (apps(&t), apps(&t));
+        one.opened();
+        two.opened();
+        one.0.change(|m| m.pinned.push("b.desktop".into())).unwrap();
+        two.0.change(|m| drop(m.names.insert("a.desktop".into(), "Mine".into()))).unwrap();
+        one.0.change(|m| m.pinned.push("a.desktop".into())).unwrap();
+        for apps in [one, apps(&t)] {
+            apps.opened();
+            assert_eq!(titles(&apps, ""), ["b", "Mine"]);
+        }
+        // A folder that can't be written: it works here, and says that it isn't kept.
+        let broken = Apps::with(apps(&t).0.env.clone(), t.path("one/applications/a.desktop/apps.json"));
+        broken.opened();
+        assert!(broken.0.change(|m| m.pinned.push("b.desktop".into())).unwrap_err().contains("couldn't be saved"));
+        assert_eq!(titles(&broken, "")[0], "b");
     }
 
     #[test]
