@@ -276,6 +276,9 @@ fn new(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
     if !manifest::is_word(id) {
         return Err("a plugin's id has small letters, digits and -, and starts with a letter: “rain-radar”".into());
     }
+    if let Some(why) = host.reserved(id) {
+        return Err(why);
+    }
     let (js, rest) = match rest {
         ["lua", rest @ ..] => (false, rest),
         ["js" | "javascript", rest @ ..] => (true, rest),
@@ -301,7 +304,7 @@ fn new(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
         std::fs::write(folder.join(name), text).map_err(fail)?;
     }
     if !rest.is_empty() {
-        host.db.link(&folder.canonicalize().map_err(fail)?, true)?;
+        host.db.link(&folder.canonicalize().map_err(fail)?, id)?;
     }
     host.reload();
     let p = host.plugin(id).ok_or("the new plugin can't be read")?;
@@ -329,9 +332,12 @@ fn add(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
     };
     let m = manifest::parse(&files::read_manifest(&folder)?)?;
     if let Some(p) = host.plugin(&m.id) {
-        return Err(format!("there is a plugin “{}” already, in {}", m.id, p.folder.display()));
+        return Err(format!("there is a plugin “{}” already, in {}. Type “plugin remove {} yes” if you don't need it any more", m.id, p.folder.display(), m.id));
     }
-    host.db.link(&link, true)?;
+    if link.is_absolute() && let Some(why) = host.reserved(&m.id) {
+        return Err(why);
+    }
+    host.db.link(&link, &m.id)?;
     host.reload();
     refresh(host);
     let p = host.plugin(&m.id).ok_or("the plugin can't be read")?;
@@ -350,8 +356,8 @@ fn remove(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), St
         return Err(format!("{what} Type “plugin remove {} yes” if you want that", p.id));
     }
     if p.linked {
-        let name = host.shipped.as_ref().and_then(|s| p.folder.strip_prefix(s).ok());
-        host.db.link(name.unwrap_or(&p.folder), false)?;
+        let place = host.shipped.as_ref().and_then(|s| p.folder.strip_prefix(s).ok()).unwrap_or(&p.folder);
+        host.db.unlink(place)?;
     } else {
         // Its own folder and nothing else, even if somebody put a link there.
         let meta = p.folder.symlink_metadata().map_err(|e| e.to_string())?;

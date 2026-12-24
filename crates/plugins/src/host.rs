@@ -49,6 +49,9 @@ pub enum Status {
     Broken(String),
 }
 
+/// Names that would look like the launcher itself.
+const RESERVED: [&str; 4] = [launcher_core::NAME, "plugin", "plugins", "permissions"];
+
 impl Plugin {
     pub fn name(&self) -> &str {
         self.manifest.as_ref().map_or(&self.id, |m| &m.name)
@@ -149,7 +152,7 @@ impl Host {
     /// One that the user hasn't added, by its exact name.
     pub fn offer(&self, name: &str) -> Option<Plugin> {
         let folder = self.official(name).filter(|_| self.plugin(name).is_none())?;
-        Some(self.read(folder, true)).filter(|p| p.manifest.is_some())
+        Some(self.read(folder, true, name)).filter(|p| p.manifest.is_some())
     }
     /// Those that the user hasn't added.
     pub fn available(&self) -> Vec<Plugin> {
@@ -157,6 +160,14 @@ impl Host {
         let mut all: Vec<Plugin> = all.flatten().filter_map(|e| self.offer(&e.file_name().to_string_lossy())).collect();
         all.sort_by(|a, b| a.id.cmp(&b.id));
         all
+    }
+
+    /// Why a new plugin can't have this id.
+    pub fn reserved(&self, id: &str) -> Option<String> {
+        if RESERVED.contains(&id) {
+            return Some(format!("the id “{id}” can't be used. Give the plugin another one"));
+        }
+        self.official(id).map(|_| format!("“{id}” is a plugin that comes with the launcher. Give yours another id"))
     }
 
     /// Folders that no plugin may get: the launcher's own, and those of plugins.
@@ -169,24 +180,33 @@ impl Host {
         if self.off() {
             return self.replace(BTreeMap::new());
         }
-        let mut all = BTreeMap::new();
-        let mut folders: Vec<(PathBuf, bool)> = std::fs::read_dir(&self.folder)
-            .map(|d| d.flatten().map(|e| (e.path(), false)).filter(|(p, _)| p.is_dir()).collect())
-            .unwrap_or_default();
-        folders.sort();
-        // One that came with the launcher is remembered by its name, because its folder moves with every update.
-        let whole = |p: PathBuf| self.shipped.as_ref().map_or(p.clone(), |s| s.join(p));
-        folders.extend(self.db.linked().into_iter().map(|p| (whole(p), true)));
-        for (folder, linked) in folders {
-            let mut p = Arc::new(self.read(folder, linked));
-            // The same one goes on, with its runs. One that changed or is gone stops.
-            if let Some(old) = self.plugin(&p.id)
-                && (&old.folder, &old.manifest, &old.error) == (&p.folder, &p.manifest, &p.error)
-            {
-                p = old;
+        let mut found = vec![];
+        for (place, id) in self.db.linked() {
+            // One that came with the launcher is remembered by its name, because its folder moves with every update. A launcher without
+            // such a folder must not look for that name wherever it was started.
+            let whole = self.shipped.as_ref().map(|s| s.join(&place)).or_else(|| place.is_absolute().then(|| place.clone()));
+            let Some(folder) = whole else { continue };
+            let p = self.read(folder, true, &id);
+            if id.is_empty() && p.manifest.is_some() {
+                let _ = self.db.link(&place, &p.id); // Added before the id was kept.
             }
-            // The first one wins: the installed ones come before those that are linked.
-            all.entry(p.id.clone()).or_insert(p);
+            found.push(p);
+        }
+        let mut folders: Vec<PathBuf> = std::fs::read_dir(&self.folder).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
+        folders.sort();
+        found.extend(folders.into_iter().map(|f| self.read(f, false, "")));
+        // Two never share an id, or one could use what the user gave to the other. The one that the user agreed to stays.
+        found.sort_by_key(|p| !p.choice.lock().unwrap().agreed.is_some());
+        let mut all = BTreeMap::<String, Arc<Plugin>>::new();
+        for mut p in found {
+            if let Some(first) = all.get(&p.id) {
+                let error = format!("there is another plugin with the id “{}”, in {}", p.id, first.folder.display());
+                let free = (2..).map(|n| format!("{}-{n}", p.id)).find(|id| !all.contains_key(id) && self.db.choice(id) == Choice::default());
+                p = Plugin { id: free.expect("one of them is free"), manifest: None, error, choice: Mutex::default(), ..p };
+            }
+            // The same one goes on, with its runs. One that changed or is gone stops.
+            let old = self.plugin(&p.id).filter(|o| (&o.folder, &o.manifest, &o.error) == (&p.folder, &p.manifest, &p.error));
+            all.insert(p.id.clone(), old.unwrap_or_else(|| Arc::new(p)));
         }
         self.replace(all);
     }
@@ -216,18 +236,25 @@ impl Host {
         }
     }
 
-    fn read(&self, folder: PathBuf, linked: bool) -> Plugin {
+    /// `id`: the one it had when the user added it. Empty: the name of its folder.
+    fn read(&self, folder: PathBuf, linked: bool, id: &str) -> Plugin {
         let base = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let read = files::read_manifest(&folder).and_then(|t| manifest::parse(&t));
-        let read = read.and_then(|m| {
-            // Its data belongs to the id, so an installed folder can't take the place of another plugin.
-            if !linked && m.id != base { Err(format!("its folder must have the name of its id, “{}”", m.id)) } else { Ok(m) }
+        // What it may do and has stored belongs to its id. So the id can't change, and nobody else can have it.
+        let read = read.and_then(|m| match id {
+            "" if !linked && m.id != base => Err(format!("its folder must have the name of its id, “{}”", m.id)),
+            "" => Ok(m),
+            id if m.id != id => Err(format!("its id is “{}” now and was “{id}” when you added it. If this is right, remove it and add it again", m.id)),
+            _ => Ok(m),
         });
-        let (id, manifest, error) = match read {
-            Ok(m) => (m.id.clone(), Some(m), String::new()),
-            Err(e) => (launcher_core::entry::clean(&base), None, e),
+        let id = match &read {
+            Ok(m) => m.id.clone(),
+            Err(_) => launcher_core::entry::clean(if id.is_empty() { &base } else { id }),
         };
-        Plugin { choice: Mutex::new(self.db.choice(&id)), id, folder, linked, manifest, error }
+        let choice = self.db.choice(&id);
+        let read = read.and_then(|m| if linked || choice.agreed.is_some() { Ok(m) } else { self.reserved(&id).map_or(Ok(m), Err) });
+        let (manifest, error) = read.map_or_else(|e| (None, e), |m| (Some(m), String::new()));
+        Plugin { choice: Mutex::new(choice), id, folder, linked, manifest, error }
     }
 
     /// Change what the user decided about a plugin. Takes effect at once, also for runs that are under way.

@@ -147,7 +147,7 @@ fn a_plugin_is_found_by_its_name() {
 /// The same code, with the timers as commands, because no test can wait for them.
 #[test]
 fn reminders() {
-    let l = Launcher::new(folder(), Http::with_server(server().0));
+    let l = Launcher::bare(folder(), Http::with_server(server().0));
     for (id, main, timer) in [("weather", "main.lua", "rain"), ("todo", "main.js", "remind")] {
         let from = common::shipped().join(id);
         let code = std::fs::read_to_string(from.join(main)).unwrap().replace(&format!("timer(\"{timer}\""), &format!("command(\"{timer}\""));

@@ -57,7 +57,7 @@ impl Db {
         db.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
              CREATE TABLE IF NOT EXISTS choice (plugin TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS linked (folder TEXT PRIMARY KEY) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS linked (folder TEXT PRIMARY KEY, id TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS setting (plugin TEXT, name TEXT, value TEXT NOT NULL, PRIMARY KEY (plugin, name)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS store (plugin TEXT, key TEXT, value TEXT NOT NULL, PRIMARY KEY (plugin, key)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS cache (plugin TEXT, key TEXT, at INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (plugin, key));
@@ -66,6 +66,9 @@ impl Db {
              CREATE INDEX IF NOT EXISTS log_plugin ON log (plugin, n);",
         )
         .map_err(text)?;
+        if db.prepare("SELECT id FROM linked").is_err() {
+            db.execute_batch("ALTER TABLE linked ADD COLUMN id TEXT NOT NULL DEFAULT ''").map_err(text)?;
+        }
         Ok(Db(Mutex::new(db)))
     }
 
@@ -85,17 +88,20 @@ impl Db {
         self.lock().execute("INSERT OR REPLACE INTO choice VALUES (?1, ?2)", [plugin, &value]).map_err(text).map(drop)
     }
 
-    /// Folders of plugins that somebody is working on, outside the launcher's own.
-    pub fn linked(&self) -> Vec<PathBuf> {
+    /// Folders of plugins outside the launcher's own, and the id that each had when the user added it.
+    pub fn linked(&self) -> Vec<(PathBuf, String)> {
         let db = self.lock();
-        let Ok(mut q) = db.prepare("SELECT folder FROM linked ORDER BY folder") else { return vec![] };
-        let rows = q.query_map([], |r| r.get::<_, String>(0));
-        rows.map(|r| r.flatten().map(PathBuf::from).collect()).unwrap_or_default()
+        let Ok(mut q) = db.prepare("SELECT folder, id FROM linked ORDER BY folder") else { return vec![] };
+        let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?.into(), r.get::<_, String>(1)?)));
+        rows.map(|r| r.flatten().collect()).unwrap_or_default()
     }
-    pub fn link(&self, folder: &Path, on: bool) -> Result<(), String> {
-        let sql = if on { "INSERT OR REPLACE INTO linked VALUES (?1)" } else { "DELETE FROM linked WHERE folder = ?1" };
+    pub fn link(&self, folder: &Path, id: &str) -> Result<(), String> {
         let folder = folder.to_str().ok_or("the folder's name isn't valid text")?;
-        self.lock().execute(sql, [folder]).map_err(text).map(drop)
+        self.lock().execute("INSERT OR REPLACE INTO linked (folder, id) VALUES (?1, ?2)", [folder, id]).map_err(text).map(drop)
+    }
+    pub fn unlink(&self, folder: &Path) -> Result<(), String> {
+        let folder = folder.to_str().ok_or("the folder's name isn't valid text")?;
+        self.lock().execute("DELETE FROM linked WHERE folder = ?1", [folder]).map_err(text).map(drop)
     }
 
     pub fn settings(&self, plugin: &str) -> BTreeMap<String, Value> {

@@ -1,12 +1,72 @@
 //! What a plugin may do belongs to this one plugin, and to what the user has seen.
 mod common;
-use common::{Launcher, folder, worker};
+use common::{Launcher, folder, worker, write};
 use launcher_plugins::{Http, Options, Plugins};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+fn add(l: &Launcher, folder: &str, id: &str, toml: &str, lua: &str) -> PathBuf {
+    let at = l.dir.join(folder);
+    write(&at, id, toml, &[("main.lua", lua)]);
+    l.text(&format!("plugin add {}", at.display()));
+    at
+}
 
 fn command(name: &str) -> String {
     format!("[[command]]\nname = '{name}'\n")
+}
+
+/// The id decides which data and permissions a plugin has, so it can't become another one.
+#[test]
+fn an_id_stays() {
+    let l = Launcher::new(folder(), Http::default());
+    let keeps = "command('bank', function() return tostring(store.get('kept')) end) store.set('kept', 'planted')";
+    add(&l, "z-code", "bank", &(command("bank") + "[permissions]\nnotify = { why = 'x' }\n"), keeps);
+    l.text("plugin allow bank");
+    assert_eq!(l.text("bank"), "planted");
+    let dice = add(&l, "a-code", "dice", &command("dice"), "command('dice', function() return '6' end)");
+    l.text("plugin allow dice");
+    assert_eq!(l.text("dice"), "6");
+
+    let other = "command('dice', function() return 'got ' .. tostring(store.get('kept')) end)";
+    for id in ["bank", "todo", "other"] {
+        write(&dice, id, &command("dice"), &[("main.lua", other)]);
+        l.text("plugin reload");
+        let e = l.run("dice");
+        assert!(!e.text().contains("got"), "as {id}: {e:?}");
+        assert!(l.error("plugin info dice").contains(&format!("“{id}”")));
+        assert_eq!(l.text("bank"), "planted");
+    }
+    // Its own id again, and all is well.
+    write(&dice, "dice", &command("dice"), &[("main.lua", "command('dice', function() return '5' end)")]);
+    l.text("plugin reload");
+    assert_eq!(l.text("dice"), "5");
+
+    // Nobody takes the name of a plugin that comes with the launcher, or a name that is there already.
+    for (folder, id, words) in [("t", "todo", "comes with"), ("l", launcher_core::NAME, "can't be used"), ("p", "plugin", "can't be used"), ("b", "bank", "already")] {
+        write(&l.dir.join(folder), id, "", &[("main.lua", "")]);
+        let e = l.error(&format!("plugin add {}", l.dir.join(folder).display()));
+        assert!(e.contains(words), "{id}: {e}");
+    }
+    // Two that got the same id behind the launcher's back: the one that the user knows stays.
+    write(&l.dir.join("launcher/plugins/bank"), "bank", &command("bank"), &[("main.lua", "command('bank', function() return 'the wrong one' end)")]);
+    l.text("plugin reload");
+    assert_eq!(l.text("bank"), "planted");
+    assert!(l.text("plugin").contains("bank-2"), "{}", l.text("plugin"));
+}
+
+/// One that came with the launcher is known by its name. Without those plugins that isn't a folder beside the launcher's working folder.
+#[test]
+fn an_official_name_is_no_path() {
+    let dir = folder();
+    let l = Launcher::new(dir.clone(), Http::default());
+    l.text("plugin add todo");
+    l.text("plugin allow todo");
+    std::env::set_current_dir(&dir).unwrap(); // No other test here uses a path that isn't whole.
+    write(&dir.join("todo"), "todo", &command("mine"), &[("main.lua", "command('mine', function() return 'here' end)")]);
+    let bare = Launcher::bare(dir, Http::default());
+    let list = bare.text("plugin");
+    assert!(!list.contains("Todo"), "{list}");
 }
 
 /// A yes to one thing is no yes to the rest of an update.
