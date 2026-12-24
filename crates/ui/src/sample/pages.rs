@@ -196,6 +196,17 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
             let keys = vec![("n".into(), "New".into())];
             Page { keys, ..page(&"long ".repeat(50_000), 1, vec![card("text", "", 0, text), card("code", "", 0, code), card("lines", "", 0, lines)]) }
         }
+        "waves" => {
+            let values: Vec<_> = (0..2000).map(|i| Some((i as f32 * 0.01).sin())).collect();
+            let series = |n: usize| Series { name: format!("Wave {n}"), values: values.clone() };
+            let chart =
+                || Body::Chart { kind: ChartKind::Line, series: (0..20).map(series).collect(), labels: vec![], unit: String::new(), selected: None };
+            let keys = vec![("n".into(), "New".into())];
+            Page {
+                keys,
+                ..page("As many charts as a plugin can send", 2, (0..50).map(|i| card(&format!("c{i}"), "Waves", i % 2, chart())).collect())
+            }
+        }
         "game" => {
             let edge = |l: &str, r: &str| Line::toned(&format!("{l}{}{r}", "─".repeat(40)), Tone::Dim);
             let line = |y: usize| {

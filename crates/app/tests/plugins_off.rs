@@ -17,6 +17,7 @@ fn launcher() {
         std::process::exit(1);
     });
     let (engine, events) = launcher_app::start().unwrap_or_else(|e| panic!("{e}"));
+    drop(std::panic::take_hook()); // Its own hides the messages below.
     engine.opened();
     for line in ["plugin reload", "plugin allow hello", "plugin enable hello", "hello", "plugin", "plugin new other", "other", "plugin info hello"] {
         let id = engine.submit(line).unwrap();

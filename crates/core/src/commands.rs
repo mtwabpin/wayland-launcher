@@ -222,7 +222,7 @@ impl Provider for Commands {
             ("theme", "[name]", "Change the colours"),
             ("alias", "[name] [= line]", "Short names for longer lines"),
             ("history", "[text]", "Lines you typed before. “history clear” forgets them"),
-            ("clear", "", "Empty the log"),
+            ("clear", "", "Empty the log, on the disk too"),
             ("config", "[reload]", "The settings, and what is wrong with them"),
         ]
         .map(|(name, usage, about)| CommandInfo { name: name.into(), usage: usage.into(), about: about.into() })
@@ -349,6 +349,10 @@ fn help(engine: &Engine, about: &str, out: &Output) -> Result<(), String> {
         out.dim(&c.about);
         if c.name == "history" {
             out.dim("A line that starts with a space runs, but isn't kept: not here, and not in the log once the launcher has restarted.");
+            out.dim("The same goes for a line with something in it that is no command. It may be a password that was meant for another window.");
+        }
+        if c.name == "clear" {
+            out.dim("The lines you typed are still in the history: “history clear” forgets them.");
         }
         if c.name == "clipboard" {
             out.dim("Passwords stay out only when the program they come from marks them as secret. Some password managers don't.");
@@ -478,6 +482,7 @@ mod tests {
         assert_eq!(run("help timer").1, "timer <time> [name]\nA countdown\nAliases that use it: tick");
         assert_eq!(run("help w").1, "“w” is short for: weather oslo");
         assert!(matches!(run("help nothing").0, State::Failed(e) if e.contains("no command “nothing”")));
+        assert!(run("help history").1.contains("“history clear” forgets them") && run("help clear").1.contains("“history clear” forgets them"));
         assert_eq!(run("history help w").1, "help w");
         assert_eq!(run("history nowhere").1, "No line with “nowhere”.");
         assert_eq!(run("clear").0, State::Done);

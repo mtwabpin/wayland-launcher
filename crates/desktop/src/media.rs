@@ -280,7 +280,7 @@ mod tests {
         let desk = Desk::new(Media::new(&bus.buses()), &[]);
         let failed = |line: &str| if let State::Failed(why) = desk.run(line, Source::User).state { why } else { String::new() };
         assert_eq!(failed("next"), "The player firefox.instance_1 can't go to the next one now");
-        assert!(failed("next friday").contains("isn't a command"));
+        assert!(!Media::new(&bus.buses()).accepts("next friday"));
         assert_eq!(["next", "ne"].map(|text| desk.search(text)[0].title.clone()), ["next", "next"]);
         assert_eq!(run(&media, "pause").unwrap(), "Paused firefox.instance_1");
         assert_eq!((asked(&film), asked(&tape)), (vec!["pause".to_string()], vec![]));

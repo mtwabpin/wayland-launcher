@@ -23,9 +23,20 @@ pub fn outside(event: &Event) {
     }
 }
 
+/// What the launcher says ends up in a file, and the message of a crash may have in it what the user has typed. So only those are written that
+/// are the same every time.
+fn crashes_tell_no_secrets() {
+    std::panic::set_hook(Box::new(|crash| {
+        let what = crash.payload().downcast_ref::<&str>().unwrap_or(&"the message isn't written down, because it may have something in it that was typed");
+        let place = crash.location().map(|l| l.to_string()).unwrap_or_default();
+        launcher_core::complain(format!("crashed at {place}: {what}"));
+    }));
+}
+
 /// Start the launcher and its socket. `Error::Running` when there is one in this Wayland session already: say so and end.
 /// Call `Engine::end` at the very end.
 pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::Error> {
+    crashes_tell_no_secrets();
     let claim = server::claim("")?;
     let commands = Commands::default();
     let config = commands.config();

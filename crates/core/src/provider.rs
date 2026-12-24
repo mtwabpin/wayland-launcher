@@ -29,11 +29,13 @@ pub trait Provider: Send + Sync + 'static {
         vec![]
     }
     /// What the user can do about a line that nobody runs, as a whole sentence: how to add the plugin for it, or how to switch it on. None if it
-    /// means nothing to you either. Only asked when the line has failed, so it may take a moment.
+    /// means nothing to you either. Only asked about lines that nobody runs, not while the user types, so it may take a moment. A line without a
+    /// hint may be a password that was meant for another window, and never reaches the disk: so only answer what you are sure of.
     fn hint(&self, _line: &str) -> Option<String> {
         None
     }
     /// Lines without a command word that this provider runs: "$ ls", "18 * 1.21". Asked in the order the providers were added.
+    /// They are kept in the log, so say no to what only looks a little like it.
     fn accepts(&self, _line: &str) -> bool {
         false
     }

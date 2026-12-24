@@ -6,6 +6,9 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **Power off, restart and log out ask first**, and a second Enter within 30 seconds does it. Lock and suspend run at once, because nothing is lost by them.
 - **The confirmed form ("poweroff now") isn't kept in the history**, so Up and Enter can't switch the computer off.
 - **A line that starts with a space isn't kept**, neither in the history nor in the log on disk, as in most shells: for lines with something private in them.
+- **A line with a command that nobody knows never reaches the disk**, and neither do its error and the text of a crash: it may be a password that was
+  meant for another window. The open log and the Up key have it until the launcher ends, so that a typo can be corrected.
+- **What begins with `$` is always a shell line, and is kept**, even if it was a password: `$` says "run this", and a shell keeps it too.
 - **A private timer or reminder stays in the file of timers**, or a restart would lose it, but nothing about it goes into the saved log. While
   one is pending, listing and stopping timers isn't saved either, because the answer has its name in it.
 - **The clipboard history is off by default**: most desktop shells keep one, and a second one only doubles the copies of private text.
@@ -99,7 +102,8 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **`launcher run` is no press, only `launcher run --show` is, and only while the window is hidden:** a status bar may run a line every second,
   also while the user types a password. With `--show` it is a key of the compositor, or something that opens the window in plain sight.
 - **A page shows at most 1000 lines and 100,000 characters of text, code and grids,** 2000 in one line and 300 in a title or a cell, and says what
-  was left out. The window lays out all text for each frame, so more than that would make it stand still. Charts have no such limit yet.
+  was left out. The window lays out all text for each frame, so more than that would make it stand still. All charts of a page
+  have 40,000 values together, as many as one chart can have: with fifty such charts, Escape took half a second and the window 287 MB.
 - **Of the news for a page the window reads only the newest,** because a plugin that is quicker than the window would fill the memory.
 - **Pages carry the bytes of a picture, not its path:** a path could point to another file by the time the window opens it.
 - **The branch `release` is moved by hand**, after a version was tested and is in the cache.

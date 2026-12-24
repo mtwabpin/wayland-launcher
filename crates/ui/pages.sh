@@ -6,7 +6,7 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}
-parts=(question late todo form charts pictures load shaders themes wallpaper outside)
+parts=(question late todo form charts pictures load shaders themes wallpaper outside unknown)
 limit=70 # Seconds for one part.
 
 question() {
@@ -123,6 +123,9 @@ load() {
   say "which doesn't take it back" bar busy-wheel busy-later
   wtype -k Right; sleep 0.3; shot busy-key; say "but a key does" not bar busy-later busy-key
   start long; page long; sleep 0.5; shot long; wtype n; say "far too much text doesn't hold up the window" until_yes 1 told 'Key("n")'
+  start waves; page waves; sleep 0.5; shot waves
+  local took; took=$(for i in 1 2 3; do wtype -k Down; answer n; done | sort -n | head -1)
+  say "nor do far too many charts: a key takes $took ms" test "$took" -lt 250
   start game; page game; shot game
   wtype -k space; sleep 0.2; say "a game gets its keys" told 'Key("space")'
   say "and needs no processor time while nothing changes: $(cpu 2) ms in 2 s" test "$(cpu 2)" -lt 5
@@ -217,9 +220,37 @@ outside() {
   say "but with the window hidden, --show opens it with the page, which has the keyboard" top outside-page outside-run
 }
 
+unknown() {
+  # A line that nobody knows may be a password for another window: it can be corrected as long as the launcher runs, and is in none of its files.
+  export XDG_DATA_DIRS="$shots/none"
+  real() { "$bin/launcher-ui" --seconds 40 --show >> "$shots/unknown.log" 2>&1 & pid=$!; await 10 mapped; sleep 0.5; }
+  : > "$shots/unknown.log"; rm -f "${shots:?}/corrected"
+  real; shot unknown-before; wtype "xyzzy\$ echo right > '$shots/corrected'"; sleep 0.3; wtype -k Return; sleep 0.6; shot unknown-said
+  "$bin/launcher" run 'plover xyzzy' >/dev/null 2>&1 || true; sleep 0.3
+  "$bin/launcher" hide; await 3 not mapped; "$bin/launcher" show; await 3 mapped; sleep 0.6; shot unknown-still
+  say "the log still has it when the window comes back" not body unknown-before unknown-still
+  wtype -k Up; sleep 0.3; shot unknown-up; wtype -k Home -k Delete -k Delete -k Delete -k Delete -k Delete; sleep 0.3; shot unknown-corrected; wtype -k Return; sleep 0.6
+  say "the arrow key brings it back, to correct it" grep -qx right "$shots/corrected"
+  files() { grep -rlae "$1" "$HOME" "$shots/unknown.log"; }
+  say "the corrected line is saved" until_yes 3 files 'echo right'
+  say "and nothing of the other one, while it runs" not files xyzzy
+  "$bin/launcher" quit; wait $pid 2>/dev/null || true
+  say "nor when it has ended" not files xyzzy
+  real; shot unknown-after; wtype -k Up; sleep 0.3; shot unknown-after-up
+  "$bin/launcher" quit; wait $pid 2>/dev/null || true
+}
+
+body() { cmp -s <(middle "$1") <(middle "$2"); } # The same below the prompt and above the line of keys?
+middle() { magick "$shots/$1.png" -crop 900x500+460+260 +repage rgb:-; }
 top() { cmp -s <(line "$1") <(line "$2"); } # The same first line: the title of a page with the keyboard, or the prompt?
 line() { magick "$shots/$1.png" -crop 900x60+460+175 +repage rgb:-; }
 told() { local what; for what in "${@:-.}"; do grep -qE "^page .*$(sed 's/[(){}]/\\&/g' <<< "$what")" "$log" || return 1; done; }
+# Milliseconds until the page gets a key once more. Above all what a frame of the page takes, because the next key waits for it.
+answer() {
+  local before from; before=$(grep -c "Key(\"$1\")" "$log" || true); from=$(date +%s%N)
+  wtype "$1"; until_yes 3 more "$before" "$1" || true; echo $((($(date +%s%N) - from) / 1000000))
+}
+more() { (($(grep -c "Key(\"$2\")" "$log") > $1)); }
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
 not() { ! "$@"; }
 until_yes() { local i; for ((i = 0; i < $1 * 20; i++)); do "${@:2}" && return; sleep 0.05; done; return 1; }
