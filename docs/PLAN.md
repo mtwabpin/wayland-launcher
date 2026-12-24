@@ -150,8 +150,8 @@ A crash in a plugin or shader can't take down the launcher.
 
 | Part | Choice | Why |
 |---|---|---|
-| Window and UI | GTK4 with `gtk4-layer-shell` | Input methods, accessibility, text selection, emoji and scaling already work. Walker and Anyrun use GTK4 too |
-| Shaders | `glow` and EGL; `GtkGLArea` for previews and cards | Same GLSL everywhere |
+| Window and UI | GPUI 0.3 (Apache-2.0), with GPUI Kit components | Drawn on the GPU, all Rust. Layer shell, Wayland input methods, fractional scaling and accessibility are in its Linux code |
+| Shaders | `glow` and EGL in our own renderer; cards and previews arrive in the UI as images | GPUI 0.3 has no public way to add a custom shader on Linux |
 | Lua | `mlua`, Lua 5.4 | Memory limit and instruction hooks |
 | JavaScript | `rquickjs` | Memory limit and interrupt handler. The limit is ignored with its `rust-alloc` feature, so keep that off |
 | Sandbox | Landlock, seccomp, empty network namespace | Proven or replaced in milestone 0 |
@@ -159,8 +159,17 @@ A crash in a plugin or shader can't take down the launcher.
 | Desktop services | `zbus` | |
 | Fuzzy search | `nucleo-matcher` | |
 
-Main alternative to GTK4: Skia or a Rust toolkit such as Slint, for full control of drawing at the cost of building text input
-and accessibility ourselves. Milestone 0 decides.
+**Toolkits compared** (published source, December 2026)
+| Toolkit | For | Against |
+|---|---|---|
+| **GPUI** | See above. A GPUI Wayland shell with a launcher already exists | Before 1.0, so updates can break us. Its docs ask apps to patch two dependencies. No custom shaders on Linux |
+| Iced | Custom GPU drawing inside the UI | Layer shell comes from a separate project; no accessibility code found |
+| Slint | Stable 1.x, accepts OpenGL textures | No layer shell found |
+| Freya, Dioxus Native | New and pleasant to write | No layer shell found |
+| GTK4 | Most mature, runs our GLSL directly | A C library underneath, and harder to give its own look |
+
+GTK4 is the fallback if GPUI fails milestone 0. Only `crates/ui` may depend on the toolkit, so a change stays in one place.
+The GPUI version is pinned and updated on purpose, not automatically.
 
 ```
 crates/core        commands, parser, log, timers, config. No GTK, no Wayland
@@ -169,7 +178,7 @@ crates/worker      Lua and QuickJS, sandbox
 crates/desktop     apps, windows, D-Bus services
 crates/shader      header parser, GLSL renderer, image export
 crates/wallpaper   background process
-crates/ui          GTK4 window and pages
+crates/ui          GPUI window and pages
 crates/cli         command line
 ```
 
@@ -179,7 +188,7 @@ opens as a normal window and wallpapers are exported images.
 ## 8. Milestones
 | # | Result | Done when |
 |---|---|---|
-| 0 | **Prove the risky parts** | On Umbriel: a GTK4 layer window opens over other apps, takes typing and an input method, and gets blur. A GLSL wallpaper runs on every monitor and pauses. A Lua and a JS worker cannot read the home folder or open a socket. All of it builds with `nix build` |
+| 0 | **Prove the risky parts** | On Umbriel: a GPUI layer window opens over other apps, takes typing and an input method, and gets blur. It scrolls a 10,000-line log smoothly and shows a live GLSL card. Start-up time and memory are measured. A GLSL wallpaper runs on every monitor and pauses. A Lua and a JS worker cannot read the home folder or open a socket. All of it builds with `nix build` |
 | 1 | **A launcher you can use daily** | Apps, `$` commands, calculator, dates, log, aliases, themes, config, CLI. Opens within 100 ms of the key press and uses no CPU when idle |
 | 2 | **Plugins** | Commands, live search results, timers, events, storage, HTTP, permission screen, `plugin new`, reload on save. The same test set passes in Lua and JavaScript |
 | 3 | **Pages** | All cards except web. Official todo, notes, weather and feeds plugins use only the public API |
@@ -203,7 +212,7 @@ shaders and wallpaper. `plugin-api` and the messages between processes are agree
 | Risk | Answer |
 |---|---|
 | Scope: this is a large project | Each milestone is useful alone. Nothing from a later one starts early |
-| GTK4 limits the look or opens too slowly | Measured in milestone 0, before anything depends on it |
+| GPUI changes often, or a Linux feature is incomplete | Pinned version, one crate that touches it, tested in milestone 0 with GTK4 as fallback |
 | Animated wallpapers drain the battery | Still picture by default on battery |
 | `exec` weakens the sandbox | Named programs only, clear warning, off by default |
 | Text is hard to read over a picture | The panel gets its own contrast treatment, not just a theme color |
