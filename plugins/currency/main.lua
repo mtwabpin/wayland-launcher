@@ -1,6 +1,6 @@
 -- Rates: Frankfurter (frankfurter.dev), a blend of what central banks publish.
 -- All of them are fetched together and kept, so nobody else learns what is converted.
-local RATES = "https://api.frankfurter.dev/v2/rates?base=eur"
+local RATES = "https://api.frankfurter.dev/v2/rates"
 local FRESH = 12 * 3600
 local DAY = 24 * 3600
 
@@ -21,7 +21,7 @@ local WHOLE = { JPY = true, KRW = true, VND = true, CLP = true, ISK = true, PYG 
 
 local function fetch()
   local rates, day, count = { EUR = 1 }, "", 0
-  local rows = http.json(RATES)
+  local rows = http.json(RATES, { query = { base = "eur" } })
   for _, row in ipairs(type(rows) == "table" and rows or {}) do
     if type(row) == "table" and type(row.quote) == "string" and type(row.rate) == "number" and row.rate > 0 and row.rate < math.huge then
       rates[row.quote], count = row.rate, count + 1
@@ -34,6 +34,9 @@ local function fetch()
   return kept
 end
 
+-- What went wrong, without the place in this file.
+local function reason(problem) return (tostring(problem):gsub("^main%.lua:%d+: ", "")) end
+
 -- Old rates are better than none. While the user types, they are also better than waiting.
 local function load(typing)
   local kept = store.get("rates")
@@ -41,7 +44,7 @@ local function load(typing)
   local ok, new = pcall(fetch)
   if ok then return new end
   if kept then return kept end
-  error(new, 0)
+  error(reason(new), 0)
 end
 
 local function day_of(kept)
@@ -73,7 +76,7 @@ end
 local function read(text, rates)
   text = text:lower()
   for symbol, name in pairs(SYMBOLS) do text = text:gsub(symbol, " " .. name .. " ") end
-  text = text:gsub("(%d)(%a)", "%1 %2"):gsub("(%a)(%d)", "%1 %2")
+  text = text:gsub("=", " = "):gsub("(%d)(%a)", "%1 %2"):gsub("(%a)(%d)", "%1 %2")
   local amount, codes = nil, {}
   for word in text:gmatch("%S+") do
     local n = number(word)
@@ -135,11 +138,10 @@ local function chart(kept)
   local from, to = code(shown.from, kept.rates), code(shown.to, kept.rates)
   local empty = { id = "chart", title = "Last 90 days", text = "No chart for this pair", tone = "dim", column = 2 }
   if not (from and to) or from == to then return empty end
-  local start = time.format(time.now() - 90 * DAY, "%Y-%m-%d")
-  local url = ("https://api.frankfurter.dev/v2/rates?base=%s&quotes=%s&from=%s"):format(from:lower(), to:lower(), start)
-  local ok, rows = pcall(http.json, url, { cache = "12h" })
+  local query = { base = from:lower(), quotes = to:lower(), from = time.format(time.now() - 90 * DAY, "%Y-%m-%d") }
+  local ok, rows = pcall(http.json, RATES, { query = query, cache = "12h" })
   if not ok then
-    empty.text = "The chart needs the internet: " .. tostring(rows)
+    empty.text = "No chart: " .. reason(rows)
     return empty
   end
   local values, labels = {}, {}
@@ -155,7 +157,7 @@ local function others(kept)
   for _, to in ipairs(list(kept.rates)) do
     if to ~= from then rows[#rows + 1] = { to, figure(convert(1, from, to, kept), 5), figure(convert(1, to, from, kept), 5) } end
   end
-  return { id = "others", head = { "", "1 " .. from .. " is", "in " .. from }, table = rows }
+  return { id = "others", head = { "", "For 1 " .. from, "One costs, in " .. from }, table = rows }
 end
 
 local function open_page()

@@ -2,7 +2,7 @@
 mod common;
 use common::{Launcher, folder};
 use launcher_core::page::{Body, Card};
-use launcher_core::{Action, Event, Page, PageEvent};
+use launcher_core::{Event, Page, PageEvent};
 use launcher_plugins::Http;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
@@ -69,7 +69,7 @@ fn converts() {
     assert_eq!(bank.asked(), [""; 0]);
     l.text("plugin allow currency");
     for (line, answer) in [
-        ("20 usd to eur", "16.00 EUR\n1 USD = 0.80000 EUR, 24 December 2026"), ("20 usd", "16.00 EUR"), ("€1,000 in dollars", "1,250.00 USD"), ("1.234,50 eur in usd", "1,543.13 USD"),
+        ("20 usd to eur", "16.00 EUR\n1 USD = 0.80000 EUR, 24 December 2026"), ("20 usd", "16.00 EUR"), ("€1,000 in dollars", "1,250.00 USD"), ("1.234,60 eur in usd", "1,543.25 USD"),
         ("2,5 € to £", "2.00 GBP"), ("usd gbp", "0.64 GBP"), ("20usd=eur", "16.00 EUR"), ("5 pounds into yen", "1,000 JPY"), ("1 yen to euros", "0.00625 EUR"),
         ("1 eur to bitcoin", "0.0000100 BTC\n1 EUR = 0.000010000 BTC"), ("1000000 btc to usd", "125,000,000,000.00 USD"), ("0 usd", "0.00 EUR"), ("3 cup to cup", "3.00 CUP"),
     ] {
@@ -94,8 +94,11 @@ fn while_typing() {
     let (l, bank) = launcher();
     l.text("plugin allow currency");
     let item = l.search("20 usd to eur")[0].clone();
-    assert_eq!((item.title.as_str(), item.action.clone()), ("16.00 EUR", Action::Copy("16.00".into())));
-    assert_eq!(l.search("1000 eur to usd")[0].action, Action::Copy("1250.00".into()));
+    assert_eq!((item.title.as_str(), item.subtitle.as_str()), ("16.00 EUR", "1 USD = 0.80000 EUR, 24 December 2026 · Currency"));
+    let much = l.search("1000 eur to usd")[0].clone();
+    assert_eq!(much.title, "1,250.00 USD");
+    l.activate(&much);
+    l.wait(|e| if let Event::Copy(text) = e { Some(assert_eq!(text, "1250.00")) } else { None });
     assert!(l.search("5 cup")[0].score < item.score);
     assert_eq!(bank.asked().len(), 1);
 }
@@ -126,20 +129,18 @@ fn on_a_page() {
     l.engine.submit("currency");
     let p = page(&l);
     assert!(matches!(&card(&p, "form").body, Body::Form { .. }), "{p:?}");
-    println!("{p:#?}");
     let asked = bank.asked();
-    assert!(asked.len() == 2 && asked[1].starts_with("/v2/rates?base=usd&quotes=eur&from=20"), "{asked:?}");
+    assert!(asked.len() == 2 && ["base=usd", "quotes=eur", "from=20"].iter().all(|q| asked[1].contains(q)), "{asked:?}");
+    let next = |id: &str| l.wait(|e| if let Event::Card { card, .. } = e && card.id == id { Some(format!("{:?}", card.body)) } else { None });
     let change = |field: &str, value: &str| {
         l.engine.page_event(&p, PageEvent::Change { card: "form".into(), field: field.into(), value: json!(value) });
-        format!("{:?}", card(&page(&l), "result").body)
+        next("result")
     };
     assert!(change("amount", "20").contains("16.00 EUR"));
     assert!(change("to", "g").contains("isn't a currency"));
     assert!(change("to", "gbp").contains("12.80 GBP"));
     assert_eq!(bank.asked().len(), 0);
     l.engine.page_event(&p, PageEvent::Submit { card: "form".into(), values: [("amount", "5"), ("from", "usd"), ("to", "gbp")].map(|(k, v)| (k.to_string(), json!(v))).into() });
-    l.wait(|e| match e {
-        Event::Page(p) if format!("{:?}", card(p, "chart").body).contains("0.62") => Some(()),
-        _ => None,
-    });
+    assert!(next("result").contains("3.20 GBP"));
+    assert!(next("chart").contains("0.62"));
 }

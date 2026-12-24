@@ -29,3 +29,4 @@ default = "USD, GBP, JPY, CHF, CNY"
 
 [permissions]
 internet = { hosts = ["api.frankfurter.dev"], why = "Gets the rates of all currencies, twice a day at most. What you convert is only sent for the chart on its page, and never the amount" }
+copy = { why = "Enter on a result copies the amount" }
