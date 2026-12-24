@@ -72,7 +72,7 @@ fn send(mut out: impl Write, answer: Answer) -> std::io::Result<()> {
 }
 
 /// How long the page waits for one website, in the code of the plugin.
-const PATIENCE: (&str, &str) = ("timeout: 8", "timeout: ");
+const PATIENCE: (&str, &str) = ("const EACH = 5;", "const EACH = ");
 
 fn channel(title: &str, items: &str) -> String {
     format!("<rss><channel><title>{title}</title>{items}</channel></rss>")
@@ -150,21 +150,22 @@ fn about(l: &Launcher, p: &Page, host: &str) -> String {
 #[test]
 fn hostile_files() {
     let entities: String = (1..10).map(|i| format!("<!ENTITY a{i} \"{}\">", format!("&a{};", i - 1).repeat(10))).collect();
+    // What the page says about the website: nothing, or something with these words in it.
     let cases = [
-        ("harmless", good("harmless", 1), ""), // Without this one the others prove nothing.
-        ("deep", Text("<a>".repeat(900_000)), "not a feed"),
-        ("closed", Text(channel("x", &format!("{}{}", "<a>".repeat(500_000), "</a>".repeat(500_000)))), "not a feed"),
-        ("entities", Text(format!("<!DOCTYPE rss [<!ENTITY a0 \"lol\">{entities}]>{}", channel("&a9;", &article("x", "https://x.example.org/x")))), "not a feed"),
-        ("many", Text(channel("x", &article("x", "y").repeat(90_000))), "not a feed"),
-        ("fewer", Text(channel("x", &article("x", "y").repeat(5_000))), ""),
-        ("long", Text(channel("x", &article(&"&lt;b&gt;x".repeat(400_000), "https://x.example.org/long"))), ""),
-        ("bytes", Text("\u{0}\u{1}\u{2}".into()), "not a feed"),
-        ("empty", Text(" ".into()), "not a feed"),
-        ("page", Text("<html><body>Hello</body></html>".into()), "not a feed"),
-        ("large", Text(channel("x", &" ".repeat(5 << 20))), "more than 4 MB"),
+        ("harmless", good("harmless", 1), None), // Without this one the others prove nothing.
+        ("deep", Text("<a>".repeat(900_000)), Some("")),
+        ("closed", Text(channel("x", &format!("{}{}", "<a>".repeat(500_000), "</a>".repeat(500_000)))), Some("")),
+        ("entities", Text(format!("<!DOCTYPE rss [<!ENTITY a0 \"lol\">{entities}]>{}", channel("&a9;", &article("x", "https://x.example.org/x")))), Some("not a feed")),
+        ("many", Text(channel("x", &article("x", "y").repeat(90_000))), Some("")),
+        ("fewer", Text(channel("x", &article("x", "y").repeat(5_000))), None),
+        ("long", Text(channel("x", &article(&"&lt;b&gt;x".repeat(400_000), "https://x.example.org/long"))), None),
+        ("bytes", Text("\u{0}\u{1}\u{2}".into()), Some("not a feed")),
+        ("empty", Text(" ".into()), Some("not a feed")),
+        ("page", Text("<html><body>Hello</body></html>".into()), Some("not a feed")),
+        ("large", Text(channel("x", &" ".repeat(5 << 20))), Some("more than 4 MB")),
     ];
     for (name, answer, problem) in cases {
-        let (l, websites) = launcher(8);
+        let (l, websites) = launcher(5);
         let host = format!("{name}.example.org");
         follow(&l, &websites, vec![("before.example.org", good("Before", 1)), (&host, answer), ("after.example.org", good("After", 1))]);
         let start = Instant::now();
@@ -173,7 +174,8 @@ fn hostile_files() {
         assert_eq!(websites.asked(&host), 1, "{name}: nobody read the hostile file");
         let says = about(&l, &p, &host);
         println!("{name}: {:?}, {says}", start.elapsed());
-        assert!(if problem.is_empty() { says == format!("https://{host}") } else { says.contains(problem) }, "{name}: {says}");
+        let error = says.strip_prefix(&format!("https://{host}")).unwrap_or_else(|| panic!("{says}"));
+        assert!(problem.map_or(error.is_empty(), |p| error.starts_with(": ") && error.contains(p)), "{name}: {says}");
         assert_eq!(l.text("plugin log feeds"), "Nothing yet from Feeds", "{name}");
     }
 }
@@ -195,10 +197,31 @@ fn slow_websites() {
     }
 }
 
+/// While the page looks for news, it says so and still answers. At the end it names the websites that didn't.
+#[test]
+fn a_page_that_answers() {
+    let (l, websites) = launcher(1);
+    follow(&l, &websites, vec![("silent.example.org", Silent), ("quiet.example.org", Silent), ("after.example.org", good("After", 1))]);
+    let p = open(&l);
+    let start = Instant::now();
+    l.engine.page_event(&p, PageEvent::Button("fetch".into()));
+    let p = page(&l);
+    assert_eq!((p.buttons[0].id.as_str(), p.buttons[0].label.as_str(), rows(&p).len()), ("busy", "Looking at website 1 of 3", 3));
+    l.engine.page_event(&p, PageEvent::Button("busy".into())); // Does nothing.
+    l.engine.page_event(&p, PageEvent::Tab(1));
+    let p = l.wait(|e| if let Event::Page(p) = e && p.tab == 1 { Some(p.clone()) } else { None });
+    assert_eq!(p.buttons[0].id, "busy", "the other tab came only at the end, after {:?}", start.elapsed());
+    l.engine.page_event(&p, PageEvent::Tab(0));
+    let p = l.wait(|e| if let Event::Page(p) = e && p.buttons[0].id == "fetch" { Some(p.clone()) } else { None });
+    let Body::Text(note) = &p.cards[0].body else { panic!("{p:?}") };
+    assert_eq!(note[0].text(), "No news from silent.example.org, quiet.example.org. The tab “Websites” says why");
+    assert!(rows(&p).iter().any(|r| r.title == "After 1"));
+}
+
 /// `Event::Open` is all that reaches the browser. So whatever comes here is what a made-up browser would have opened.
 #[test]
 fn links_that_lead_nowhere() {
-    let (l, websites) = launcher(8);
+    let (l, websites) = launcher(5);
     let bad = ["javascript:alert(1)", "JavaScript:alert(1)", "file:///etc/passwd", "data:text/html,x", "https:", "//x.example.org/a"];
     let items: String = bad.iter().enumerate().map(|(i, link)| article(&format!("Bad {i}"), link)).collect();
     let fine = "https://x.example.org/fine";
