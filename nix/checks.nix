@@ -30,6 +30,18 @@ let
   };
   broken = lib.attrNames (lib.filterAttrs (_: ok: !ok) rules);
   machine = configuration self.inputs.nixpkgs "x86_64-linux" { package = standIn; settings = { results = 6; aliases.gs = "$ git status"; }; };
+  plugin = pkgs.linkFarm "planted-plugin" {
+    "plugin.toml" = (pkgs.formats.toml { }).generate "plugin.toml" {
+      id = "planted"; name = "Planted"; version = "1.0.0"; api = 1; main = "main.lua"; about = "For the test";
+      command = [ { name = "hello"; about = "Says hello"; } ];
+    };
+    "main.lua" = pkgs.writeText "main.lua" ''
+      command("hello", function(args)
+        store.set("times", (store.get("times") or 0) + 1)
+        log("hello " .. args[1] .. ", " .. store.get("times") .. " time, " .. (io and "with" or "without") .. " files")
+      end)
+    '';
+  };
 in
 {
   module = assert lib.assertMsg (broken == [ ]) "not true any more: ${lib.concatStringsSep "; " broken}";
@@ -103,7 +115,7 @@ in
     '';
   };
 
-  # The finished package in a virtual machine with a compositor: it starts with the session, reads its settings, and an app it opens gets a
+  # The finished package in a virtual machine with a compositor: it starts with the session, reads its settings, runs a plugin, and an app it opens gets a
   # systemd scope of its own, so that the app outlives it. This one compiles the launcher, if the cache doesn't have it.
   real = pkgs.testers.runNixOSTest {
     name = "${name}-real";
@@ -131,6 +143,13 @@ in
       user("systemctl --user start sway")
       machine.wait_until_succeeds("su - somebody -c 'XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1 ${name} status'", timeout=120)
       print(user("${name} status; systemctl --user status ${name} --no-pager"))
+
+      # A plugin in its sandbox.
+      folder = "~somebody/.local/share/${name}/plugins/planted"
+      machine.succeed(f"install -d -o somebody {folder} && cp ${plugin}/* {folder}/")
+      user("${name} run --wait \"plugin reload\"; ${name} run --wait \"plugin allow planted\"")
+      said = user("${name} run --wait \"hello VM\"")
+      assert said == "hello VM, 1 time, without files", said
 
       # Through an alias from the settings.
       user("${name} run --wait pl")
