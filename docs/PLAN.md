@@ -2,6 +2,9 @@
 
 Working title. Status: draft for the owner to approve. Written 2026-12-24.
 
+**Interactive mockup:** `docs/mockup/index.html`, open it in a browser. It shows the prompt, log, pages and shaders with sample data.
+It is there to choose the look and window style, not code to build on.
+
 ## 1. What we are building
 A keyboard-first launcher for Wayland, written in Rust. You press a key, type in one prompt, and it opens
 apps, runs commands and shows results in a log you can scroll back through. Lua and JavaScript plugins add
@@ -134,7 +137,8 @@ is open**, so it can update one card instead of redrawing everything. Text is sh
   battery saver, when idle, and when a window is full screen.
 
 **Starter gallery:** a short script converted Kolahal's 125 shared shaders (MIT licence) to GLSL, and 123 compiled. The other two
-use a reserved word as a name. This checked compiling only, not how they look. It is a bonus, not a requirement.
+use a reserved word as a name. Chrome accepts one of those two, and drew all
+124 once: the scenes look right in landscape, while effects that need touch or text on screen stay blank. It is a bonus, not a requirement.
 
 **With Noctalia:** both draw a wallpaper, so only one can own the background. Either turn Noctalia's off, or export an image and give it to Noctalia.
 
