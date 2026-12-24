@@ -1,0 +1,117 @@
+//! Made-up apps and commands for `check.sh`, so that the window can be tried without the other parts. Not in release builds.
+use launcher_core::{
+    Action, Activation, After, Block, Call, Engine, Event, Icon, Item, Kind, Line, Output, Provider, Query, Span, Tone, config::Config, store::Memory,
+};
+use serde_json::{Value, json};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
+    Engine::new(Config::default(), Arc::new(Memory::default()), vec![Arc::new(Sample(icons))])
+}
+
+struct Sample(PathBuf);
+
+const APPS: [(&str, &str); 12] = [
+    ("Firefox", "Web browser"),
+    ("Terminal", "Command line"),
+    ("Files", "Browse folders"),
+    ("Code editor", "Write programs"),
+    ("Notes", "Write things down"),
+    ("Music", "Play songs"),
+    ("Messages", "Chat"),
+    ("Photos", "Look at pictures"),
+    ("Video player", "Watch films"),
+    ("Blender", "3D modelling"),
+    ("Font viewer", "Look at fonts"),
+    ("Settings", "System settings"),
+];
+
+impl Sample {
+    fn app(&self, name: &str, about: &str, matched: Vec<u32>, score: i32) -> Item {
+        let file = ["svg", "png"].map(|e| self.0.join(format!("{name}.{e}"))).into_iter().find(|p| p.exists());
+        Item {
+            id: format!("{name}.desktop"),
+            title: name.into(),
+            subtitle: about.into(),
+            icon: file.map_or(Icon::None, Icon::File),
+            kind: Kind::App,
+            matched,
+            score,
+            action: Action::Activate(json!(name)),
+            more: vec![],
+            provider: String::new(),
+        }
+    }
+}
+
+impl Provider for Sample {
+    fn id(&self) -> &str {
+        "sample"
+    }
+    fn search(&self, query: &Query) -> Vec<Item> {
+        let text = query.text.trim().to_lowercase();
+        let mut out: Vec<Item> = vec![];
+        for (i, (name, about)) in APPS.iter().enumerate() {
+            let Some(at) = name.to_lowercase().find(&text) else { continue };
+            let score = if at == 0 { 900 } else { 500 };
+            out.push(self.app(name, about, (at..at + text.len()).map(|i| i as u32).collect(), score - i as i32));
+        }
+        let own = |title: &str, about: &str, kind, icon: &str, score| Item {
+            id: format!("own:{title}"),
+            title: title.into(),
+            subtitle: about.into(),
+            icon: Icon::Builtin(icon.into()),
+            kind,
+            matched: vec![],
+            score,
+            action: Action::Run(query.text.clone()),
+            more: vec![],
+            provider: String::new(),
+        };
+        if text == "12 * 7.5" {
+            out.push(own("90", "Sum", Kind::Answer, "sum", 2000));
+        }
+        if let Some(line) = text.strip_prefix('$') {
+            out.push(own(line.trim(), "Output goes in the log", Kind::Command, "terminal", 2000));
+        }
+        out
+    }
+    fn accepts(&self, line: &str) -> bool {
+        line.starts_with('$') || line == "12 * 7.5"
+    }
+    fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
+        println!("ran {}", call.line);
+        let span = |text: &str, tone| Span { text: text.into(), tone, bold: false };
+        match call.line.as_str() {
+            "12 * 7.5" => out.big("90"),
+            "$ many" => {
+                let b = out.block(Block::Output(vec![]));
+                for i in 0..400 {
+                    out.append(b, vec![Line(vec![span(&format!("{i:>4} "), Tone::Dim), span("some output of a program", Tone::Normal)])]);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            "$ wait" => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                out.on_stop(move || drop(tx.send(())));
+                let stopped = rx.recv_timeout(Duration::from_secs(20)).is_ok();
+                println!("stopped {stopped}");
+            }
+            "$ everything" => {
+                out.text("Rain from 14:00, heaviest around 18:00. Take an umbrella, because this line is long enough to be wrapped onto a second one in the log.");
+                out.block(Block::Output(vec![Line::plain("On branch main"), Line(vec![span("nothing to commit", Tone::Good), span(", ", Tone::Normal), span("working tree clean", Tone::Info)])]));
+                out.block(Block::Progress { value: 0.72, label: "72%, about 4 h 10 min left".into() });
+                let row = |a: &str, b: &str, c: &str| vec![a.to_string(), b.into(), c.into()];
+                out.block(Block::Table { head: row("Name", "Size", "Changed"), rows: vec![row("Cargo.toml", "1.2 KB", "today"), row("target", "4.8 GB", "yesterday")] });
+                out.block(Block::List(vec![self.app("Firefox", "Web browser", vec![], 0), self.app("Notes", "Write things down", vec![], 0)]));
+                return Err("and one error".into());
+            }
+            _ => out.text("Done."),
+        }
+        Ok(())
+    }
+    fn activate(&self, data: &Value, activation: &Activation) -> Result<After, String> {
+        println!("activated {} with a token of {} characters", data.as_str().unwrap_or_default(), activation.token.as_ref().map_or(0, String::len));
+        Ok(After::Hide)
+    }
+}
