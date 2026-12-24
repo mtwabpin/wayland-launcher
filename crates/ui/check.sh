@@ -70,6 +70,10 @@ inside() {
   wtype zebr; sleep 0.3; shot real; wtype -k Return
   say "Enter starts a real program" until_yes 3 test -e "$shots/started"
   say "and hides the window" until_yes 3 not mapped
+  # Half a second after the start, the first window would empty its prompt. The next one may have the same text.
+  rm -f "${shots:?}/started"; "$bin/launcher" show zebr; await 3 mapped; sleep 0.3; wtype -k Return; await 3 test -e "$shots/started"; await 3 not mapped
+  rm -f "${shots:?}/started"; "$bin/launcher" show zebr; await 3 mapped; sleep 0.7; wtype -k Return
+  say "shown again at once with the same text, it keeps the text" until_yes 3 test -e "$shots/started"; "$bin/launcher" hide; await 3 not mapped
   "$bin/launcher" show; await 3 mapped; sleep 0.3; wtype zebr; sleep 0.4; wtype -k Right; sleep 0.2; shot menu
   wtype -k Down; sleep 0.1; wtype -k Return
   say "the right arrow key lists what else an app can do, and Enter does it" until_yes 3 test -e "$shots/second"
