@@ -54,12 +54,13 @@ pub trait Provider: Send + Sync + 'static {
 pub struct Query {
     pub text: String,
     pub(crate) number: u64,
+    pub(crate) round: u64,
     pub(crate) latest: Arc<AtomicU64>,
 }
 
 impl Query {
     pub fn new(text: &str) -> Query {
-        Query { text: text.into(), number: 0, latest: Arc::default() }
+        Query { text: text.into(), number: 0, round: 0, latest: Arc::default() }
     }
     /// Another key was pressed: nobody wants this answer any more.
     pub fn cancelled(&self) -> bool {
@@ -87,9 +88,11 @@ pub struct Call {
     pub rest: String,
     /// The text of the command before the pipe.
     pub input: Option<String>,
+    /// For what this command opens.
+    pub activation: Activation,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activation {
     /// An xdg-activation token, so that the compositor lets the new window have the focus.
     pub token: Option<String>,
