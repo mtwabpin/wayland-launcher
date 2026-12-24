@@ -3168,6 +3168,16 @@ dependencies = [
 [[package]]
 name = "launcher-shader"
 version = "0.1.0"
+dependencies = [
+ "glow",
+ "image",
+ "khronos-egl",
+ "launcher-core",
+ "libc",
+ "png",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "launcher-tools"
