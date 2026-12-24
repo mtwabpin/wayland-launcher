@@ -3,11 +3,14 @@ A plugin adds commands, search results, timers and pages. It is a folder with a 
 (QuickJS). Both languages have the same functions. Each run is a process of its own in a sandbox: no files, no internet, no programs, except
 through the functions below, and only what the user agreed to.
 
+    plugin                    what is installed, and what comes with the launcher
+    plugin add todo           use one that comes with the launcher: todo, notes, weather, feeds
     plugin new hello          make a plugin to start from (“plugin new hello js” for JavaScript)
     plugin add ~/code/hello   use a folder from somewhere else
-    plugin                    what is installed. Also: info, allow, deny, enable, disable, set, log, remove, reload
+    plugin info hello         what it does and may do. Also: allow, deny, enable, disable, set, log, remove, reload
 
-Save a file and the next run uses it. A mistake that stops the plugin from loading shows up in the log.
+Save a file and the next run uses it. A mistake that stops the plugin from loading shows up in the log. The four that come with the launcher
+use nothing but what this page describes: read them in `plugins/`.
 
 ## plugin.toml
 ```toml
@@ -37,7 +40,7 @@ name = "city"
 default = "Amsterdam"         # text, a number, or true and false. Also: label, about, choices = ["a", "b"]
 
 [permissions]                 # ask only for what you need. The user reads the reason
-internet = { hosts = ["api.example.org", "*.example.net"], why = "Gets the forecast" }
+internet = { hosts = ["api.example.org", "*.example.net"], why = "Gets the forecast" }   # "*" is every website
 notify = { why = "Tells you when it starts to rain" }
 copy = { why = "..." }        # put text on the clipboard. Nothing can read it
 open = { why = "..." }        # open web pages in the browser
@@ -75,7 +78,8 @@ Calls wait for their answer; there is nothing to `await`. Lua counts from 1 and 
 | `store.add(list, value)`, `store.all(list)` | A list in the store. `add` returns the key; `all` returns `{ key, value }` in order |
 | `json.encode(value)`, `json.decode(text)` | In Lua, `null` stands for an empty place in a list |
 | `time.now()`, `time.format(at, "%H:%M", zone)`, `time.parts(at, zone)`, `time.from(parts, zone)`, `time.parse(text, zone)` | Seconds since 1970. Without a zone it is the user's time |
-| `http.get(url, options)`, `http.json(url, options)`, `http.post(url, body, options)`, `http.request(options)` | Only https, only the hosts in the manifest. Options: `headers`, `cache = "30m"`, `timeout` in seconds; `request` also `url`, `method`, `body`. Returns `{ status, ok, headers, body }`, `http.json` the content |
+| `http.get(url, options)`, `http.json(url, options)`, `http.post(url, body, options)`, `http.request(options)` | Only https, only the hosts in the manifest. Options: `query = { city = "New York" }`, `headers`, `cache = "30m"`, `timeout` in seconds; `request` also `url`, `method`, `body`. Returns `{ status, ok, headers, body }`, `http.json` the content |
+| `feed.parse(text)` | RSS and Atom: `{ title, link, items }`, each item with `id`, `title`, `link`, `date` and `text` without HTML. `time.parse` reads the dates |
 | `files.folders()`, `files.list(path)`, `files.read(path)`, `files.write(path, text)` | Paths are inside the first chosen folder, or whole ones inside any of them |
 | `exec(program, args, { input, folder, timeout })` | Returns `{ ok, code, out, err }` |
 | `copy(text)`, `open(url)`, `notify(title, text)` | |
@@ -117,7 +121,10 @@ The plugin keeps running while its page is open, so variables stay. `page.open` 
 | `form = fields` | `submit`. A field has `id`, `label`, `help` and its value: `text` (`hint`, `lines`), `choice` (`options`), `switch`, `date`, `slider` (`min`, `max`, `step`) |
 | `code = ...` | `language` |
 | `grid = ...` | Text in fixed squares, for games and clocks |
-| `image = "a.png"`, `shader = "a.frag"` | A file beside the main one. Shaders take `params = { rain = 0.5 }` |
+| `image = "a.png"`, `shader = "a.frag"` | A file beside the main one. Shaders are GLSL with `void mainImage(out vec4 color, in vec2 p)` and take `params = { rain = 0.5 }`; a picture has 4 MB at most |
+
+What the user typed in a form stays when the page changes. A field takes your value when it differs from the last one you sent, and after
+`submit` the next version of the form sets all its fields. Text sends `change` after a short pause, so don't replace the form in answer to it.
 
 Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `row(row, button, card)`, `check(row, on, card)`, `select(index, card)`,
 `change(field, value, card)`, `submit(values, card)`, `tab(number)`, `key(name)`, `tick()` (only while the window is visible) and `closed()`.

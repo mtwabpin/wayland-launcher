@@ -7,7 +7,7 @@ use crate::screen::Target;
 use crate::values::{any_text, cells, lines, list, object, plain, tone};
 use crate::{api, files};
 use launcher_core::entry::clean;
-use launcher_core::page::{Body, Button, Card, ChartKind, Field, Input, Page, PageEvent, Row, Series};
+use launcher_core::page::{Body, Button, Card, ChartKind, Field, Input, Page, PageEvent, Picture, Row, Series};
 use launcher_core::{Engine, Line, Source, Tone};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -20,6 +20,8 @@ const CARDS: usize = 50;
 const ROWS: usize = 2000;
 const FEW: usize = 20;
 const FIELDS: usize = 50;
+/// The pictures of a page together, in bytes.
+const PICTURES: usize = 16 << 20;
 /// The card that shows what went wrong. No plugin can have one with this id.
 const ERROR: &str = "error!";
 
@@ -232,7 +234,8 @@ fn field(v: &Value) -> Result<Field, String> {
     Ok(Field { label: clean(if f.label.is_empty() { &f.id } else { &f.label }), id: f.id, help: clean(&f.help), warn: String::new(), input })
 }
 
-fn card(v: &Value, number: usize, plugin: &Plugin) -> Result<Card, String> {
+/// `old`: the cards that are there, without the one that this one replaces.
+fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card]) -> Result<Card, String> {
     let c: CardIn = object(v)?;
     let kinds = [
         ("text", c.text.is_some()), ("stat", c.stat.is_some()), ("progress", c.progress.is_some()), ("image", c.image.is_some()),
@@ -256,7 +259,14 @@ fn card(v: &Value, number: usize, plugin: &Plugin) -> Result<Card, String> {
             let value = c.progress.filter(|v| v.is_finite()).unwrap_or(0.0);
             Body::Progress { value: value.clamp(0.0, 1.0), label: clean(&c.label) }
         }
-        "image" => Body::Image(files::picture(&plugin.folder, c.image.as_deref().unwrap_or_default())?),
+        "image" => {
+            let new = files::picture(&plugin.folder, c.image.as_deref().unwrap_or_default())?;
+            let others = old.iter().filter_map(|c| if let Body::Image(p) = &c.body { Some(p.0.len()) } else { None }).sum::<usize>();
+            if others + new.len() > PICTURES {
+                return Err(format!("the pictures of a page can have {} MB together", PICTURES >> 20));
+            }
+            Body::Image(Picture(new.into()))
+        }
         "code" => {
             let text = c.code.as_deref().unwrap_or_default();
             Body::Code { text: text.lines().map(clean).collect::<Vec<_>>().join("\n"), language: clean(&c.language) }
@@ -293,7 +303,12 @@ fn card(v: &Value, number: usize, plugin: &Plugin) -> Result<Card, String> {
         }
         _ => {
             let params = if c.params.is_null() || list(&c.params).is_some_and(<[Value]>::is_empty) { BTreeMap::new() } else { object(&c.params)? };
-            Body::Shader { source: api::source(plugin, c.shader.as_deref().unwrap_or_default())?, params }
+            let (file, source) = (c.shader.as_deref().unwrap_or_default(), api::source(plugin, c.shader.as_deref().unwrap_or_default())?);
+            // The window insists on it, and says so less clearly.
+            if !source.contains("mainImage") {
+                return Err(format!("{file} has no “void mainImage(out vec4 color, in vec2 p)”"));
+            }
+            Body::Shader { source, params }
         }
     };
     if c.id == ERROR {
@@ -310,8 +325,11 @@ fn page(v: &Value, plugin: &Plugin) -> Result<(Page, Option<Duration>), String> 
     if cards.len() > CARDS {
         return Err(format!("a page can have {CARDS} cards at most, not {}", cards.len()));
     }
-    let cards = cards.iter().enumerate().map(|(i, v)| card(v, i + 1, plugin).map_err(|e| format!("card {}: {e}", i + 1)));
-    let cards: Vec<Card> = cards.collect::<Result<_, _>>()?;
+    let mut new = vec![];
+    for (i, v) in cards.iter().enumerate() {
+        new.push(card(v, i + 1, plugin, &new).map_err(|e| format!("card {}: {e}", i + 1))?);
+    }
+    let cards = new;
     let mut ids = BTreeSet::new();
     if let Some(twice) = cards.iter().find(|c| !ids.insert(&c.id)) {
         return Err(format!("two cards have the id “{}”", clean(&twice.id)));
@@ -409,9 +427,10 @@ pub fn call(run: &mut Run, name: &str, args: &[Value]) -> Result<Value, String> 
             let open = run.screen.page.as_mut().ok_or("page.card: there is no open page")?;
             let id = plain(first).unwrap_or_default();
             let i = open.page.cards.iter().position(|c| c.id == id).ok_or_else(|| format!("page.card: there is no card “{}”", clean(&id)))?;
-            let new = card(args.get(1).unwrap_or(&Value::Null), 0, &plugin).map_err(|e| format!("page.card: {e}"))?;
-            let old = &mut open.page.cards[i];
-            *old = Card { id, column: old.column, ..new };
+            let mut old = open.page.cards.clone();
+            let column = old.remove(i).column;
+            let new = card(args.get(1).unwrap_or(&Value::Null), 0, &plugin, &old).map_err(|e| format!("page.card: {e}"))?;
+            open.page.cards[i] = Card { id, column, ..new };
             open.changed.insert(i);
             run.screen.soon();
         }

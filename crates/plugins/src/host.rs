@@ -82,6 +82,8 @@ impl Plugin {
 pub struct Host {
     /// Where installed plugins live, one folder each.
     pub folder: PathBuf,
+    /// The plugins that come with the launcher. The user adds them by name.
+    pub shipped: Option<PathBuf>,
     /// Folders of the launcher that no plugin may ever get.
     pub own: Vec<PathBuf>,
     pub db: Db,
@@ -102,9 +104,9 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn new(folder: PathBuf, own: Vec<PathBuf>, db: Db, http: Http, worker: &Path, work: Duration) -> Result<Host, String> {
+    pub fn new(folder: PathBuf, shipped: Option<PathBuf>, own: Vec<PathBuf>, db: Db, http: Http, worker: &Path, work: Duration) -> Result<Host, String> {
         Ok(Host {
-            folder, own, db, http, work, spawner: Spawner::new(worker), places: Arc::default(), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(),
+            folder, shipped, own, db, http, work, spawner: Spawner::new(worker), places: Arc::default(), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(),
             pages: Mutex::default(), last_page: AtomicU64::new(0), active: Mutex::default(), bell: Wake::new()?,
         })
     }
@@ -136,6 +138,20 @@ impl Host {
         self.plugins.read().unwrap().values().find(has).cloned()
     }
 
+    /// The folder of a plugin that comes with the launcher.
+    pub fn official(&self, name: &str) -> Option<PathBuf> {
+        let folder = self.shipped.as_ref()?.join(name);
+        (manifest::is_word(name) && folder.join("plugin.toml").is_file()).then_some(folder)
+    }
+    /// Those that the user hasn't added.
+    pub fn available(&self) -> Vec<Plugin> {
+        let Some(all) = self.shipped.as_ref().and_then(|s| std::fs::read_dir(s).ok()) else { return vec![] };
+        let mut all: Vec<Plugin> = all.flatten().filter_map(|e| self.official(&e.file_name().to_string_lossy())).map(|f| self.read(f, true)).collect();
+        all.retain(|p| p.manifest.is_some() && self.plugin(&p.id).is_none());
+        all.sort_by(|a, b| a.id.cmp(&b.id));
+        all
+    }
+
     /// Folders that no plugin may get: the launcher's own, and those of plugins.
     pub fn taken(&self) -> Vec<PathBuf> {
         self.own.iter().cloned().chain(self.plugins().iter().map(|p| p.folder.clone())).collect()
@@ -148,7 +164,9 @@ impl Host {
             .map(|d| d.flatten().map(|e| (e.path(), false)).filter(|(p, _)| p.is_dir()).collect())
             .unwrap_or_default();
         folders.sort();
-        folders.extend(self.db.linked().into_iter().map(|p| (p, true)));
+        // One that came with the launcher is remembered by its name, because its folder moves with every update.
+        let whole = |p: PathBuf| self.shipped.as_ref().map_or(p.clone(), |s| s.join(p));
+        folders.extend(self.db.linked().into_iter().map(|p| (whole(p), true)));
         for (folder, linked) in folders {
             let mut p = Arc::new(self.read(folder, linked));
             // The same one goes on, with its runs. One that changed or is gone stops.

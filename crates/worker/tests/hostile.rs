@@ -158,10 +158,14 @@ fn refuses_without_a_full_sandbox() {
         let result = spawner.spawn_wrongly("lua", test).map(|mut w| w.wait_ready(&Wake::new().unwrap()));
         assert!(matches!(&result, Ok(Err(End::Refused(_)))), "{name}: {result:?}");
     }
-    // It dies before it could ask the kernel not to keep its memory.
-    let early = Test { filter: filter(libc::SYS_close_range, seccompiler::SeccompAction::KillProcess), ..Test::default() };
-    let mut w = spawner.spawn_wrongly("lua", early).unwrap();
-    assert_eq!(w.wait_ready(&Wake::new().unwrap()), Err(End::Signal(libc::SIGSYS)));
+    // It dies early, before the sandbox is closed. Also where the limit for core dumps is 0, which a crash handler ignores.
+    for no_core in [false, true] {
+        let early = Test { filter: filter(libc::SYS_close_range, seccompiler::SeccompAction::KillProcess), no_core, ..Test::default() };
+        let mut w = spawner.spawn_wrongly("lua", early).unwrap();
+        assert_eq!(w.wait_ready(&Wake::new().unwrap()), Err(End::Signal(libc::SIGSYS)));
+        let mut w = spawner.spawn_wrongly("js", Test { no_core, ..Test::default() }).unwrap();
+        assert_eq!(w.wait_ready(&Wake::new().unwrap()), Ok(()));
+    }
 }
 
 /// An idle worker seen from outside.

@@ -1,0 +1,25 @@
+id = "weather"
+name = "Weather"
+version = "1.0.0"
+api = 1
+main = "main.lua"
+about = "Rain and temperature, and a warning before it rains"
+
+[[command]]
+name = "weather"
+usage = "[<city>]"
+about = "The weather today and this week"
+
+[[timer]]
+name = "rain"
+every = "30m"
+
+[[setting]]
+name = "units"
+default = "metric"
+choices = ["metric", "imperial"]
+about = "°C and km/h, or °F and mph"
+
+[permissions]
+internet = { hosts = ["api.open-meteo.com", "geocoding-api.open-meteo.com"], why = "Gets the forecast for your city from Open-Meteo" }
+notify = { why = "Tells you before it rains" }

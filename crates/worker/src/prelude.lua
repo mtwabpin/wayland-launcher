@@ -1,6 +1,6 @@
 -- What a plugin finds when it starts. prelude.js does the same for JavaScript: change both together.
 -- ask(name, ...) sends a request to the launcher and returns true and the answer, or false and the error.
-local ask, compile, encode, decode, names = ...
+local ask, compile, encode, decode, read_feed, names = ...
 local handlers = { command = {}, timer = {}, event = {}, page = {} }
 
 -- Always called as `return call(...)`, so that level 2 is the line in the plugin.
@@ -78,6 +78,15 @@ json = {
   decode = function(text)
     local ok, value = decode(text)
     if not ok then error(value, 2) end
+    return value
+  end,
+}
+
+feed = {
+  parse = function(text)
+    if type(text) ~= "string" then error("feed.parse: this must be text", 2) end
+    local ok, value = read_feed(text)
+    if not ok then error("feed.parse: " .. value, 2) end
     return value
   end,
 }

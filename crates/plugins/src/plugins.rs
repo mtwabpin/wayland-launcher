@@ -11,7 +11,7 @@ use crate::{api, ask, manage, page, values};
 use launcher_core::{Activation, After, Call, CommandInfo, Engine, Item, NAME, Output, PageEvent, Provider, Query, Source, paths};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Weak, mpsc};
 use std::time::{Duration, Instant};
@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 pub struct Options {
     /// Where installed plugins live, one folder each.
     pub folder: PathBuf,
+    /// The plugins that come with the launcher, one folder each. The user adds them by name.
+    pub shipped: Option<PathBuf>,
     /// None: remember nothing.
     pub database: Option<PathBuf>,
     /// Folders with the launcher's own files. No plugin gets one, or a folder around one.
@@ -41,6 +43,7 @@ impl Default for Options {
             folder: data.join("plugins"),
             database: Some(data.join("plugins.sqlite")),
             own: own.chain(runtime).collect(),
+            shipped: here.parent().and_then(Path::parent).map(|p| p.join("share").join(NAME).join("plugins")).filter(|p| p.is_dir()),
             worker: here.with_file_name(format!("{NAME}-worker")),
             http: Http::default(),
             work: Duration::from_secs(5),
@@ -65,7 +68,7 @@ impl Plugins {
         let mut own = options.own;
         own.push(options.folder.clone());
         let db = Db::open(options.database.as_deref())?;
-        let host = Arc::new(Host::new(options.folder, own, db, options.http, &options.worker, options.work)?);
+        let host = Arc::new(Host::new(options.folder, options.shipped, own, db, options.http, &options.worker, options.work)?);
         host.reload();
         Ok(Plugins { background: Background::new(host.clone()), host })
     }

@@ -77,6 +77,8 @@ pub struct Test {
     pub forget: c_int,
     /// A seccomp filter that is there before the worker starts, to imitate a kernel without some feature.
     pub filter: Vec<libc::sock_filter>,
+    /// The launcher was started with a hard limit of 0 for core dumps.
+    pub no_core: bool,
 }
 
 impl Spawner {
@@ -122,7 +124,10 @@ struct Child {
     envp: *const *const c_char,
     sock: c_int,
     filter: libc::sock_fprog,
+    no_core: bool,
+    /// What went wrong, and at which step.
     errno: c_int,
+    step: &'static str,
 }
 
 /// Runs in the new process on our memory while we wait (like vfork): raw system calls only.
@@ -130,9 +135,21 @@ extern "C" fn child_main(arg: *mut c_void) -> c_int {
     unsafe {
         let c = &mut *(arg as *mut Child);
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-        // Not zero: a crash handler that gets dumps through a pipe, as systemd's does, ignores the limit, except for the value 1.
-        let one = libc::rlimit { rlim_cur: 1, rlim_max: 1 };
-        if libc::setrlimit(libc::RLIMIT_CORE, &one) < 0 {
+        // Not zero: a crash handler that gets dumps through a pipe, as systemd's does, ignores the limit, except for the value 1. Where
+        // the launcher itself was started with zero, this can't raise it, and what the worker does first has to be enough.
+        let mut core = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        if c.no_core {
+            libc::setrlimit(libc::RLIMIT_CORE, &core);
+        }
+        c.step = "read the limit for core dumps";
+        if libc::getrlimit(libc::RLIMIT_CORE, &mut core) < 0 {
+            c.errno = *libc::__errno_location();
+            libc::_exit(127);
+        }
+        core.rlim_max = core.rlim_max.min(1);
+        core.rlim_cur = core.rlim_max;
+        c.step = "limit core dumps";
+        if libc::setrlimit(libc::RLIMIT_CORE, &core) < 0 {
             c.errno = *libc::__errno_location();
             libc::_exit(127);
         }
@@ -154,6 +171,7 @@ extern "C" fn child_main(arg: *mut c_void) -> c_int {
             libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
             libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &c.filter);
         }
+        c.step = "start";
         libc::execve(c.exe, c.argv, c.envp);
         c.errno = *libc::__errno_location();
         libc::_exit(127)
@@ -187,7 +205,9 @@ impl Worker {
             envp: envp.as_ptr(),
             sock: theirs.as_raw_fd(),
             filter: libc::sock_fprog { len: test.filter.len() as u16, filter: test.filter.as_ptr() as *mut libc::sock_filter },
+            no_core: test.no_core,
             errno: 0,
+            step: "",
         };
         let mut stack = Vec::<u128>::with_capacity(4096);
         let mut pidfd: c_int = -1;
@@ -208,7 +228,7 @@ impl Worker {
         let pidfd = unsafe { OwnedFd::from_raw_fd(pidfd) };
         let worker = Worker { pid, pidfd, sock: ours, buf: vec![], dead: None, ready: false };
         if child.errno != 0 {
-            return Err(format!("{}: {}", exe.to_string_lossy(), Error::from_raw_os_error(child.errno)));
+            return Err(format!("{}: can't {}: {}", exe.to_string_lossy(), child.step, Error::from_raw_os_error(child.errno)));
         }
         Ok(worker)
     }
