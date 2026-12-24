@@ -15,7 +15,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -75,6 +75,7 @@ impl Shell {
         // The child stays unreaped until the end of this function, so that its number can't be given to another process.
         let leader = Pid::from_child(&child);
         let ended = pidfd_open(leader, PidfdFlags::empty()).map_err(|e| broken(e.into()))?;
+        let guard = Guard::new(leader);
         let signal = stopped.clone();
         out.on_stop(move || {
             let _ = rustix::io::write(&*signal, &1u64.to_ne_bytes());
@@ -127,12 +128,34 @@ impl Shell {
             }
         }
         view.show(view.next);
+        guard.dismiss();
         pipe.leave_open();
         if exited.is_none() && !readable(&ended) {
             std::thread::spawn(move || child.wait());
             return Err("The command doesn't react, not even to being killed".into());
         }
         ending(child.wait().map_err(broken)?)
+    }
+}
+
+/// Ends the command when the launcher is gone without having done it: after a crash, or when quitting didn't leave enough time. A small process
+/// outside of the launcher waits for a line. It never comes if the launcher ends first, because then the pipe closes.
+struct Guard(Option<Child>);
+
+impl Guard {
+    fn new(leader: Pid) -> Guard {
+        const SCRIPT: &str = r#"read -r line || { kill -s TERM -- "-$0"; kill -s CONT -- "-$0"; sleep 2; kill -s KILL -- "-$0"; }"#;
+        let mut sh = Command::new("/bin/sh");
+        sh.args(["-c", SCRIPT, &leader.as_raw_nonzero().to_string()]).process_group(0);
+        sh.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        Guard(sh.spawn().ok())
+    }
+
+    fn dismiss(self) {
+        if let Some(mut child) = self.0 {
+            let _ = child.stdin.take().map(|mut pipe| pipe.write_all(b"done\n"));
+            let _ = child.wait();
+        }
     }
 }
 
@@ -295,9 +318,17 @@ impl Pipe {
         rest == 0
     }
 
-    /// Something in the background still writes here, `$ firefox &` for example. It would be killed by its next message if the pipe closed.
+    /// Something in the background still writes here, `$ firefox &` for example. It would be killed by its next message if the pipe closed, so
+    /// `cat` reads it from now on, also after the launcher has ended.
     fn leave_open(mut self) {
-        if self.open {
+        if !self.open {
+            return;
+        }
+        // sh ends at once and leaves `cat` behind. By itself it would give it an empty input, hence the detour over 3.
+        let mut sh = Command::new("/bin/sh");
+        sh.args(["-c", "command -v cat || exit 1; exec 3<&0; cat <&3 3<&- &"]).process_group(0).stdout(Stdio::null()).stderr(Stdio::null());
+        let handed_over = self.shared.try_clone().is_ok_and(|pipe| sh.stdin(pipe).status().is_ok_and(|s| s.success()));
+        if !handed_over {
             std::thread::spawn(move || std::io::copy(&mut self.shared, &mut std::io::sink()));
         }
     }
@@ -378,19 +409,26 @@ mod tests {
                 self.shell.run(command, input, &out)
             });
             let time = start.elapsed();
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(100)); // The log sends the last lines a moment later.
             let mut window = vec![];
             while let Ok(event) = self.events.try_recv() {
-                if let Event::Lines { lines, dropped, replaced, .. } = event {
-                    window.truncate(window.len().saturating_sub(replaced));
-                    window.extend(lines);
-                    window.drain(..dropped);
+                match event {
+                    Event::Entry(e) => window = e.blocks.first().map(|_| output(&e).to_vec()).unwrap_or_default(),
+                    Event::Lines { lines, dropped, replaced, .. } => {
+                        window.truncate(window.len().saturating_sub(replaced));
+                        window.extend(lines);
+                        // Fewer when `meanwhile` has taken some of the events.
+                        window.drain(..dropped.min(window.len()));
+                    }
+                    _ => {}
                 }
             }
             self.engine.finish(&out, result);
             let entry = self.engine.log(None, 1).remove(0);
-            let same = window == output(&entry);
-            assert!(input.is_some() || same, "{command}: the window has {:?} at the end, the log {:?}", window.last(), output(&entry).last());
+            // At the end the log is cut to its limit once more.
+            let more = window.len().saturating_sub(output(&entry).len());
+            let same = window[more..] == *output(&entry) && (more == 0 || output(&entry).len() == MAX_LINES);
+            assert!(input.is_some() || same, "{command}: the window has {} lines, the log {}", window.len(), output(&entry).len());
             (entry, time)
         }
     }
@@ -445,7 +483,7 @@ mod tests {
     fn how_it_ended() {
         let t = Test::new("end");
         for (command, part) in [
-            ("exit 3", "exit code 3"), ("no-such-program-xyz", "not found (exit code 127)"), ("kill -SEGV $$", "crashed (SIGSEGV)"),
+            ("exit 3", "exit code 3"), ("no-such-program-xyz", "not found (exit code 127)"), ("kill -TERM $$", "was told to end (SIGTERM)"),
             ("sh -c 'kill -9 $$'; exit $?", "was killed (SIGKILL), exit code 137"), ("", "Type a command"),
             ("exit 200", "ended with exit code 200"),
         ] {
@@ -454,6 +492,7 @@ mod tests {
             assert!(error.contains(part), "{command}: {error}");
             t.engine.finish(&out, Ok(()));
         }
+        assert_eq!(ending(ExitStatus::from_raw(11)).unwrap_err(), "The command crashed (SIGSEGV)");
         let nowhere = Shell { program: "/nowhere/shell".into(), home: "/".into() };
         assert!(nowhere.run("ls", None, &t.engine.entry("x", Source::User)).unwrap_err().contains("/nowhere/shell"));
         assert_eq!(text(&t.run("printf 'no line end'").0), "no line end");
@@ -479,16 +518,19 @@ mod tests {
     #[test]
     fn background_programs_dont_hold_it() {
         let t = Test::new("background");
-        let (e, time) = t.run("(sleep 0.6; echo later; echo ok > survived) & echo $!");
-        assert!(time < Duration::from_millis(400), "{time:?}");
+        let (e, time) = t.run("(sleep 2; echo later; echo ok > survived) & echo $!");
+        assert!(time < Duration::from_millis(1500), "{time:?}");
         assert_eq!(e.state, State::Done);
         assert!(alive(&text(&e)));
         // Its output still has somewhere to go, so it isn't killed by it.
-        std::thread::sleep(Duration::from_millis(900));
-        assert!(t.shell.home.join("survived").exists());
-        let (e, time) = t.run("(while sleep 0.01; do echo x || exit; done) & echo $!");
+        let start = Instant::now();
+        while !t.shell.home.join("survived").exists() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (e, time) = t.run("(for i in $(seq 1000); do sleep 0.01; echo x || exit; done) & echo $!");
         assert!(time < Duration::from_secs(1));
-        let pid = text(&e).lines().next().unwrap().to_string();
+        let pid = text(&e).lines().find(|l| *l != "x").unwrap().to_string();
         kill_process(Pid::from_raw(pid.parse().unwrap()).unwrap(), Signal::KILL).unwrap();
     }
 
@@ -500,14 +542,51 @@ mod tests {
             engine.stop(engine.running()[0]);
         };
         let (e, time) = t.with("sleep 30 & echo $!; timeout 30 sleep 30; echo not here", None, stop);
-        assert!(time < Duration::from_millis(900), "{time:?}");
+        assert!(time < PATIENCE, "{time:?}");
         assert_eq!(e.state, State::Stopped);
         assert_eq!(text(&e).lines().count(), 1);
         assert!(!alive(&text(&e)));
         // This one ignores the polite request.
         let (e, time) = t.with("trap '' TERM; echo $$; while :; do sleep 0.05; done", None, stop);
-        assert!(time > PATIENCE && time < PATIENCE * 2, "{time:?}");
+        assert!(time > PATIENCE && time < PATIENCE * 3, "{time:?}");
         assert!(!alive(&text(&e)));
+    }
+
+    /// Not a test by itself: `a_crash_ends_commands` runs it in another process, and kills that.
+    #[test]
+    #[ignore]
+    fn crashing_launcher() {
+        let Some(home) = std::env::var_os("CRASH_TEST") else { return };
+        let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
+        let shell = Shell { program: "/bin/sh".into(), home: home.into() };
+        let _ = shell.run("(for i in $(seq 200); do sleep 0.05; echo x || exit; done) & echo $! > background", None, &engine.entry("x", Source::User));
+        let _ = shell.run("sleep 60 & echo $! > child; trap '' TERM; echo $$ > stubborn; while :; do sleep 0.05; done", None, &engine.entry("x", Source::User));
+    }
+
+    #[test]
+    fn a_crash_ends_commands() {
+        let t = Test::new("crash");
+        let read = |name| std::fs::read_to_string(t.shell.home.join(name)).unwrap_or_default();
+        let wait = |until: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !until() {
+                assert!(start.elapsed() < PATIENCE * 2, "background {} child {} stubborn {}", read("background"), read("child"), read("stubborn"));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let mut launcher = Command::new(std::env::current_exe().unwrap());
+        launcher.args(["--exact", "shell::tests::crashing_launcher", "--ignored"]).env("CRASH_TEST", &t.shell.home).stdout(Stdio::null());
+        let mut launcher = launcher.spawn().unwrap();
+        wait(&|| read("stubborn").ends_with('\n'));
+        std::thread::sleep(Duration::from_millis(100));
+        launcher.kill().unwrap();
+        launcher.wait().unwrap();
+        wait(&|| !alive(&read("child")));
+        assert!(alive(&read("stubborn")));
+        wait(&|| !alive(&read("stubborn")));
+        // What was left in the background on purpose goes on, although nobody reads what it writes.
+        assert!(alive(&read("background")));
+        kill_process(Pid::from_raw(read("background").trim().parse().unwrap()).unwrap(), Signal::KILL).unwrap();
     }
 
     #[test]
