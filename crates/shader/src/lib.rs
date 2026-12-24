@@ -7,6 +7,7 @@ pub mod export;
 pub mod gallery;
 pub mod guard;
 pub mod header;
+mod page;
 pub mod photo;
 pub mod preview;
 pub mod provider;

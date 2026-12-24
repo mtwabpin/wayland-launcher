@@ -1,0 +1,994 @@
+//! What a page looks like for the user right now: the plugin's page with what was typed and chosen on it, where the focus is, and what a key
+//! does. No drawing here.
+use jiff::{ToSpan, civil::Date};
+use launcher_core::Tone;
+use launcher_core::page::{Body, Card, ChartKind, Field as FormField, Input, Page, PageEvent};
+use serde_json::Value;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
+
+/// Set by the launcher for its own question whether a plugin may do something. Nobody should say yes to that by typing on.
+pub const PERMISSIONS: &str = "Permissions";
+const GUARD: Duration = Duration::from_millis(500);
+/// Longer lists and tables scroll by themselves inside the page.
+pub const LONG: usize = 50;
+
+/// Something the keyboard can stop at. The first number is the card, the second the row, field or column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Stop {
+    Search(usize),
+    Row(usize, usize),
+    RowButton(usize, usize, usize),
+    Head(usize, usize),
+    /// A row of a long table, only to be able to scroll it.
+    Line(usize, usize),
+    Chart(usize),
+    Gallery(usize),
+    Field(usize, usize),
+    Submit(usize),
+    /// A button of the page itself.
+    Button(usize),
+}
+use Stop::*;
+
+/// Where a stop is. Tab goes from group to group, the arrows from line to line and within a line.
+struct Place {
+    stop: Stop,
+    column: u8,
+    group: usize,
+    line: usize,
+}
+
+/// What the window has to do after a key or click.
+#[derive(Debug, PartialEq)]
+pub enum Did {
+    /// Not ours: text for the field with the focus, or a key nobody wants.
+    Pass,
+    Nothing,
+    Send(PageEvent),
+    Close,
+    /// Scroll the page by so many of its heights.
+    Scroll(f32),
+    /// Let the user look for a file or folder for this field.
+    Pick(usize, usize),
+}
+
+/// A text field by what it's called, so that it survives a new version of the page. None: the search of the card.
+pub type Name = (String, Option<String>);
+
+pub struct State {
+    pub page: Page,
+    pub focus: Option<Stop>,
+    places: Vec<Place>,
+    /// For each card the rows to show, after searching and sorting.
+    pub shown: Vec<Vec<usize>>,
+    search: HashMap<String, String>,
+    /// Column, and whether the largest comes first.
+    pub sort: HashMap<String, (usize, bool)>,
+    /// What the plugin sent for each field. Another value than last time replaces the user's.
+    sent: HashMap<(String, String), Value>,
+    /// For each gallery how many pictures are side by side.
+    pub across: HashMap<String, usize>,
+    /// When the user first saw it in this window.
+    seen: Option<Instant>,
+}
+
+/// As it is written, so that 0.1 doesn't become 0.10000000149.
+fn exact(v: f32) -> f64 {
+    v.to_string().parse().unwrap_or_default()
+}
+
+fn selected(body: &mut Body) -> Option<&mut Option<usize>> {
+    match body {
+        Body::Chart { selected, .. } | Body::Gallery { selected, .. } => Some(selected),
+        _ => None,
+    }
+}
+
+pub fn value(input: &Input) -> Value {
+    match input {
+        Input::Text { value, .. } | Input::Choice { value, .. } | Input::Date(value) => value.as_str().into(),
+        Input::Switch(on) => (*on).into(),
+        Input::Slider { value, .. } => exact(*value).into(),
+        Input::Folder(path) | Input::File(path) => match (path.trim().strip_prefix("~/"), std::env::var("HOME")) {
+            (Some(rest), Ok(home)) => format!("{home}/{rest}").into(),
+            _ => path.trim().into(),
+        },
+    }
+}
+
+/// Put a value into a field. False when it doesn't fit.
+fn put(input: &mut Input, new: &Value) -> bool {
+    match (input, new) {
+        (Input::Choice { value, options }, Value::String(new)) if options.contains(new) => *value = new.clone(),
+        (Input::Text { value, .. } | Input::Date(value) | Input::Folder(value) | Input::File(value), Value::String(new)) => *value = new.clone(),
+        (Input::Switch(on), Value::Bool(new)) => *on = *new,
+        (Input::Slider { value, min, max, .. }, Value::Number(new)) => *value = (new.as_f64().unwrap_or_default() as f32).min(*max).max(*min),
+        _ => return false,
+    }
+    true
+}
+
+impl State {
+    pub fn new(page: Page) -> State {
+        let mut state = State {
+            page: Page::default(),
+            focus: None,
+            places: vec![],
+            shown: vec![],
+            search: HashMap::new(),
+            sort: HashMap::new(),
+            sent: HashMap::new(),
+            across: HashMap::new(),
+            seen: None,
+        };
+        state.replace(page);
+        state.reopened();
+        state
+    }
+
+    /// The window shows this page from now on.
+    pub fn reopened(&mut self) {
+        self.seen = None;
+        self.focus = self.focus.filter(|_| self.page.by != PERMISSIONS).or_else(|| self.first());
+    }
+
+    /// It is on the screen now.
+    pub fn seen(&mut self) {
+        self.seen.get_or_insert_with(Instant::now);
+    }
+
+    /// The launcher's question came up only just now: a key or click was meant for what was there before.
+    pub fn guarded(&self) -> bool {
+        self.page.by == PERMISSIONS && self.seen.is_none_or(|s| s.elapsed() < GUARD)
+    }
+
+    fn first(&self) -> Option<Stop> {
+        let good = |p: &&Place| match p.stop {
+            Head(..) => false,
+            Button(b) => self.page.buttons[b].tone == Tone::Accent,
+            _ => true,
+        };
+        self.places.iter().find(good).map(|p| p.stop).filter(|_| self.page.by != PERMISSIONS)
+    }
+
+    // ---------- changes from the plugin ----------
+
+    /// A new version of the page. What the user typed, chose and focused stays.
+    pub fn replace(&mut self, mut page: Page) {
+        page.cards.iter_mut().for_each(|c| self.keep(c));
+        page.tab = page.tab.min(page.tabs.len().saturating_sub(1));
+        let before = self.whereabouts();
+        self.page = page;
+        self.settle(before);
+    }
+
+    pub fn card(&mut self, mut card: Card) {
+        let before = self.whereabouts();
+        if let Some(at) = self.page.cards.iter().position(|c| c.id == card.id) {
+            self.keep(&mut card);
+            self.page.cards[at] = card;
+            self.settle(before);
+        }
+    }
+
+    /// Put the user's values into a card that has just come.
+    fn keep(&mut self, card: &mut Card) {
+        let old = self.page.cards.iter().find(|c| c.id == card.id).map(|c| &c.body);
+        if let Some(selected) = selected(&mut card.body) {
+            let (name, new) = ((card.id.clone(), String::new()), serde_json::json!(*selected));
+            let same = self.sent.get(&name) == Some(&new);
+            self.sent.insert(name, new);
+            if let Some(Body::Chart { selected: mine, .. } | Body::Gallery { selected: mine, .. }) = old.filter(|_| same) {
+                *selected = *mine;
+            }
+        }
+        let Body::Form { fields, .. } = &mut card.body else { return };
+        for field in fields {
+            let name = (card.id.clone(), field.id.clone());
+            let new = value(&field.input);
+            let same = self.sent.get(&name) == Some(&new);
+            self.sent.insert(name, new);
+            if let Some(Body::Form { fields, .. }) = old
+                && let Some(mine) = fields.iter().find(|f| f.id == field.id).filter(|_| same)
+            {
+                put(&mut field.input, &value(&mine.input));
+            }
+        }
+    }
+
+    /// What has the focus: the names of it, and its place in the page.
+    fn whereabouts(&self) -> Option<(Stop, Vec<String>, usize)> {
+        let stop = self.focus?;
+        Some((stop, self.names(stop), self.places.iter().position(|p| p.stop == stop)?))
+    }
+
+    fn names(&self, stop: Stop) -> Vec<String> {
+        let card = |c: usize| self.page.cards.get(c).map(|c| c.id.clone()).unwrap_or_default();
+        let row = |c: usize, r: usize| match self.page.cards.get(c).map(|c| &c.body) {
+            Some(Body::List { rows, .. }) => rows.get(r),
+            _ => None,
+        };
+        match stop {
+            Search(c) | Chart(c) | Gallery(c) | Submit(c) => vec![card(c)],
+            Row(c, r) => vec![card(c), row(c, r).map(|r| r.id.clone()).unwrap_or_default()],
+            RowButton(c, r, b) => {
+                let row = row(c, r);
+                let button = row.and_then(|r| r.buttons.get(b)).map(|b| b.id.clone());
+                vec![card(c), row.map(|r| r.id.clone()).unwrap_or_default(), button.unwrap_or_default()]
+            }
+            Head(c, n) | Line(c, n) => vec![card(c), n.to_string()],
+            Field(c, f) => vec![card(c), self.field(c, f).map(|f| f.id.clone()).unwrap_or_default()],
+            Button(b) => vec![self.page.buttons.get(b).map(|b| b.id.clone()).unwrap_or_default()],
+        }
+    }
+
+    /// Work out again what is where, after any change. The focus stays on the same thing, or goes to what is in its place now.
+    fn settle(&mut self, before: Option<(Stop, Vec<String>, usize)>) {
+        self.shown = self.page.cards.iter().map(|c| self.rows(c)).collect();
+        self.place();
+        let Some((old, names, at)) = before else { return };
+        let same = |p: &&Place| std::mem::discriminant(&p.stop) == std::mem::discriminant(&old) && self.names(p.stop) == names;
+        let near = || {
+            let near = self.places.get(at.min(self.places.len().checked_sub(1)?))?;
+            Some(near).filter(|p| self.names(p.stop).first() == names.first())
+        };
+        self.focus = self.places.iter().find(same).or_else(near).map(|p| p.stop).or_else(|| self.first());
+    }
+
+    fn rows(&self, card: &Card) -> Vec<usize> {
+        match &card.body {
+            Body::List { rows, search, .. } => {
+                let text = self.search.get(&card.id).filter(|_| *search).map(|s| s.to_lowercase()).unwrap_or_default();
+                let words: Vec<_> = text.split_whitespace().collect();
+                let has = |i: &usize| {
+                    let r = &rows[*i];
+                    let all = || format!("{} {} {}", r.title, r.subtitle, r.note).to_lowercase();
+                    words.is_empty() || words.iter().all(|w| all().contains(w))
+                };
+                (0..rows.len()).filter(has).collect()
+            }
+            Body::Table { rows, .. } => {
+                let Some((column, down)) = self.sort.get(&card.id) else { return (0..rows.len()).collect() };
+                let cell = |r: &Vec<String>| sort_key(r.get(*column).map(String::as_str).unwrap_or_default());
+                let mut keys: Vec<_> = rows.iter().map(cell).enumerate().collect();
+                keys.sort_by(|a, b| if *down { compare(&b.1, &a.1) } else { compare(&a.1, &b.1) });
+                keys.into_iter().map(|k| k.0).collect()
+            }
+            _ => vec![],
+        }
+    }
+
+    fn place(&mut self) {
+        let mut all: Vec<Place> = vec![];
+        let mut group = 0;
+        for side in 0..=1 {
+            for (c, card) in self.page.cards.iter().enumerate().filter(|(_, c)| self.column(c) == side) {
+                let mut add = |group: usize, line: usize, stop: Stop| all.push(Place { stop, column: side, group, line });
+                group += 1;
+                match &card.body {
+                    Body::List { rows, search, .. } => {
+                        if *search {
+                            add(group, 0, Search(c));
+                            group += 1;
+                        }
+                        for (line, r) in self.shown[c].iter().enumerate() {
+                            add(group, line, Row(c, *r));
+                            (0..rows[*r].buttons.len()).for_each(|b| add(group, line, RowButton(c, *r, b)));
+                        }
+                    }
+                    Body::Table { head, rows, sort } => {
+                        if *sort {
+                            (0..head.len()).for_each(|n| add(group, 0, Head(c, n)));
+                            group += 1;
+                        }
+                        if rows.len() > LONG {
+                            (0..rows.len()).for_each(|n| add(group, n, Line(c, n)));
+                        }
+                    }
+                    Body::Chart { series, .. } if series.iter().any(|s| !s.values.is_empty()) => add(group, 0, Chart(c)),
+                    Body::Gallery { tiles, .. } if !tiles.is_empty() => add(group, 0, Gallery(c)),
+                    Body::Form { fields, submit } => {
+                        for f in 0..fields.len() {
+                            add(group, 0, Field(c, f));
+                            group += 1;
+                        }
+                        if !submit.is_empty() {
+                            add(group, 0, Submit(c));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (0..self.page.buttons.len()).for_each(|b| all.push(Place { stop: Button(b), column: 2, group: group + 1, line: 0 }));
+        self.places = all;
+    }
+
+    /// The column of a card, 0 or 1.
+    pub fn column(&self, card: &Card) -> u8 {
+        if self.page.columns == 2 { card.column.min(1) } else { 0 }
+    }
+
+    // ---------- what the user does ----------
+
+    pub fn field(&self, c: usize, f: usize) -> Option<&FormField> {
+        match &self.page.cards.get(c)?.body {
+            Body::Form { fields, .. } => fields.get(f),
+            _ => None,
+        }
+    }
+    fn input(&mut self, c: usize, f: usize) -> Option<&mut Input> {
+        match &mut self.page.cards.get_mut(c)?.body {
+            Body::Form { fields, .. } => fields.get_mut(f).map(|f| &mut f.input),
+            _ => None,
+        }
+    }
+
+    /// None when this isn't a field for typing, else whether it has several lines.
+    pub fn typing(&self, stop: Stop) -> Option<bool> {
+        match stop {
+            Search(_) => Some(false),
+            Field(c, f) => match self.field(c, f)?.input {
+                Input::Text { lines, .. } => Some(lines > 1),
+                Input::Folder(_) | Input::File(_) => Some(false),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn name(&self, stop: Stop) -> Option<Name> {
+        self.typing(stop)?;
+        let mut names = self.names(stop).into_iter();
+        Some((names.next()?, names.next()))
+    }
+    pub fn find(&self, name: &Name) -> Option<Stop> {
+        self.places.iter().map(|p| p.stop).find(|s| self.name(*s).as_ref() == Some(name))
+    }
+    pub fn text(&self, stop: Stop) -> String {
+        match stop {
+            Search(c) => self.search.get(&self.page.cards[c].id).cloned().unwrap_or_default(),
+            Field(c, f) => match self.field(c, f).map(|f| &f.input) {
+                Some(Input::Text { value, .. } | Input::Folder(value) | Input::File(value)) => value.clone(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        }
+    }
+    pub fn placeholder(&self, stop: Stop) -> String {
+        match stop {
+            Search(_) => "Search".into(),
+            Field(c, f) => match self.field(c, f).map(|f| &f.input) {
+                Some(Input::Text { hint, .. }) => hint.clone(),
+                Some(Input::Folder(_)) => "~/Documents".into(),
+                Some(Input::File(_)) => "~/Documents/file.txt".into(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        }
+    }
+    /// How many lines a text field asks for.
+    pub fn lines(&self, stop: Stop) -> u8 {
+        match stop {
+            Field(c, f) => match self.field(c, f).map(|f| &f.input) {
+                Some(Input::Text { lines, .. }) => *lines,
+                _ => 1,
+            },
+            _ => 1,
+        }
+    }
+    /// The card and row of a stop in a list or table, as they are shown.
+    pub fn position(&self, stop: Stop) -> Option<(String, usize)> {
+        let (c, at) = match stop {
+            Row(c, r) | RowButton(c, r, _) => (c, self.shown.get(c)?.iter().position(|s| *s == r)?),
+            Line(c, n) => (c, n),
+            _ => return None,
+        };
+        Some((self.page.cards.get(c)?.id.clone(), at))
+    }
+    /// How many places Tab goes to.
+    pub fn groups(&self) -> usize {
+        let mut all: Vec<_> = self.places.iter().map(|p| p.group).collect();
+        all.dedup();
+        all.len()
+    }
+    /// Say something below a field.
+    pub fn warn(&mut self, stop: Stop, text: &str) {
+        if let Field(c, f) = stop
+            && let Some(Body::Form { fields, .. }) = self.page.cards.get_mut(c).map(|c| &mut c.body)
+            && let Some(field) = fields.get_mut(f)
+        {
+            field.warn = text.into();
+        }
+    }
+    /// All fields for typing.
+    pub fn texts(&self) -> Vec<Stop> {
+        self.places.iter().map(|p| p.stop).filter(|s| self.typing(*s).is_some()).collect()
+    }
+
+    /// Text was typed. True when it changed a field, which the plugin wants to know.
+    pub fn typed(&mut self, stop: Stop, text: &str) -> bool {
+        match stop {
+            Search(c) => {
+                let before = self.whereabouts();
+                self.search.insert(self.page.cards[c].id.clone(), text.into());
+                self.settle(before);
+                false
+            }
+            Field(c, f) => match self.input(c, f) {
+                Some(Input::Text { value, .. } | Input::Folder(value) | Input::File(value)) if value != text => {
+                    *value = text.into();
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    pub fn change(&self, c: usize, f: usize) -> Did {
+        let Some(field) = self.field(c, f) else { return Did::Nothing };
+        Did::Send(PageEvent::Change { card: self.page.cards[c].id.clone(), field: field.id.clone(), value: value(&field.input) })
+    }
+    pub fn set(&mut self, c: usize, f: usize, new: Value) -> Did {
+        let Some(input) = self.input(c, f) else { return Did::Nothing };
+        let old = value(input);
+        if put(input, &new) && value(input) != old { self.change(c, f) } else { Did::Nothing }
+    }
+
+    pub fn tab(&mut self, to: usize) -> Did {
+        if to >= self.page.tabs.len() || to == self.page.tab {
+            return Did::Nothing;
+        }
+        self.page.tab = to;
+        Did::Send(PageEvent::Tab(to))
+    }
+
+    pub fn check(&mut self, c: usize, r: usize) -> Did {
+        let Some(Card { id, body: Body::List { rows, .. }, .. }) = self.page.cards.get_mut(c) else { return Did::Nothing };
+        let Some((row, on)) = rows.get_mut(r).and_then(|r| r.check.map(|on| (r, !on))) else { return Did::Nothing };
+        row.check = Some(on);
+        Did::Send(PageEvent::Check { card: id.clone(), row: row.id.clone(), on })
+    }
+
+    pub fn select(&mut self, c: usize, to: usize) -> Did {
+        let Some(card) = self.page.cards.get_mut(c) else { return Did::Nothing };
+        let count = match &card.body {
+            Body::Chart { series, .. } => series.iter().map(|s| s.values.len()).max().unwrap_or(0),
+            Body::Gallery { tiles, .. } => tiles.len(),
+            _ => 0,
+        };
+        match selected(&mut card.body) {
+            Some(selected) if count > 0 => {
+                let to = to.min(count - 1);
+                if selected.replace(to) == Some(to) { Did::Nothing } else { Did::Send(PageEvent::Select { card: card.id.clone(), index: to }) }
+            }
+            _ => Did::Nothing,
+        }
+    }
+
+    /// Enter, or a click.
+    pub fn activate(&mut self, stop: Stop) -> Did {
+        match stop {
+            Search(c) => match self.shown[c].first() {
+                Some(r) => self.activate(Row(c, *r)),
+                None => Did::Nothing,
+            },
+            Row(..) | RowButton(..) => {
+                let mut names = self.names(stop).into_iter();
+                let (card, row) = (names.next().unwrap_or_default(), names.next().unwrap_or_default());
+                Did::Send(PageEvent::Row { card, row, button: names.next() })
+            }
+            Head(c, column) => {
+                let down = matches!(self.sort.get(&self.page.cards[c].id), Some((old, false)) if *old == column);
+                self.sort.insert(self.page.cards[c].id.clone(), (column, down));
+                let before = self.whereabouts();
+                self.settle(before);
+                Did::Nothing
+            }
+            Field(c, f) => match self.field(c, f).map(|f| &f.input) {
+                Some(Input::Switch(on)) => self.set(c, f, (!on).into()),
+                Some(Input::Choice { .. }) => self.step(c, f, 1),
+                Some(Input::Folder(path) | Input::File(path)) if path.is_empty() => Did::Pick(c, f),
+                // Only its own button says yes to a plugin.
+                Some(Input::Text { .. } | Input::Folder(_) | Input::File(_)) if self.page.by == PERMISSIONS => self.next_group(true),
+                Some(Input::Text { .. } | Input::Folder(_) | Input::File(_)) => self.activate(Submit(c)),
+                _ => Did::Nothing,
+            },
+            Submit(c) => {
+                let Card { id, body: Body::Form { fields, .. }, .. } = &self.page.cards[c] else { return Did::Nothing };
+                let values: BTreeMap<_, _> = fields.iter().map(|f| (f.id.clone(), value(&f.input))).collect();
+                // The next form counts in full, so that a plugin can empty the fields.
+                self.sent.retain(|(card, _), _| card != id);
+                Did::Send(PageEvent::Submit { card: id.clone(), values })
+            }
+            Button(b) => Did::Send(PageEvent::Button(self.page.buttons[b].id.clone())),
+            Gallery(c) => match &self.page.cards[c] {
+                Card { id, body: Body::Gallery { tiles, selected }, .. } => match selected.and_then(|i| tiles.get(i)) {
+                    Some(tile) => Did::Send(PageEvent::Row { card: id.clone(), row: tile.id.clone(), button: None }),
+                    None => self.select(c, 0),
+                },
+                _ => Did::Nothing,
+            },
+            Line(..) | Chart(_) => Did::Nothing,
+        }
+    }
+
+    /// Left and right in a choice, date or slider. `by` is 10 for the page keys.
+    pub fn step(&mut self, c: usize, f: usize, by: i32) -> Did {
+        let new: Value = match self.field(c, f).map(|f| &f.input) {
+            Some(Input::Choice { value, options }) if !options.is_empty() => {
+                let at = options.iter().position(|o| o == value).map_or(-1, |i| i as i32);
+                options[(at + by.signum()).rem_euclid(options.len() as i32) as usize].as_str().into()
+            }
+            Some(Input::Slider { value, min, max, step }) => {
+                let step = if *step > 0. { exact(*step) } else { exact(max - min) / 100. };
+                // Whole steps from the start, so that errors don't add up.
+                (exact(*min) + (((exact(*value) - exact(*min)) / step).round() + by as f64) * step).into()
+            }
+            Some(Input::Date(date)) => {
+                let new = match date.parse::<Date>() {
+                    Ok(d) if by.abs() == 10 => d.checked_add(by.signum().months()).unwrap_or(d),
+                    Ok(d) => d.checked_add(by.days()).unwrap_or(d),
+                    Err(_) => jiff::ZonedDateTime::now().date(),
+                };
+                new.to_string().into()
+            }
+            _ => return Did::Nothing,
+        };
+        self.set(c, f, new)
+    }
+
+    /// The pointer at a place of a slider, from 0 to 1. It stops at the same values as the keys.
+    pub fn slide(&mut self, c: usize, f: usize, to: f32) -> Did {
+        let Some(Input::Slider { min, max, step, .. }) = self.field(c, f).map(|f| &f.input) else { return Did::Nothing };
+        let (min, wide) = (exact(*min), exact(*max) - exact(*min));
+        let step = if *step > 0. { exact(*step) } else { wide / 100. };
+        let new = min + (exact(to) * wide / step).round() * step;
+        self.set(c, f, new.into())
+    }
+
+    // ---------- keys ----------
+
+    pub fn key(&mut self, control: bool, shift: bool, key: &str) -> Did {
+        if (control, shift, key) == (false, false, "escape") {
+            return Did::Close;
+        }
+        if self.guarded() {
+            return Did::Nothing;
+        }
+        let tabs = self.page.tabs.len();
+        match (control, shift, key) {
+            (true, _, "tab") if tabs > 0 => return self.tab((self.page.tab + if shift { tabs - 1 } else { 1 }) % tabs),
+            (true, false, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") if tabs > 0 => return self.tab(key.parse().unwrap_or(1) - 1),
+            (false, _, "tab") => return self.next_group(!shift),
+            _ => {}
+        }
+        if let Some(stop) = self.focus
+            && let Some(many) = self.typing(stop)
+        {
+            return match (control, shift, key) {
+                (false, false, "enter") if !many => self.activate(stop),
+                (true, false, "enter") => self.activate(stop),
+                (false, false, "up" | "down") if !many => self.go(key),
+                (false, false, "pageup") if !many => Did::Scroll(-0.85),
+                (false, false, "pagedown") if !many => Did::Scroll(0.85),
+                _ => Did::Pass,
+            };
+        }
+        if let Some(stop) = self.focus.filter(|_| !control && !shift)
+            && let Some(did) = self.used(stop, key)
+        {
+            return did;
+        }
+        // A key the page asked for.
+        let name = if control { format!("ctrl-{key}") } else { key.to_string() };
+        if !shift && self.page.keys.iter().any(|k| k.0.eq_ignore_ascii_case(&name)) {
+            return Did::Send(PageEvent::Key(name));
+        }
+        match (control, shift, key, self.focus) {
+            (false, false, "space", Some(stop)) => self.activate(stop),
+            (false, false, "up" | "down" | "left" | "right", _) => self.go(key),
+            (false, false, "pageup", _) => Did::Scroll(-0.85),
+            (false, false, "pagedown", _) => Did::Scroll(0.85),
+            _ => Did::Pass,
+        }
+    }
+
+    /// Keys that mean something to what has the focus. They come before those the page asked for.
+    fn used(&mut self, stop: Stop, key: &str) -> Option<Did> {
+        if key == "enter" {
+            return Some(self.activate(stop));
+        }
+        Some(match stop {
+            Row(c, r) if key == "space" => Some(self.check(c, r)).filter(|d| *d != Did::Nothing)?,
+            Chart(c) => {
+                let Body::Chart { selected, .. } = &self.page.cards[c].body else { return None };
+                match (key, *selected) {
+                    ("left", at) => self.select(c, at.unwrap_or(1).saturating_sub(1)),
+                    ("right", at) => self.select(c, at.map_or(0, |i| i + 1)),
+                    ("home", _) => self.select(c, 0),
+                    ("end", _) => self.select(c, usize::MAX),
+                    _ => return None,
+                }
+            }
+            Gallery(c) => {
+                let Card { id, body: Body::Gallery { tiles, selected }, .. } = &self.page.cards[c] else { return None };
+                let (at, last) = (selected.unwrap_or(0), tiles.len() - 1);
+                let across = self.across.get(id).copied().unwrap_or(1);
+                let to = match key {
+                    _ if selected.is_none() && matches!(key, "left" | "right" | "up" | "down") => 0,
+                    "left" => at.saturating_sub(1),
+                    "right" => at + 1,
+                    // Beyond the first and last row are the other cards.
+                    "up" => at.checked_sub(across)?,
+                    "down" if at / across < last / across => at + across,
+                    "home" => 0,
+                    "end" => last,
+                    _ => return None,
+                };
+                self.select(c, to)
+            }
+            Field(c, f) => match (key, &self.field(c, f)?.input) {
+                ("space", Input::Switch(_)) => self.activate(stop),
+                ("left", Input::Choice { .. } | Input::Slider { .. } | Input::Date(_)) => self.step(c, f, -1),
+                ("right", Input::Choice { .. } | Input::Slider { .. } | Input::Date(_)) => self.step(c, f, 1),
+                ("pageup", Input::Slider { .. }) | ("pagedown", Input::Date(_)) => self.step(c, f, 10),
+                ("pagedown", Input::Slider { .. }) | ("pageup", Input::Date(_)) => self.step(c, f, -10),
+                ("backspace" | "delete", Input::Date(_)) => self.set(c, f, "".into()),
+                _ => return None,
+            },
+            _ => return None,
+        })
+    }
+
+    fn next_group(&mut self, forward: bool) -> Did {
+        let at = self.places.iter().find(|p| Some(p.stop) == self.focus).map(|p| p.group);
+        let to = match (at, forward) {
+            (Some(g), true) => self.places.iter().find(|p| p.group > g).or(self.places.first()),
+            (Some(g), false) => self.places.iter().rfind(|p| p.group < g).or(self.places.last()),
+            (None, true) => self.places.first(),
+            (None, false) => self.places.last(),
+        };
+        // The first one of the group, also when coming from below.
+        let to = to.and_then(|to| self.places.iter().find(|p| p.group == to.group));
+        self.focus = to.map(|p| p.stop).or(self.focus);
+        Did::Nothing
+    }
+
+    fn go(&mut self, key: &str) -> Did {
+        let forward = matches!(key, "down" | "right");
+        let sideways = matches!(key, "left" | "right");
+        let scroll = if sideways { Did::Nothing } else { Did::Scroll(if forward { 0.1 } else { -0.1 }) };
+        let Some(at) = self.places.iter().position(|p| Some(p.stop) == self.focus) else {
+            return if self.places.is_empty() { scroll } else { self.next_group(forward) };
+        };
+        let (all, here) = (&self.places, &self.places[at]);
+        let line = |p: &Place| (p.group, p.line);
+        // Where the line of this place starts.
+        let start = |at: usize| all[..at].iter().rposition(|p| line(p) != line(&all[at])).map_or(0, |i| i + 1);
+        let to = if sideways {
+            let next = if forward { all.get(at + 1) } else { at.checked_sub(1).map(|i| &all[i]) };
+            next.filter(|p| line(p) == line(here)).or_else(|| match (here.column, forward) {
+                (0, true) => all.iter().find(|p| p.column == 1),
+                (1, false) => all.iter().find(|p| p.column == 0),
+                _ => None,
+            })
+        } else {
+            let next = if forward { (at..all.len()).find(|i| line(&all[*i]) != line(here)) } else { start(at).checked_sub(1).map(start) };
+            next.map(|first| {
+                // From a button of a row to the same one of the next row, but into another group at its start.
+                let along = if all[first].group == here.group { at - start(at) } else { 0 };
+                all[first..].iter().take(along + 1).take_while(|p| line(p) == line(&all[first])).last().unwrap_or(&all[first])
+            })
+        };
+        match to {
+            Some(p) => self.focus = Some(p.stop),
+            None => return scroll,
+        }
+        Did::Nothing
+    }
+
+    /// The key that does the most for what has the focus.
+    pub fn hint(&self) -> Option<(&'static str, &'static str)> {
+        let hint = match self.focus? {
+            Row(c, r) => match &self.page.cards[c].body {
+                Body::List { rows, .. } if rows[r].check.is_some() => ("Space", "tick"),
+                _ => ("Enter", "choose"),
+            },
+            Chart(_) => ("← →", "move"),
+            Gallery(_) => ("Enter", "choose"),
+            Head(..) => ("Enter", "sort"),
+            Search(_) => ("Enter", "first one"),
+            Line(..) => return None,
+            RowButton(..) | Submit(_) | Button(_) => ("Enter", "press"),
+            Field(c, f) => match &self.field(c, f)?.input {
+                Input::Switch(_) => ("Space", "switch"),
+                Input::Choice { .. } | Input::Slider { .. } => ("← →", "change"),
+                Input::Date(_) => ("← → PgUp PgDn", "day, month"),
+                Input::Text { lines: 2.., .. } => ("Ctrl Enter", "send"),
+                Input::Folder(p) | Input::File(p) if p.is_empty() => ("Enter", "look for one"),
+                _ => ("Enter", "send"),
+            },
+        };
+        let named = self.page.keys.iter().any(|(k, _)| k.eq_ignore_ascii_case(hint.0));
+        (!named).then_some(hint)
+    }
+}
+
+/// Sizes and prices sort as numbers when they have the same unit.
+type SortKey = (Option<(f64, String)>, String);
+fn sort_key(cell: &str) -> SortKey {
+    let cell = cell.trim();
+    let end = cell.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+'))).unwrap_or(cell.len());
+    (cell[..end].parse().ok().map(|n| (n, cell[end..].trim().to_lowercase())), cell.to_lowercase())
+}
+fn compare(a: &SortKey, b: &SortKey) -> Ordering {
+    // By unit first, so that the order is the same whichever two are compared.
+    match (&a.0, &b.0) {
+        (Some((x, unit)), Some((y, other))) => unit.cmp(other).then(x.total_cmp(y)),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => a.1.cmp(&b.1),
+    }
+}
+
+/// How far the value axis of a chart reaches. Bars start at zero.
+pub fn range(kind: ChartKind, values: impl Iterator<Item = f32>) -> (f32, f32) {
+    let (low, high) = values.filter(|v| v.is_finite()).fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), v| (l.min(v), h.max(v)));
+    let (low, high) = match kind {
+        _ if low > high => (0., 1.),
+        ChartKind::Bars => (low.min(0.), high.max(0.)),
+        _ => (low, high),
+    };
+    if low == high { (low, high + 1.) } else { (low, high) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use launcher_core::page::{Button as PageButton, Row as ListRow, Series, Tile};
+    use serde_json::json;
+
+    fn button(id: &str) -> PageButton {
+        PageButton { id: id.into(), label: id.into(), tone: Tone::Normal }
+    }
+    fn card(id: &str, column: u8, body: Body) -> Card {
+        Card { id: id.into(), title: String::new(), column, body }
+    }
+    fn row(id: &str, check: Option<bool>) -> ListRow {
+        ListRow { id: id.into(), title: format!("Row {id}"), check, buttons: vec![button("go"), button("remove")], ..ListRow::default() }
+    }
+    fn list(rows: &[&str], search: bool) -> Card {
+        card("list", 0, Body::List { rows: rows.iter().map(|r| row(r, Some(false))).collect(), search, empty: String::new() })
+    }
+    fn form(fields: Vec<(&str, Input)>) -> Card {
+        let field = |(id, input): (&str, Input)| FormField { id: id.into(), label: id.into(), help: String::new(), warn: String::new(), input };
+        card("form", 1, Body::Form { fields: fields.into_iter().map(field).collect(), submit: "Save".into() })
+    }
+    fn text(value: &str) -> Input {
+        Input::Text { value: value.into(), hint: String::new(), lines: 1 }
+    }
+    fn page(cards: Vec<Card>) -> Page {
+        Page { columns: 2, cards, ..Page::default() }
+    }
+    fn press(s: &mut State, keys: &str) -> Did {
+        let mut last = Did::Nothing;
+        for key in keys.split(' ') {
+            last = match key.strip_prefix("shift-") {
+                Some(key) => s.key(false, true, key),
+                None => s.key(false, false, key),
+            };
+        }
+        last
+    }
+
+    #[test]
+    fn everything_with_the_keyboard() {
+        let chart = Body::Chart {
+            kind: ChartKind::Bars,
+            series: vec![Series { name: "a".into(), values: vec![Some(1.), None, Some(3.)] }],
+            labels: vec![],
+            unit: String::new(),
+            selected: None,
+        };
+        let mut p = page(vec![form(vec![("name", text("")), ("on", Input::Switch(false))]), list(&["a", "b", "c"], false), card("chart", 0, chart)]);
+        p.buttons = vec![button("one"), button("two")];
+        p.tabs = vec!["x".into(), "y".into(), "z".into()];
+        p.keys = vec![("space".into(), "Pause".into()), ("n".into(), "New".into())];
+        let mut s = State::new(p);
+        let mut at = |keys: &str| {
+            press(&mut s, keys);
+            s.focus.unwrap()
+        };
+        // Cards of the left column first, whatever their order in the page.
+        assert_eq!(
+            [at("up"), at("down"), at("right"), at("right"), at("up"), at("left"), at("left")],
+            [Row(1, 0), Row(1, 1), RowButton(1, 1, 0), RowButton(1, 1, 1), RowButton(1, 0, 1), RowButton(1, 0, 0), Row(1, 0)]
+        );
+        assert_eq!(
+            [at("down down down"), at("down"), at("down"), at("down"), at("down"), at("right"), at("right"), at("down")],
+            [Chart(2), Field(0, 0), Field(0, 1), Submit(0), Button(0), Button(1), Button(1), Button(1)]
+        );
+        assert_eq!(
+            [at("up"), at("tab"), at("tab"), at("tab"), at("shift-tab"), at("shift-tab")],
+            [Submit(0), Button(0), Row(1, 0), Chart(2), Row(1, 0), Button(0)]
+        );
+        assert_eq!([at("up up left"), at("tab tab right"), at("tab tab right")], [Row(1, 0), Field(0, 0), Submit(0)], "the other column");
+
+        s.focus = Some(Row(1, 1));
+        let row = |button: Option<&str>| Did::Send(PageEvent::Row { card: "list".into(), row: "b".into(), button: button.map(String::from) });
+        assert_eq!(press(&mut s, "enter"), row(None));
+        assert_eq!(
+            press(&mut s, "space"),
+            Did::Send(PageEvent::Check { card: "list".into(), row: "b".into(), on: true }),
+            "the row's before the page's"
+        );
+        assert_eq!(press(&mut s, "space"), Did::Send(PageEvent::Check { card: "list".into(), row: "b".into(), on: false }));
+        assert_eq!(press(&mut s, "right right enter"), row(Some("remove")));
+        assert_eq!(press(&mut s, "space"), Did::Send(PageEvent::Key("space".into())));
+        assert_eq!(press(&mut s, "n"), Did::Send(PageEvent::Key("n".into())));
+        assert_eq!((press(&mut s, "m"), press(&mut s, "shift-n")), (Did::Pass, Did::Pass));
+
+        s.focus = Some(Chart(2));
+        let select = |index| Did::Send(PageEvent::Select { card: "chart".into(), index });
+        assert_eq!(
+            [press(&mut s, "right"), press(&mut s, "right"), press(&mut s, "left"), press(&mut s, "left"), press(&mut s, "end")],
+            [select(0), select(1), select(0), Did::Nothing, select(2)]
+        );
+
+        s.focus = Some(Field(0, 0));
+        assert_eq!(
+            [press(&mut s, "n"), press(&mut s, "space"), press(&mut s, "left")],
+            [Did::Pass, Did::Pass, Did::Pass],
+            "text belongs to the field"
+        );
+        s.typed(Field(0, 0), "Ada");
+        let values = |on| BTreeMap::from([("name".to_string(), json!("Ada")), ("on".to_string(), json!(on))]);
+        assert_eq!(press(&mut s, "enter"), Did::Send(PageEvent::Submit { card: "form".into(), values: values(false) }));
+        assert_eq!(press(&mut s, "down space"), Did::Send(PageEvent::Change { card: "form".into(), field: "on".into(), value: json!(true) }));
+        assert_eq!(press(&mut s, "down enter"), Did::Send(PageEvent::Submit { card: "form".into(), values: values(true) }));
+
+        assert_eq!(
+            [s.key(true, false, "tab"), s.key(true, true, "tab"), s.key(true, true, "tab"), s.key(true, false, "3"), s.key(true, false, "9")],
+            [Did::Send(PageEvent::Tab(1)), Did::Send(PageEvent::Tab(0)), Did::Send(PageEvent::Tab(2)), Did::Nothing, Did::Nothing]
+        );
+        assert_eq!(press(&mut s, "escape"), Did::Close);
+
+        let mut empty = State::new(page(vec![]));
+        assert_eq!(
+            (press(&mut empty, "down"), press(&mut empty, "enter"), press(&mut empty, "tab"), press(&mut empty, "left")),
+            (Did::Scroll(0.1), Did::Pass, Did::Nothing, Did::Nothing)
+        );
+    }
+
+    #[test]
+    fn a_new_version_keeps_what_the_user_did() {
+        let version = |name: &str, on, rows: &[&str]| page(vec![list(rows, true), form(vec![("name", text(name)), ("on", Input::Switch(on))])]);
+        let mut s = State::new(version("", false, &["a", "b", "c"]));
+        assert_eq!(s.focus, Some(Search(0)));
+        assert!(s.typed(Field(1, 0), "Ada") && !s.typed(Field(1, 0), "Ada"));
+        s.set(1, 1, true.into());
+        s.focus = Some(Row(0, 1));
+
+        s.replace(version("", false, &["new", "a", "b", "c"]));
+        assert_eq!((s.text(Field(1, 0)).as_str(), s.focus), ("Ada", Some(Row(0, 2))), "still on b");
+        assert_eq!(value(&s.field(1, 1).unwrap().input), json!(true));
+        s.card(list(&["new", "a", "c"], true));
+        assert_eq!(s.focus, Some(Row(0, 2)), "b is gone, and c in its place");
+        s.card(card("unknown", 0, Body::Grid(vec![])));
+        assert_eq!(s.page.cards.len(), 2);
+
+        s.replace(version("Bob", false, &["c"]));
+        assert_eq!(s.text(Field(1, 0)), "Bob", "another value than before");
+        s.typed(Field(1, 0), "Eve");
+        s.activate(Submit(1));
+        s.replace(version("Bob", false, &["c"]));
+        assert_eq!(s.text(Field(1, 0)), "Bob", "after it was sent, the plugin decides");
+
+        s.focus = Some(Search(0));
+        s.replace(version("", false, &["one", "two", "three"]));
+        s.typed(Search(0), "ROW  t");
+        assert_eq!(s.shown[0], [1, 2]);
+        assert_eq!(press(&mut s, "enter"), Did::Send(PageEvent::Row { card: "list".into(), row: "two".into(), button: None }));
+        assert_eq!((press(&mut s, "down"), s.focus), (Did::Nothing, Some(Row(0, 1))));
+        s.replace(page(vec![card("other", 0, Body::Grid(vec![]))]));
+        assert_eq!(s.focus, None);
+    }
+
+    #[test]
+    fn nobody_agrees_by_typing_on() {
+        let mut p = page(vec![form(vec![("internet", Input::Switch(true)), ("folder", Input::Folder("/tmp".into()))])]);
+        p.by = PERMISSIONS.into();
+        let mut s = State::new(p);
+        for _ in 0..2 {
+            assert_eq!([press(&mut s, "down"), press(&mut s, "enter"), press(&mut s, "tab enter")], [Did::Nothing, Did::Nothing, Did::Nothing]);
+            assert_eq!((s.focus, press(&mut s, "escape")), (None, Did::Close));
+            // First nobody has seen it, and then only just.
+            s.seen();
+        }
+        s.seen = s.seen.map(|t| t - GUARD);
+        s.seen();
+        assert_eq!([press(&mut s, "enter"), press(&mut s, "space")], [Did::Pass, Did::Pass]);
+        assert_eq!(press(&mut s, "down space"), Did::Send(PageEvent::Change { card: "form".into(), field: "internet".into(), value: json!(false) }));
+        assert_eq!((press(&mut s, "down enter"), s.focus), (Did::Nothing, Some(Submit(0))), "in a text field too");
+        assert!(matches!(press(&mut s, "enter"), Did::Send(PageEvent::Submit { .. })));
+        s.replace(s.page.clone());
+        assert_eq!(s.focus, Some(Submit(0)));
+        s.reopened();
+        assert_eq!((s.focus, press(&mut s, "down")), (None, Did::Nothing));
+    }
+
+    #[test]
+    fn fields_step_by_step() {
+        let choice = Input::Choice { value: "b".into(), options: vec!["a".into(), "b".into(), "c".into()] };
+        let slider = Input::Slider { value: 0.1, min: 0., max: 0.5, step: 0.1 };
+        let mut s = State::new(page(vec![form(vec![
+            ("choice", choice),
+            ("slider", slider),
+            ("date", Input::Date("2024-01-31".into())),
+            ("file", Input::File(String::new())),
+        ])]));
+        let mut last = |f: usize, keys: &str| {
+            s.focus = Some(Field(0, f));
+            press(&mut s, keys);
+            value(&s.field(0, f).unwrap().input)
+        };
+        assert_eq!([last(0, "right"), last(0, "right"), last(0, "left")], ["c", "a", "c"]);
+        assert_eq!([last(1, "right right"), last(1, "right right right"), last(1, "left"), last(1, "pagedown")], [0.3, 0.5, 0.4, 0.]);
+        assert_eq!(
+            [last(2, "pagedown"), last(2, "right"), last(2, "left left"), last(2, "backspace")],
+            ["2024-02-29", "2024-03-01", "2024-02-28", ""]
+        );
+        assert_eq!(last(2, "left"), jiff::ZonedDateTime::now().date().to_string().as_str());
+        s.focus = Some(Field(0, 3));
+        assert_eq!(press(&mut s, "enter"), Did::Pick(0, 3));
+        s.typed(Field(0, 3), " /tmp/x ");
+        assert_eq!(value(&s.field(0, 3).unwrap().input), "/tmp/x");
+        assert!(matches!(press(&mut s, "enter"), Did::Send(PageEvent::Submit { .. })));
+        assert_eq!((s.set(0, 0, "z".into()), s.set(0, 1, "z".into())), (Did::Nothing, Did::Nothing));
+    }
+
+    #[test]
+    fn a_gallery() {
+        let gallery = |selected| {
+            let tiles = (0..8).map(|i| Tile { id: format!("t{i}"), ..Tile::default() }).collect();
+            card("g", 0, Body::Gallery { tiles, selected })
+        };
+        let mut s = State::new(page(vec![gallery(None), form(vec![("a", text(""))])]));
+        s.across.insert("g".into(), 3);
+        let select = |index| Did::Send(PageEvent::Select { card: "g".into(), index });
+        // Three beside each other, and two in the last row.
+        for (key, to) in [("right", 0), ("right", 1), ("down", 4), ("down", 7), ("up", 4), ("end", 7), ("left", 6), ("up", 3)] {
+            assert_eq!(press(&mut s, key), select(to), "{key}");
+        }
+        s.card(gallery(None));
+        assert_eq!(press(&mut s, "enter"), Did::Send(PageEvent::Row { card: "g".into(), row: "t3".into(), button: None }), "it stays chosen");
+        s.card(gallery(Some(5)));
+        assert_eq!((press(&mut s, "down"), press(&mut s, "down"), s.focus), (select(7), Did::Nothing, Some(Field(1, 0))));
+    }
+
+    #[test]
+    fn tables_and_charts() {
+        let cells = ["9 KB", "10 KB", "b", "", "A", "2 MB"];
+        let rows = cells.iter().map(|c| vec!["x".into(), c.to_string()]).chain([vec!["short".into()]]).collect();
+        let mut s = State::new(page(vec![card("t", 0, Body::Table { head: vec!["Name".into(), "Size".into()], rows, sort: true })]));
+        assert_eq!((s.focus, s.shown[0].len()), (None, 7));
+        press(&mut s, "down right enter");
+        assert_eq!((s.shown[0].clone(), s.focus), (vec![0, 1, 5, 3, 6, 4, 2], Some(Head(0, 1))));
+        press(&mut s, "enter");
+        assert_eq!(s.shown[0][..3], [2, 4, 3]);
+
+        let of = |kind, v: &[f32]| range(kind, v.iter().copied());
+        assert_eq!(
+            [of(ChartKind::Bars, &[2., 4.]), of(ChartKind::Line, &[2., 4.]), of(ChartKind::Bars, &[-2., -1.])],
+            [(0., 4.), (2., 4.), (-2., 0.)]
+        );
+        assert_eq!(
+            [of(ChartKind::Bars, &[]), of(ChartKind::Bars, &[0.]), of(ChartKind::Dots, &[3.]), of(ChartKind::Line, &[f32::NAN])],
+            [(0., 1.), (0., 1.), (3., 4.), (0., 1.)]
+        );
+    }
+}

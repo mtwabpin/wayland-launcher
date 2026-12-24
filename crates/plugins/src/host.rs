@@ -1,17 +1,24 @@
 //! What all runs share: the plugins that are there, what the user decided about them, and the parts that do things for them.
 use crate::db::{Choice, Db};
+use crate::ask::{self, Question};
 use crate::http::Http;
 use crate::manifest::{self, Manifest};
-use crate::process::Spawner;
-use crate::run::{Limits, Run};
-use launcher_core::{Engine, Event};
+use crate::page::Message;
+use crate::places::{For, Place, Places};
+use crate::process::{Spawner, Wake};
+use crate::run::{Limits, Run, Stop};
+use launcher_core::{Engine, Event, PageEvent};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How many failed runs in a row pause a plugin.
 const TRIES: u32 = 5;
+/// Pages that are open at the same time. The window shows one; more can only be left over.
+const PAGES: usize = 4;
 
 /// A plugin that is loaded. A changed plugin.toml makes a new one.
 pub struct Plugin {
@@ -23,6 +30,12 @@ pub struct Plugin {
     pub manifest: Option<Manifest>,
     pub error: String,
     choice: Mutex<Choice>,
+}
+
+enum Page {
+    /// Leads to the worker that shows it.
+    Plugin(String, Sender<Message>),
+    Question(Question),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,23 +82,35 @@ impl Plugin {
 pub struct Host {
     /// Where installed plugins live, one folder each.
     pub folder: PathBuf,
+    /// The plugins that come with the launcher. The user adds them by name.
+    pub shipped: Option<PathBuf>,
     /// Folders of the launcher that no plugin may ever get.
     pub own: Vec<PathBuf>,
     pub db: Db,
     pub http: Http,
     pub spawner: Spawner,
+    places: Arc<Places>,
+    /// The setting `plugins` was switched off: nothing is read and no worker starts.
+    off: AtomicBool,
     work: Duration,
     pub engine: OnceLock<Weak<Engine>>,
     plugins: RwLock<BTreeMap<String, Arc<Plugin>>>,
     /// Workers that have already read their plugin's main file and wait for a search.
     waiting: Mutex<Vec<Run>>,
+    pages: Mutex<BTreeMap<u64, Page>>,
+    last_page: AtomicU64,
+    /// Runs that are under way, by plugin.
+    active: Mutex<Vec<(String, Weak<Wake>)>>,
+    /// Wakes the thread behind timers and events: something changed.
+    pub bell: Arc<Wake>,
 }
 
 impl Host {
-    pub fn new(folder: PathBuf, own: Vec<PathBuf>, db: Db, http: Http, worker: &Path, work: Duration) -> Host {
-        Host {
-            folder, own, db, http, work, spawner: Spawner::new(worker), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(),
-        }
+    pub fn new(folder: PathBuf, shipped: Option<PathBuf>, own: Vec<PathBuf>, db: Db, http: Http, worker: &Path, work: Duration) -> Result<Host, String> {
+        Ok(Host {
+            folder, shipped, own, db, http, work, spawner: Spawner::new(worker), off: AtomicBool::new(false), places: Arc::default(), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(),
+            pages: Mutex::default(), last_page: AtomicU64::new(0), active: Mutex::default(), bell: Wake::new()?,
+        })
     }
 
     pub fn send(&self, event: Event) {
@@ -115,21 +140,75 @@ impl Host {
         self.plugins.read().unwrap().values().find(has).cloned()
     }
 
+    /// The folder of a plugin that comes with the launcher.
+    pub fn official(&self, name: &str) -> Option<PathBuf> {
+        let folder = self.shipped.as_ref()?.join(name);
+        (manifest::is_word(name) && folder.join("plugin.toml").is_file()).then_some(folder)
+    }
+    /// Those that the user hasn't added.
+    pub fn available(&self) -> Vec<Plugin> {
+        let Some(all) = self.shipped.as_ref().and_then(|s| std::fs::read_dir(s).ok()) else { return vec![] };
+        let mut all: Vec<Plugin> = all.flatten().filter_map(|e| self.official(&e.file_name().to_string_lossy())).map(|f| self.read(f, true)).collect();
+        all.retain(|p| p.manifest.is_some() && self.plugin(&p.id).is_none());
+        all.sort_by(|a, b| a.id.cmp(&b.id));
+        all
+    }
+
+    /// Folders that no plugin may get: the launcher's own, and those of plugins.
+    pub fn taken(&self) -> Vec<PathBuf> {
+        self.own.iter().cloned().chain(self.plugins().iter().map(|p| p.folder.clone())).collect()
+    }
+
     /// Read all plugin folders again.
     pub fn reload(&self) {
+        if self.off() {
+            return self.replace(BTreeMap::new());
+        }
         let mut all = BTreeMap::new();
         let mut folders: Vec<(PathBuf, bool)> = std::fs::read_dir(&self.folder)
             .map(|d| d.flatten().map(|e| (e.path(), false)).filter(|(p, _)| p.is_dir()).collect())
             .unwrap_or_default();
         folders.sort();
-        folders.extend(self.db.linked().into_iter().map(|p| (p, true)));
+        // One that came with the launcher is remembered by its name, because its folder moves with every update.
+        let whole = |p: PathBuf| self.shipped.as_ref().map_or(p.clone(), |s| s.join(p));
+        folders.extend(self.db.linked().into_iter().map(|p| (whole(p), true)));
         for (folder, linked) in folders {
-            let p = self.read(folder, linked);
+            let mut p = Arc::new(self.read(folder, linked));
+            // The same one goes on, with its runs. One that changed or is gone stops.
+            if let Some(old) = self.plugin(&p.id)
+                && (&old.folder, &old.manifest, &old.error) == (&p.folder, &p.manifest, &p.error)
+            {
+                p = old;
+            }
             // The first one wins: the installed ones come before those that are linked.
-            all.entry(p.id.clone()).or_insert_with(|| Arc::new(p));
+            all.entry(p.id.clone()).or_insert(p);
         }
-        *self.plugins.write().unwrap() = all;
+        self.replace(all);
+    }
+
+    /// The new list. What is no longer in it stops.
+    fn replace(&self, all: BTreeMap<String, Arc<Plugin>>) {
+        let old = std::mem::replace(&mut *self.plugins.write().unwrap(), all);
+        for (id, p) in old {
+            if self.plugin(&id).is_none_or(|new| !Arc::ptr_eq(&new, &p)) {
+                self.stop(&id);
+            }
+        }
         self.drop_waiting(None);
+        self.bell.ring();
+    }
+
+    pub fn off(&self) -> bool {
+        self.off.load(Ordering::SeqCst)
+    }
+    /// Switched off, everything stops at once and the list is empty.
+    pub fn switch(&self, on: bool) {
+        if self.off.swap(!on, Ordering::SeqCst) == on {
+            self.reload();
+            if let Some(e) = self.engine().upgrade() {
+                e.refresh_commands();
+            }
+        }
     }
 
     fn read(&self, folder: PathBuf, linked: bool) -> Plugin {
@@ -155,7 +234,11 @@ impl Host {
         self.db.choose(&plugin.id, &new)?;
         *choice = new;
         drop(choice);
+        if plugin.status() != Status::On {
+            self.stop(&plugin.id);
+        }
         self.drop_waiting(Some(&plugin.id));
+        self.bell.ring();
         Ok(())
     }
 
@@ -182,6 +265,79 @@ impl Host {
             1 => Some(error.into()),
             TRIES => Some(format!("{error}\n{name} failed {TRIES} times in a row and is paused. Type “plugin enable {id}” to start it again")),
             _ => None,
+        }
+    }
+
+    // ---------- runs ----------
+
+    pub fn place(&self, what: For) -> Result<Place, Stop> {
+        self.places.take(what).ok_or_else(|| Stop::NoStart("too many plugins are busy. Close a page, or try again when one has finished".into()))
+    }
+    /// None when all are busy until `end`, or nobody wants this search any more.
+    pub fn place_for_search(&self, end: Instant, wake: &Wake) -> Option<Place> {
+        while !wake.stopped() && Instant::now() < end {
+            if let Some(place) = self.places.take(For::Search) {
+                return Some(place);
+            }
+            // One that only waits makes room.
+            let mut all = self.waiting.lock().unwrap();
+            let oldest = (!all.is_empty()).then(|| all.remove(0));
+            drop(all);
+            if oldest.is_none() {
+                self.places.wait();
+            }
+        }
+        None
+    }
+
+    pub fn watch(&self, plugin: &str, wake: &Arc<Wake>) {
+        let mut active = self.active.lock().unwrap();
+        active.retain(|(_, w)| w.strong_count() > 0);
+        active.push((plugin.into(), Arc::downgrade(wake)));
+    }
+    /// Stop everything that this plugin is doing.
+    pub fn stop(&self, plugin: &str) {
+        let active = self.active.lock().unwrap();
+        active.iter().filter(|(id, _)| id == plugin).filter_map(|(_, w)| w.upgrade()).for_each(|w| w.stop());
+        // Without its sender a page closes.
+        self.pages.lock().unwrap().retain(|_, p| !matches!(p, Page::Plugin(id, _) if id == plugin));
+    }
+
+    // ---------- pages ----------
+
+    fn add_page(&self, page: Page) -> u64 {
+        let id = self.last_page.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut all = self.pages.lock().unwrap();
+        while all.len() >= PAGES {
+            all.pop_first();
+        }
+        all.insert(id, page);
+        id
+    }
+    pub fn open_page(&self, plugin: &str) -> (u64, Receiver<Message>) {
+        let (tx, rx) = mpsc::channel();
+        (self.add_page(Page::Plugin(plugin.into(), tx)), rx)
+    }
+    pub fn ask(&self, question: Question) -> u64 {
+        self.add_page(Page::Question(question))
+    }
+    pub fn forget_page(&self, id: u64) {
+        self.pages.lock().unwrap().remove(&id);
+    }
+    pub fn page_event(&self, id: u64, event: PageEvent) {
+        let question = match self.pages.lock().unwrap().get(&id) {
+            Some(Page::Plugin(_, events)) => return drop(events.send(Message::Event(event))),
+            Some(Page::Question(q)) => q.clone(),
+            None => return,
+        };
+        ask::event(self, id, &question, event);
+    }
+    /// The window is there again.
+    pub fn shown(&self) {
+        for page in self.pages.lock().unwrap().values() {
+            if let Page::Plugin(_, events) = page {
+                let _ = events.send(Message::Shown);
+            }
         }
     }
 

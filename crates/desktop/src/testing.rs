@@ -1,9 +1,13 @@
 //! A message bus of its own for each test. Nothing here can start a service or knows the user's bus.
 use crate::bus::Buses;
+use crate::controls::{Controls, Group};
+use launcher_core::config::Config;
+use launcher_core::{Call, Engine, Entry, Event, Source, State, store::Memory};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use zbus::Connection;
 use zbus::connection::Builder;
@@ -54,9 +58,12 @@ impl TestBus {
 
     /// A pretended service. It is there until the connection is dropped.
     pub fn serve(&self, name: &str, path: &str, service: impl zbus::object_server::Interface) -> Connection {
+        self.host(name, |b| b.serve_at(path.to_string(), service))
+    }
+    /// The same with several objects.
+    pub fn host(&self, name: &str, add: impl FnOnce(Builder<'static>) -> Builder<'static>) -> Connection {
         self.check();
-        let (name, path) = (name.to_string(), path.to_string());
-        let builder = Builder::address(self.address.as_str()).name(name).serve_at(path, service);
+        let builder = add(Builder::address(self.address.as_str()).name(name.to_string()));
         zbus::block_on(builder.build()).unwrap()
     }
 }
@@ -66,5 +73,68 @@ impl Drop for TestBus {
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Runs a command as the engine would, and gives the text it left in the log.
+pub fn run(group: &impl Group, line: &str) -> Result<String, String> {
+    let (name, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let args = if rest.starts_with('"') { vec![rest[1..rest.len() - 1].replace("\\\"", "\"")] } else { rest.split_whitespace().map(String::from).collect() };
+    let call = Call { line: line.into(), name: name.into(), args, rest: rest.into(), ..Call::default() };
+    let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
+    let out = engine.entry(line, Source::User);
+    group.run(&call, &out)?;
+    engine.finish(&out, Ok(()));
+    Ok(engine.log(None, 1).first().map(Entry::text).unwrap_or_default())
+}
+
+/// An engine with one group of commands.
+pub struct Desk(pub Arc<Engine>, async_channel::Receiver<Event>);
+
+impl Desk {
+    pub fn new(group: impl Group, aliases: &[(&str, &str)]) -> Desk {
+        let aliases = aliases.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let config = Config { aliases, ..Default::default() };
+        let (engine, events) = Engine::new(config, Arc::new(Memory::default()), vec![Arc::new(Controls(vec![Box::new(group)]))]);
+        Desk(engine, events)
+    }
+    pub fn run(&self, line: &str, source: Source) -> Entry {
+        let id = self.0.submit_from(line, source).unwrap();
+        loop {
+            let entry = self.0.log(None, 100).into_iter().find(|e| e.id == id).unwrap();
+            if entry.state != State::Running {
+                return entry;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    /// What was put into the prompt since the last time.
+    pub fn filled(&self) -> Vec<String> {
+        std::iter::from_fn(|| self.1.try_recv().ok()).filter_map(|e| if let Event::Fill(text) = e { Some(text) } else { None }).collect()
+    }
+}
+
+/// A file that pretended programs write to.
+pub struct Log(PathBuf);
+
+impl Log {
+    pub fn new() -> Log {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        Log(std::env::temp_dir().join(format!("log-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
+    }
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    /// What was written since the last time.
+    pub fn take(&self) -> String {
+        let text = std::fs::read_to_string(&self.0).unwrap_or_default();
+        let _ = std::fs::remove_file(&self.0);
+        text
+    }
+}
+
+impl Drop for Log {
+    fn drop(&mut self) {
+        self.take();
     }
 }

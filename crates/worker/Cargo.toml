@@ -1,0 +1,30 @@
+[package]
+name = "launcher-worker"
+description = "Runs one plugin in a sandbox. Build it on its own (cargo build -p launcher-worker): its libraries would change those of the window."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Only for the tests in this folder: a worker that runs native code on request.
+testing = []
+
+[dependencies]
+launcher-wire.workspace = true
+serde_json.workspace = true
+libc.workspace = true
+mlua = { version = "=0.12.3", features = ["lua54", "vendored"] }
+# rust-alloc stays off: with it, QuickJS ignores its memory limit.
+rquickjs = { version = "=0.15.0", default-features = false, features = ["std"] }
+landlock = "=0.4.8"
+seccompiler = "=0.5.0"
+roxmltree = "=0.21.3"
+
+# The tests here run both sides together: the real host, the real worker.
+[dev-dependencies]
+launcher-worker = { path = ".", features = ["testing"] }
+launcher-plugins = { workspace = true, features = ["testing"] }
+launcher-core.workspace = true
+async-channel.workspace = true

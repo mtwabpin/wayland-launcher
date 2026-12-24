@@ -50,6 +50,10 @@ fn place<'a>(folders: &[PathBuf], path: &'a str) -> Result<(File, &'a Path), Str
 }
 
 pub fn read(folders: &[PathBuf], path: &str) -> Result<String, String> {
+    read_all(folders, path).map(|data| String::from_utf8(data).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
+fn read_all(folders: &[PathBuf], path: &str) -> Result<Vec<u8>, String> {
     let (folder, rest) = place(folders, path)?;
     let file = open_beneath(&folder, rest, libc::O_RDONLY, 0)?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
@@ -60,7 +64,7 @@ pub fn read(folders: &[PathBuf], path: &str) -> Result<String, String> {
     if data.len() > LIMIT {
         return Err(format!("{path}: larger than {} MB", LIMIT >> 20));
     }
-    Ok(String::from_utf8(data).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+    Ok(data)
 }
 
 pub struct Found {
@@ -123,6 +127,15 @@ pub fn write(folders: &[PathBuf], path: &str, text: &str) -> Result<(), String> 
         unsafe { libc::unlinkat(dir.as_raw_fd(), from.as_ptr(), 0) };
     }
     result.map_err(|e| format!("{path}: {e}"))
+}
+
+/// A picture in a plugin's own folder. The window finds out what is really in it.
+pub fn picture(folder: &Path, name: &str) -> Result<Vec<u8>, String> {
+    let ending = Path::new(name).extension().and_then(OsStr::to_str).unwrap_or_default().to_ascii_lowercase();
+    if !["png", "jpg", "jpeg", "webp", "gif"].contains(&ending.as_str()) {
+        return Err(format!("{name}: a picture is a png, jpg, webp or gif file"));
+    }
+    read_all(&[folder.into()], name)
 }
 
 /// Can the user give this folder to a plugin? Not one that holds the launcher's own files or lies in them: with those a plugin could

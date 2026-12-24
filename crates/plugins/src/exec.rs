@@ -52,6 +52,16 @@ pub fn run(job: &Job, stopped: impl Fn() -> bool) -> Result<Done, String> {
     if let Some(f) = job.folder.clone().or_else(|| std::env::var_os("HOME").map(PathBuf::from)).filter(|f| f.is_dir()) {
         command.current_dir(f);
     }
+    // It ends with the launcher, also when that crashes. The kernel looks at the thread that started it, and this one stays until the end.
+    let launcher = std::process::id();
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() as u32 != launcher { Err(std::io::ErrorKind::BrokenPipe.into()) } else { Ok(()) }
+        });
+    }
     let mut child = command.spawn().map_err(|e| format!("{}: {e}", job.program))?;
     let group = child.id() as i32;
     let kill = || unsafe { libc::kill(-group, libc::SIGKILL) };

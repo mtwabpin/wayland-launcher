@@ -180,6 +180,7 @@ impl Own {
             ("results", c.results.to_string()),
             ("terminal", terminal),
             ("aliases", c.aliases.len().to_string()),
+            ("plugins", if c.plugins { "on, experimental" } else { "off" }.into()),
             ("wallpaper.max_fps", c.wallpaper.max_fps.to_string()),
             ("wallpaper.battery", format!("{:?}", c.wallpaper.battery).to_lowercase()),
             ("wallpaper.idle", c.wallpaper.idle.to_string()),
@@ -342,6 +343,9 @@ fn help(engine: &Engine, about: &str, out: &Output) -> Result<(), String> {
         out.dim(&c.about);
         if c.name == "history" {
             out.dim("A line that starts with a space runs, but isn't kept: not here, and not in the log once the launcher has restarted.");
+        }
+        if c.name == "clipboard" {
+            out.dim("Passwords stay out only when the program they come from marks them as secret. Some password managers don't.");
         }
         known = true;
     }
