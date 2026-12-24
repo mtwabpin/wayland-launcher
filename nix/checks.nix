@@ -29,7 +29,7 @@ let
       in lib.length messages == 1 && lib.hasInfix "no package for aarch64-linux" (lib.head messages);
   };
   broken = lib.attrNames (lib.filterAttrs (_: ok: !ok) rules);
-  machine = configuration self.inputs.nixpkgs "x86_64-linux" { package = standIn; };
+  machine = configuration self.inputs.nixpkgs "x86_64-linux" { package = standIn; settings = { results = 6; aliases.gs = "$ git status"; }; };
 in
 {
   module = assert lib.assertMsg (broken == [ ]) "not true any more: ${lib.concatStringsSep "; " broken}";
@@ -38,6 +38,8 @@ in
       unit=$system/etc/systemd/user/${name}.service
       test -x $system/sw/bin/${name}
       test -e $system/etc/systemd/user/graphical-session.target.wants/${name}.service
+      grep -qx "results = 6" $system/etc/xdg/${name}/config.toml
+      grep -q ^X-Reload-Triggers= $unit
       # Its own PATH would hide the user's programs from it and from every app it starts.
       ! grep PATH= $unit
       SYSTEMD_UNIT_PATH=$system/etc/systemd/user: XDG_RUNTIME_DIR=$TMPDIR HOME=$TMPDIR systemd-analyze --user verify --man=no $unit
