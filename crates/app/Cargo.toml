@@ -10,4 +10,5 @@ publish.workspace = true
 launcher-core.workspace = true
 launcher-apps.workspace = true
 launcher-tools.workspace = true
+launcher-desktop.workspace = true
 async-channel.workspace = true

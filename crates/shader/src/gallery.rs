@@ -1,0 +1,173 @@
+//! Where shaders come from: the ones built in, and files the user puts into the `shaders` folders.
+use crate::{Header, rgba};
+use launcher_core::paths;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// A shader as text, ready to compile.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    /// "koi", or the name of the file for one given by its path.
+    pub name: String,
+    pub text: String,
+    /// Where it is, so that a change can be noticed.
+    pub path: Option<PathBuf>,
+    /// Comes with the launcher: tested, so its loops are left alone.
+    pub builtin: bool,
+}
+
+/// A shader in the list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// What the user types: "rain-valley".
+    pub id: String,
+    /// "Rain over a valley"
+    pub title: String,
+    pub header: Header,
+    /// None for the ones built in.
+    pub path: Option<PathBuf>,
+}
+
+macro_rules! builtin {
+    ($($name:literal)*) => { &[$(($name, include_str!(concat!("../shaders/", $name, ".frag")))),*] };
+}
+pub const BUILTIN: &[(&str, &str)] = builtin! {
+    "mountains" "pond" "koi" "dunes" "lanterns" "black-hole" "jellyfish" "earth" "rain-valley" "windows" "contour" "humpback" "rain" "photo"
+};
+
+/// The biggest shader file that is read. The largest in the gallery has 50 KB.
+const MAX_FILE: u64 = 1 << 20;
+
+/// Shaders in folders, on top of the built-in ones. A later folder wins when two have the same name.
+#[derive(Clone, Debug)]
+pub struct Gallery {
+    pub folders: Vec<PathBuf>,
+}
+
+impl Default for Gallery {
+    fn default() -> Gallery {
+        Gallery { folders: vec![paths::data().join("shaders"), paths::config().join("shaders")] }
+    }
+}
+
+impl Gallery {
+    /// All shaders, by title.
+    pub fn list(&self) -> Vec<Entry> {
+        let mut out: Vec<Entry> = BUILTIN.iter().map(|(id, text)| entry(id, text, None)).collect();
+        for file in self.files() {
+            let Ok(text) = read(&file) else { continue };
+            let Some(id) = file.file_stem().and_then(|s| s.to_str()) else { continue };
+            out.retain(|e| e.id != id);
+            out.push(entry(id, &text, Some(file.clone())));
+        }
+        out.sort_by_key(|e| e.title.to_lowercase());
+        out
+    }
+
+    fn files(&self) -> Vec<PathBuf> {
+        let mut out = vec![];
+        for folder in &self.folders {
+            let mut files: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| is_shader(p)).collect();
+            files.sort();
+            out.append(&mut files);
+        }
+        out
+    }
+
+    /// Finds a shader by its name, as a path to a file, "color:#1d2021", or "photo:/path/to/picture.jpg".
+    pub fn find(&self, spec: &str) -> Result<Source, String> {
+        if let Some(hex) = spec.strip_prefix("color:") {
+            let color = hex.strip_prefix('#').filter(|h| h.len() == 6).and_then(|h| u32::from_str_radix(h, 16).ok());
+            let [r, g, b, _] = rgba(color.ok_or_else(|| format!("“{hex}” is not a colour like #1d2021"))?);
+            let text = format!("void mainImage(out vec4 color, in vec2 p) {{ color = vec4({r:?}, {g:?}, {b:?}, 1.0); }}\n");
+            return Ok(Source { name: spec.into(), text, path: None, builtin: false });
+        }
+        let id = if spec.starts_with("photo:") { "photo" } else { spec };
+        if id.starts_with('/') {
+            let path = PathBuf::from(id);
+            let name = path.file_name().map_or(id.into(), |n| n.to_string_lossy().into_owned());
+            return Ok(Source { name, text: read(&path)?, path: Some(path), builtin: false });
+        }
+        if let Some(path) = self.files().into_iter().rfind(|p| p.file_stem().is_some_and(|s| s == id)) {
+            return Ok(Source { name: id.into(), text: read(&path)?, path: Some(path), builtin: false });
+        }
+        if let Some((name, text)) = BUILTIN.iter().find(|(n, _)| *n == id) {
+            return Ok(Source { name: (*name).into(), text: (*text).into(), path: None, builtin: true });
+        }
+        Err(format!("there is no shader called “{spec}”"))
+    }
+
+    /// Changes whenever a file is added, removed or saved.
+    pub fn stamp(&self) -> Vec<(PathBuf, Option<SystemTime>)> {
+        self.files().into_iter().map(|p| (p.clone(), std::fs::metadata(&p).and_then(|m| m.modified()).ok())).collect()
+    }
+}
+
+fn entry(id: &str, text: &str, path: Option<PathBuf>) -> Entry {
+    let header = Header::parse(text);
+    let title = header.name.clone().unwrap_or_else(|| {
+        let words = id.replace(['-', '_'], " ");
+        words.chars().take(1).flat_map(char::to_uppercase).chain(words.chars().skip(1)).collect()
+    });
+    Entry { id: id.into(), title, header, path }
+}
+
+fn is_shader(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "frag" || e == "glsl")
+}
+
+fn read(path: &Path) -> Result<String, String> {
+    let fail = |why: String| format!("can't read {}: {why}", path.display());
+    let info = std::fs::metadata(path).map_err(|e| fail(e.to_string()))?;
+    if !info.is_file() || info.len() > MAX_FILE {
+        return Err(fail("it isn't a text file of less than 1 MB".into()));
+    }
+    std::fs::read_to_string(path).map_err(|e| fail(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn built_in_shaders_are_complete() {
+        for (name, text) in BUILTIN {
+            let h = Header::parse(text);
+            assert_eq!(h.problems, vec![], "{name}");
+            assert!(h.name.is_some() && h.description.is_some(), "{name}");
+            if h.license.as_deref() == Some("MIT") {
+                assert!(text.contains("Permission is hereby granted") && text.contains("Copyright (c) 2026"), "{name} has lost its licence");
+                assert!(h.author.is_some(), "{name}");
+            } else {
+                assert_eq!(h.license.as_deref(), Some("GPL-3.0-or-later"), "{name}");
+            }
+            for p in &h.params {
+                assert!(!text.contains("#version") || text.contains(&format!("uniform float {};", p.id)), "{name}: {}", p.id);
+            }
+        }
+    }
+
+    #[test]
+    fn finds_and_overrides() {
+        let dir = std::env::temp_dir().join(format!("gallery-{}", std::process::id()));
+        let g = Gallery { folders: vec![dir.join("a"), dir.join("b"), dir.join("missing")] };
+        g.folders[..2].iter().for_each(|f| std::fs::create_dir_all(f).unwrap());
+        std::fs::write(dir.join("a/my_sky.glsl"), "one").unwrap();
+        std::fs::write(dir.join("b/koi.frag"), "// @name Mine\n").unwrap();
+        std::fs::write(dir.join("b/notes.txt"), "").unwrap();
+        std::fs::write(dir.join("b/binary.frag"), [0xff, 0xfe]).unwrap();
+        let list = g.list();
+        assert_eq!(list.len(), BUILTIN.len() + 1);
+        assert_eq!(list.iter().find(|e| e.id == "my_sky").unwrap().title, "My sky");
+        assert_eq!(list.iter().find(|e| e.id == "koi").unwrap().title, "Mine");
+        assert!(!g.find("koi").unwrap().builtin && g.find("pond").unwrap().builtin);
+        let before = g.stamp();
+        std::fs::write(dir.join("a/new.frag"), "").unwrap();
+        assert_ne!(before, g.stamp());
+        for bad in ["nothing", "color:#12", "color:#é1234", "/nowhere.frag", "", "../koi", dir.to_str().unwrap()] {
+            assert!(g.find(bad).is_err(), "{bad}");
+        }
+        assert!(g.find("color:#ff0000").unwrap().text.contains("vec4(1.0, 0.0, 0.0, 1.0)"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -14,7 +14,7 @@ pub fn outside(event: &Event) {
                 }
             });
         }
-        Event::Notify { .. } => {} // The desktop track fills this in.
+        Event::Notify { title, text } => launcher_desktop::notify(title, text),
         _ => {}
     }
 }
