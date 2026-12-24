@@ -90,7 +90,7 @@ impl Claim {
         let new = self.socket.with_extension("new");
         let _ = fs::remove_file(&new);
         let listen = || {
-            let listener = UnixListener::bind(&new)?;
+            let listener = crate::ipc::near(&new, |p| UnixListener::bind(p))?;
             fs::set_permissions(&new, Permissions::from_mode(0o600))?;
             let about = fs::metadata(&new)?;
             fs::rename(&new, &self.socket)?;
@@ -311,6 +311,19 @@ mod tests {
         let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Echo)]);
         start(claim_at(dir.socket()).unwrap(), &engine).unwrap();
         (engine, events)
+    }
+
+    #[test]
+    fn a_long_path() {
+        let dir = Folder::new();
+        let deep = dir.socket().with_file_name("x".repeat(120));
+        fs::create_dir(&deep).unwrap();
+        fs::set_permissions(&deep, Permissions::from_mode(0o700)).unwrap();
+        let socket = deep.join("launcher-wayland-0.sock");
+        let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Echo)]);
+        start(claim_at(socket.clone()).unwrap(), &engine).unwrap();
+        let status: Response = Connection::open_at(&socket).unwrap().ask(&Request::Status, Some(TIME)).unwrap();
+        assert!(status.ok && matches!(claim_at(socket), Err(Error::Running)));
     }
 
     #[test]

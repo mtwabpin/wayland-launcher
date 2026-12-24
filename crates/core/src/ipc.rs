@@ -3,9 +3,17 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// The path of a socket may have 107 bytes at most, and a runtime folder can be longer than that. Seen from the opened folder it is short.
+pub(crate) fn near<T>(path: &Path, open: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+    let (true, Some(dir), Some(name)) = (path.as_os_str().len() > 100, path.parent(), path.file_name()) else { return open(path) };
+    let dir = std::fs::File::open(dir)?;
+    open(&Path::new("/proc/self/fd").join(dir.as_raw_fd().to_string()).join(name))
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "lowercase")]
@@ -72,7 +80,7 @@ impl Connection {
     }
 
     pub(crate) fn open_at(path: &Path) -> Result<Connection, Failure> {
-        let stream = UnixStream::connect(path).map_err(|e| match e.kind() {
+        let stream = near(path, |p| UnixStream::connect(p)).map_err(|e| match e.kind() {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => Failure::NotRunning,
             _ => Failure::Other(format!("can't connect to {}: {e}", path.display())),
         })?;

@@ -81,7 +81,7 @@ fn start(args: &Args) -> Started {
     let _ = args;
     launcher_app::start().unwrap_or_else(|e| {
         launcher_core::complain(e);
-        std::process::exit(1)
+        leave(1) // The keyboard's thread runs already, and `exit` may wait for it.
     })
 }
 
