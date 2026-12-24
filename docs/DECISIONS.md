@@ -101,7 +101,8 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **`launcher run` is no press, only `launcher run --show` is, and only while the window is hidden:** a status bar may run a line every second,
   also while the user types a password. With `--show` it is a key of the compositor, or something that opens the window in plain sight.
 - **A page shows at most 1000 lines and 100,000 characters of text, code and grids,** 2000 in one line and 300 in a title or a cell, and says what
-  was left out. The window lays out all text for each frame, so more than that would make it stand still. Charts have no such limit yet.
+  was left out. The window lays out all text for each frame, so more than that would make it stand still. All charts of a page
+  have 40,000 values together, as many as one chart can have: with fifty such charts, Escape took half a second and the window 287 MB.
 - **Of the news for a page the window reads only the newest,** because a plugin that is quicker than the window would fill the memory.
 - **Pages carry the bytes of a picture, not its path:** a path could point to another file by the time the window opens it.
 - **The branch `release` is moved by hand**, after a version was tested and is in the cache.

@@ -123,8 +123,8 @@ The plugin keeps running while its page is open, so variables stay. `page.open` 
 reach it when it is opened again.
 
 A page that comes more than a second after Enter, or after the user typed on, is shown without the keyboard until the user takes it. The window
-shows about 1000 lines and 100,000 letters of text, code and grids together, 2000 letters in a line and 300 in a title or cell, and says how
-much it left out. Values of fields and options are never cut. When several versions of a card wait for the window, only the newest is shown.
+shows about 1000 lines and 100,000 letters of text, code and grids together, 2000 letters in a line, 300 in a title or cell, and 40,000 values
+in all charts together, and says how much it left out. Values of fields and options are never cut. When several versions of a card wait for the window, only the newest is shown.
 
 | Card | With |
 |---|---|
