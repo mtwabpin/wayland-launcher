@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 pub struct Launcher {
     pub engine: Arc<Engine>,
+    pub plugins: Arc<Plugins>,
     pub events: async_channel::Receiver<Event>,
     pub dir: PathBuf,
     /// Events that were not about the entry somebody waited for.
@@ -58,22 +59,23 @@ impl Launcher {
     pub fn of(user: User, shipped: Option<PathBuf>, dir: PathBuf, http: Http, worker: PathBuf, work: Duration) -> Launcher {
         Launcher::start(user, shipped, dir, http, worker, work, Arc::default())
     }
-    /// End it and start a new one with the same files and log.
+    /// End it and start a new one with the same files and log. The plugins in the folder “shipped” come with it.
     pub fn again(mut self, between: impl FnOnce(&Path)) -> Launcher {
         let (dir, log) = (std::mem::take(&mut self.dir), self.log.clone());
         drop(self);
         between(&dir);
         let home = dir.join("home");
         let user = User::new(|name| (name == "HOME").then(|| home.clone().into()), dir.join("etc"));
-        Launcher::start(user, None, dir, Http::default(), worker(), Duration::from_secs(5), log)
+        let shipped = Some(dir.join("shipped")).filter(|s| s.is_dir());
+        Launcher::start(user, shipped, dir, Http::default(), worker(), Duration::from_secs(5), log)
     }
     fn start(user: User, shipped: Option<PathBuf>, dir: PathBuf, http: Http, worker: PathBuf, work: Duration, log: Arc<Memory>) -> Launcher {
         let home = dir.join("launcher");
         let options = Options { folder: home.join("plugins"), shipped, database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
         let plugins = Arc::new(Plugins::of(user, options).unwrap());
         let config = Config { plugins: true, ..Config::default() }; // They are off by themselves.
-        let (engine, events) = Engine::new(config, log.clone(), vec![plugins]);
-        Launcher { engine, events, dir, others: Default::default(), log }
+        let (engine, events) = Engine::new(config, log.clone(), vec![plugins.clone()]);
+        Launcher { engine, plugins, events, dir, others: Default::default(), log }
     }
 
     /// Put a plugin into the folder and let the launcher see it.
@@ -256,6 +258,7 @@ fn answer(mut out: impl Write, head: &str, body: &[u8]) -> Option<()> {
         ("/packed", _) => reply("200 OK", "Content-Encoding: gzip\r\n", b"\x1f\x8b"),
         ("/empty", _) => write!(out, "HTTP/1.1 204 No Content\r\n\r\n").ok(),
         ("/v1/search", query) if query.contains("name=Nowhere") => reply("200 OK", "", br#"{"generationtime_ms":0.1}"#),
+        ("/v1/search", query) if query.contains("name=Broken") => reply("500 Internal Server Error", "", b""),
         ("/v1/search", query) => {
             let name = if query.contains("name=New+York") { "New York" } else { "Utrecht" };
             reply("200 OK", "", format!(r#"{{"results":[{{"id":1,"name":"{name}","latitude":52.09083,"longitude":5.12222,"country":"The Netherlands"}}]}}"#).as_bytes())

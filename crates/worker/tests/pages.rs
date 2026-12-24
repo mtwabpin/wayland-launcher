@@ -1,6 +1,6 @@
 //! Pages in both languages, and the question for permissions.
 mod common;
-use common::{Launcher, folder};
+use common::{Launcher, folder, write};
 use launcher_core::page::{Body, Card, ChartKind, Input};
 use launcher_core::{Event, Page, PageEvent, Source, State, Tone};
 use launcher_plugins::Http;
@@ -20,7 +20,7 @@ local function cards()
     { id = "form", form = { { id = "what", text = "", hint = "Milk" }, { id = "due", label = "Due", date = "2026-12-24" }, { id = "how", choice = "a", options = { "a", "b" } },
       { id = "loud", switch = true }, { id = "size", slider = 5, min = 1, max = 9, step = 1 } }, submit = "Add" },
     { table = { { "a", 1 } }, head = { "x", "y" }, sort = true }, { code = "x = 1", language = "lua" }, { grid = "@@\n @" }, { progress = 0.5, label = "half" },
-    { image = "icon.png" }, { shader = "rain.frag", params = { amount = 0.5 } },
+    { image = "icon.png" },
   }
 end
 command("show", function()
@@ -67,7 +67,7 @@ const cards = () => [
   { id: "form", form: [{ id: "what", text: "", hint: "Milk" }, { id: "due", label: "Due", date: "2026-12-24" }, { id: "how", choice: "a", options: ["a", "b"] },
     { id: "loud", switch: true }, { id: "size", slider: 5, min: 1, max: 9, step: 1 }], submit: "Add" },
   { table: [["a", 1]], head: ["x", "y"], sort: true }, { code: "x = 1", language: "lua" }, { grid: "@@\n @" }, { progress: 0.5, label: "half" },
-  { image: "icon.png" }, { shader: "rain.frag", params: { amount: 0.5 } },
+  { image: "icon.png" },
 ];
 command("show", () => {
   const click = what => { n++; page.card("count", { stat: n, label: what }); };
@@ -127,7 +127,7 @@ fn a_page_in_both_languages() {
         assert_eq!(l.text("show"), "opened");
         let p = l.others.lock().unwrap().iter().find_map(|e| if let Event::Page(p) = e { Some(p.clone()) } else { None }).unwrap();
         assert_eq!((p.provider.as_str(), p.title.as_str(), p.tab, p.columns), ("plugins", "Things", 1, 2));
-        assert_eq!(p.by, if lang == "lua" { "Lua plugin" } else { "JavaScript plugin" });
+        assert_eq!(p.by, if lang == "lua" { "Lua plugin: things" } else { "JavaScript plugin: things" });
         let send = |event| l.engine.page_event(&p, event);
         let id = String::from;
         for (event, label) in [
@@ -195,7 +195,6 @@ fn a_page_in_both_languages() {
     assert!(matches!(bodies[3], Body::Chart { kind: ChartKind::Bars, selected: Some(2), series, .. } if series[0].values == [Some(1.0), None, Some(2.5)]));
     assert!(matches!(bodies[5], Body::Form { fields, .. } if fields[4].input == Input::Slider { value: 5.0, min: 1.0, max: 9.0, step: 1.0 }));
     assert!(matches!(bodies[10], Body::Image(p) if &*p.0 == b"not really"));
-    assert!(matches!(bodies[11], Body::Shader { source, params } if source == "void mainImage(out vec4 c, in vec2 p) {}" && params["amount"] == 0.5));
     assert_eq!((seen[0].cards[0].column, seen[0].cards[1].column), (0, 1));
 }
 
@@ -215,7 +214,7 @@ fn mistakes() {
             (r#"{"title":"x","cards":[{"id":"error!","text":"a"}]}"#, "can't have the id"),
             (r#"{"title":"x","cards":[{"image":"/etc/passwd"}]}"#, "a picture is a png"),
             (r#"{"title":"x","cards":[{"image":"../../../secret.png"}]}"#, "outside the folders"),
-            (r#"{"title":"x","cards":[{"shader":"../other.frag"}]}"#, "outside the folders"),
+            (r#"{"title":"x","cards":[{"shader":"rain.frag"}]}"#, "card 1: shader cards are only for plugins that come with the launcher"),
             (r#"{"title":"x","cards":[{"form":[{"id":"a"}]}]}"#, "needs its value in one of"),
             (r#"{"title":"x","cards":[{"form":[{"id":"a","slider":1,"min":2,"max":2}]}]}"#, "min must be below max"),
             (r#"{"title":"x","cards":[{"form":[{"id":"a","date":"soon"}]}]}"#, "isn't a date"),
@@ -230,6 +229,55 @@ fn mistakes() {
         let others = l.others.lock().unwrap();
         // The page of the failed command was closed again.
         assert!(others.iter().any(|e| matches!(e, Event::ClosePage { .. })));
+    }
+}
+
+const SKY: [(&str, &str); 2] = [
+    ("main.lua", r#"command("sky", function(a) page.open { title = "Sky", cards = { { id = "c", [a[1]] = "a.frag" } }, on = {
+        button = function() page.card("c", { shader = "a.frag", params = { amount = 0.5 } }) end } } end)"#),
+    ("main.js", r#"command("sky", a => page.open({ title: "Sky", cards: [{ id: "c", [a[0]]: "a.frag" }], on: {
+        button: () => page.card("c", { shader: "a.frag", params: { amount: 0.5 } }) } }))"#),
+];
+
+/// Only a plugin that comes with the launcher has shader cards, whatever another one calls itself and however the card came there.
+#[test]
+fn shader_cards() {
+    const NO: &str = "shader cards are only for plugins that come with the launcher";
+    let (toml, source) = ("[[command]]\nname = 'sky'\n", "void mainImage(out vec4 c, in vec2 p) {}");
+    for main in SKY {
+        let files = [main, ("a.frag", source)];
+        let change = |l: &Launcher| {
+            l.others.lock().unwrap().clear();
+            l.engine.submit("sky text");
+            let p = page(l);
+            assert!(matches!(&p.cards[0].body, Body::Text(_)));
+            l.engine.page_event(&p, PageEvent::Button("go".into()));
+        };
+        let refused = |l: &Launcher| {
+            let e = l.error("sky shader");
+            assert!(e.contains(NO), "{e}");
+            change(l);
+            l.wait(|e| format!("{e:?}").contains(NO).then_some(()));
+            assert!(!format!("{:?}", l.others.lock().unwrap()).contains("mainImage"));
+        };
+        // The user's own, with an id that a later launcher uses too.
+        let l = Launcher::bare(folder(), Http::default());
+        write(&l.dir.join("code/sky"), "sky", toml, &files);
+        l.text(&format!("plugin add {}", l.dir.join("code/sky").display()));
+        l.text("plugin allow sky");
+        refused(&l);
+        let l = l.again(|dir| write(&dir.join("shipped/sky"), "sky", toml, &files));
+        l.text("plugin reload");
+        refused(&l);
+        // The one that comes with the launcher.
+        l.text("plugin remove sky yes");
+        l.text("plugin add sky");
+        l.text("plugin allow sky");
+        l.others.lock().unwrap().clear();
+        l.engine.submit("sky shader");
+        assert!(matches!(&page(&l).cards[0].body, Body::Shader { source: s, .. } if s == source));
+        change(&l);
+        assert!(matches!(card(&l).body, Body::Shader { source: s, params } if s == source && params["amount"] == 0.5));
     }
 }
 

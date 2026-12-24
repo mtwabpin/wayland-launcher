@@ -1,6 +1,6 @@
 //! What all plugins may use together. One test alone in this program, because it counts processes.
 mod common;
-use common::{Launcher, folder, server};
+use common::{Launcher, folder, server, write};
 use launcher_core::{Event, Source, State};
 use launcher_plugins::Http;
 use std::time::{Duration, Instant};
@@ -120,7 +120,7 @@ fn many_plugins_at_once() {
 
 /// What a plugin asks for costs its own memory and time, not the launcher's.
 fn large_answers(at: std::net::SocketAddr) {
-    let l = Launcher::with(folder(), Http::with_server(at), common::worker(), Duration::from_millis(500));
+    let dir = folder();
     let lua = "command('text', function() for i = 1, 14 do pcall(out.text, string.rep('\\n', 280000)) end return 'done' end)
         command('objects', function() http.json('https://api.example.org/objects') end)
         command('fill', function() for i = 1, 4000 do store.set(i .. string.rep('k', 150), string.rep('v', 900)) end end)
@@ -132,7 +132,10 @@ fn large_answers(at: std::net::SocketAddr) {
         end)";
     let toml: String = ["text", "objects", "fill", "keys", "page"].map(|c| format!("[[command]]\nname = '{c}'\n")).concat();
     let shader = format!("void mainImage{}", "/".repeat(1000 << 10));
-    l.install("large", &(toml + "[permissions.internet]\nhosts = ['api.example.org']\nwhy = 'x'\n"), &[("main.lua", lua), ("a.frag", &shader)]);
+    // It comes with the launcher, or it couldn't have shader cards.
+    write(&dir.join("shipped/large"), "large", &(toml + "[permissions.internet]\nhosts = ['api.example.org']\nwhy = 'x'\n"), &[("main.lua", lua), ("a.frag", &shader)]);
+    let l = Launcher::beside(Some(dir.join("shipped")), dir, Http::with_server(at), common::worker(), Duration::from_millis(500));
+    l.text("plugin add large");
     l.text("plugin allow large");
     std::fs::write("/proc/self/clear_refs", "5").unwrap(); // Forgets the peak so far.
     let memory = |what: &str| {

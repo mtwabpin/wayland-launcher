@@ -65,6 +65,11 @@ impl Drop for Plugins {
 }
 
 impl Plugins {
+    /// Is there a worker for the next search of this plugin?
+    #[cfg(feature = "testing")]
+    pub fn waits(&self, plugin: &str) -> bool {
+        self.host.waits(plugin)
+    }
     pub fn new(options: Options) -> Result<Plugins, String> {
         Plugins::of(User::now(), options)
     }
