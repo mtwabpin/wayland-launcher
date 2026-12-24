@@ -14,6 +14,8 @@ pub struct Config {
     pub terminal: Vec<String>,
     /// How many results to show.
     pub results: usize,
+    /// Where to search the web, with %s for the words. Empty: nowhere.
+    pub web_search: String,
     pub wallpaper: Power,
 }
 
@@ -46,7 +48,8 @@ impl Default for Power {
 impl Default for Config {
     fn default() -> Config {
         Config {
-            theme: Theme::default(), glass: 0.14, aliases: BTreeMap::new(), terminal: vec![], results: 8, wallpaper: Power::default(),
+            theme: Theme::default(), glass: 0.14, aliases: BTreeMap::new(), terminal: vec![], results: 8,
+            web_search: "https://duckduckgo.com/?q=%s".into(), wallpaper: Power::default(),
         }
     }
 }

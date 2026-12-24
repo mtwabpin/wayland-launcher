@@ -288,6 +288,14 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                     None => file.wrong(name, value, "a command such as \"foot -e\" or a list of words"),
                 }
             }
+            "web_search" => {
+                let expected = "an address such as \"https://duckduckgo.com/?q=%s\" with one %s for the words, or \"\" for none";
+                match file.text(name, value, expected) {
+                    Some(t) if t.is_empty() || searches(&t) => config.web_search = t,
+                    Some(_) => file.wrong(name, value, expected),
+                    None => {}
+                }
+            }
             "aliases" => {
                 let Some(table) = file.table(name, value) else { continue };
                 for (key, value) in entries(table) {
@@ -316,9 +324,15 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                     }
                 }
             }
-            _ => file.unknown(key, "", &["theme", "glass", "results", "terminal", "aliases", "wallpaper"]),
+            _ => file.unknown(key, "", &["theme", "glass", "results", "terminal", "web_search", "aliases", "wallpaper"]),
         }
     }
+}
+
+/// An address that a browser gets as it is, apart from the words.
+fn searches(address: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || ":/?=._~%+,@#-&".contains(c);
+    address.starts_with("https://") && address.matches("%s").count() == 1 && address.chars().all(plain)
 }
 
 fn read_themes(folder: &Path, out: &mut Loaded) {
@@ -440,6 +454,13 @@ mod tests {
         assert_eq!(format!("{:?}", c.aliases), r#"{"a": "x", "b": "z && y", "gs": "$ git status | cat 'x"}"#);
         assert_eq!((c.wallpaper.max_fps, c.wallpaper.battery, c.wallpaper.idle), (30, OnBattery::Slow, 0));
         assert_eq!(p.read("terminal = ['foot', '-e']").config.terminal, ["foot", "-e"]);
+        for (address, fine) in [
+            ("", true), ("https://a.example/find?q=%s&l=en", true), ("http://a.example/?q=%s", false), ("https://a.example/", false),
+            ("https://a.example/?q=%s%s", false), ("https://a.example/?q=%s x", false), ("https://a.example/?q=%s\\u0007", false),
+        ] {
+            let l = p.read(&format!("web_search = \"{address}\""));
+            assert_eq!((l.problems.is_empty(), l.config.web_search == address), (fine, fine), "{address} {:?}", l.problems);
+        }
     }
 
     #[test]
