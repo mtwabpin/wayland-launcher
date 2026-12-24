@@ -3178,7 +3178,9 @@ version = "0.1.0"
 name = "launcher-tools"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "launcher-core",
+ "rustix",
  "serde_json",
 ]
 
@@ -3188,8 +3190,14 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "gpui-kit",
+ "image",
  "launcher-app",
  "launcher-core",
+ "libc",
+ "raw-window-handle",
+ "resvg",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]
@@ -3214,9 +3222,9 @@ checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
 name = "libc"
-version = "0.2.192"
+version = "0.2.189"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
+checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "libfuzzer-sys"
@@ -5194,15 +5202,15 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.7"
+version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 dependencies = [
  "bitflags 2.13.2",
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

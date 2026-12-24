@@ -1,5 +1,5 @@
 {
-  description = "Wayland launcher: milestone 0 prototypes";
+  description = "Keyboard-first launcher for Wayland";
 
   # Same nixpkgs revision as the owner's NixOS 26.11 system, so Mesa and Wayland match the running session.
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/278fc0985ac9e8660f513971a9192699f0b63dd1";
@@ -8,6 +8,7 @@
 
   outputs = { self, nixpkgs, nixpkgs-rust }:
     let
+      name = "launcher"; # the working title, for everything made with Nix. The code has its own: launcher_core::NAME
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
       lib = pkgs.lib;
@@ -16,22 +17,32 @@
       # Libraries that Rust crates open at run time with dlopen, so they never show up as linked.
       runtimeLibs = with pkgs; [ wayland libxkbcommon libglvnd vulkan-loader libgbm fontconfig freetype ];
 
-      # Each prototype owns its folder: Cargo.toml, Cargo.lock and package.nix. Nothing is shared between them.
-      spike = name: pkgs.callPackage (./spikes + "/${name}/package.nix")
-        ({ inherit runtimeLibs; } // lib.optionalAttrs (name == "ui") { inherit newerRust; });
-      names = lib.filter (n: builtins.pathExists (./spikes + "/${n}/package.nix")) [ "ui" "worker" "wallpaper" ];
-      spikes = lib.genAttrs names spike;
+      launcher = pkgs.callPackage ./nix/package.nix { inherit name newerRust runtimeLibs; };
+
+      # The prototypes of milestone 0. Each owns its folder: Cargo.toml, Cargo.lock and package.nix. Nothing is shared between them.
+      spikes = lib.genAttrs' [ "ui" "worker" "wallpaper" ] (dir: lib.nameValuePair "spike-${dir}" (pkgs.callPackage (./spikes + "/${dir}/package.nix")
+        ({ inherit runtimeLibs; } // lib.optionalAttrs (dir == "ui") { inherit newerRust; })));
     in
     {
       packages.${system} = spikes // {
-        default = pkgs.symlinkJoin { name = "launcher-milestone-0"; paths = lib.attrValues spikes; };
+        ${name} = launcher; # not finished: the workspace is still being written
+        # What people and the cache get. The prototypes to look at, until the launcher opens apps. Then: default = launcher;
+        default = pkgs.symlinkJoin {
+          name = "launcher-prototypes";
+          paths = [ spikes.spike-ui spikes.spike-wallpaper ];
+          meta = {
+            description = "Prototypes of a launcher panel and of shader wallpapers. Not a launcher yet";
+            license = with lib.licenses; [ gpl3Plus mit ];
+            mainProgram = "ui-fast";
+          };
+        };
       };
 
       devShells.${system}.default = pkgs.mkShell {
         nativeBuildInputs = lib.attrValues newerRust ++ (with pkgs; [
           pkg-config cmake mold
           # Test tools
-          jq grim wtype wlrctl wlr-randr wayland-utils cage sway imagemagick swaybg python3 strace gitleaks
+          jq grim wtype wlrctl wlr-randr wayland-utils cage sway imagemagick swaybg foot python3 strace gitleaks
         ]);
         buildInputs = runtimeLibs ++ (with pkgs; [ wayland-protocols wayland-scanner libxcb libx11 ]);
         LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
