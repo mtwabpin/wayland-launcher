@@ -85,7 +85,7 @@ fn run() -> Result<(), End> {
             if rest.is_empty() {
                 return Err(Usage("“run” needs a line to run".into()));
             }
-            let request = Request::Run { line: rest.join(" "), wait };
+            let request = Request::Run { line: rest.join(" "), wait, token: token() };
             let answer = connect()?.ask(&request, (!wait).then_some(ANSWER)).map_err(failed).and_then(check)?;
             print(&answer.text)
         }

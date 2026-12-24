@@ -37,13 +37,13 @@ impl Inner {
         let app = |hidden: bool| if text.is_empty() { Err(missing()) } else { self.named(&apps, &text, hidden) };
         match call.name.as_str() {
             "open" if text.contains("://") => {
-                url::open(&self.env, &self.terminal.lock().unwrap().clone(), None, &text)?;
+                url::open(&self.env, &self.terminal.lock().unwrap().clone(), call.activation.token.as_deref(), &text)?;
                 self.hide_window();
             }
             "open" => {
                 // A hidden app opens by its exact name.
                 let ready = exact(&apps, &text).map_or_else(|| app(false), Ok)?;
-                self.open(ready, None, &Activation::default())?;
+                self.open(ready, None, &call.activation)?;
                 self.hide_window();
             }
             "apps" => {

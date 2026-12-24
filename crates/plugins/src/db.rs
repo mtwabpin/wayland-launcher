@@ -1,0 +1,266 @@
+//! Everything the launcher remembers about plugins, in one SQLite file: what the user agreed to, settings, the plugins' own data,
+//! saved answers from the web, when timers ran, and a short log for each plugin.
+use crate::manifest::Permissions;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+/// How much a plugin may store, and how much of the web is kept for it.
+pub const STORE_LIMIT: usize = 5 << 20;
+const CACHE_LIMIT: usize = 5 << 20;
+const LOG_LINES: usize = 500;
+
+/// What the user decided about one plugin.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choice {
+    pub on: bool,
+    /// What the plugin asked for when the user agreed. None: the user hasn't been asked yet.
+    pub agreed: Option<Permissions>,
+    /// The permissions that are switched on, by name.
+    pub allowed: BTreeSet<String>,
+    /// Folders the user chose for the files permission.
+    pub folders: Vec<PathBuf>,
+    /// Failed runs in a row.
+    pub failures: u32,
+    /// Too many of them: it stays off until the user switches it on again.
+    pub paused: bool,
+}
+
+pub struct Db(Mutex<Connection>);
+
+fn text(e: rusqlite::Error) -> String {
+    format!("the plugin database: {e}")
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64
+}
+
+impl Db {
+    /// `None` keeps everything in memory.
+    pub fn open(path: Option<&Path>) -> Result<Db, String> {
+        let db = match path {
+            Some(p) => {
+                if let Some(folder) = p.parent() {
+                    std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+                }
+                Connection::open(p)
+            }
+            None => Connection::open_in_memory(),
+        };
+        let db = db.map_err(text)?;
+        db.busy_timeout(std::time::Duration::from_secs(2)).map_err(text)?;
+        db.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
+             CREATE TABLE IF NOT EXISTS choice (plugin TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS linked (folder TEXT PRIMARY KEY) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS setting (plugin TEXT, name TEXT, value TEXT NOT NULL, PRIMARY KEY (plugin, name)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS store (plugin TEXT, key TEXT, value TEXT NOT NULL, PRIMARY KEY (plugin, key)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS cache (plugin TEXT, key TEXT, at INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (plugin, key));
+             CREATE TABLE IF NOT EXISTS timer (plugin TEXT, name TEXT, last INTEGER NOT NULL, PRIMARY KEY (plugin, name)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS log (n INTEGER PRIMARY KEY, plugin TEXT NOT NULL, at INTEGER NOT NULL, line TEXT NOT NULL);
+             CREATE INDEX IF NOT EXISTS log_plugin ON log (plugin, n);",
+        )
+        .map_err(text)?;
+        Ok(Db(Mutex::new(db)))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // ---------- the user's decisions ----------
+
+    pub fn choice(&self, plugin: &str) -> Choice {
+        let saved = self.lock().query_row("SELECT value FROM choice WHERE plugin = ?1", [plugin], |r| r.get::<_, String>(0));
+        // Something unreadable means: ask again.
+        saved.ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+    pub fn choose(&self, plugin: &str, choice: &Choice) -> Result<(), String> {
+        let value = serde_json::to_string(choice).map_err(|e| e.to_string())?;
+        self.lock().execute("INSERT OR REPLACE INTO choice VALUES (?1, ?2)", [plugin, &value]).map_err(text).map(drop)
+    }
+
+    /// Folders of plugins that somebody is working on, outside the launcher's own.
+    pub fn linked(&self) -> Vec<PathBuf> {
+        let db = self.lock();
+        let Ok(mut q) = db.prepare("SELECT folder FROM linked ORDER BY folder") else { return vec![] };
+        let rows = q.query_map([], |r| r.get::<_, String>(0));
+        rows.map(|r| r.flatten().map(PathBuf::from).collect()).unwrap_or_default()
+    }
+    pub fn link(&self, folder: &Path, on: bool) -> Result<(), String> {
+        let sql = if on { "INSERT OR REPLACE INTO linked VALUES (?1)" } else { "DELETE FROM linked WHERE folder = ?1" };
+        let folder = folder.to_str().ok_or("the folder's name isn't valid text")?;
+        self.lock().execute(sql, [folder]).map_err(text).map(drop)
+    }
+
+    pub fn settings(&self, plugin: &str) -> BTreeMap<String, Value> {
+        let db = self.lock();
+        let Ok(mut q) = db.prepare_cached("SELECT name, value FROM setting WHERE plugin = ?1") else { return BTreeMap::new() };
+        let rows = q.query_map([plugin], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)));
+        let read = |(name, value): (String, String)| Some((name, serde_json::from_str(&value).ok()?));
+        rows.map(|r| r.flatten().filter_map(read).collect()).unwrap_or_default()
+    }
+    pub fn set_setting(&self, plugin: &str, name: &str, value: &Value) -> Result<(), String> {
+        let sql = "INSERT OR REPLACE INTO setting VALUES (?1, ?2, ?3)";
+        self.lock().execute(sql, [plugin, name, &value.to_string()]).map_err(text).map(drop)
+    }
+
+    // ---------- the plugin's own data ----------
+
+    pub fn get(&self, plugin: &str, key: &str) -> Result<Option<Value>, String> {
+        let db = self.lock();
+        let mut q = db.prepare_cached("SELECT value FROM store WHERE plugin = ?1 AND key = ?2").map_err(text)?;
+        let saved = q.query_row([plugin, key], |r| r.get::<_, String>(0)).optional().map_err(text)?;
+        saved.map(|s| serde_json::from_str(&s).map_err(|e| e.to_string())).transpose()
+    }
+
+    fn put(db: &Connection, plugin: &str, key: &str, value: &Value) -> Result<(), String> {
+        let value = value.to_string();
+        let sql = "SELECT COALESCE(SUM(LENGTH(CAST(key AS BLOB)) + LENGTH(CAST(value AS BLOB)) + 64), 0) FROM store WHERE plugin = ?1 AND key <> ?2";
+        let used: i64 = db.prepare_cached(sql).and_then(|mut q| q.query_row([plugin, key], |r| r.get(0))).map_err(text)?;
+        if used as usize + key.len() + value.len() + 64 > STORE_LIMIT {
+            return Err(format!("this plugin's storage is full: it may keep {} MB", STORE_LIMIT >> 20));
+        }
+        let mut q = db.prepare_cached("INSERT OR REPLACE INTO store VALUES (?1, ?2, ?3)").map_err(text)?;
+        q.execute([plugin, key, &value]).map_err(text).map(drop)
+    }
+    pub fn set(&self, plugin: &str, key: &str, value: &Value) -> Result<(), String> {
+        Self::put(&self.lock(), plugin, key, value)
+    }
+    /// Add to a list: the value gets a new key, "todo/000000000042", higher than all before it.
+    pub fn add(&self, plugin: &str, list: &str, value: &Value) -> Result<String, String> {
+        let db = self.lock();
+        let (from, to) = (format!("{list}/"), format!("{list}0")); // "0" comes right after "/".
+        let sql = "SELECT key FROM store WHERE plugin = ?1 AND key > ?2 AND key < ?3 ORDER BY key DESC LIMIT 1";
+        let last = db.query_row(sql, [plugin, &from, &to], |r| r.get::<_, String>(0)).optional().map_err(text)?;
+        let last = last.and_then(|k| k[from.len()..].parse::<u64>().ok()).unwrap_or(0);
+        let key = format!("{from}{:012}", last + 1);
+        Self::put(&db, plugin, &key, value)?;
+        Ok(key)
+    }
+    pub fn remove(&self, plugin: &str, key: &str) -> Result<bool, String> {
+        let gone = self.lock().execute("DELETE FROM store WHERE plugin = ?1 AND key = ?2", [plugin, key]);
+        gone.map(|n| n > 0).map_err(text)
+    }
+    /// Keys and values whose key starts with `prefix`, in order.
+    pub fn all(&self, plugin: &str, prefix: &str) -> Result<Vec<(String, Value)>, String> {
+        let db = self.lock();
+        let sql = "SELECT key, value FROM store WHERE plugin = ?1 AND SUBSTR(key, 1, LENGTH(?2)) = ?2 ORDER BY key";
+        let mut q = db.prepare_cached(sql).map_err(text)?;
+        let rows = q.query_map([plugin, prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(text)?;
+        let read = |r: rusqlite::Result<(String, String)>| {
+            let (key, value) = r.map_err(text)?;
+            Ok((key, serde_json::from_str(&value).map_err(|e| e.to_string())?))
+        };
+        rows.map(read).collect()
+    }
+
+    // ---------- answers from the web ----------
+
+    /// A saved answer that is at most `age` seconds old.
+    pub fn cached(&self, plugin: &str, key: &str, age: u64) -> Option<String> {
+        let since = now() - age.min(i64::MAX as u64) as i64;
+        let sql = "SELECT value FROM cache WHERE plugin = ?1 AND key = ?2 AND at > ?3 AND at <= ?4";
+        self.lock().query_row(sql, params![plugin, key, since, now()], |r| r.get(0)).ok()
+    }
+    /// Best effort: without it the plugin only asks the web again.
+    pub fn cache(&self, plugin: &str, key: &str, value: &str) {
+        let db = self.lock();
+        if value.len() > CACHE_LIMIT {
+            return;
+        }
+        let _ = db.execute("INSERT OR REPLACE INTO cache VALUES (?1, ?2, ?3, ?4)", params![plugin, key, now(), value]);
+        // The newest ones that fit stay.
+        let _ = db.execute(
+            "DELETE FROM cache WHERE plugin = ?1 AND rowid NOT IN (SELECT id FROM (SELECT rowid AS id,
+             SUM(LENGTH(CAST(value AS BLOB)) + 200) OVER (ORDER BY at DESC, rowid DESC) AS total FROM cache WHERE plugin = ?1) WHERE total <= ?2)",
+            params![plugin, CACHE_LIMIT as i64],
+        );
+    }
+
+    // ---------- timers and log ----------
+
+    /// When this timer last ran, in seconds since 1970.
+    pub fn last_run(&self, plugin: &str, timer: &str) -> Option<i64> {
+        self.lock().query_row("SELECT last FROM timer WHERE plugin = ?1 AND name = ?2", [plugin, timer], |r| r.get(0)).ok()
+    }
+    pub fn ran(&self, plugin: &str, timer: &str, at: i64) {
+        let _ = self.lock().execute("INSERT OR REPLACE INTO timer VALUES (?1, ?2, ?3)", params![plugin, timer, at]);
+    }
+
+    pub fn note(&self, plugin: &str, line: &str) {
+        let line: String = launcher_core::entry::clean(line).chars().take(1000).collect();
+        let db = self.lock();
+        let _ = db.prepare_cached("INSERT INTO log (plugin, at, line) VALUES (?1, ?2, ?3)").and_then(|mut q| q.execute(params![plugin, now(), line]));
+        let old = "DELETE FROM log WHERE plugin = ?1 AND n <= (SELECT n FROM log WHERE plugin = ?1 ORDER BY n DESC LIMIT 1 OFFSET ?2)";
+        let _ = db.prepare_cached(old).and_then(|mut q| q.execute(params![plugin, LOG_LINES as i64]));
+    }
+    /// The newest lines, oldest first: seconds since 1970 and text.
+    pub fn notes(&self, plugin: &str, limit: usize) -> Vec<(i64, String)> {
+        let db = self.lock();
+        let Ok(mut q) = db.prepare("SELECT at, line FROM log WHERE plugin = ?1 ORDER BY n DESC LIMIT ?2") else { return vec![] };
+        let rows = q.query_map(params![plugin, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)));
+        let mut lines: Vec<_> = rows.map(|r| r.flatten().collect()).unwrap_or_default();
+        lines.reverse();
+        lines
+    }
+
+    /// Forget a plugin, its data included.
+    pub fn forget(&self, plugin: &str) -> Result<(), String> {
+        let db = self.lock();
+        for table in ["choice", "setting", "store", "cache", "timer", "log"] {
+            db.execute(&format!("DELETE FROM {table} WHERE plugin = ?1"), [plugin]).map_err(text)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn plugins_are_apart_and_limited() {
+        let db = Db::open(None).unwrap();
+        db.set("a", "x", &json!({"n": 1})).unwrap();
+        assert_eq!(db.get("a", "x").unwrap(), Some(json!({"n": 1})));
+        assert_eq!(db.get("b", "x").unwrap(), None);
+        for i in 1..=12 {
+            assert_eq!(db.add("a", "todo", &json!(i)).unwrap(), format!("todo/{i:012}"));
+        }
+        db.set("a", "todos", &json!("not in the list")).unwrap();
+        let all = db.all("a", "todo/").unwrap();
+        assert_eq!(all.iter().map(|(_, v)| v.as_i64().unwrap()).collect::<Vec<_>>(), (1..=12).collect::<Vec<_>>());
+        assert!(db.remove("a", "todo/000000000012").unwrap() && !db.remove("b", "x").unwrap());
+
+        // Full, but only for this plugin. Replacing a value doesn't count twice.
+        let big = json!("x".repeat(STORE_LIMIT - 5000));
+        db.set("a", "big", &big).unwrap();
+        db.set("a", "big", &big).unwrap();
+        assert!(db.set("a", "more", &json!("y".repeat(5000))).unwrap_err().contains("full"));
+        db.set("b", "more", &json!("y".repeat(5000))).unwrap();
+        db.forget("a").unwrap();
+        assert!(db.all("a", "").unwrap().is_empty() && db.all("b", "").unwrap().len() == 1);
+    }
+
+    #[test]
+    fn the_cache_forgets_the_oldest() {
+        let db = Db::open(None).unwrap();
+        for i in 0..8 {
+            db.cache("a", &i.to_string(), &"x".repeat(1 << 20));
+        }
+        assert!(db.cached("a", "0", 60).is_none() && db.cached("a", "7", 60).is_some() && db.cached("b", "7", 60).is_none());
+        assert!(db.cached("a", "7", 0).is_none());
+        for i in 0..600 {
+            db.note("a", &format!("line {i}\x1b[31m"));
+        }
+        let lines = db.notes("a", 1000);
+        assert_eq!((lines.len(), lines[499].1.as_str()), (500, "line 599[31m"));
+    }
+}

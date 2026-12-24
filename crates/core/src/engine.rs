@@ -39,7 +39,7 @@ pub enum Event {
     ClosePage { provider: String, page: u64 },
     /// A desktop notification, and an http(s) address for the browser. The window hands both to `launcher_app::outside`.
     Notify { title: String, text: String },
-    Open(String),
+    Open { url: String, activation: Activation },
     Quit,
 }
 
@@ -50,12 +50,16 @@ pub struct Engine {
     boxes: Vec<Arc<Mailbox>>,
     latest: Arc<AtomicU64>,
     shared: Arc<Shared>,
+    ending: AtomicBool,
     /// Held while the providers are told about new settings or asked for their commands, so that the newest answer wins.
     configuring: Mutex<()>,
     refreshing: Mutex<()>,
     page_events: Vec<Arc<Mutex<PageEvents>>>,
+    on_reload: Mutex<Option<Arc<Reload>>>,
     at_end: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
+
+type Reload = dyn Fn() -> Result<(), String> + Send + Sync;
 
 #[derive(Default)]
 struct Commands {
@@ -89,6 +93,9 @@ struct Mail {
 #[derive(Default)]
 struct Results {
     search: u64,
+    text: String,
+    /// How often this search was repeated.
+    round: u64,
     /// Fast providers that haven't answered yet.
     waiting: usize,
     by_provider: Vec<Vec<Item>>,
@@ -163,9 +170,11 @@ impl Engine {
             boxes,
             latest: Arc::default(),
             shared,
+            ending: AtomicBool::new(false),
             configuring: Mutex::default(),
             refreshing: Mutex::default(),
             page_events: providers.iter().map(|_| Arc::default()).collect(),
+            on_reload: Mutex::default(),
             at_end: Mutex::default(),
             providers,
         });
@@ -199,14 +208,28 @@ impl Engine {
     pub fn search(&self, text: &str) -> u64 {
         let mut r = self.shared.results.lock().unwrap();
         let number = self.latest.fetch_add(1, Ordering::Relaxed) + 1;
-        let fast = self.providers.iter().filter(|p| !p.slow()).count();
-        *r = Results { search: number, waiting: fast, by_provider: vec![vec![]; self.providers.len()], closed: false };
+        self.ask(&mut r, number, text.into(), 0);
+        number
+    }
+
+    /// Ask for the results of the newest search once more, for a provider that has something else to show now. They arrive under the same
+    /// number.
+    pub fn search_again(&self) {
+        let mut r = self.shared.results.lock().unwrap();
+        if r.search > 0 {
+            let (number, text, round) = (r.search, r.text.clone(), r.round + 1);
+            self.ask(&mut r, number, text, round);
+        }
+    }
+
+    fn ask(&self, r: &mut Results, search: u64, text: String, round: u64) {
         for b in &self.boxes {
-            b.0.lock().unwrap().query = Some(Query { text: text.into(), number, latest: self.latest.clone() });
+            b.0.lock().unwrap().query = Some(Query { text: text.clone(), number: search, round, latest: self.latest.clone() });
             b.1.notify_one();
         }
+        let fast = self.providers.iter().filter(|p| !p.slow()).count();
+        *r = Results { search, text, round, waiting: fast, by_provider: vec![vec![]; self.providers.len()], closed: false };
         self.shared.searching.notify_one();
-        number
     }
 
     /// Enter on an item: `0` is its main action, `n` is number n - 1 of `item.more`.
@@ -214,7 +237,7 @@ impl Engine {
         let action = if action == 0 { Some(&item.action) } else { item.more.get(action - 1).map(|m| &m.1) };
         match action.cloned() {
             None => {}
-            Some(Action::Run(line)) => drop(self.submit(&line)),
+            Some(Action::Run(line)) => drop(self.submit_with(&line, activation)),
             Some(Action::Fill(text)) => self.shared.send(Event::Fill(text)),
             Some(Action::Copy(text)) => {
                 self.shared.send(Event::Copy(text));
@@ -236,13 +259,16 @@ impl Engine {
     pub fn submit(self: &Arc<Self>, line: &str) -> Option<EntryId> {
         self.submit_from(line, Source::User)
     }
-
+    /// The same with a token, so that what the line opens gets the focus.
+    pub fn submit_with(self: &Arc<Self>, line: &str, activation: Activation) -> Option<EntryId> {
+        self.launch(line, Source::User, activation).map(|out| out.0.id)
+    }
     pub fn submit_from(self: &Arc<Self>, line: &str, source: Source) -> Option<EntryId> {
-        self.launch(line, source).map(|out| out.0.id)
+        self.launch(line, source, Activation::default()).map(|out| out.0.id)
     }
 
     /// The same, for those who want to wait for the end: `Running::wait`.
-    pub(crate) fn launch(self: &Arc<Self>, line: &str, source: Source) -> Option<Output> {
+    pub(crate) fn launch(self: &Arc<Self>, line: &str, source: Source, activation: Activation) -> Option<Output> {
         let line: String = line.trim().chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
         if line.is_empty() {
             return None;
@@ -253,25 +279,25 @@ impl Engine {
         let out = self.entry(&line, source);
         let (me, mine) = (self.clone(), out.clone());
         std::thread::spawn(move || {
-            let result = guard(|| me.run_line(&line, &mine));
+            let result = guard(|| me.run_line(&line, activation, &mine));
             me.finish(&mine, result);
         });
         Some(out)
     }
 
     /// Aliases, pipes and `&&` are explained in parse.rs.
-    fn run_line(&self, line: &str, out: &Output) -> Result<(), String> {
-        let mut left = MAX_COMMANDS;
-        self.run_text(line, None, out, &self.config().aliases, &mut left)
+    fn run_line(&self, line: &str, activation: Activation, out: &Output) -> Result<(), String> {
+        let mut whole = Whole { activation, left: MAX_COMMANDS };
+        self.run_text(line, None, out, &self.config().aliases, &mut whole)
     }
 
     /// Run all commands of a text. `aliases` are those that may still be used, so that none contains itself.
-    fn run_text(&self, text: &str, mut input: Option<String>, out: &Output, aliases: &Aliases, left: &mut usize) -> Result<(), String> {
+    fn run_text(&self, text: &str, mut input: Option<String>, out: &Output, aliases: &Aliases, whole: &mut Whole) -> Result<(), String> {
         let word = parse::first_word(text).0;
         let known = aliases.contains_key(word) || self.commands.lock().unwrap().by_name.contains_key(word);
-        // Shell lines and sums belong to their provider as they are: a "|" in them isn't ours.
-        if text.starts_with('$') || (!known && self.providers.iter().any(|p| p.accepts(text))) {
-            return self.run_command(text, input, out, left);
+        // Shell lines and sums belong to their provider as they are: a "|" in them isn't ours. The same goes for what an alias stands for.
+        if is_raw(text) || (!known && self.providers.iter().any(|p| p.accepts(text))) {
+            return self.run_command(text, input, out, whole);
         }
         for pipe in parse::pipes(text)? {
             for (i, command) in pipe.iter().enumerate() {
@@ -282,9 +308,9 @@ impl Engine {
                     Some(line) => {
                         let mut others = aliases.clone();
                         others.remove(word);
-                        self.run_text(format!("{line} {rest}").trim(), input.take(), &scratch, &others, left)?;
+                        self.run_text(format!("{line} {rest}").trim(), input.take(), &scratch, &others, whole)?;
                     }
-                    None => self.run_command(command, input.take(), &scratch, left)?,
+                    None => self.run_command(command, input.take(), &scratch, whole)?,
                 }
                 if out.stopped() {
                     return Ok(());
@@ -297,21 +323,26 @@ impl Engine {
         Ok(())
     }
 
-    fn run_command(&self, text: &str, input: Option<String>, out: &Output, left: &mut usize) -> Result<(), String> {
-        *left = left.checked_sub(1).ok_or_else(|| format!("this line runs more than {MAX_COMMANDS} commands"))?;
+    fn run_command(&self, text: &str, input: Option<String>, out: &Output, whole: &mut Whole) -> Result<(), String> {
+        whole.left = whole.left.checked_sub(1).ok_or_else(|| format!("this line runs more than {MAX_COMMANDS} commands"))?;
         let (word, rest) = parse::first_word(text);
-        let mut call = Call { line: text.into(), rest: rest.into(), input, ..Call::default() };
+        let activation = whole.activation.clone();
+        let mut call = Call { line: text.into(), rest: rest.into(), input, activation, ..Call::default() };
         let provider = self.commands.lock().unwrap().by_name.get(word).copied();
-        // A shell line has its own rules for quotes.
         if let Some(i) = provider.filter(|_| !text.starts_with('$')) {
             call.name = word.into();
-            call.args = parse::words(rest)?;
+            call.args = if is_raw(text) { vec![] } else { parse::words(rest)? };
             return self.providers[i].run(&call, out);
         }
         match self.providers.iter().find(|p| p.accepts(text)) {
             Some(p) => p.run(&call, out),
             None if word.contains(['|', '&']) => Err(format!("“{word}” isn't a command or an app. “|” and “&&” need a space on both sides")),
-            None => Err(format!("“{word}” isn't a command or an app")),
+            None => {
+                let (commands, config) = (self.commands(), self.config());
+                let names = commands.iter().map(|c| &c.name).chain(config.aliases.keys()).map(String::as_str);
+                let hint = parse::closest(word, names).map(|c| format!(". Did you mean “{c}”?")).unwrap_or_default();
+                Err(format!("“{word}” isn't a command or an app{hint}"))
+            }
         }
     }
 
@@ -411,6 +442,15 @@ impl Engine {
         self.providers.iter().for_each(|p| p.configure(&config));
         self.shared.send(Event::Config(config));
     }
+    /// Read the settings again. The text says what is wrong with them; everything else applies.
+    pub fn reload(&self) -> Result<(), String> {
+        let reload = self.on_reload.lock().unwrap().clone().ok_or("there are no settings to read")?;
+        reload()
+    }
+    pub fn on_reload(&self, action: impl Fn() -> Result<(), String> + Send + Sync + 'static) {
+        *self.on_reload.lock().unwrap() = Some(Arc::new(action));
+    }
+
     /// The window is about to show.
     pub fn opened(&self) {
         self.visible.store(true, Ordering::Relaxed);
@@ -467,6 +507,11 @@ impl Engine {
         self.shared.send(event);
     }
 
+    /// The launcher is about to end, so what is stopped now wasn't stopped by the user.
+    pub fn ending(&self) -> bool {
+        self.ending.load(Ordering::Relaxed)
+    }
+
     /// Something to do at the very end: remove the socket, save the log.
     pub fn at_end(&self, action: impl FnOnce() + Send + 'static) {
         self.at_end.lock().unwrap().push(Box::new(action));
@@ -474,6 +519,7 @@ impl Engine {
     /// Call this last, when the window is gone and the program is about to end. Stops what is still running and tidies up,
     /// in a second at most.
     pub fn end(&self) {
+        self.ending.store(true, Ordering::Relaxed);
         let running: Vec<_> = self.shared.running.lock().unwrap().values().cloned().collect();
         running.iter().for_each(|r| r.stop());
         let until = Instant::now() + Duration::from_millis(500);
@@ -484,6 +530,18 @@ impl Engine {
         actions.into_iter().for_each(|a| a());
         self.shared.store.flush();
     }
+}
+
+/// The rest of the line has its own rules for quotes and signs.
+fn is_raw(text: &str) -> bool {
+    text.starts_with('$') || parse::first_word(text).0 == "alias"
+}
+
+/// What the commands of one line share.
+struct Whole {
+    activation: Activation,
+    /// How many commands may still run.
+    left: usize,
 }
 
 type Aliases = BTreeMap<String, String>;
@@ -500,7 +558,7 @@ fn guard<T>(call: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 impl Shared {
     fn answer(&self, i: usize, slow: bool, query: &Query, items: Vec<Item>) {
         let mut r = self.results.lock().unwrap();
-        if r.search != query.number {
+        if (r.search, r.round) != (query.number, query.round) {
             return;
         }
         r.by_provider[i] = items;
@@ -617,6 +675,8 @@ mod tests {
             }
         };
         assert_eq!((items[0].title.as_str(), items[0].provider.as_str()), ("fire", "echo"));
+        engine.search_again();
+        assert!(matches!(rx.recv_blocking().unwrap(), Event::Results { search, items: again } if search == last && again == items));
 
         engine.activate(&items[0], 0, Activation::default());
         assert_eq!(done(&rx, 1).0.text(), "fire");
@@ -652,6 +712,7 @@ mod tests {
             match call.name.as_str() {
                 "say" => out.text(&call.rest),
                 "up" => out.text(&call.input.as_ref().ok_or("no input")?.to_uppercase()),
+                "args" if call.activation.token.is_some() => out.text(&format!("token {:?}", call.activation.token)),
                 "args" => out.text(&format!("{:?}", call.args)),
                 "wait" => {
                     while !out.stopped() {
@@ -710,6 +771,8 @@ mod tests {
             let State::Failed(e) = run(line).1 else { panic!("{line}") };
             assert!(e.contains(part), "{line}: {e}");
         }
+        let token = Activation { token: Some("t".into()) };
+        assert_eq!(done(&rx, engine.submit_with("args 1 | up", token).unwrap()).0.text(), "TOKEN SOME(\"T\")");
         // The first half of a pipe can be stopped too.
         let id = engine.submit("wait | up").unwrap();
         std::thread::sleep(Duration::from_millis(5));
