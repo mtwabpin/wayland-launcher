@@ -1,0 +1,121 @@
+//! Links go to the default browser: its desktop entry comes from the mimeapps.list files (MIME applications specification), and it starts like any app.
+use crate::desktop::{self, App, Session, data_dirs, groups, list};
+use crate::env::Env;
+use std::collections::HashSet;
+use std::fs;
+use std::path::PathBuf;
+
+/// Opens an http or https address in the default browser. The error is a sentence for the user.
+pub fn open_url(url: &str) -> Result<(), String> {
+    open(&Env::current(), url)
+}
+
+fn open(env: &Env, url: &str) -> Result<(), String> {
+    let kind = check(url)?;
+    let apps = desktop::load(&desktop::find(&data_dirs(env)), &Session::new(env));
+    let browser = choose(env, &apps, kind).ok_or("this link can't be opened: no browser is installed")?;
+    crate::start_app(env, &[], browser, &browser.exec, Some(url), None).map_err(|why| format!("{} couldn't open the link: {why}", browser.name))
+}
+
+/// Links come from plugins and from the network, so only what a browser is for goes through: no file:, no other app's scheme, no option of the browser.
+fn check(url: &str) -> Result<&'static str, String> {
+    let starts = |scheme: &str| url.get(..scheme.len()).is_some_and(|s| s.eq_ignore_ascii_case(scheme)) && url.len() > scheme.len();
+    let kind = if starts("https://") {
+        "x-scheme-handler/https"
+    } else if starts("http://") {
+        "x-scheme-handler/http"
+    } else {
+        return Err("only http and https links can be opened".into());
+    };
+    if url.len() > 16_384 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("this link is broken: it is too long, or has spaces or control characters in it".into());
+    }
+    Ok(kind)
+}
+
+fn choose<'a>(env: &Env, apps: &'a [App], kind: &str) -> Option<&'a App> {
+    let files: Vec<String> = lists(env).into_iter().filter_map(|f| fs::read_to_string(f).ok()).collect();
+    let mut removed = HashSet::new();
+    let mut added = vec![];
+    for file in &files {
+        let groups = groups(file);
+        let ids = |group: &str| groups.get(group).and_then(|g| g.get(kind)).map_or(vec![], |ids| list(ids));
+        if let Some(app) = ids("Default Applications").iter().find_map(|id| apps.iter().find(|a| a.id == *id)) {
+            return Some(app);
+        }
+        // What an earlier file adds stays, even if a later one removes it.
+        added.extend(ids("Added Associations").into_iter().filter(|id| !removed.contains(id)));
+        removed.extend(ids("Removed Associations"));
+    }
+    let added = added.iter().find_map(|id| apps.iter().find(|a| a.id == *id));
+    added.or_else(|| apps.iter().find(|a| a.mimes.iter().any(|m| m == kind) && !removed.contains(&a.id)))
+}
+
+/// The most important first. A file for one desktop comes before the common one in each folder.
+fn lists(env: &Env) -> Vec<PathBuf> {
+    let mut dirs = vec![env.dir("XDG_CONFIG_HOME", ".config")];
+    dirs.extend(env.dirs("XDG_CONFIG_DIRS", "/etc/xdg"));
+    dirs.extend(data_dirs(env).into_iter().map(|d| d.join("applications")));
+    let desktops = env.text("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
+    let names: Vec<String> = desktops.split(':').filter(|d| !d.is_empty() && !d.contains('/')).map(|d| format!("{d}-mimeapps.list")).collect();
+    dirs.iter().flat_map(|dir| names.iter().map(String::as_str).chain(["mimeapps.list"]).map(|name| dir.join(name))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Folder;
+
+    #[test]
+    fn only_web_addresses() {
+        assert_eq!(check("https://example.org/?q=ü&x=%20#a"), Ok("x-scheme-handler/https"));
+        assert_eq!(check("HTTP://example.org"), Ok("x-scheme-handler/http"));
+        for bad in ["", "http", "https://", "file:///etc/passwd", "javascript:x", "--help", " https://a", "https://a b", "https://a\nb", "https://a\u{1b}", "ünicode",
+            "-https://a", "steam://run", "httpsx://a"] {
+            assert!(check(bad).is_err(), "{bad:?}");
+        }
+        assert!(check(&format!("https://{}", "a".repeat(20_000))).is_err());
+    }
+
+    #[test]
+    fn finds_the_default_browser() {
+        let t = Folder::new("url");
+        let env = Env(vec![
+            ("HOME".into(), t.path("home").into()), ("XDG_CONFIG_HOME".into(), t.path("config").into()), ("XDG_DATA_HOME".into(), t.path("own").into()),
+            ("XDG_DATA_DIRS".into(), t.path("data").into()), ("XDG_CONFIG_DIRS".into(), t.path("etc").into()), ("PATH".into(), t.path("bin").into()),
+            ("XDG_CURRENT_DESKTOP".into(), "Umbriel:wlroots".into()),
+        ]);
+        let url = "https://example.org/a?b=1&c='$(x)'";
+        assert!(open(&env, url).unwrap_err().contains("no browser"));
+        let sh = fs::canonicalize("/bin/sh").unwrap().display().to_string();
+        for (name, extra) in [("a", ""), ("b", "NoDisplay=true\n"), ("c", ""), ("d", "Hidden=true\n")] {
+            t.script(&format!("bin/{name}"), &format!("#!{sh}\nprintf '%s\\n' {name} \"$@\" > '{0}.tmp'\n{1} '{0}.tmp' '{0}'\n", t.path("out").display(),
+                crate::exec::find("mv", &Env::current().dirs("PATH", "")).unwrap().display()));
+            t.file(&format!("data/applications/{name}.desktop"),
+                &format!("[Desktop Entry]\nName={name}\nExec={name} %u\nMimeType=x-scheme-handler/https;\n{extra}"));
+        }
+        let opens = |env: &Env| {
+            let _ = fs::remove_file(t.path("out"));
+            open(env, url).unwrap();
+            for _ in 0..1000 {
+                if let Ok(said) = fs::read_to_string(t.path("out")) {
+                    let (name, args) = said.split_once('\n').unwrap();
+                    assert_eq!(args, format!("{url}\n"));
+                    return name.to_string();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("no browser started");
+        };
+        let list = |file: &str, group: &str, ids: &str| t.file(file, &format!("[{group}]\nx-scheme-handler/https={ids}\n"));
+        assert_eq!(opens(&env), "a"); // Nobody chose one.
+        list("own/applications/mimeapps.list", "Removed Associations", "a.desktop;");
+        assert_eq!(opens(&env), "b");
+        list("etc/mimeapps.list", "Added Associations", "c.desktop;");
+        assert_eq!(opens(&env), "c");
+        list("config/mimeapps.list", "Default Applications", "gone.desktop;d.desktop;a.desktop;c.desktop");
+        assert_eq!(opens(&env), "a");
+        list("config/umbriel-mimeapps.list", "Default Applications", "b.desktop");
+        assert_eq!(opens(&env), "b");
+    }
+}

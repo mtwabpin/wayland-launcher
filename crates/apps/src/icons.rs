@@ -1,5 +1,6 @@
 //! Icon names to files, by the freedesktop icon theme specification, for 32 logical pixels at scale 1 to 2.
 //! Instead of asking the disk for every name in every folder, it lists the folders of the themes once.
+use crate::desktop::groups;
 use crate::env::Env;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -38,22 +39,9 @@ fn chosen_theme(config: &Path) -> Option<String> {
         ("kdeglobals", "Icons", "Theme"),
     ];
     files.iter().find_map(|(file, group, key)| {
-        let ini = ini(&fs::read_to_string(config.join(file)).ok()?);
-        ini.get(*group)?.get(*key).cloned().filter(|t| !t.is_empty())
+        let text = fs::read_to_string(config.join(file)).ok()?;
+        groups(&text).get(group)?.get(key).map(|t| t.to_string()).filter(|t| !t.is_empty())
     })
-}
-
-fn ini(text: &str) -> HashMap<String, HashMap<String, String>> {
-    let mut out: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let mut group = String::new();
-    for line in text.lines().map(str::trim) {
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            group = name.into();
-        } else if let Some((key, value)) = line.split_once('=').filter(|_| !line.starts_with('#')) {
-            out.entry(group.clone()).or_default().insert(key.trim().into(), value.trim().into());
-        }
-    }
-    out
 }
 
 /// Files for all the names that have one.
@@ -126,7 +114,8 @@ fn chain(places: &Places) -> Vec<String> {
         if bad || theme == "hicolor" || out.contains(&theme) || out.len() > 32 {
             continue;
         }
-        let parents = index(&theme, &places.icons).and_then(|i| i.get("Icon Theme")?.get("Inherits").cloned()).unwrap_or_default();
+        let index = index(&theme, &places.icons).unwrap_or_default();
+        let parents = groups(&index).get("Icon Theme").and_then(|t| t.get("Inherits").copied()).unwrap_or_default().to_string();
         next.extend(parents.split(',').rev().map(|p| p.trim().to_string()));
         out.push(theme);
     }
@@ -134,33 +123,34 @@ fn chain(places: &Places) -> Vec<String> {
     out
 }
 
-fn index(theme: &str, icons: &[PathBuf]) -> Option<HashMap<String, HashMap<String, String>>> {
-    let found = icons.iter().find_map(|dir| Some(ini(&fs::read_to_string(dir.join(theme).join("index.theme")).ok()?)));
+fn index(theme: &str, icons: &[PathBuf]) -> Option<String> {
+    let found = icons.iter().find_map(|dir| fs::read_to_string(dir.join(theme).join("index.theme")).ok());
     found.or_else(|| (theme == "hicolor").then(plain_hicolor))
 }
 
 /// Apps put their icons here even where nobody installed the theme itself.
-fn plain_hicolor() -> HashMap<String, HashMap<String, String>> {
+fn plain_hicolor() -> String {
     let sizes = [16, 22, 24, 32, 48, 64, 72, 96, 128, 192, 256, 512];
     let dirs: Vec<String> = sizes.iter().map(|s| format!("{s}x{s}/apps")).collect();
     let mut text = format!("[Icon Theme]\nDirectories=scalable/apps,{}\n[scalable/apps]\nSize=128\nType=Scalable\n", dirs.join(","));
     sizes.iter().zip(&dirs).for_each(|(s, d)| text += &format!("[{d}]\nSize={s}\n"));
-    ini(&text)
+    text
 }
 
 fn in_theme(theme: &str, icons: &[PathBuf], wanted: &HashMap<&str, Vec<&str>>) -> Candidates {
     let mut out = Candidates::new();
     let Some(index) = index(theme, icons) else { return out };
+    let index = groups(&index);
     let roots: Vec<PathBuf> = icons.iter().map(|d| d.join(theme)).filter(|d| d.is_dir()).collect();
     let about = index.get("Icon Theme");
-    let dirs = ["Directories", "ScaledDirectories"].iter().filter_map(|k| about?.get(*k)).flat_map(|d| d.split(','));
+    let dirs = ["Directories", "ScaledDirectories"].iter().filter_map(|k| about?.get(k)).flat_map(|d| d.split(','));
     let mut seen = HashSet::new();
     for dir in dirs.map(str::trim).filter(|d| !d.is_empty() && !d.starts_with('/') && !d.contains("..") && seen.insert(*d)) {
         let Some(info) = index.get(dir) else { continue };
         let number = |key: &str| info.get(key).and_then(|v| v.parse::<i32>().ok()).filter(|v| (1..=4096).contains(v));
         let Some(size) = number("Size") else { continue };
         let pixels = size * number("Scale").unwrap_or(1);
-        let scalable = info.get("Type").is_some_and(|t| t == "Scalable");
+        let scalable = info.get("Type").is_some_and(|t| *t == "Scalable");
         let rank = |svg: bool| match (svg, scalable) {
             (true, true) => 0,
             // Themes draw small icons with less detail, so the size counts for SVG too.

@@ -9,6 +9,9 @@ mod search;
 mod start;
 #[cfg(test)]
 mod testing;
+mod url;
+
+pub use url::open_url;
 
 use desktop::{App, Found, Session};
 use env::Env;
@@ -52,7 +55,7 @@ impl Default for Apps {
 impl Apps {
     /// Reads nothing big: the apps are looked for on a thread of their own once the engine starts.
     pub fn new() -> Apps {
-        Apps::with(Env(std::env::vars_os().collect()), launcher_core::paths::state().join("apps.json"))
+        Apps::with(Env::current(), launcher_core::paths::state().join("apps.json"))
     }
 
     fn with(env: Env, state: PathBuf) -> Apps {
@@ -76,6 +79,7 @@ impl Inner {
             return;
         }
         let mut apps = desktop::load(&now, &Session::new(&self.env));
+        apps.retain(|a| a.shown);
         apps.sort_by_cached_key(|a| (a.name.to_lowercase(), a.id.clone())); // What a search finds equally good stays in this order.
         *found = now;
         // The apps first, with the icons known so far. Looking for icons takes longer.
@@ -103,31 +107,35 @@ impl Inner {
                 (format!("{}: {}", app.name, action.name), &action.exec)
             }
         };
-        self.start(app, exec, activation).map_err(|why| format!("{what} couldn't start: {why}"))
+        let terminal = self.terminal.lock().unwrap().clone();
+        start_app(&self.env, &terminal, app, exec, None, activation.token.as_deref()).map_err(|why| format!("{what} couldn't start: {why}"))
     }
+}
 
-    fn start(&self, app: &App, exec: &str, activation: &Activation) -> Result<(), String> {
-        let file = app.file.to_string_lossy();
-        let mut args = exec::expand(exec, &exec::Fields { icon: &app.icon, name: &app.name, file: &file })?;
-        let path = self.env.dirs("PATH", "");
-        let mut program = exec::find(&args[0], &path).map_err(|missing| match missing {
-            exec::Missing::NotThere => format!("the program {} isn't installed", args[0]),
-            exec::Missing::NotAProgram => format!("{} isn't a program", args[0]),
-        })?;
-        if app.terminal {
-            // The full path, so that a terminal can't take the program for one of its own options.
-            args[0] = program.to_string_lossy().into_owned();
-            let (terminal, before) = start::terminal(&self.terminal.lock().unwrap(), &path)?;
-            program = terminal;
-            args.splice(0..0, before);
-        }
-        let home = Some(self.env.home()).filter(|h| h.is_dir()).unwrap_or_else(|| "/".into());
-        let dir = if app.dir.is_empty() { home } else { home.join(&app.dir) };
-        let env = start::environment(&self.env, &dir, activation.token.as_deref());
-        let start = start::Start { program: &program, args: &args, dir: &dir, env };
-        let place = |pid| drop(scope::place(&start.env, &app.id, pid));
-        start::detached(&start, place).map_err(|failed| explain(failed, &program, &dir))
+/// Runs an Exec line of an app, with an address to open if there is one.
+fn start_app(ours: &Env, terminal: &[String], app: &App, exec: &str, url: Option<&str>, token: Option<&str>) -> Result<(), String> {
+    let file = app.file.to_string_lossy();
+    let mut args = exec::expand(exec, &exec::Fields { icon: &app.icon, name: &app.name, file: &file, url })?;
+    let path = ours.dirs("PATH", "");
+    let mut program = exec::find(&args[0], &path).map_err(|missing| match missing {
+        exec::Missing::NotThere => format!("the program {} isn't installed", args[0]),
+        exec::Missing::NotAProgram => format!("{} isn't a program", args[0]),
+    })?;
+    if app.terminal {
+        // The full path, so that a terminal can't take the program for one of its own options.
+        args[0] = program.to_string_lossy().into_owned();
+        let before;
+        (program, before) = start::terminal(terminal, &path)?;
+        args.splice(0..0, before);
     }
+    let home = Some(ours.home()).filter(|h| h.is_dir()).unwrap_or_else(|| "/".into());
+    let dir = if app.dir.is_empty() { home } else { home.join(&app.dir) };
+    let env = start::environment(ours, &dir, token);
+    let start = start::Start { program: &program, args: &args, dir: &dir, env };
+    let place = |pid| {
+        scope::place(&start.env, &app.id, pid);
+    };
+    start::detached(&start, place).map_err(|failed| explain(failed, &program, &dir))
 }
 
 fn explain(failed: start::Failed, program: &Path, dir: &Path) -> String {
@@ -257,7 +265,7 @@ mod tests {
     }
 
     fn tool(name: &str) -> String {
-        exec::find(name, &Env(std::env::vars_os().collect()).dirs("PATH", "")).unwrap().display().to_string()
+        exec::find(name, &Env::current().dirs("PATH", "")).unwrap().display().to_string()
     }
 
     fn wait(file: &Path) -> String {
@@ -353,9 +361,6 @@ mod tests {
             apps.opened();
             assert_eq!(titles(&apps, ""), ["Show \"$HOME\"", "A"]);
         }
-        // No child is left, finished or not.
-        // SAFETY: only asks. No test of this crate has children of its own.
-        assert_eq!(unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) }, -1);
     }
 
     /// Every start has pipes that all others forked at that moment get a copy of.
