@@ -1,6 +1,6 @@
 # Wayland launcher: plan
 
-Working title. Status: draft for the owner to approve. Written 2026-12-24.
+Working title. Status: milestone 0 approved on 2026-12-24. Later milestones are still a draft.
 
 **Interactive mockup:** `docs/mockup/index.html`, open it in a browser. It shows the prompt, log, pages and shaders with sample data.
 It is there to choose the look and window style, not code to build on.
@@ -205,7 +205,7 @@ opens as a normal window and wallpapers are exported images.
 
 Milestone 1 replaces Noctalia's launcher. Milestone 4 needs only milestone 0, so it can run beside 1 and 2.
 
-**Agents (herdr):** one agent for milestone 0. After that at most three, in separate git worktrees: core and plugins, UI and pages,
+**Agents (herdr):** one agent for milestone 0, which splits it into parallel subagents. After that at most three, in separate git worktrees: core and plugins, UI and pages,
 shaders and wallpaper. `plugin-api` and the messages between processes are agreed first, because all three depend on them.
 
 ## 9. Testing
@@ -228,4 +228,4 @@ shaders and wallpaper. `plugin-api` and the messages between processes are agree
 1. **Name.** Also used for the command, config folder and window rules.
 2. **Licence.** Kolahal's app is GPL-3.0. We port no code by default, so any licence works. Porting its code or tests would mean GPL-3.0.
    Suggested: GPL-3.0-or-later, which keeps that option open.
-3. **Window.** Suggested: a centered panel that grows when a page opens. The alternative is full screen.
+3. **Window.** A centered panel that fits its content, as in the mockup the owner approved on 2026-12-24. Side and full screen stay possible later.
