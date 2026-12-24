@@ -222,6 +222,7 @@ fn items(v: &Value, plugin: &str, name: &str, may: &Permissions) -> Result<Vec<I
             score: r.score.filter(|s| s.is_finite()).unwrap_or(500.0).clamp(0.0, 900.0) as i32,
             action: Action::Activate(action(&r)?.unwrap_or(Value::Null)),
             more,
+            choice: launcher_core::Choice::Free, // The host says so. A plugin that names one gets an error, see `Row`.
             provider: crate::ID.into(),
         })
     };
@@ -253,6 +254,10 @@ mod tests {
         assert_eq!(one(json!("just text")).unwrap()[0].title, "just text");
         for bad in [json!({ "title": "x", "run": "todo" }), json!({ "title": "x", "fill": "$ rm" }), json!({ "title": "x", "copy": "a", "open": "b" }), json!({ "copy": "a" }), json!(null)] {
             assert!(one(bad.clone()).is_err(), "{bad}");
+        }
+        // How sure Enter has to be, and what a result is, the host decides alone.
+        for (name, value) in [("choice", "free"), ("choice", "careful"), ("kind", "app"), ("provider", "apps")] {
+            assert!(one(json!({ "title": "x", name: value })).unwrap_err().contains(name), "{name}");
         }
         assert!(items(&json!({}), "p", "P", &none).unwrap().is_empty() && items(&json!("x"), "p", "P", &none).is_err());
         assert!(one(json!({ "title": "x", "copy": "a" })).unwrap_err().contains("[permissions.copy]"));

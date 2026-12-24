@@ -3,12 +3,14 @@ use super::{Open, state::State};
 use crate::icons::{Room, bitmap};
 use crate::panel::Panel;
 use gpui_kit::{App, AppContext, Context, RenderImage, Task};
-use image::Frame;
+use image::{DynamicImage, Frame, imageops::FilterType};
 use launcher_core::page::{Body, Picture as File};
 use std::{collections::HashMap, sync::Arc};
 
 /// Twice the space there is, for screens with a scale of 200%.
 const ROOM: Room = Room::Within(1680, 1240);
+/// Pictures in a gallery are cut to one shape.
+const TILE: (u32, u32) = (480, 300);
 
 #[derive(Default)]
 pub struct Pictures {
@@ -82,8 +84,8 @@ impl Panel {
                 next
             };
             while let Ok(Some((name, file))) = panel.update(cx, next) {
-                let bytes = file.clone();
-                let image = cx.background_spawn(async move { std::panic::catch_unwind(|| unpack(&bytes.0)).ok().flatten() }).await;
+                let (bytes, small) = (file.clone(), name.contains('\0'));
+                let image = cx.background_spawn(async move { std::panic::catch_unwind(|| unpack(&bytes.0, small)).ok().flatten() }).await;
                 let done = panel.update(cx, |panel, cx| {
                     let Some(open) = &mut panel.page else { return };
                     let p = open.pictures.all.entry(name).or_default();
@@ -99,8 +101,26 @@ impl Panel {
     }
 }
 
-fn unpack(bytes: &[u8]) -> Option<RenderImage> {
+fn unpack(bytes: &[u8], small: bool) -> Option<RenderImage> {
     let mut image = bitmap(bytes, ROOM)?;
+    if small {
+        image = DynamicImage::from(image).resize_to_fill(TILE.0, TILE.1, FilterType::Triangle).into_rgba8();
+    }
     image.pixels_mut().for_each(|p| p.0.swap(0, 2)); // GPUI wants BGRA.
     Some(RenderImage::new(vec![Frame::new(image)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tall_picture_is_cut_for_a_gallery() {
+        let mut file = std::io::Cursor::new(vec![]);
+        image::RgbaImage::from_pixel(30, 600, image::Rgba([255, 0, 0, 255])).write_to(&mut file, image::ImageFormat::Png).unwrap();
+        let size = |small| unpack(file.get_ref(), small).unwrap().size(0);
+        assert_eq!((size(true).width.0, size(true).height.0), (480, 300));
+        assert_eq!((size(false).width.0, size(false).height.0), (30, 600));
+        assert!(unpack(b"not a picture", true).is_none());
+    }
 }

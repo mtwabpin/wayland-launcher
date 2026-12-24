@@ -132,6 +132,7 @@ impl Provider for Tools {
     fn search(&self, query: &Query) -> Vec<Item> {
         let item = |id: &str, icon: &str, kind, title: String, subtitle: &str, action, more| Item {
             id: id.into(), title, subtitle: subtitle.into(), icon: Icon::Builtin(icon.into()), kind, matched: vec![], score: 2000, action, more,
+            choice: Default::default(),
             provider: String::new(),
         };
         if let Some(command) = shell_command(&query.text) {

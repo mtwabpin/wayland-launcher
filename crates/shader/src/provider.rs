@@ -202,14 +202,14 @@ fn item((e, picture): &(Entry, PathBuf), monitors: &[Monitor]) -> Item {
     }
     Item {
         id: format!("shader:{}", e.id), title: e.title.clone(), subtitle: String::new(), kind: Kind::Wallpaper, matched: vec![], score: 0, action, more,
-        icon: if picture.exists() { Icon::File(picture.clone()) } else { Icon::Builtin("command".into()) }, provider: String::new(),
+        icon: if picture.exists() { Icon::File(picture.clone()) } else { Icon::Builtin("command".into()) }, choice: Default::default(), provider: String::new(),
     }
 }
 
 fn off() -> Item {
     Item {
         id: "shader:off".into(), title: "No wallpaper".into(), subtitle: "Turns it off on every monitor".into(), icon: Icon::Builtin("command".into()),
-        kind: Kind::Wallpaper, matched: vec![], score: 0, action: Action::Run("wallpaper off".into()), more: vec![], provider: String::new(),
+        kind: Kind::Wallpaper, matched: vec![], score: 0, action: Action::Run("wallpaper off".into()), more: vec![], choice: Default::default(), provider: String::new(),
     }
 }
 

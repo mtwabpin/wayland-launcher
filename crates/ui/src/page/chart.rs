@@ -50,20 +50,20 @@ fn paint(bounds: Bounds<Pixels>, kind: ChartKind, series: &[Series], selected: O
             }
             ChartKind::Line => {
                 let mut path = PathBuilder::stroke(px(2.));
-                let mut before = None;
+                let there = |i: usize| s.values.get(i).is_some_and(|v| v.is_some_and(f32::is_finite));
                 for (i, v) in values {
                     let to = point(px(left + (i as f32 + 0.5) * slot), px(height(v)));
-                    if before.is_some_and(|b| b + 1 == i) {
+                    if i > 0 && there(i - 1) {
                         path.line_to(to);
-                    } else {
+                    } else if there(i + 1) {
                         path.move_to(to);
+                    } else {
                         // A value without neighbours would be a line without length.
                         window.paint_quad(fill(area(f32::from(to.x) - 1.5, f32::from(to.y) - 1.5, 3., 3.), colour).corner_radii(px(1.5)));
                     }
                     if selected == Some(i) {
                         window.paint_quad(fill(area(f32::from(to.x) - 4., f32::from(to.y) - 4., 8., 8.), colour).corner_radii(px(4.)));
                     }
-                    before = Some(i);
                 }
                 if let Ok(path) = path.build() {
                     window.paint_path(path, colour);

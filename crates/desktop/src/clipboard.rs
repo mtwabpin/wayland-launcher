@@ -78,6 +78,7 @@ impl Copy {
             score: SCORE - place,
             action: Action::Activate(json!({ "copy": self.number })),
             more: vec![("Forget".into(), Action::Activate(json!({ "forget": self.number })))],
+            choice: Default::default(),
             provider: String::new(),
         }
     }

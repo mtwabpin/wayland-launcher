@@ -32,6 +32,7 @@ pub fn row(line: &str) -> Item {
         score: LAST,
         action: Action::Activate(json!({ "web": text })),
         more: vec![],
+        choice: launcher_core::Choice::ByHand,
         provider: String::new(),
     }
 }

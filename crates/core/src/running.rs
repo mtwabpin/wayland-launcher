@@ -188,6 +188,7 @@ impl Running {
             _ if self.stopped() => State::Stopped,
             Ok(()) => State::Done,
             Err(error) => {
+                let error = crate::sentence(&error);
                 inner.entry.blocks.push(Block::Text(error.lines().map(|l| Line::toned(l, Tone::Error)).collect()));
                 State::Failed(clean(&error))
             }
