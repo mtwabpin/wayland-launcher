@@ -52,7 +52,13 @@ impl Panel {
             let all: Vec<_> = buttons.iter().enumerate().map(one).collect();
             div().flex_none().flex().flex_wrap().gap(px(8.)).px(px(18.)).py(px(12.)).border_t_1().border_color(look.line).children(all)
         });
+        let foot = if open.asleep { hints(&[("Tab", "use this page"), ("Esc", "close it")], &look) } else { foot(&open.state, &look) };
+        // Over everything: the click that takes the page does nothing else, whatever lies there.
+        let take = div().id("take").absolute().inset_0().block_mouse_except_scroll().cursor_pointer();
+        let take = take.on_click(cx.listener(|this, _, window, cx| this.page_wake(window, cx)));
+        let next = self.behind.as_ref().map(|b| line(&b.state, "", "comes when you close this page", &look));
         div()
+            .relative()
             .track_focus(&open.focus)
             .flex()
             .flex_col()
@@ -60,8 +66,17 @@ impl Panel {
             .child(self.page_head(open, &look, cx))
             .child(body)
             .children(row)
-            .child(foot(&open.state, &look))
+            .children(next)
+            .child(foot)
+            .children(open.asleep.then_some(take))
             .into_any_element()
+    }
+
+    /// One line about a page without the keyboard, while the results or the log have the room.
+    pub fn page_late(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (open, look) = (self.page.as_ref().filter(|p| p.asleep)?, Look::of(cx));
+        let line = line(&open.state, "Ctrl+O", "open it", &look).id("late").cursor_pointer().hover(move |l| l.bg(look.hover));
+        Some(line.on_click(cx.listener(|this, _, window, cx| this.page_wake(window, cx))).into_any_element())
     }
 
     fn page_head(&self, open: &Open, look: &Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -384,7 +399,17 @@ fn grow(mut cell: Div, part: f32) -> Div {
     cell.flex_basis(px(0.)).min_w_0()
 }
 
-fn foot(state: &State, look: &Look) -> impl IntoElement + use<> {
+/// About a page that isn't there in full.
+fn line(state: &State, key: &str, what: &str, look: &Look) -> Div {
+    let title = div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(state.page.title.clone());
+    let by = div().flex_1().min_w_0().truncate().text_color(look.dim).child(state.page.by.clone());
+    let what = div().flex_none().text_color(look.dim).child(what.to_string());
+    let line = div().flex().flex_none().items_baseline().gap(px(10.)).px(px(18.)).py(px(8.)).border_t_1().border_color(look.line);
+    let key = div().flex_none().font_family(MONO).font_weight(FontWeight::MEDIUM).child(key.to_string());
+    line.text_size(px(14.)).child(title).child(by).child(key).child(what)
+}
+
+fn foot(state: &State, look: &Look) -> Div {
     let page = &state.page;
     // While something is typed, a letter is a letter.
     let typing = state.focus.is_some_and(|s| state.typing(s).is_some());
