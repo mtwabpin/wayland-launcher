@@ -1,31 +1,33 @@
 //! Tools: calculator, units, dates, timers, and shell commands with "$".
 use launcher_core::{Action, Call, CommandInfo, Icon, Item, Kind, Output, Provider, Query};
+use shell::Shell;
 use std::path::PathBuf;
 use std::sync::Arc;
+use timers::Timers;
 
 mod ansi;
 mod calc;
 mod dates;
 mod number;
-pub mod shell;
+mod shell;
 mod timers;
 mod units;
 mod zones;
 
 pub struct Tools {
-    timers: Arc<timers::Timers>,
+    timers: Arc<Timers>,
+    shell: Arc<Shell>,
 }
 
 impl Default for Tools {
     fn default() -> Tools {
-        Tools::keeping_timers_in(launcher_core::paths::state().join("timers.json"))
+        Tools::new(launcher_core::paths::state().join("timers.json"), Shell::default())
     }
 }
 
 impl Tools {
-    /// For tests, which must not touch the user's timers.
-    pub fn keeping_timers_in(file: PathBuf) -> Tools {
-        Tools { timers: timers::Timers::new(file) }
+    fn new(timers: PathBuf, shell: Shell) -> Tools {
+        Tools { timers: Timers::new(timers), shell: Arc::new(shell) }
     }
 }
 
@@ -97,6 +99,10 @@ impl Provider for Tools {
     }
 
     fn start(&self, engine: std::sync::Weak<launcher_core::Engine>) {
+        if let Some(engine) = engine.upgrade() {
+            let shell = self.shell.clone();
+            engine.at_end(move || shell.end());
+        }
         self.timers.start(engine);
         // Reading the list of time zones takes a moment, so not while someone types.
         std::thread::spawn(zones::prepare);
@@ -148,7 +154,7 @@ impl Provider for Tools {
 
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
         if let Some(command) = shell_command(&call.line) {
-            return shell::Shell::default().run(command, call.input.as_deref(), out);
+            return self.shell.run(command, call.input.as_deref(), out);
         }
         if matches!(call.name.as_str(), "timer" | "remind" | "stopwatch") {
             return self.timers.run(&call.name, &call.rest, &call.line, out);
@@ -171,9 +177,31 @@ mod tests {
     use super::*;
     use launcher_core::{Block, Engine, State, store::Memory};
 
+    fn tools() -> Tools {
+        Tools::new(std::env::temp_dir().join("tools-test-timers.json"), Shell::new("/bin/sh".into(), std::env::temp_dir()))
+    }
+
+    #[test]
+    fn nothing_outlives_the_launcher() {
+        let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(tools())]);
+        engine.submit("$ trap '' TERM; timeout 60 sh -c \"trap '' TERM; echo \\$\\$; sleep 60; sleep 60\" & echo $$; while :; do sleep 0.2; done").unwrap();
+        let pids = || -> Vec<String> {
+            let log = engine.log(None, 1);
+            let Some(Block::Output(lines)) = log[0].blocks.first() else { return vec![] };
+            lines.iter().map(launcher_core::Line::text).collect()
+        };
+        while pids().len() < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let alive = |pid: &String| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
+        assert!(pids().iter().all(alive));
+        engine.end();
+        assert!(!pids().iter().any(alive));
+    }
+
     #[test]
     fn through_the_engine() {
-        let tools = Tools::keeping_timers_in(std::env::temp_dir().join("tools-test-timers.json"));
+        let tools = tools();
         let first = |text: &str| tools.search(&Query::new(text)).into_iter().next();
         let item = first("1000 * 1.5 +").unwrap();
         assert_eq!((item.title.as_str(), item.score, item.action), ("1,500", 2000, Action::Copy("1500".into())));
