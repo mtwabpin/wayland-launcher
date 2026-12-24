@@ -1,7 +1,7 @@
 //! Desktop notifications, over org.freedesktop.Notifications.
 use crate::bus::Buses;
-use launcher_core::NAME;
 use launcher_core::entry::clean;
+use launcher_core::{NAME, complain};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -20,17 +20,17 @@ pub fn notify(title: &str, text: &str) {
         let work = move || {
             for (title, text) in waiting {
                 if let Err(e) = show(&Buses::current(), &title, &text) {
-                    eprintln!("{NAME}: can't show the notification “{}”: {e}", shorten(&title, 60));
+                    complain(format!("can't show the notification “{}”: {e}", shorten(&title, 60)));
                 }
             }
         };
         if let Err(e) = std::thread::Builder::new().name("notify".into()).spawn(work) {
-            eprintln!("{NAME}: can't show notifications: {e}");
+            complain(format!("can't show notifications: {e}"));
         }
         queue
     });
     if queue.try_send((title.into(), text.into())).is_err() {
-        eprintln!("{NAME}: too many notifications at once, “{}” is left out", shorten(&clean(title), 60));
+        complain(format!("too many notifications at once, “{}” is left out", shorten(&clean(title), 60)));
     }
 }
 

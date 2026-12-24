@@ -3198,7 +3198,9 @@ dependencies = [
 name = "launcher-desktop"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "launcher-core",
+ "rustix",
  "serde",
  "serde_json",
  "wayland-client",
