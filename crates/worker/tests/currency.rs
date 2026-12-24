@@ -136,5 +136,6 @@ fn on_a_page() {
     assert_eq!(bank.asked().len(), 0);
     l.engine.page_event(&p, PageEvent::Submit { card: "form".into(), values: [("amount", "5"), ("from", "usd"), ("to", "gbp")].map(|(k, v)| (k.to_string(), json!(v))).into() });
     assert!(next("result").contains("3.20 GBP"));
-    assert!(next("chart").contains("0.62"));
+    let chart = next("chart");
+    assert!(["0.62", "\"22 Dec\"", "\"23 Dec\""].iter().all(|part| chart.contains(part)), "{chart}");
 }
