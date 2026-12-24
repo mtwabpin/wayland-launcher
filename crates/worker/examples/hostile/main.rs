@@ -3,5 +3,5 @@
 mod attacks;
 
 fn main() {
-    launcher_plugins::worker::main_with(attacks::run);
+    launcher_worker::main_with(attacks::run);
 }

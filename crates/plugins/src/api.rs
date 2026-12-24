@@ -117,9 +117,9 @@ pub fn copy(run: &Run, text: &str) -> Result<(), String> {
 pub fn copyable(text: &str) -> String {
     text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
 }
-pub fn open(run: &Run, link: &str) -> Result<(), String> {
+pub fn open(run: &mut Run, link: &str) -> Result<(), String> {
     allowed(run, "open")?;
-    run.host.send(Event::Open(http::check_link(link)?));
+    run.host.send(Event::Open { url: http::check_link(link)?, activation: std::mem::take(&mut run.activation) });
     Ok(())
 }
 

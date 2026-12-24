@@ -1,33 +1,15 @@
 //! Runs inside the worker process: close the sandbox, start the language, run what the host sends.
+mod io;
 mod js;
 mod lua;
-pub mod sandbox;
+mod names;
+mod sandbox;
 
-use crate::proto;
-use serde::{Deserialize, Serialize};
+use launcher_wire::{self as wire, Event, Start};
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const MIB: u64 = 1 << 20;
-
-/// The plugin's main file. The worker runs it once, then waits for events.
-#[derive(Serialize, Deserialize)]
-pub struct Start {
-    pub file: String,
-    pub source: String,
-    pub settings: Value,
-    /// How long it may work, not counting the time it waits for the host.
-    pub ms: u64,
-}
-
-/// Call one handler: a command, a timer, an event, something on a page.
-#[derive(Serialize, Deserialize)]
-pub struct Event {
-    pub kind: String,
-    pub name: String,
-    pub args: Vec<Value>,
-    pub ms: u64,
-}
 
 pub enum Fault {
     /// One line for the user, with the place in the script.
@@ -66,9 +48,10 @@ impl Engine {
 #[cfg(feature = "testing")]
 pub type Native = fn(&str, &str) -> String;
 
+/// The processor time of this process, so that waiting and a busy computer don't count as the plugin's own time.
 fn now_ns() -> u64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 
@@ -82,16 +65,13 @@ fn start_clock(ms: u64) {
 /// an error and carry on. The host has a clock of its own, for code that never gets here.
 fn check_time() {
     if now_ns() > DEADLINE.load(Ordering::Relaxed) {
-        proto::done(proto::DONE_TIMEOUT, b"");
-        proto::exit(0);
+        io::done(wire::DONE_TIMEOUT, b"");
+        io::exit(0);
     }
 }
 
-/// Waiting for the host doesn't count as the plugin's own time.
 fn request(body: &[u8]) -> Result<Vec<u8>, String> {
-    let before = now_ns();
-    let answer = proto::ask(body);
-    DEADLINE.fetch_add(now_ns() - before, Ordering::Relaxed);
+    let answer = io::ask(body);
     check_time();
     answer
 }
@@ -99,8 +79,8 @@ fn request(body: &[u8]) -> Result<Vec<u8>, String> {
 /// `launcher-worker <lua|js> <memory in MiB> <the host's namespaces>`, started by the host, not by hand.
 pub fn main() {
     if let Err(e) = run(|_| {}) {
-        let _ = proto::send(proto::REFUSED, &[e.as_bytes()]);
-        proto::exit(70);
+        let _ = io::send(wire::REFUSED, &[e.as_bytes()]);
+        io::exit(70);
     }
 }
 
@@ -111,8 +91,8 @@ pub fn main_with(native: Native) {
         Engine::Js(j) => j.native(native),
     };
     if let Err(e) = run(add) {
-        let _ = proto::send(proto::REFUSED, &[e.as_bytes()]);
-        proto::exit(70);
+        let _ = io::send(wire::REFUSED, &[e.as_bytes()]);
+        io::exit(70);
     }
 }
 
@@ -133,30 +113,30 @@ fn run(prepare: impl Fn(&Engine)) -> Result<(), String> {
     sandbox::enter(&host, (2 * mem + 64) * MIB)?;
     let engine = Engine::new(lang, (mem * MIB) as usize)?;
     prepare(&engine);
-    proto::send(proto::READY, &[])?;
+    io::send(wire::READY, &[])?;
 
     loop {
-        let (kind, body) = proto::recv();
+        let (kind, body) = io::recv();
         let result = match kind {
-            proto::START => {
-                let Ok(start) = serde_json::from_slice::<Start>(&body) else { proto::exit(71) };
+            wire::START => {
+                let Ok(start) = serde_json::from_slice::<Start>(&body) else { io::exit(71) };
                 start_clock(start.ms);
                 engine.load(&start).map(|_| Value::Null)
             }
-            proto::EVENT => {
-                let Ok(event) = serde_json::from_slice::<Event>(&body) else { proto::exit(71) };
+            wire::EVENT => {
+                let Ok(event) = serde_json::from_slice::<Event>(&body) else { io::exit(71) };
                 start_clock(event.ms);
                 engine.call(&event)
             }
-            _ => proto::exit(71),
+            _ => io::exit(71),
         };
         match result {
-            Ok(value) => proto::done(proto::DONE_OK, value.to_string().as_bytes()),
+            Ok(value) => io::done(wire::DONE_OK, value.to_string().as_bytes()),
             Err(Fault::Error(text)) => {
                 // Cut at a character, so that what arrives is still text.
-                proto::done(proto::DONE_ERROR, text.chars().take(4000).collect::<String>().as_bytes())
+                io::done(wire::DONE_ERROR, text.chars().take(4000).collect::<String>().as_bytes())
             }
-            Err(Fault::Memory) => proto::done(proto::DONE_MEMORY, b""),
+            Err(Fault::Memory) => io::done(wire::DONE_MEMORY, b""),
         }
     }
 }
