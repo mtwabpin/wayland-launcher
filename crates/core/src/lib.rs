@@ -26,7 +26,7 @@ pub use engine::{Engine, Event};
 pub use commands::Commands;
 pub use database::Database;
 pub use entry::{Block, Entry, EntryId, Line, Source, Span, State, Tone};
-pub use item::{Action, Icon, Item, Kind};
+pub use item::{Action, Choice, Icon, Item, Kind};
 pub use page::{Page, PageEvent};
 pub use provider::{Activation, After, Call, CommandInfo, Output, Provider, Query};
 pub use settings::Settings;
@@ -40,4 +40,24 @@ pub const NAME: &str = "launcher";
 pub fn complain(what: impl std::fmt::Display) {
     use std::io::Write;
     let _ = writeln!(std::io::stderr(), "{NAME}: {what}");
+}
+
+/// An error begins with a capital letter, unless its first word has a spelling of its own, like a file.
+pub fn sentence(text: &str) -> String {
+    let word = text.split(' ').next().unwrap_or_default();
+    let mut rest = text.chars();
+    match rest.next() {
+        Some(first) if word.chars().all(|c| c.is_lowercase() || "'’".contains(c)) => first.to_uppercase().chain(rest).collect(),
+        _ => text.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn errors_are_sentences() {
+        let sentences = ["no app fits this", "can't write", "it", "", "“loop” is new", "Zebra", "main.lua:1: no", "x-y is missing", "élan"];
+        let expected = ["No app fits this", "Can't write", "It", "", "“loop” is new", "Zebra", "main.lua:1: no", "x-y is missing", "Élan"];
+        assert_eq!(sentences.map(super::sentence), expected);
+    }
 }

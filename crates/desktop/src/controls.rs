@@ -30,6 +30,7 @@ pub fn row(command: &str, name: &str, about: String) -> Item {
         score: 0,
         action: Action::Run(format!("{command} {}", quoted(name))),
         more: vec![],
+        choice: Default::default(),
         provider: String::new(),
     }
 }

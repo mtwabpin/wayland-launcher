@@ -2,14 +2,16 @@
 mod pages;
 
 use launcher_core::{
-    Action, Activation, After, Block, Call, Engine, Event, Icon, Item, Kind, Line, Output, PageEvent, Provider, Query, Span, Tone, config::Config, store::Memory,
+    Action, Activation, After, Block, Call, Engine, Event, Icon, Item, Kind, Line, Output, PageEvent, Provider, Query, Span, Tone, config::Config, store::Memory, theme::Theme,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock, Weak};
 use std::{path::PathBuf, time::Duration};
 
 pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
-    Engine::new(Config::default(), Arc::new(Memory::default()), vec![Arc::new(Sample(icons, OnceLock::new()))])
+    let wanted = std::env::var("SAMPLE_THEME").unwrap_or_default();
+    let theme = Theme::built_in().into_iter().find(|t| t.name == wanted).unwrap_or_default();
+    Engine::new(Config { theme, ..Config::default() }, Arc::new(Memory::default()), vec![Arc::new(Sample(icons, OnceLock::new()))])
 }
 
 struct Sample(PathBuf, OnceLock<Weak<Engine>>);
@@ -42,6 +44,7 @@ impl Sample {
             score,
             action: Action::Activate(json!(name)),
             more: vec![],
+            choice: Default::default(),
             provider: String::new(),
         }
     }
@@ -85,6 +88,7 @@ impl Provider for Sample {
             score,
             action: Action::Run(query.text.clone()),
             more: vec![],
+            choice: Default::default(),
             provider: String::new(),
         };
         if text == "12 * 7.5" {

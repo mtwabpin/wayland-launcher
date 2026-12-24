@@ -371,7 +371,8 @@ impl Engine {
                 let (commands, config) = (self.commands(), self.config());
                 let names = commands.iter().map(|c| &c.name).chain(config.aliases.keys()).map(String::as_str);
                 let hint = parse::closest(word, names).map(|c| format!(". Did you mean “{c}”?")).unwrap_or_default();
-                Err(format!("“{word}” isn't a command or an app{hint}"))
+                let short: String = if text.chars().count() > 80 { text.chars().take(79).chain(['…']).collect() } else { text.into() };
+                Err(format!("“{short}” isn't a command or an app{hint}"))
             }
         }
     }
@@ -677,7 +678,7 @@ mod tests {
         fn search(&self, q: &Query) -> Vec<Item> {
             vec![Item {
                 id: q.text.clone(), title: q.text.clone(), subtitle: String::new(), icon: Icon::None, kind: Kind::Command, matched: vec![],
-                score: 1, action: Action::Run(format!("echo {}", q.text)), more: vec![], provider: String::new(),
+                score: 1, action: Action::Run(format!("echo {}", q.text)), more: vec![], choice: Default::default(), provider: String::new(),
             }]
         }
         fn commands(&self) -> Vec<CommandInfo> {
@@ -825,7 +826,7 @@ mod tests {
             let (got, state) = run(line);
             if line.ends_with("both") {
                 // The input goes to the first command of the alias, so the second one has none.
-                assert_eq!((got.as_str(), state), ("hello x\nno input", State::Failed("no input".into())));
+                assert_eq!((got.as_str(), state), ("hello x\nNo input", State::Failed("No input".into())));
             } else {
                 assert_eq!((got.as_str(), state), (text, State::Done), "{line}");
             }

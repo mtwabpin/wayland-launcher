@@ -38,6 +38,9 @@ Choices made while building, one line each with the reason. The big ones (langua
 
 ## How it is built
 - **At most 14 plugin workers at once, 64 MB each**, with separate places for commands, searches and timers: timers that hang can't block a command.
+- **A result says how sure Enter has to be** (`Item::choice`): chosen by itself, only by hand, or only after a quarter of a second on the
+  screen. A word in the description of a command is no reason to run it, and what can't be undone must not happen to somebody who types
+  ahead. A plugin can't say this about its own results.
 - **Pages carry the bytes of a picture, not its path:** a path could point to another file by the time the window opens it.
 - **The branch `release` is moved by hand**, after a version was tested and is in the cache.
 - **The wallpaper stays when the launcher ends**, and the next one finds it again: it isn't part of the window.

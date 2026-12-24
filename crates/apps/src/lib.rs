@@ -120,6 +120,9 @@ fn small_id(id: &str) -> String {
     id.strip_suffix(".desktop").unwrap_or(&id).into()
 }
 
+/// The score of an app whose whole name was typed. More than a command with something behind it has.
+const NAMED: i32 = 1600;
+
 impl Inner {
     /// Looks for apps, if anything changed since the last time. Takes a few milliseconds when nothing did.
     fn refresh(&self) {
@@ -197,7 +200,9 @@ impl Inner {
                 let score = if used > 0.0 { 500 + (400.0 * much) as i32 } else { 100 };
                 hits.push((score, used, ready, vec![]));
             } else if let Some(hit) = search.hit(&ready.texts) {
-                hits.push((hit.score + (80.0 * much) as i32, used, ready, hit.matched));
+                // Somebody who types "web browser" wants one, and not the command "web" with a word behind it.
+                let named = [&ready.title, &ready.app.name, &ready.app.generic].into_iter().any(|n| search.names(n));
+                hits.push((if named { NAMED } else { hit.score } + (80.0 * much) as i32, used, ready, hit.matched));
             }
         }
         let length = |r: &Ready| if empty { 0 } else { r.title.len() };
@@ -324,6 +329,7 @@ impl Ready {
             score,
             action: open(None),
             more,
+            choice: Default::default(),
             provider: ID.into(),
         }
     }
@@ -613,6 +619,19 @@ mod tests {
         for none in ["", "$ ls", "open browser", "gs x", "brow | browser"] {
             assert!(!list(none).contains(&"web".into()), "{none}");
         }
+        // An app with exactly this name comes before the command "web".
+        entry(&t, "one/applications/f.desktop", "Zebra", "Exec=zebra\nGenericName=Web Browser");
+        apps.opened();
+        let best = |text: &str| {
+            let search = engine.search(text);
+            loop {
+                if let launcher_core::Event::Results { search: s, items, whole: true } = events.recv_blocking().unwrap() && s == search {
+                    break items[0].id.clone();
+                }
+            }
+        };
+        let texts = ["web browser", "Web  Browser", "open web browser", "web browse", "web browsers", "web"];
+        assert_eq!(texts.map(&best), ["f.desktop", "f.desktop", "f.desktop", "command:web", "command:web", "command:web"]);
         let opened = || {
             let said = wait(&out);
             std::fs::remove_file(&out).unwrap();
