@@ -367,8 +367,10 @@ fn add(host: &Host, args: &[&str], press: u64, out: &Output) -> Result<(), Strin
         }
     };
     let m = manifest::parse(&files::Held::open(&folder)?.manifest()?)?;
+    // Whoever adds “weather” wants to see the weather.
+    let after = m.commands.iter().find(|c| c.name == m.id && host.official(name).is_some()).map(|c| ask::again(&c.name, out));
     if let Some(p) = host.plugin(&m.id).filter(|p| p.folder == folder && matches!(p.status(), Status::Asks(_))) {
-        ask::show(host, &p, None, press); // Copied into the launcher's folder, or “Not now” before.
+        ask::show(host, &p, after, press); // Copied into the launcher's folder, or “Not now” before.
         return Ok(());
     }
     if let Some(p) = host.plugin(&m.id) {
@@ -383,9 +385,7 @@ fn add(host: &Host, args: &[&str], press: u64, out: &Output) -> Result<(), Strin
     let p = host.plugin(&m.id).ok_or("the plugin can't be read")?;
     show(host, &p, out)?;
     if matches!(p.status(), Status::Asks(_)) {
-        // Whoever adds “weather” wants to see the weather.
-        let line = p.manifest.iter().flat_map(|m| &m.commands).find(|c| c.name == p.id && host.official(name).is_some());
-        ask::show(host, &p, line.map(|c| ask::again(&c.name, out)), press);
+        ask::show(host, &p, after, press);
     }
     Ok(())
 }

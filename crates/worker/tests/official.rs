@@ -160,6 +160,9 @@ fn a_plugin_is_found_by_its_name() {
     let p = page(&l);
     assert_eq!((p.by.as_str(), p.title.as_str()), ("Permissions", "Allow Weather?"));
     assert!(matches!(&p.cards[0].body, Body::Text(t) if t.iter().any(|l| l.text() == "weather 1.0.0, comes with the launcher")));
+    l.engine.page_event(&p, PageEvent::Button("later".into()));
+    l.engine.submit("plugin add weather"); // The second time leads to the same place.
+    let p = page(&l);
     l.engine.page_event(&p, PageEvent::Submit { card: "permissions".into(), values: [("internet".to_string(), json!(true)), ("notify".into(), json!(false))].into() });
     assert_eq!(page(&l).title, "Weather"); // It asks for the city.
     let list = l.text("plugin");
