@@ -2,7 +2,7 @@
 use crate::bus::Buses;
 use crate::controls::{Controls, Group};
 use launcher_core::config::Config;
-use launcher_core::{Call, Engine, Entry, Event, Item, Source, State, store::Memory};
+use launcher_core::{Action, After, Call, Engine, Entry, Event, Item, Provider, Source, State, store::Memory};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -89,14 +89,15 @@ pub fn run(group: &impl Group, line: &str) -> Result<String, String> {
 }
 
 /// An engine with one group of commands.
-pub struct Desk(pub Arc<Engine>, async_channel::Receiver<Event>);
+pub struct Desk(pub Arc<Engine>, async_channel::Receiver<Event>, Arc<Controls>);
 
 impl Desk {
     pub fn new(group: impl Group, aliases: &[(&str, &str)]) -> Desk {
         let aliases = aliases.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
         let config = Config { aliases, ..Default::default() };
-        let (engine, events) = Engine::new(config, Arc::new(Memory::default()), vec![Arc::new(Controls(vec![Box::new(group)]))]);
-        Desk(engine, events)
+        let controls = Arc::new(Controls(vec![Box::new(group)]));
+        let (engine, events) = Engine::new(config, Arc::new(Memory::default()), vec![controls.clone()]);
+        Desk(engine, events, controls)
     }
     pub fn run(&self, line: &str, source: Source) -> Entry {
         let id = self.0.submit_from(line, source).unwrap();
@@ -107,6 +108,11 @@ impl Desk {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+    /// What Enter on this item does, without a thread of its own.
+    pub fn enter(&self, item: &Item) -> Result<After, String> {
+        let Action::Activate(data) = &item.action else { panic!("{item:?} runs a line") };
+        self.2.activate(data, &Default::default())
     }
     /// All results for a text.
     pub fn search(&self, text: &str) -> Vec<Item> {

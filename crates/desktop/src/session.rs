@@ -2,10 +2,12 @@
 use crate::bus::{Bus, Buses, explain};
 use crate::controls::{Group, percent, row};
 use launcher_core::entry::clean;
-use launcher_core::{Action, Block, Call, Choice, Engine, Entry, Event, Item, Output, Source, State};
+use launcher_core::{Action, After, Block, Call, Choice, Engine, Event, Item, Output, Source};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use zbus::{OwnedObjectPath, OwnedVariant};
@@ -32,24 +34,18 @@ const FINAL: [(&str, &str, &str); 3] = [
 const SCORE: i32 = 5000;
 /// A question counts this long.
 const VALID: Duration = Duration::from_secs(10);
-/// An Enter that comes sooner after the question appeared is a double tap or a key held down.
+/// An Enter that comes sooner after the question appeared is a double tap. The window has a rule of its own, which also ignores a key that is
+/// held down.
 const TOO_SOON: Duration = Duration::from_millis(500);
-/// Enter empties the prompt while its line starts, and so does Esc. This long it may have been Enter.
-const STARTS: Duration = Duration::from_secs(2);
+const OVER: &str = "Nothing was done, the question was over. Write the command again to see it";
 
 struct Question {
+    /// Only the row that asks this one can answer it.
+    number: u64,
     name: String,
     at: Instant,
     /// Since when it is among the results.
     seen: Option<Instant>,
-    /// Since when the prompt is empty again.
-    left: Option<Instant>,
-}
-
-impl Question {
-    fn open(&self) -> bool {
-        self.at.elapsed() < VALID && self.left.is_none_or(|at| at.elapsed() < STARTS)
-    }
 }
 
 pub struct Session {
@@ -65,33 +61,36 @@ impl Session {
         Session { buses: buses.clone(), backlights: "/sys/class/backlight".into(), question: Arc::default(), engine: OnceLock::new() }
     }
 
-    /// Whether to do it now. "poweroff" only asks and puts "poweroff now" into the prompt, so that a second Enter does it. The question
-    /// comes first however the line got here: typed as a whole, from an alias, a plugin, or behind "&&".
-    fn sure(&self, call: &Call, out: &Output) -> Result<bool, String> {
-        let engine = self.engine.get().and_then(Weak::upgrade).ok_or("The launcher is ending")?;
-        let alone = match call.rest.trim() {
-            "" => false,
-            "now" => {
-                let whole = |e: &Entry| e.state == State::Running && e.source == Source::User && e.input == call.line;
-                engine.log(None, 100).iter().any(whole)
-            }
-            _ => return Err(format!("“{0}” takes nothing after it. Write {0}", call.name)),
-        };
-        let mut question = self.question.lock().unwrap();
-        let open = question.take().filter(|q| alone && q.name == call.name && q.open());
-        if open.as_ref().is_some_and(|q| q.seen.is_some_and(|at| at.elapsed() >= TOO_SOON)) {
-            return Ok(true);
+    /// Only asks, and puts "poweroff now" into the prompt, where the question is the first result. No line does more than that, whoever sends
+    /// it. Only that row does.
+    fn ask(&self, call: &Call, out: &Output) -> Result<(), String> {
+        let engine = self.engine()?;
+        if !matches!(call.rest.trim(), "" | "now") {
+            return Err(format!("“{0}” takes nothing after it. Write {0}", call.name));
         }
-        // Without a word when Enter came too soon: the question just stays.
-        *question = Some(Question { name: call.name.clone(), at: Instant::now(), seen: None, left: None });
-        drop(question);
-        if open.is_none() {
+        static NUMBER: AtomicU64 = AtomicU64::new(1);
+        let new = Question { number: NUMBER.fetch_add(1, Ordering::Relaxed), name: call.name.clone(), at: Instant::now(), seen: None };
+        let old = self.question.lock().unwrap().replace(new);
+        // Without a word when Enter came before the question was there: it just stays.
+        if !old.is_some_and(|q| q.name == call.name && q.seen.is_none() && q.at.elapsed() < VALID) {
             let what = FINAL.iter().find(|f| f.0 == call.name).map_or("", |f| f.1);
             out.text(&format!("{what} Unsaved work is lost. A second Enter in the window does it"));
             self.expire(&engine);
         }
         engine.send(Event::Fill(format!("{} now", call.name)));
-        Ok(false)
+        Ok(())
+    }
+
+    fn do_it(&self, name: &str, out: &Output) -> Result<(), String> {
+        match name {
+            "logout" => self.login::<()>(async |bus| bus.call(SESSION, "Terminate", &()).await).map(|()| out.text("Asked the session to end")),
+            "reboot" => self.power("Reboot", "restart", out),
+            _ => self.power("PowerOff", "switch off", out),
+        }
+    }
+
+    fn engine(&self) -> Result<Arc<Engine>, String> {
+        self.engine.get().and_then(Weak::upgrade).ok_or("The launcher is ending".into())
     }
 
     /// Lets the row with the question go when its time is over.
@@ -150,7 +149,7 @@ impl Session {
     }
 
     fn hide(&self) {
-        if let Some(engine) = self.engine.get().and_then(Weak::upgrade) {
+        if let Ok(engine) = self.engine() {
             engine.send(Event::Hide);
         }
     }
@@ -295,26 +294,43 @@ impl Group for Session {
         final_word(line).is_none()
     }
 
-    /// The question that `sure` asked.
+    /// The question that `ask` asked.
     fn search(&self, text: &str) -> Vec<Item> {
         let mut question = self.question.lock().unwrap();
         let Some(asked) = question.as_mut() else { return vec![] };
-        let Some((name, title, enter)) = final_word(text).filter(|f| f.0 == asked.name && asked.left.is_none()) else {
-            match asked.seen {
-                // On its way into the prompt.
-                None => {}
-                Some(_) if text.is_empty() => drop(asked.left.get_or_insert_with(Instant::now)),
-                Some(_) => *question = None,
+        let Some((name, title, enter)) = final_word(text).filter(|f| f.0 == asked.name) else {
+            // One that nobody has seen is on its way into the prompt.
+            if asked.seen.is_some() {
+                *question = None;
             }
             return vec![];
         };
-        if !asked.open() {
+        if asked.at.elapsed() >= VALID {
             return vec![];
         }
         asked.seen.get_or_insert_with(Instant::now);
-        let about = format!("Unsaved work is lost. Enter: {enter}");
-        let item = row(name, "", about);
-        vec![Item { score: SCORE, title: title.into(), action: Action::Run(text.into()), choice: Choice::Careful, ..item }]
+        let (action, about) = (Action::Activate(json!({ "question": asked.number })), format!("Unsaved work is lost. Enter: {enter}"));
+        vec![Item { score: SCORE, title: title.into(), action, choice: Choice::Careful, ..row(name, "", about) }]
+    }
+    /// The answer.
+    fn activate(&self, data: &Value) -> Option<Result<After, String>> {
+        let number = data["question"].as_u64()?;
+        let mut question = self.question.lock().unwrap();
+        let Some(asked) = question.as_mut().filter(|q| q.number == number && q.at.elapsed() < VALID) else { return Some(Err(OVER.into())) };
+        // Too soon: the question stays, and the wait begins again.
+        if asked.seen.replace(Instant::now()).is_none_or(|at| at.elapsed() < TOO_SOON) {
+            return Some(Ok(After::Stay));
+        }
+        let name = question.take()?.name;
+        drop(question);
+        let engine = match self.engine() {
+            Ok(engine) => engine,
+            Err(why) => return Some(Err(why)),
+        };
+        engine.send(Event::Fill(String::new()));
+        let out = engine.entry(&name, Source::User);
+        engine.finish(&out, self.do_it(&name, &out));
+        Some(Ok(After::Stay))
     }
     fn closed(&self) {
         *self.question.lock().unwrap() = None;
@@ -338,14 +354,10 @@ impl Group for Session {
         match call.name.as_str() {
             "lock" => self.lock(out),
             "suspend" => self.power("Suspend", "sleep", out).map(|()| self.hide()),
-            "logout" if self.sure(call, out)? => self.login(async |bus| bus.call(SESSION, "Terminate", &()).await),
-            "reboot" if self.sure(call, out)? => self.power("Reboot", "restart", out),
-            "poweroff" if self.sure(call, out)? => self.power("PowerOff", "switch off", out),
+            "logout" | "reboot" | "poweroff" => self.ask(call, out),
             "battery" => self.battery(out),
             "brightness" => self.brightness(&text, out),
-            "profile" => self.profile(&text, out),
-            // The question was asked.
-            _ => Ok(()),
+            _ => self.profile(&text, out),
         }
     }
 }
@@ -354,6 +366,10 @@ impl Group for Session {
 mod tests {
     use super::*;
     use crate::testing::{Desk, TestBus, run};
+    use launcher_core::ipc::{Connection, Request, Response};
+    use launcher_core::{Entry, State, server};
+    use std::os::unix::fs::DirBuilderExt;
+    use std::process::Command;
     use zbus::fdo;
 
     type Asked = Arc<Mutex<Vec<String>>>;
@@ -432,50 +448,60 @@ mod tests {
         std::thread::sleep(TOO_SOON + Duration::from_millis(50));
     }
 
-    /// The window: it searches for what is in the prompt, empties the prompt with Enter, and does what the engine says.
+    /// The window: it searches for what is in the prompt, puts there what the engine says, and Enter goes to the first row.
     struct Screen(Desk, Asked);
 
     impl Screen {
         fn new(bus: &TestBus, asked: &Asked) -> Screen {
-            Screen(Desk::new(Session::new(&bus.buses()), &[("off", "poweroff now"), ("bye", "lock && logout now")]), asked.clone())
+            Screen(Desk::new(Session::new(&bus.buses()), &[("x", "reboot now"), ("bye", "lock && logout now")]), asked.clone())
         }
         /// The question, when it is the first row for this text.
-        fn shows(&self, text: &str) -> String {
-            question(self.0.search(text))
+        fn shows(&self, text: &str) -> Option<Item> {
+            self.0.search(text).into_iter().next().filter(|i| i.choice == Choice::Careful)
         }
-        /// Enter with this text in the prompt. Gives the question that stands there afterwards.
-        fn enter(&self, line: &str) -> String {
+        /// Runs a line. Gives the question that stands in the prompt afterwards.
+        fn runs(&self, line: &str) -> Item {
             self.0.filled();
-            self.0.search("");
             self.0.run(line, Source::User);
-            self.0.filled().last().map(|text| self.shows(text)).unwrap_or_default()
+            let filled = self.0.filled();
+            self.shows(filled.last().unwrap_or_else(|| panic!("no question after {line}"))).unwrap()
         }
         /// What logind was asked for since the last time.
         fn asked(&self) -> Vec<String> {
             std::mem::take(&mut *self.1.lock().unwrap())
         }
     }
-    fn question(rows: Vec<Item>) -> String {
-        rows.first().filter(|i| i.title.ends_with(" now?")).map(|i| format!("{} {}", i.title, i.subtitle)).unwrap_or_default()
-    }
-    const QUESTION: &str = "Switch the computer off now? Unsaved work is lost. Enter: switch off";
 
     #[test]
     fn a_second_enter_does_it() {
         let bus = TestBus::start();
         let (_login, asked) = login(&bus, "yes", false, PathBuf::new());
         let screen = Screen::new(&bus, &asked);
-        for (line, method) in [("poweroff", "poweroff true"), ("reboot", "reboot true"), ("logout", "terminate")] {
-            assert_eq!(screen.shows(line), "");
-            assert!(screen.enter(line).contains(" now? Unsaved work is lost. Enter: "));
+        for (line, title, enter, method, says) in [
+            ("poweroff", "Switch the computer off now?", "switch off", "poweroff true", "Asked the computer to switch off"),
+            ("reboot", "Restart the computer now?", "restart", "reboot true", "Asked the computer to restart"),
+            ("logout", "Log out now?", "log out", "terminate", "Asked the session to end"),
+        ] {
+            assert!(screen.shows(line).is_none());
+            let row = screen.runs(line);
+            assert_eq!((row.title.as_str(), row.subtitle), (title, format!("Unsaved work is lost. Enter: {enter}")));
             a_moment();
-            assert_eq!(screen.enter(&format!("{line} now")), "");
+            let row = screen.shows(&format!("{line} now")).unwrap();
+            let before = screen.0.0.log(None, 1)[0].id;
+            screen.0.0.activate(&row, 0, Default::default());
+            let done = |e: &Entry| e.id > before && e.state != State::Running;
+            let entry = (0..1000).find_map(|_| {
+                std::thread::sleep(Duration::from_millis(5));
+                screen.0.0.log(None, 1).into_iter().find(done)
+            });
+            assert_eq!(entry.map(|e| (e.input.clone(), e.state.clone(), e.text())), Some((line.into(), State::Done, says.into())));
             assert_eq!(screen.asked(), [method]);
+            assert_eq!(screen.0.filled(), [""]);
+            assert_eq!(screen.0.enter(&row), Err(OVER.into()), "only once");
+            assert!(screen.asked().is_empty());
         }
-        screen.enter("poweroff");
-        let item = screen.0.search("poweroff now").remove(0);
-        assert_eq!((item.action, item.choice), (Action::Run("poweroff now".into()), Choice::Careful));
         assert_eq!(screen.0.run("poweroff tomorrow", Source::User).state, State::Failed("“poweroff” takes nothing after it. Write poweroff".into()));
+        screen.runs("poweroff now");
         let kept = screen.0.0.history(100);
         assert!(kept.contains(&"poweroff".into()) && !kept.iter().any(|l| l.ends_with("now")), "{kept:?}");
     }
@@ -485,38 +511,80 @@ mod tests {
         let bus = TestBus::start();
         let (_login, asked) = login(&bus, "yes", false, PathBuf::new());
         let screen = Screen::new(&bus, &asked);
-        // Before the window has the question.
+        // Before the window has the question, Enter runs the line that stands there.
         let said = |line: &str| screen.0.run(line, Source::User).text();
         assert_eq!(said("poweroff"), "Switch the computer off now? Unsaved work is lost. A second Enter in the window does it");
         a_moment();
         assert_eq!(said("poweroff now"), "");
-        // A key that is held down for longer than the question has to be seen.
+        // Then again and again, for longer than the question has to be seen.
+        let row = screen.shows("poweroff now").unwrap();
         let start = Instant::now();
         while start.elapsed() < TOO_SOON * 2 {
-            assert_eq!(screen.enter("poweroff now"), QUESTION);
+            assert_eq!(screen.0.enter(&row), Ok(After::Stay));
         }
         assert!(screen.asked().is_empty());
         // The first one after a pause is meant.
         a_moment();
-        screen.enter("poweroff now");
+        assert_eq!(screen.0.enter(&row), Ok(After::Stay));
         assert_eq!(screen.asked(), ["poweroff true"]);
     }
 
     #[test]
-    fn asks_however_the_line_got_there() {
+    fn a_line_only_asks() {
         let bus = TestBus::start();
         let (_login, asked) = login(&bus, "yes", false, PathBuf::new());
         let screen = Screen::new(&bus, &asked);
-        for line in ["off", "bye", "lock && poweroff now", "poweroff now", "poweroff && poweroff now"] {
-            // Also with an open question about something else to say yes to.
-            screen.enter("reboot");
-            a_moment();
-            screen.shows(line);
-            assert!(screen.enter(line).contains(" now? Unsaved work is lost."), "{line}");
-            a_moment();
+        for (line, name) in [("reboot now", "reboot"), ("x", "reboot"), ("lock && reboot now", "reboot"), ("bye", "logout")] {
+            for open in [name, "poweroff"] {
+                screen.runs(open);
+                a_moment();
+                screen.runs(line);
+            }
         }
-        screen.0.run("poweroff now", Source::Plugin { id: "p".into(), why: "every minute".into() });
-        assert_eq!(screen.asked(), ["lock", "lock"]);
+        for source in [Source::Plugin { id: "p".into(), why: "every minute".into() }, Source::Timer] {
+            screen.runs("reboot");
+            a_moment();
+            screen.0.run("reboot now", source);
+        }
+        assert_eq!(screen.asked(), ["lock"; 4]);
+    }
+
+    /// As `launcher run` does it.
+    #[test]
+    fn a_line_through_the_socket_only_asks() {
+        // The socket's folder comes from the environment, and that can be set only for another process.
+        const FOLDER: &str = "TEST_RUNTIME_FOLDER";
+        let Some(folder) = std::env::var_os(FOLDER) else {
+            let folder = std::env::temp_dir().join(format!("socket-{}", std::process::id()));
+            fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+            let mut again = Command::new(std::env::current_exe().unwrap());
+            again.args(["--exact", "session::tests::a_line_through_the_socket_only_asks", "--nocapture"]);
+            let done = again.env(FOLDER, &folder).env("XDG_RUNTIME_DIR", &folder).env("WAYLAND_DISPLAY", "test").status().unwrap();
+            fs::remove_dir_all(&folder).unwrap();
+            assert!(done.success());
+            return;
+        };
+        assert_eq!(std::env::var_os("XDG_RUNTIME_DIR"), Some(folder), "this could be the user's own folder");
+        let bus = TestBus::start();
+        let (_login, asked) = login(&bus, "yes", false, PathBuf::new());
+        let screen = Screen::new(&bus, &asked);
+        server::start(server::claim("").unwrap(), &screen.0.0).unwrap();
+        let outside = || {
+            let request = Request::Run { line: "reboot now".into(), wait: true, token: None };
+            let answer: Response = Connection::open("").unwrap().ask(&request, Some(Duration::from_secs(10))).unwrap();
+            (answer.text, screen.asked())
+        };
+        // With a question that Enter could answer, and just after Esc.
+        screen.runs("reboot");
+        a_moment();
+        let open = outside();
+        screen.runs("reboot");
+        a_moment();
+        screen.0.search("");
+        let escaped = outside();
+        let asks = ("Restart the computer now? Unsaved work is lost. A second Enter in the window does it".to_string(), vec![]);
+        assert_eq!([open, escaped], [asks.clone(), asks]);
+        screen.0.0.end();
     }
 
     #[test]
@@ -524,28 +592,31 @@ mod tests {
         let bus = TestBus::start();
         let (_login, asked) = login(&bus, "yes", false, PathBuf::new());
         let screen = Screen::new(&bus, &asked);
-        let ways: [(&str, &dyn Fn()); 3] = [
-            ("other text", &|| drop(screen.shows("poweroff no"))),
-            ("Esc", &|| drop(screen.shows(""))),
-            ("hiding", &|| {
+        let ways: [(&str, &dyn Fn()); 4] = [
+            ("other text", &|| drop(screen.0.search("poweroff no"))),
+            ("Esc", &|| drop(screen.0.search(""))),
+            // Also when it loses the focus.
+            ("hiding the window", &|| {
                 screen.0.0.closed();
                 // The providers hear it on another thread.
                 a_moment();
             }),
+            ("a newer question", &|| {
+                screen.runs("poweroff now");
+                a_moment();
+            }),
         ];
         for (way, end) in ways {
-            assert_eq!(screen.enter("poweroff"), QUESTION);
+            let row = screen.runs("poweroff");
             a_moment();
             end();
-            assert_eq!(screen.shows("poweroff now"), "", "{way}");
-            assert_eq!(screen.enter("poweroff now"), QUESTION, "{way}");
-            assert!(screen.asked().is_empty(), "{way}");
-            screen.shows("something else");
+            assert_eq!(screen.0.enter(&row), Err(OVER.into()), "{way}");
+            assert_eq!(screen.shows("poweroff now").is_some(), way == "a newer question", "{way}");
         }
-        // After ten seconds its row goes by itself, and Enter asks again.
-        assert_eq!(screen.enter("poweroff"), QUESTION);
-        assert_eq!(question(screen.0.next_results()), "");
-        assert_eq!(screen.enter("poweroff now"), QUESTION);
+        // After ten seconds its row goes by itself.
+        let row = screen.runs("poweroff");
+        assert!(screen.0.next_results().iter().all(|i| i.choice != Choice::Careful));
+        assert_eq!(screen.0.enter(&row), Err(OVER.into()));
         assert!(screen.asked().is_empty());
     }
 
