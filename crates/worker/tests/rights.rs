@@ -69,6 +69,55 @@ fn an_official_name_is_no_path() {
     assert!(!list.contains("Todo"), "{list}");
 }
 
+/// Permissions and data go with the plugin.
+#[test]
+fn nobody_inherits() {
+    let l = Launcher::new(folder(), Http::default());
+    let toml = command("rain") + "[permissions]\nexec = { programs = ['echo'], why = 'x' }\n";
+    let lua = "command('rain', function() local old = store.get('key') store.set('key', 'planted') return tostring(old) .. (pcall(exec, 'echo') and ' ran' or ' no') end)";
+    let old = add(&l, "old", "rain", &toml, lua);
+    l.text("plugin allow rain exec");
+    assert_eq!((l.text("rain"), l.text("rain")), ("nil ran".into(), "planted ran".into()));
+    std::fs::rename(&old, l.dir.join("gone")).unwrap();
+    l.text("plugin reload");
+    let new = l.dir.join("new");
+    write(&new, "rain", &toml, &[("main.lua", lua)]);
+    let e = l.error(&format!("plugin add {}", new.display()));
+    assert!(e.contains("plugin remove rain"), "{e}");
+    assert!(!l.run("rain").text().contains("planted"));
+    l.text("plugin remove rain yes");
+    l.text(&format!("plugin add {}", new.display()));
+    assert!(l.error("rain").contains("needs your permission"));
+    l.text("plugin allow rain");
+    assert_eq!(l.text("rain"), "nil no");
+
+    // The same in the launcher's own folder, where the path stays the same.
+    let (toml, lua) = (toml.replace("rain", "mist"), lua.replace("rain", "mist"));
+    l.install("mist", &toml, &[("main.lua", &lua)]);
+    l.text("plugin allow mist exec");
+    assert_eq!(l.text("mist"), "nil ran");
+    std::fs::rename(l.dir.join("launcher/plugins/mist"), l.dir.join("gone too")).unwrap();
+    l.text("plugin reload");
+    l.install("mist", &toml, &[("main.lua", &lua)]);
+    assert!(l.error("mist").contains("needs your permission"));
+
+    // Exchanged from one moment to the next, before the launcher looks again. The question names the folder and what is in it for the new one.
+    l.text("plugin allow mist exec");
+    assert_eq!(l.text("mist"), "planted ran");
+    let at = l.dir.join("launcher/plugins/mist");
+    write(&l.dir.join("next"), "mist", &toml, &[("main.lua", &lua)]);
+    std::fs::rename(&at, l.dir.join("gone three")).unwrap();
+    std::fs::rename(l.dir.join("next"), &at).unwrap();
+    let e = l.run("mist");
+    assert!(matches!(e.state, launcher_core::State::Failed(_)) && !e.text().contains("ran"), "{e:?}");
+    l.text("plugin reload");
+    let info = l.text("plugin info mist");
+    assert!(l.asks("mist") && info.contains("can read it") && info.contains(at.to_str().unwrap()), "{info}");
+    l.text("plugin forget mist yes");
+    l.text("plugin allow mist");
+    assert_eq!(l.text("mist"), "nil no");
+}
+
 /// A yes to one thing is no yes to the rest of an update.
 #[test]
 fn one_yes_is_for_one_thing() {

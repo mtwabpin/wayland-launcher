@@ -63,7 +63,7 @@ fn many_plugins_at_once() {
         let mut most = 0;
         let mut items = l.wait(|e| {
             most = most.max(workers());
-            if let Event::Results { search, items } = e && *search == n && items.len() == 8 { Some(items.clone()) } else { None }
+            if let Event::Results { search, items, .. } = e && *search == n && items.len() == 8 { Some(items.clone()) } else { None }
         });
         items.sort_by(|a, b| a.title.cmp(&b.title));
         assert_eq!(items[7].title, format!("{text}7"));

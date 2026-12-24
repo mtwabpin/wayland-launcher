@@ -1,6 +1,6 @@
 //! One run of a plugin: its worker, the clock, the limits, and the answers to what it asks.
 use crate::api;
-use crate::host::{Host, Plugin};
+use crate::host::{Host, Plugin, stamp};
 use crate::places::Place;
 use crate::process::{End, MEMORY, Wake, Worker};
 use crate::screen::{Screen, Target};
@@ -121,6 +121,10 @@ impl Run {
         worker.wait_ready(&wake).map_err(Stop::Worker)?;
         if plugin.ready().is_err() {
             return Err(Stop::Worker(End::Stopped));
+        }
+        // After its code was read: the list of plugins may not know yet that there is another folder.
+        if stamp(&plugin.folder) != plugin.stamp {
+            return Err(Stop::NoStart("its folder was exchanged. Try again".into()));
         }
         off()?; // Switched off before this run was in the list of those to stop.
         let (screen, end) = (Screen::new(target, wake.clone()), Instant::now());

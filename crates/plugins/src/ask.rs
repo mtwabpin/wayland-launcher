@@ -67,6 +67,7 @@ fn page(host: &Host, p: &Plugin, id: u64, problem: Option<&str>) {
         (None, true) => "This plugin asks for nothing special. It can only show things and remember its own data.",
         (None, false) => "This plugin runs in a sandbox. It gets only what you switch on here.",
     }));
+    text.extend(p.leftover().map(|t| Line::toned(&t, Tone::Warn)));
     text.push(Line::toned(&format!("{} {}, from {}", p.id, m.version, p.folder.display()), Tone::Dim));
     let card = |id: &str, body| Card { id: id.into(), title: String::new(), column: 0, body };
     let page = Page {

@@ -28,6 +28,10 @@ pub struct Choice {
     pub failures: u32,
     /// Too many of them: it stays off until the user switches it on again.
     pub paused: bool,
+    /// Whose choice and data this is. A plugin from another folder gets nothing of it, whatever it calls itself.
+    pub place: Option<PathBuf>,
+    /// Which folder it was, because another one can lie at the same place later.
+    pub folder: String,
 }
 
 pub struct Db(Mutex<Connection>);
@@ -86,6 +90,18 @@ impl Db {
     pub fn choose(&self, plugin: &str, choice: &Choice) -> Result<(), String> {
         let value = serde_json::to_string(choice).map_err(|e| e.to_string())?;
         self.lock().execute("INSERT OR REPLACE INTO choice VALUES (?1, ?2)", [plugin, &value]).map_err(text).map(drop)
+    }
+
+    /// The places of all plugins that the user agreed to, by id.
+    pub fn places(&self) -> Vec<(String, PathBuf)> {
+        let db = self.lock();
+        let Ok(mut q) = db.prepare("SELECT plugin, value FROM choice") else { return vec![] };
+        let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)));
+        let read = |(id, value): (String, String)| {
+            let choice: Choice = serde_json::from_str(&value).ok()?;
+            Some((id, choice.agreed.and(choice.place)?))
+        };
+        rows.map(|r| r.flatten().filter_map(read).collect()).unwrap_or_default()
     }
 
     /// Folders of plugins outside the launcher's own, and the id that each had when the user added it.
