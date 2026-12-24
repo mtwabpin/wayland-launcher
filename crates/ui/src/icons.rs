@@ -203,7 +203,7 @@ mod tests {
         std::fs::write(&bad, "x").unwrap();
         let item = |id: &str, kind, icon: Icon| Item {
             id: id.into(), title: id.into(), subtitle: String::new(), icon, kind, matched: vec![], score: 0,
-            action: Action::Fill(String::new()), more: vec![], provider: String::new(),
+            action: Action::Fill(String::new()), more: vec![], provider: String::new(), choice: Default::default(),
         };
         let items = [
             item("a", Kind::App, Icon::File(good.clone())), item("web", Kind::Web, Icon::None), item("b", Kind::App, Icon::File(bad.clone())),
