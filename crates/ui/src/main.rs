@@ -13,6 +13,7 @@ use gpui_kit::{QuitMode, layer_shell::KeyboardInteractivity, prelude::*};
 use launcher_core::{Engine, Event, NAME};
 use keys::Keys;
 use panel::Panel;
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -69,6 +70,11 @@ pub fn leave(code: i32) -> ! {
     unsafe { libc::_exit(code) }
 }
 
+/// For the file with what the program says. Not `eprintln`, which ends the program when that can't be written, on a full disk for example.
+pub fn complain(what: &str) {
+    let _ = writeln!(std::io::stderr(), "{NAME}: {what}");
+}
+
 type Started = (Arc<Engine>, async_channel::Receiver<Event>);
 
 fn start(args: &Args) -> Started {
@@ -78,7 +84,7 @@ fn start(args: &Args) -> Started {
     }
     let _ = args;
     launcher_app::start().unwrap_or_else(|e| {
-        eprintln!("{NAME}: {e}");
+        complain(&e.to_string());
         std::process::exit(1)
     })
 }
@@ -87,8 +93,11 @@ fn main() {
     // A layer window gets the focus without it, and programs we start must not inherit it.
     // SAFETY: no other thread is running yet.
     unsafe { std::env::remove_var("XDG_ACTIVATION_TOKEN") };
+    // Whoever started us may ignore the end of its children. We want to know how ours ended.
+    // SAFETY: the default action needs no function of ours.
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
     let args = args().unwrap_or_else(|e| {
-        eprintln!("{NAME}: {e}");
+        complain(&e.to_string());
         std::process::exit(2)
     });
     // For tests: a thread of its own ends the program even when the window hangs.
@@ -198,6 +207,7 @@ pub fn trace(what: &str) {
             libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut used);
             used
         };
-        eprintln!("{:10.2} {:8.2} {what}", now as f64 / 1000., used.tv_sec as f64 * 1000. + used.tv_nsec as f64 / 1e6);
+        let used = used.tv_sec as f64 * 1000. + used.tv_nsec as f64 / 1e6;
+        let _ = writeln!(std::io::stderr(), "{:10.2} {used:8.2} {what}", now as f64 / 1000.);
     }
 }

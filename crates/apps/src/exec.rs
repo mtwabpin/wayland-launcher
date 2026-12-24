@@ -80,11 +80,14 @@ pub struct Fields<'a> {
     pub icon: &'a str,
     pub name: &'a str,
     pub file: &'a str,
+    /// The address to open.
+    pub url: Option<&'a str>,
 }
 
-/// The program and its arguments, never empty. No files or addresses are given, so %f, %F, %u and %U go away.
+/// The program and its arguments, never empty. Without an address %f, %F, %u and %U go away.
 pub fn expand(line: &str, fields: &Fields) -> Result<Vec<String>, String> {
     let mut out = vec![];
+    let mut url = fields.url;
     for word in words(line)? {
         // A word of only codes disappears with them. An empty one that was written as "" stays.
         let codes = !word.is_empty() && word.iter().all(|p| matches!(p, Part::Code(_)));
@@ -99,7 +102,8 @@ pub fn expand(line: &str, fields: &Fields) -> Result<Vec<String>, String> {
                     out.push("--icon".into());
                     text.push_str(fields.icon);
                 }
-                Part::Code(_) => {} // Files, addresses, and codes that are no longer in use.
+                Part::Code('f' | 'F' | 'u' | 'U') => text.push_str(url.take().unwrap_or_default()), // Only one is allowed.
+                Part::Code(_) => {} // Codes that are no longer in use.
             }
         }
         if !codes || !text.is_empty() {
@@ -109,6 +113,7 @@ pub fn expand(line: &str, fields: &Fields) -> Result<Vec<String>, String> {
     if out.first().is_none_or(String::is_empty) {
         return Err("the Exec line names no program".into());
     }
+    out.extend(url.map(String::from)); // It has no code for it. GLib adds it at the end too.
     Ok(out)
 }
 
@@ -141,7 +146,7 @@ mod tests {
     use super::*;
 
     fn run(line: &str) -> Vec<String> {
-        expand(line, &Fields { icon: "my icon", name: "Größe; $(x) \"y\"", file: "/a b/c.desktop" }).unwrap()
+        expand(line, &Fields { icon: "my icon", name: "Größe; $(x) \"y\"", file: "/a b/c.desktop", url: None }).unwrap()
     }
 
     #[test]
@@ -169,6 +174,15 @@ mod tests {
         assert_eq!(run("a --file=%k"), ["a", "--file=/a b/c.desktop"]);
         assert_eq!(expand("a %i %c %k", &Fields::default()).unwrap(), ["a"]);
         assert_eq!(run("a %%f \"%%u\""), ["a", "%f", "%u"]);
+    }
+
+    #[test]
+    fn puts_the_address_in() {
+        let url = "https://example.org/?a=%u b;$(x)\"";
+        let with = |line: &str| expand(line, &Fields { url: Some(url), ..Fields::default() }).unwrap();
+        assert_eq!(with("a %u b"), ["a", url, "b"]);
+        assert_eq!(with("a --open=%U %u"), ["a", &format!("--open={url}")]);
+        assert_eq!(with("a b"), ["a", "b", url]);
     }
 
     #[test]

@@ -43,16 +43,26 @@ pub fn sum(line: &str, typing: bool) -> Option<Result<Sum, String>> {
     }
 }
 
+/// What a number or a sum comes to, for other tools.
+pub fn value(text: &str) -> Option<Number> {
+    if text.len() > LONGEST {
+        return None;
+    }
+    Parser::run(&tokens(&text.trim().to_lowercase())?, true).ok()
+}
+
 /// Without " in hex".
 fn without_target<'a>(line: &'a str, word: &str) -> Option<&'a str> {
     let line = line.strip_suffix(word)?.trim_end();
     ["to", "in", "as"].iter().find_map(|w| line.strip_suffix(w)).filter(|l| l.ends_with([' ', ')'])).map(str::trim_end)
 }
 
-/// 2026-12-24 is a day, not 1990.
+/// 2026-12-24 is a day, not 1990. The same for 24/12/2026.
 fn is_date(line: &str) -> bool {
-    let parts: Vec<&str> = line.split('-').collect();
-    parts.len() == 3 && parts[0].len() == 4 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) && parts[1].len() <= 2
+    let parts: Vec<&str> = line.split(['-', '/']).collect();
+    let lengths: Vec<usize> = parts.iter().map(|p| p.len()).collect();
+    let digits = parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit()));
+    digits && if line.contains('-') { matches!(lengths[..], [4, 1..=2, 1..=2]) } else { matches!(lengths[..], [1..=2, 1..=2, 4]) }
 }
 
 impl Sum {
@@ -585,7 +595,7 @@ mod tests {
     fn other_lines_are_no_sums() {
         for line in [
             "", " ", "7zip", "e", "x", "pi", "42", "-5", "1,234", "50%", "firefox", "0ad", "2048", "1password", "4k video", "7-zip", "c++", "g++", "x-plane",
-            "e-mail", "max", "sin", "sqrt()", "3.5.1", "10.0.0.1", "10.0.0.1 + 1", "2 3", "1 23 + 1", "2026-12-24", "hello + 1", "()", "(", ")", "+", "1 +", "1 + ) 2", "2e",
+            "e-mail", "max", "sin", "sqrt()", "3.5.1", "10.0.0.1", "10.0.0.1 + 1", "2 3", "1 23 + 1", "2026-12-24", "24/12/2026", "hello + 1", "()", "(", ")", "+", "1 +", "1 + ) 2", "2e",
             "3d", "max(1,)", "off", "of", "20 off 50", "in hex", "a in hex", "hex", "$ 1+1", "1 = 1", "0x", "0xfg", "12:30", "5 km", "é", "1..2 + 3", "%", "!", "5 % ",
         ] {
             assert_eq!(answer(line), "-", "{line}");

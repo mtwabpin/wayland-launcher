@@ -1,5 +1,5 @@
 //! The panel: prompt, results, the log and key hints. One for the whole life of the program; its window comes and goes.
-use crate::icons::Icons;
+use crate::icons::{Icons, Room};
 use crate::keys::{Found, Keys};
 use crate::log::Log;
 use crate::look::{MONO, Look, SANS, icon};
@@ -13,7 +13,7 @@ use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::Duration};
 
 const WIDTH: f32 = 840.;
 const HEIGHT: f32 = 620.;
-const RADIUS: f32 = 16.;
+pub(crate) const RADIUS: f32 = 16.;
 /// Room around the panel for its shadow.
 const EDGE: f32 = 64.;
 /// The least distance to the edge of the screen.
@@ -44,6 +44,8 @@ pub struct Panel {
     selected: usize,
     /// Enter, or another key that needs the results, was pressed before they were there. It waits, and so does what was typed after it.
     waiting: Vec<Keystroke>,
+    /// Something was activated, and neither has the window hidden nor an answer come. A second Enter must not start it twice.
+    sent: bool,
     /// Most used apps, shown while the prompt is empty, and the one chosen with Tab.
     pub pins: Vec<Item>,
     pub pin: Option<usize>,
@@ -72,7 +74,7 @@ struct Open {
 pub fn event(panel: &Entity<Panel>, event: Event, cx: &mut App) {
     match event {
         Event::Show { text, .. } => return show(panel, text, cx),
-        Event::Notify { .. } | Event::Open(_) => return launcher_app::outside(&event),
+        Event::Notify { .. } | Event::Open { .. } => return launcher_app::outside(&event),
         _ => {}
     }
     let handle = panel.read(cx).window.as_ref().map(|w| w.handle);
@@ -163,7 +165,7 @@ pub fn show(panel: &Entity<Panel>, text: Option<String>, cx: &mut App) {
             let handle = panel.update(cx, |p, _| {
                 p.opening = false;
                 if let Err(e) = &result {
-                    eprintln!("{NAME}: can't open the window: {e:#}");
+                    crate::complain(&format!("can't open the window: {e:#}"));
                     p.window = None;
                     p.unwanted();
                 }
@@ -247,6 +249,7 @@ impl Panel {
             items: vec![],
             selected: 0,
             waiting: vec![],
+            sent: false,
             pins: vec![],
             pin: None,
             history: vec![],
@@ -385,6 +388,7 @@ impl Panel {
             self.text.clear();
             self.items.clear();
             self.waiting.clear();
+            self.sent = false;
             self.engine.closed();
             if let Some(w) = &self.wayland {
                 w.drain();
@@ -396,7 +400,10 @@ impl Panel {
     fn event(&mut self, event: Event, window: Option<&mut Window>, cx: &mut Context<Self>) {
         match event {
             Event::Results { search, items } => self.results(search, items, window, cx),
-            Event::Entry(entry) => self.log.entry(Arc::unwrap_or_clone(entry)),
+            Event::Entry(entry) => {
+                self.sent = false;
+                self.log.entry(Arc::unwrap_or_clone(entry))
+            }
             Event::Lines { id, block, lines, dropped, replaced } => self.log.lines(id, block, lines, dropped, replaced),
             Event::Removed(id) => self.log.remove(id),
             Event::Cleared => self.log.clear(),
@@ -428,6 +435,7 @@ impl Panel {
         self.text = text;
         self.selected = 0;
         self.pin = None;
+        self.sent = false;
         if let Some(w) = &self.wayland {
             w.drain();
         }
@@ -480,7 +488,9 @@ impl Panel {
             _ => {
                 let (engine, line, token) = (self.engine.clone(), self.text.clone(), self.token());
                 let own = line.clone();
-                let run = move || drop(engine.submit_with(&own, Activation { token: token.and_then(|t| t()) }));
+                let run = move || {
+                    engine.submit_with(&own, Activation { token: token.and_then(|t| t()) });
+                };
                 cx.background_executor().spawn(async move { run() }).detach();
                 self.ran(line, window, cx);
             }
@@ -505,6 +515,10 @@ impl Panel {
     /// Enter or a click on an item.
     pub fn activate(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
         let (engine, action) = (self.engine.clone(), item.action.clone());
+        if self.sent {
+            return;
+        }
+        self.sent = matches!(action, Action::Activate(_));
         // Only what may open a window needs a token.
         let token = self.token().filter(|_| !matches!(action, Action::Fill(_) | Action::Copy(_)));
         let run = move || engine.activate(&item, 0, Activation { token: token.and_then(|t| t()) });
@@ -517,6 +531,9 @@ impl Panel {
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(400)).await;
                     let _ = this.update_in(cx, |this, window, cx| {
+                        if this.text.is_empty() {
+                            this.sent = false;
+                        }
                         if this.text == text && !text.is_empty() {
                             this.fill("", window, cx);
                         }
@@ -570,8 +587,8 @@ impl Panel {
         }
         self.waiting.clear();
         // The key that opens the launcher may still be held. We have no shortcuts with it, so a letter is a letter.
-        if std::mem::take(&mut m.platform) && !m.control && key.key.chars().count() == 1 {
-            let typed = key.key_char.clone().unwrap_or_else(|| if m.shift { key.key.to_uppercase() } else { key.key.clone() });
+        let letter = (key.key.chars().count() == 1).then(|| if m.shift { key.key.to_uppercase() } else { key.key.clone() });
+        if std::mem::take(&mut m.platform) && !m.control && let Some(typed) = key.key_char.clone().or(letter) {
             let input = open.input.clone();
             let text = input.update(cx, |input, cx| {
                 input.insert(typed, window, cx);
@@ -783,7 +800,7 @@ impl Panel {
     pub fn tile(&self, item: &Item, side: f32, radius: f32, bg: Hsla, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let name = match &item.icon {
             Icon::File(path) => {
-                if let Some(image) = self.icons.get(path, (side * window.scale_factor()).round() as u32, cx) {
+                if let Some(image) = self.icons.get(path, Room::Square((side * window.scale_factor()).round() as u32), cx) {
                     return img(image).size(px(side)).flex_none().into_any_element();
                 }
                 "app"
@@ -814,26 +831,30 @@ impl Panel {
     }
 
     fn foot(&self, look: &Look) -> impl IntoElement + use<> {
-        let hints: &[(&str, &str)] = match self.text.trim().is_empty() {
-            true => &[("↑", "last command"), ("help", "everything you can type"), ("Esc", "close")],
-            false => &[("↑ ↓", "choose"), ("Enter", "run"), ("Tab", "complete"), ("Esc", "clear")],
-        };
-        let fg = look.fg;
-        div()
-            .flex()
-            .flex_none()
-            .gap(px(18.))
-            .px(px(18.))
-            .py(px(8.))
-            .border_t_1()
-            .border_color(look.line)
-            .text_size(px(13.))
-            .text_color(look.dim)
-            .children(hints.iter().map(move |(key, text)| {
-                let key = div().font_family(MONO).font_weight(FontWeight::MEDIUM).text_color(fg).child(*key);
-                div().flex().items_baseline().gap(px(5.)).child(key).child(*text)
-            }))
+        match self.text.trim().is_empty() {
+            true => hints(&[("↑", "last command"), ("help", "everything you can type"), ("Esc", "close")], look),
+            false => hints(&[("↑ ↓", "choose"), ("Enter", "run"), ("Tab", "complete"), ("Esc", "clear")], look),
+        }
     }
+}
+
+/// The last line of the panel: keys, and what they do.
+pub(crate) fn hints(keys: &[(&'static str, &'static str)], look: &Look) -> Div {
+    let hint = |(key, text): &(&'static str, &'static str)| {
+        let key = div().font_family(MONO).font_weight(FontWeight::MEDIUM).text_color(look.fg).child(*key);
+        div().flex().items_baseline().gap(px(5.)).child(key).child(*text)
+    };
+    div()
+        .flex()
+        .flex_none()
+        .gap(px(18.))
+        .px(px(18.))
+        .py(px(8.))
+        .border_t_1()
+        .border_color(look.line)
+        .text_size(px(13.))
+        .text_color(look.dim)
+        .children(keys.iter().map(hint))
 }
 
 fn highlighted(item: &Item, look: &Look) -> StyledText {

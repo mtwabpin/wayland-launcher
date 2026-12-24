@@ -248,7 +248,7 @@ impl State {
                 self.asked = None;
             }
             if self.asked.is_some_and(|a| a.elapsed() > LIMIT) {
-                eprintln!("{NAME}: the window hangs, so the program ends to give the keyboard back");
+                crate::complain("the window hangs, so the program ends to give the keyboard back");
                 crate::leave(1);
             }
             if self.asked.is_none() && self.shown.is_some_and(|at| at <= Instant::now()) {

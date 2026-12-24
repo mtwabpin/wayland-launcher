@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Does the window work? Drives it with real keys in a throwaway compositor and says ok or FAIL for each point.
-#   crates/ui/check.sh [folder for screenshots]      after `cargo build -p launcher-cli -p launcher-ui`
+#   crates/ui/check.sh [folder for screenshots]      after `tools/build`
 # UI_BIN: a folder with other programs to test.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
-: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-${CARGO_TARGET_DIR:-$root/target}/debug}
+: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}
 
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true
@@ -36,14 +36,20 @@ inside() {
 
   # The real program: apps from desktop entries, the socket and the command.
   kill $pid; wait $pid 2>/dev/null || true
-  mkdir -p "$XDG_DATA_HOME/applications"
+  # Only made-up ones: a test must not start what is installed here.
+  mkdir -p "$XDG_DATA_HOME/applications"; export XDG_DATA_DIRS="$shots/none"
   printf '[Desktop Entry]\nType=Application\nName=Zebra test\nExec=touch %s/started\n' "$shots" > "$XDG_DATA_HOME/applications/zebra.desktop"
-  "$bin/launcher-ui" --seconds 40 > "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
+  "$bin/launcher-ui" --seconds 100 > "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
   say "without --show it starts hidden" not mapped
   "$bin/launcher" toggle; say "toggle opens it" until_yes 3 mapped; sleep 0.4
   wtype zebr; sleep 0.3; shot real; wtype -k Return
   say "Enter starts a real program" until_yes 3 test -e "$shots/started"
   say "and hides the window" until_yes 3 not mapped
+  # Impatient: three Enters start it once.
+  printf '[Desktop Entry]\nType=Application\nName=Count test\nExec=sh -c "echo x >> %s/count"\n' "$shots" > "$XDG_DATA_HOME/applications/count.desktop"
+  : > "$shots/count"; sleep 0.5; "$bin/launcher" toggle; until_yes 3 mapped; wtype 'count t'; sleep 0.4
+  wtype -d 30 -k Return -k Return -k Return; until_yes 3 not mapped; sleep 0.5
+  say "three quick Enters start a program once" test "$(wc -l < "$shots/count")" = 1
   "$bin/launcher" toggle; until_yes 3 mapped; sleep 0.3
   wtype zebr; sleep 0.2; wtype -k Escape; sleep 0.3
   say "Esc with text keeps the window" mapped; shot cleared
@@ -52,13 +58,38 @@ inside() {
   wtype '$ echo one; echo two'; sleep 0.2; wtype -k Return; sleep 0.8
   say "a command keeps the window" mapped; shot command
   "$bin/launcher" toggle; say "toggle hides it" until_yes 3 not mapped
+
+  # A click outside, with the pointer on the wallpaper; one inside doesn't hide it.
+  "$bin/launcher" toggle; until_yes 3 mapped; sleep 0.4
+  wlrctl pointer move -9999 -9999; wlrctl pointer move 768 150; wlrctl pointer click left; sleep 0.4
+  say "a click on the panel keeps it" mapped
+  wlrctl pointer move -9999 -9999; wlrctl pointer move 300 700; wlrctl pointer click left
+  say "a click outside hides it" until_yes 3 not mapped
+
+  # A program that opens a window gets the focus, although another one is there.
+  printf '[Desktop Entry]\nType=Application\nName=Quagga test\nExec=foot -c /dev/null --app-id quagga sleep 6\n' > "$XDG_DATA_HOME/applications/quagga.desktop"
+  foot -c /dev/null --app-id other sleep 60 2>/dev/null & sleep 1
+  "$bin/launcher" toggle; until_yes 3 mapped; wtype quagg; wtype -k Return
+  say "the started program opens" until_yes 5 window quagga; sleep 0.3
+  umbriel windows > "$shots/windows"
+
+  # Settings, while it runs.
+  mkdir -p "$XDG_CONFIG_HOME/launcher"; printf 'theme = "gruvbox-light"\nglass = 0.3\nresults = 3\n' > "$XDG_CONFIG_HOME/launcher/config.toml"
+  sleep 1; "$bin/launcher" toggle; until_yes 3 mapped; sleep 0.4; shot light; wtype e; sleep 0.4; shot light-results
+  "$bin/launcher" hide
   "$bin/launcher" quit; sleep 0.8; say "quit ends it" not kill -0 $pid
+
+  # Started by the command from a shell that holds a lock and ignores its children.
+  (trap '' CHLD; exec 9> "$shots/lock"; flock 9; "$bin/launcher" toggle); until_yes 5 mapped
+  say "the launcher doesn't keep the lock of the shell that started it" flock -n "$shots/lock" true
+  "$bin/launcher" quit
 }
 
 start() { local log=$1; shift; "$bin/launcher-ui" --seconds 40 "$@" > "$log" 2>&1 & pid=$!; until_yes 10 mapped; sleep 0.5; }
 line() { wtype "$1"; sleep 0.2; wtype -k Return; }
-mapped() { umbriel layers 2>/dev/null | grep -q launcher; }
+mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
 not() { ! "$@"; }
+window() { umbriel windows 2>/dev/null | grep -q "$1"; }
 until_yes() { local i; for ((i = 0; i < $1 * 20; i++)); do "${@:2}" && return; sleep 0.05; done; }
 say() { local text=$1; shift; if "$@" >/dev/null 2>&1; then echo "  ok    $text"; else echo "  FAIL  $text"; fi; }
 shot() { grim "$shots/$1.png"; }
@@ -75,7 +106,7 @@ magick -size 1920x1080 gradient:'#3a6ea5-#d9a441' \( -size 24x24 xc:black -fill 
 magick -size 256x256 radial-gradient:orange-red "$shots/icons/Firefox.png"
 echo '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="12" width="56" height="42" rx="6" fill="#2563a8"/><path d="M4 24h56" stroke="#fff" stroke-width="3"/></svg>' > "$shots/icons/Files.svg"
 printf '[general]\nxwayland = false\nautostart = []\n[appearance.blur]\nenabled = true\nclient_requests = true\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$shots/nested.toml"
-"$root/tools/nested" -t 60 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
+"$root/tools/nested" -t 120 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
 grep -v '^the end$' "$shots/said" || true
 grep -q '^the end$' "$shots/said" || { echo "  FAIL  it stopped before the end"; exit 1; }
 echo "screenshots: $shots"

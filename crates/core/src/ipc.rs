@@ -15,7 +15,7 @@ pub enum Request {
     Show { #[serde(default)] token: Option<String>, #[serde(default)] text: Option<String> },
     Hide,
     /// Run a line as if typed. `wait` answers only when it has finished, with its text.
-    Run { line: String, #[serde(default)] wait: bool },
+    Run { line: String, #[serde(default)] wait: bool, #[serde(default)] token: Option<String> },
     Status,
     Reload,
     Quit,
