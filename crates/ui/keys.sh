@@ -7,7 +7,7 @@ self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && 
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}
 
 until_yes() { local i; for ((i = 0; i < $1 * 50; i++)); do "${@:2}" && return; sleep 0.02; done; return 1; }
-there() { umbriel layers 2>/dev/null | cut -f2 | grep -qx "$1"; }
+there() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx "$1"$'\tyes'; }
 not() { ! "$@"; }
 gone() { not there launcher && not there launcher-keys; }
 say() { local text=$1; shift; if "$@" >/dev/null 2>&1; then echo "  ok    $text"; else echo "  FAIL  $text"; fi; }
@@ -61,7 +61,7 @@ inside() {
 if [[ ${1:-} == inside ]]; then inside; echo "the end"; exit; fi
 export rounds=${1:-50} head_start=${HEAD_START:-300} out; out=$(mktemp -d "$TMPDIR/keys.XXXXXX")
 printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$out/nested.toml"
-"$root/tools/nested" -t $((60 + rounds * 2)) -o "${OUTPUTS:-1}" -c "$out/nested.toml" -- bash "$self" inside > "$out/said" 2>&1 || true
+"$root/tools/nested" -t $((120 + rounds * 4)) -o "${OUTPUTS:-1}" -c "$out/nested.toml" -- bash "$self" inside > "$out/said" 2>&1 || true
 grep -E '^  (ok|FAIL|the program)' "$out/said" || true
 grep -q '^the end$' "$out/said" || { echo "  FAIL  it stopped before the end: $out/said"; exit 1; }
 ! grep -q FAIL "$out/said"

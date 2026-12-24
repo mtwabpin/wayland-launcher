@@ -192,9 +192,14 @@ fn start() -> Result<(), End> {
     let home = std::env::home_dir().filter(|h| h.is_dir()).unwrap_or_else(|| "/".into());
     let mut command = Command::new(&program);
     command.arg("--show").stdin(Stdio::null()).stdout(out).stderr(err).current_dir(home);
-    // A session of its own: closing the terminal this came from doesn't end it.
+    // A session of its own: closing the terminal this came from doesn't end it. And no files that whoever called us had open, since they
+    // could hold a lock for as long as the launcher runs. An old kernel can't do that, which is no reason not to start.
+    // SAFETY: only calls that are allowed between fork and exec.
     unsafe {
-        command.pre_exec(|| rustix::process::setsid().map(drop).map_err(Into::into));
+        command.pre_exec(|| {
+            libc::close_range(3, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC as libc::c_int);
+            rustix::process::setsid().map(drop).map_err(Into::into)
+        });
     }
     let mut child = command.spawn().map_err(|e| Failed(format!("can't start {}: {e}", program.display())))?;
 

@@ -1,4 +1,5 @@
 //! What is below an empty prompt: the most used apps, then the log.
+use crate::icons::Room;
 use crate::log::{Part, Row};
 use crate::look::{Look, MONO, icon};
 use crate::panel::{Panel, author};
@@ -183,7 +184,14 @@ impl Panel {
                         .on_click(cx.listener(move |this, _, window, cx| this.activate(own.clone(), window, cx))),
                 )
             }
-            Block::Image(path) => row.child(img(path.clone()).max_w(px(460.)).max_h(px(320.)).rounded(px(10.)).my(px(4.))),
+            Block::Image(path) => {
+                let scale = window.scale_factor();
+                let image = self.icons.get(path, Room::Within((460. * scale) as u32, (320. * scale) as u32), cx);
+                row.children(image.map(|image| {
+                    let size = image.size(0).map(|v| px(v.0 as f32 / scale));
+                    img(image).w(size.width).h(size.height).rounded(px(10.)).my(px(4.))
+                }))
+            }
         };
         self.end(at, part.last, row)
     }
@@ -200,7 +208,7 @@ fn empty(block: &Block) -> bool {
     matches!(block, Block::Text(l) | Block::Output(l) if l.is_empty())
 }
 
-fn text(line: &Line, look: &Look) -> StyledText {
+pub(crate) fn text(line: &Line, look: &Look) -> StyledText {
     let mut all = String::new();
     let mut marks = vec![];
     for span in &line.0 {
