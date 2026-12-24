@@ -3201,7 +3201,9 @@ dependencies = [
  "khronos-egl",
  "launcher-core",
  "libc",
+ "libloading",
  "png",
+ "rustix",
  "serde",
  "serde_json",
 ]

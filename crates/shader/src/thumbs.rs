@@ -1,0 +1,68 @@
+//! Small pictures of the shaders for lists, kept in the cache folder. The wallpaper program makes them, everyone else only looks for them.
+use crate::{Gallery, Look, Order, Source, Studio, client};
+use launcher_core::{paths, theme::Theme};
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+pub const SIZE: (u32, u32) = (480, 270);
+/// Pictures of deleted shaders and other themes go after this time.
+const OLD: Duration = Duration::from_secs(60 * 86400);
+
+fn folder() -> PathBuf {
+    paths::cache().join("shaders")
+}
+
+/// Where the picture of this shader in this theme is, once it is made. Another text or theme is another file.
+pub fn path(shader: &Source, look: &Look) -> PathBuf {
+    let mut h = DefaultHasher::new();
+    (env!("CARGO_PKG_VERSION"), &shader.text, SIZE).hash(&mut h);
+    look.colors.iter().flatten().chain([&look.dark]).for_each(|v| v.to_bits().hash(&mut h));
+    folder().join(format!("{}-{:016x}.png", shader.name, h.finish()))
+}
+
+/// Those that still have to be made. A shader that needs a photo has none.
+fn missing(gallery: &Gallery, look: &Look) -> Vec<(String, PathBuf)> {
+    let list = gallery.list().into_iter().filter(|e| !e.header.needs_photo);
+    list.filter_map(|e| Some((path(&gallery.find(&e.id).ok()?, look), e.id))).filter(|(p, _)| !p.exists()).map(|(p, id)| (id, p)).collect()
+}
+
+/// Makes the missing ones in another process, and waits for it. Takes a second or two the first time.
+pub fn request(gallery: &Gallery, theme: &Theme) -> Result<(), String> {
+    if missing(gallery, &Look::from(theme)).is_empty() {
+        return Ok(());
+    }
+    let theme = serde_json::to_string(theme).map_err(|e| e.to_string())?;
+    let status = Command::new(client::program()).args(["thumbs", "--theme", &theme]).stdin(Stdio::null()).status();
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("making small pictures of the shaders failed: {s}")),
+        Err(e) => Err(format!("can't start {}: {e}", client::program().display())),
+    }
+}
+
+/// What the other process does. One broken shader doesn't keep the others from their picture.
+pub fn make(gallery: &Gallery, look: &Look) -> Result<Vec<String>, String> {
+    let (folder, missing) = (folder(), missing(gallery, look));
+    std::fs::create_dir_all(&folder).map_err(|e| format!("can't make {}: {e}", folder.display()))?;
+    let old = |f: &std::fs::DirEntry| f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > OLD));
+    for file in std::fs::read_dir(&folder).into_iter().flatten().flatten().filter(old) {
+        let _ = std::fs::remove_file(file.path());
+    }
+    if missing.is_empty() {
+        return Ok(vec![]);
+    }
+    let studio = Studio::new()?;
+    let mut problems = vec![];
+    for (shader, path) in missing {
+        // Scenes that follow the clock look their best at night in a dark theme.
+        let hour = Some(if look.dark > 0.5 { 21.0 } else { 10.0 });
+        let order = Order {
+            shader, size: SIZE, params: BTreeMap::new(), values: BTreeMap::new(), photo: None, look: look.clone(), at: None, hour, transparent: false,
+        };
+        problems.extend(studio.export(gallery, &order, &path).err());
+    }
+    Ok(problems)
+}

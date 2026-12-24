@@ -5,10 +5,7 @@ use png::{BitDepth, ColorType, DeflateCompression, Filter};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
-/// The longest single job for the graphics card. Other programs, the compositor too, wait while one runs.
-const JOB: Duration = Duration::from_millis(8);
 /// Pixels drawn and read back at a time, so that a big image needs little memory.
 const BAND: u32 = 2_000_000;
 
@@ -47,12 +44,7 @@ impl Studio {
     pub fn prepare(&self, gallery: &Gallery, order: &Order) -> Result<(Shader, Option<Photo>), String> {
         let r = &self.renderer;
         let shader = r.compile(&gallery.find(&order.shader)?)?;
-        let path = order.shader.strip_prefix("photo:").map(PathBuf::from).or(order.photo.clone());
-        let photo = match path.filter(|_| shader.uses_photo) {
-            Some(p) => Some(photo::load(&p, r.max_size().min(8192)).and_then(|p| r.photo(&p.rgba, p.size))),
-            None => None,
-        };
-        match photo.transpose() {
+        match photo::load_for(r, &shader, photo::chosen(&order.shader, order.photo.as_deref()).as_deref(), u32::MAX) {
             Ok(photo) => Ok((shader, photo)),
             Err(e) => {
                 r.delete(shader);
@@ -73,22 +65,13 @@ impl Studio {
         let band = (BAND / width).clamp(1, height);
         let canvas = Canvas::new(r, width, band)?;
         let mut draw = || {
-            // Grow or shrink the strips so that each job takes about the same short time.
-            let (mut top, mut step) = (height, 16);
+            let mut top = height;
             while top > 0 {
                 let part = Part { x: 0, y: top.saturating_sub(band), width, height: band.min(top) };
                 canvas.bind(r);
-                r.begin(shader, &frame, part, order.transparent);
-                let mut y = 0;
-                while y < part.height {
-                    let (start, n) = (Instant::now(), step.min(part.height - y));
-                    r.rows(part, y, n);
-                    if !r.finish(Duration::from_secs(8)) || self.egl.lost() {
-                        return Err(format!("{} took too long, or the graphics card was reset", shader.name));
-                    }
-                    let fit = n as f64 * JOB.as_secs_f64() / start.elapsed().as_secs_f64();
-                    step = (fit as u32).clamp((n / 2).max(1), n * 2);
-                    y += n;
+                r.draw_gently(shader, &frame, part, order.transparent)?;
+                if self.egl.lost() {
+                    return Err("the graphics card was reset".into());
                 }
                 rows(canvas.read(r, part.height))?;
                 top = part.y;

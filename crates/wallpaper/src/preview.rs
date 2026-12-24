@@ -1,0 +1,210 @@
+//! Draws a moving picture for the launcher's window, which asks for each frame: see `launcher_shader::preview`.
+use launcher_shader::dmabuf::{Buffer, Maker, open};
+use launcher_shader::preview::{Ask, Gone, Scene, Tell, Wire};
+use launcher_shader::{Canvas, Frame, Gallery, Look, Part, Photo, Renderer, START, Shader, Source, Studio, date, photo};
+use rustix::fs::MemfdFlags;
+use std::fs::File;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::FileExt;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// The largest side. A preview is smaller than a window.
+const MAX: u32 = 4096;
+/// A preview may use this share of the graphics card.
+const SHARE: f64 = 0.4;
+
+struct Compiled {
+    source: Source,
+    photo_file: Option<PathBuf>,
+    shader: Shader,
+    photo: Option<Photo>,
+    /// Milliseconds for a picture of the size it was compiled for.
+    cost: f64,
+}
+
+impl Compiled {
+    fn delete(self, r: &Renderer) {
+        r.delete(self.shader);
+        self.photo.into_iter().for_each(|p| r.delete_photo(p));
+    }
+}
+
+/// The two pictures the window sees, and the one that is drawn.
+struct Pictures {
+    canvas: Canvas,
+    shared: [(Buffer, Option<Canvas>); 2],
+    next: usize,
+}
+
+struct Preview {
+    studio: Studio,
+    /// None: pixels in shared memory.
+    maker: Option<Maker>,
+    wire: Wire,
+    compiled: Option<Compiled>,
+    pictures: Option<Pictures>,
+    /// Animation time, and when it was last moved on.
+    clock: (f64, Instant),
+}
+
+pub fn run(pixels: bool) -> Result<(), String> {
+    let socket = std::io::stdin().as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
+    let mut wire = Wire::new(UnixStream::from(socket));
+    let studio = Studio::new().and_then(|s| Ok((if pixels { None } else { Some(Maker::new(&s.egl)?) }, s)));
+    let (maker, studio) = match studio {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = wire.send(&Tell::Problem(e.clone()), &[]);
+            return Err(e);
+        }
+    };
+    let mut p = Preview { studio, maker, wire, compiled: None, pictures: None, clock: (START, Instant::now()) };
+    while p.turn().is_ok() {
+        if p.studio.egl.lost() {
+            let e = "the graphics card was reset";
+            let _ = p.wire.send(&Tell::Problem(e.into()), &[]);
+            return Err(e.into());
+        }
+    }
+    Ok(())
+}
+
+impl Preview {
+    /// Waits for a scene, then draws it until another one comes.
+    fn turn(&mut self) -> Result<(), Gone> {
+        let mut scene = loop {
+            if let Some(Ask::Show(scene)) = self.wire.receive(None)? {
+                break scene;
+            }
+        };
+        loop {
+            // Only the last of several counts: the user is moving a slider, or browsing.
+            while let Some(message) = self.wire.receive(Some(Duration::ZERO))? {
+                if let Ask::Show(newer) = message {
+                    scene = newer;
+                }
+            }
+            let every = match self.prepare(&mut scene).and_then(|every| self.draw(&scene).map(|()| every)) {
+                Ok(every) => every,
+                Err(e) => return self.wire.send(&Tell::Problem(e), &[]),
+            };
+            let shown = self.pictures.as_ref().map_or(0, |p| 1 - p.next);
+            self.wire.send(&Tell::Frame(shown), &[])?;
+            // The next one: when the window wants it and it is due.
+            let due = every.map(|e| self.clock.1 + e);
+            let mut wanted = false;
+            loop {
+                let wait = due.filter(|_| wanted).map(|d| d.saturating_duration_since(Instant::now()));
+                match self.wire.receive(wait)? {
+                    Some(Ask::Show(newer)) => {
+                        scene = newer;
+                        break;
+                    }
+                    Some(Ask::Next) => wanted = true,
+                    None => break,
+                }
+            }
+        }
+    }
+
+    /// Compiles the shader and makes the buffers, where the last scene had others. Returns the time between two frames, None for a still.
+    fn prepare(&mut self, scene: &mut Scene) -> Result<Option<Duration>, String> {
+        let (r, gallery) = (&self.studio.renderer, Gallery::default());
+        (scene.width, scene.height) = (scene.width.clamp(1, MAX), scene.height.clamp(1, MAX));
+        let size = (scene.width, scene.height);
+        let source = match &scene.text {
+            Some(text) => Source { name: scene.shader.clone(), text: text.clone(), path: None, builtin: false },
+            None => gallery.find(&scene.shader)?,
+        };
+        let photo_file = photo::chosen(&scene.shader, scene.photo.as_deref());
+        if !self.compiled.as_ref().is_some_and(|c| c.source == source && c.photo_file == photo_file) {
+            if let Some(old) = self.compiled.take() {
+                old.delete(r);
+            }
+            let shader = r.compile(&source)?;
+            let mut c = Compiled { source, photo_file, shader, photo: None, cost: 0.0 };
+            let look = Look::from(&scene.theme);
+            let ready = photo::load_for(r, &c.shader, c.photo_file.as_deref(), 2 * size.0.max(size.1)).and_then(|photo| {
+                c.photo = photo;
+                r.cost(&c.shader, &frame(scene, &look, &c, START))
+            });
+            match ready {
+                Ok(cost) => c.cost = cost,
+                Err(e) => {
+                    c.delete(r);
+                    return Err(e);
+                }
+            }
+            self.compiled = Some(c);
+            self.clock = (START, Instant::now());
+        }
+        if self.pictures.as_ref().is_none_or(|p| (p.canvas.width, p.canvas.height) != size) {
+            if let Some(old) = self.pictures.take() {
+                old.canvas.delete(r);
+                old.shared.into_iter().filter_map(|s| s.1).for_each(|c| c.delete(r));
+            }
+            let canvas = Canvas::new(r, size.0, size.1)?;
+            let shared = || -> Result<(Buffer, Option<Canvas>), String> {
+                match &self.maker {
+                    Some(m) => {
+                        let b = m.make(size.0, size.1)?;
+                        let canvas = open(&self.studio.egl, r, &b, size.0, size.1)?;
+                        Ok((b, Some(canvas)))
+                    }
+                    None => Ok((memory(size.0 * size.1 * 4, size.0 * 4).map_err(|e| format!("no shared memory: {e}"))?, None)),
+                }
+            };
+            let shared = [shared()?, shared()?];
+            let layout = [&shared[0].0, &shared[1].0].map(|b| (b.modifier, b.stride, b.offset));
+            let files = [shared[0].0.fd.as_fd(), shared[1].0.fd.as_fd()];
+            let _ = self.wire.send(&Tell::Buffers { width: size.0, height: size.1, layout }, &files);
+            self.pictures = Some(Pictures { canvas, shared, next: 0 });
+        }
+        let c = self.compiled.as_ref().unwrap();
+        let fps = (scene.fps as f64).min(c.shader.header.fps.unwrap_or(f64::MAX)).min(SHARE * 1000.0 / c.cost.max(0.001));
+        Ok((c.shader.animated && scene.fps > 0.0 && fps.is_finite()).then(|| Duration::from_secs_f64(1.0 / fps.max(0.1))))
+    }
+
+    fn draw(&mut self, scene: &Scene) -> Result<(), String> {
+        let (r, c) = (&self.studio.renderer, self.compiled.as_ref().unwrap());
+        let p = self.pictures.as_mut().unwrap();
+        // After a pause it goes on where it was.
+        let now = Instant::now();
+        self.clock = (self.clock.0 + (now - self.clock.1).as_secs_f64().min(0.25), now);
+        let look = Look::from(&scene.theme);
+        let frame = frame(scene, &look, c, if scene.fps > 0.0 { self.clock.0 } else { c.shader.header.still.unwrap_or(START) });
+        p.canvas.bind(r);
+        r.draw_gently(&c.shader, &frame, Part { x: 0, y: 0, width: frame.width, height: frame.height }, false)?;
+        match &p.shared[p.next] {
+            (_, Some(shared)) => {
+                p.canvas.flip_into(r, shared);
+                // Vulkan doesn't wait for GL, so the picture has to be complete when the window hears of it.
+                if !r.finish(Duration::from_secs(2)) {
+                    return Err("the graphics card doesn't answer".into());
+                }
+            }
+            (b, None) => {
+                let mut pixels = p.canvas.read(r, frame.height);
+                pixels.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+                File::from(b.fd.try_clone().map_err(|e| e.to_string())?).write_all_at(&pixels, 0).map_err(|e| e.to_string())?;
+            }
+        }
+        p.next = 1 - p.next;
+        Ok(())
+    }
+}
+
+fn frame<'a>(scene: &'a Scene, look: &'a Look, c: &'a Compiled, time: f64) -> Frame<'a> {
+    Frame {
+        width: scene.width, height: scene.height, time, date: date(None), scale: scene.scale, look, params: &scene.params, values: &scene.values,
+        photo: c.photo.as_ref(),
+    }
+}
+
+fn memory(size: u32, stride: u32) -> std::io::Result<Buffer> {
+    let fd: OwnedFd = rustix::fs::memfd_create("preview", MemfdFlags::CLOEXEC)?;
+    rustix::fs::ftruncate(&fd, size as u64)?;
+    Ok(Buffer { fd, modifier: 0, stride, offset: 0 })
+}

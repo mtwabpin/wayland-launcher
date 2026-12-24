@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 const TIME_ELAPSED: u32 = 0x88BF;
 const GPU_DISJOINT: u32 = 0x8FBB;
+/// The longest single job for the graphics card, about. Other programs, the compositor too, wait while one runs.
+const JOB: Duration = Duration::from_millis(8);
 
 /// A compiled shader. Dropping it does not free the program: hand it back with `Renderer::delete`.
 pub struct Shader {
@@ -261,6 +263,24 @@ impl Renderer {
         self.rows(all, 0, all.height);
     }
 
+    /// The same in strips that take a few milliseconds each, and waits for it. Other programs have their turn in between.
+    pub fn draw_gently(&self, shader: &Shader, frame: &Frame, part: Part, transparent: bool) -> Result<(), String> {
+        self.begin(shader, frame, part, transparent);
+        let (mut y, mut step) = (0, 16);
+        while y < part.height {
+            let (start, n) = (Instant::now(), step.min(part.height - y));
+            self.rows(part, y, n);
+            if !self.finish(Duration::from_secs(8)) {
+                return Err(format!("{} took too long, or the graphics card was reset", shader.name));
+            }
+            // Grow or shrink the strips so that each takes about the same time.
+            let fit = n as f64 * JOB.as_secs_f64() / start.elapsed().as_secs_f64();
+            step = (fit as u32).clamp((n / 2).max(1), n * 2);
+            y += n;
+        }
+        Ok(())
+    }
+
     /// Copies a canvas over the bound framebuffer, stretched to `size`. With an `alpha` below 1 what is there shows through.
     pub fn copy(&self, canvas: &Canvas, size: (u32, u32), alpha: f32) {
         let gl = &self.gl;
@@ -411,7 +431,7 @@ impl Canvas {
         }
         unsafe {
             let gl = &r.gl;
-            let (framebuffer, texture) = (gl.create_framebuffer()?, gl.create_texture()?);
+            let texture = gl.create_texture()?;
             gl.active_texture(glow::TEXTURE2);
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             gl.tex_storage_2d(glow::TEXTURE_2D, 1, glow::RGBA8, width as i32, height as i32);
@@ -419,16 +439,35 @@ impl Canvas {
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
             gl.active_texture(glow::TEXTURE0);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0);
+            Canvas::around(r, texture, width, height)
+        }
+    }
+
+    /// Takes over a texture, and binds it to be drawn into.
+    pub(crate) fn around(r: &Renderer, texture: glow::Texture, width: u32, height: u32) -> Result<Canvas, String> {
+        unsafe {
+            let framebuffer = r.gl.create_framebuffer()?;
+            r.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            r.gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0);
             let canvas = Canvas { width, height, framebuffer, texture };
-            match gl.check_framebuffer_status(glow::FRAMEBUFFER) {
+            match r.gl.check_framebuffer_status(glow::FRAMEBUFFER) {
                 glow::FRAMEBUFFER_COMPLETE => Ok(canvas),
                 s => {
                     canvas.delete(r);
                     Err(format!("the graphics card can't make a {width}x{height} picture (status {s:#x})"))
                 }
             }
+        }
+    }
+
+    /// Copies it over another one of the same size, upside down: in OpenGL the first row is the bottom one, elsewhere the top one.
+    pub fn flip_into(&self, r: &Renderer, other: &Canvas) {
+        let (w, h) = (self.width as i32, self.height as i32);
+        unsafe {
+            r.gl.disable(glow::SCISSOR_TEST);
+            r.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.framebuffer));
+            r.gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(other.framebuffer));
+            r.gl.blit_framebuffer(0, 0, w, h, 0, h, w, 0, glow::COLOR_BUFFER_BIT, glow::NEAREST);
         }
     }
 
