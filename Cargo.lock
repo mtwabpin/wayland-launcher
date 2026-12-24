@@ -3188,8 +3188,14 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "gpui-kit",
+ "image",
  "launcher-app",
  "launcher-core",
+ "libc",
+ "raw-window-handle",
+ "resvg",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]
