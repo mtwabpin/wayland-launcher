@@ -35,6 +35,9 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **The currency plugin fetches all rates at once** and calculates here, so that the service doesn't learn what is converted. The rates are
   Frankfurter's blend of many central banks: about 200 currencies instead of the European Central Bank's 30.
 - **The weather doesn't show up while typing**, only as a command: otherwise the plugin would see everything that is typed.
+- **“poweroff”, “reboot” and “logout” always ask first,** also when “poweroff now” is typed as a whole: one rule without exceptions, and it costs one Enter.
+- **GPUI is a fixed package and goes into the cache,** so a new version compiles in minutes. The public build may take 180 minutes, because GPUI is lost
+  when the job ends before it is uploaded.
 - **Enter on a sum keeps the answer in the log, as in the mockup.** Copying is the first of the other actions: the row says so, and nothing
   disappears unannounced.
 - **A mistake in the settings file never switches plugins on:** if the file can't be read, or its words about plugins are broken, they are off.
