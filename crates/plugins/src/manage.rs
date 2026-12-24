@@ -189,8 +189,13 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
         return Err(format!("{} doesn't ask for “{}”. It asks for: {names}", p.name(), clean(bad)));
     }
     host.decide(p, |c| {
-        if c.agreed.is_none() {
-            c.allowed.clear();
+        match &c.agreed {
+            None => c.allowed.clear(),
+            // What an update added and the user doesn't name here stays off, also when a smaller part of it was on before.
+            Some(old) => {
+                let more = m.permissions.more_than(old);
+                c.allowed.retain(|id| !more.contains(&id.as_str()));
+            }
         }
         (c.on, c.paused, c.failures, c.agreed) = (true, false, 0, Some(m.permissions.clone()));
         c.allowed.extend(ids.iter().map(|id| id.to_string()));
