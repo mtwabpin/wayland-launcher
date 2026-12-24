@@ -123,8 +123,8 @@ impl Provider for Tools {
             info("convert", "<amount> to <unit>", "Convert units. Also without the word: 5 ft 3 in to cm, 20 c to f, 1 GB in MiB"),
             info("date", "[<date>]", "A date, or a sum with dates: next friday, today + 3 weeks, days until 24 dec"),
             info("time", "[<city>]", "The time here or in another place: time tokyo, 15:00 london in new york"),
-            info("timer", "[<length> [<name>] | stop [<name>]]", "Count down in the log: timer 10m tea. Alone, it lists all timers and reminders"),
-            info("remind", "<when> <what>", "A notification at a time: remind 15:30 call, remind tomorrow 9:00 rent"),
+            info("timer", "[<length> [<name>] | stop [<name>]]", "Count down in the log: timer 10m tea. Alone, it lists all. A space in front keeps it out of the saved log"),
+            info("remind", "<when> <what>", "At a time: remind 15:30 call, remind tomorrow 9:00 rent. A space in front keeps it out of the saved log"),
             info("stopwatch", "[<name>]", "Count up until you stop it"),
         ]
     }
@@ -159,6 +159,11 @@ impl Provider for Tools {
 
     fn accepts(&self, line: &str) -> bool {
         shell_command(line).is_some() || answer(line, false).is_some()
+    }
+
+    fn private(&self, command: &str) -> bool {
+        let (word, rest) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
+        matches!(word, "timer" | "remind" | "stopwatch") && self.timers.private(word, rest)
     }
 
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
