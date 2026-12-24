@@ -17,9 +17,9 @@ const SIZE: f64 = 100_000.0;
 /// Loops that a driver may write out: up to this many turns, when they are small altogether, or when they use an array.
 const SHORT: f64 = 65.0;
 const WRITTEN_OUT: f64 = 2000.0;
-/// Numbers in one variable. One in a `const` table costs nothing until it is read.
+/// Numbers in one variable, and in one that is `const`.
 const NUMBERS: f64 = 1500.0;
-const TABLE: f64 = 65536.0;
+const TABLE: f64 = 8000.0;
 /// Loops and calls inside each other.
 const DEEP: usize = 100;
 
@@ -267,8 +267,8 @@ impl<'w> Code<'w> {
                 }
                 if let Some(s) = structures.last_mut() {
                     s.2 += all;
-                } else if !constant && all > 16.0 {
-                    arrays.insert(name_at, all * all / 60.0);
+                } else if all > 16.0 {
+                    arrays.insert(name_at, all * all / if constant { 600.0 } else { 60.0 });
                 }
                 if all > 4.0 {
                     let old = sizes.entry(name).or_default();
@@ -389,7 +389,7 @@ impl<'w> Code<'w> {
     /// Where the budget has to be asked, and what one pixel does besides.
     fn check(&self, small: f64) -> Result<(Vec<(usize, String)>, Work), String> {
         let mut c = Check { code: self, small, done: vec![None; self.functions.len()], extra: vec![], deep: 0 };
-        // What is outside of functions, apart from constants. The driver sees to it that nothing there calls a function.
+        // What is outside of functions. The driver sees to it that nothing there calls one, and that constants are worked out before.
         let (mut all, mut i) = (Work::default(), 0);
         let none = Function { name: "", from: self.words.len(), end: 0 };
         for next in self.functions.iter().chain([&none]) {
@@ -398,9 +398,9 @@ impl<'w> Code<'w> {
                 while end < next.from && self.text(end) != ";" {
                     end = self.after(end);
                 }
-                if !(i..end).any(|k| self.text(k) == "const") {
-                    all += c.work(i, end, NONE)?;
-                }
+                let work = c.work(i, end, NONE)?;
+                let constant = (i..end).any(|k| self.text(k) == "const");
+                all += if constant { Work { steps: 0.0, ..work } } else { work };
                 i = end + 1;
             }
             i = next.end;
@@ -685,6 +685,8 @@ mod tests {
         assert!(guard(&(tree + &body("c.x = f9(p.x);"))).is_ok());
         refused("void a(); void b() { a(); } void a() { b(); }", "circle");
         refused("float a[5000];", "too big");
+        refused("const float a[9000];", "too big");
+        refused("const float a[7000]; const float b[7000];", "too large");
         refused("struct S { vec4 a[100]; }; S s[100];", "too big");
         refused("float a[1 << 20];", "length");
         refused("const int nan = 9999; float a[nan];", "too big");
