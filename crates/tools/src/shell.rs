@@ -710,6 +710,7 @@ mod tests {
         let t = Test::new("bad-start");
         std::fs::write(t.shell.home.join("timers.json"), "{ not json").unwrap();
         let mut launcher = another_launcher(&t, "badly_started_launcher");
+        launcher.arg("--nocapture"); // Otherwise the test program catches what goes to stderr.
         launcher.envs([("WAYLAND_SOCKET", "99"), ("RUST_LOG", "trace"), ("X_LAUNCH_TOKEN", "t"), ("COLUMNS", "80")]);
         let old = |name: &str| format!("{}_ORIG_{name}", launcher_core::NAME.to_uppercase());
         launcher.env("LIBS", "ours").env(old("LIBS"), "theirs").env("MORE", "ours").env(old("MORE"), "");

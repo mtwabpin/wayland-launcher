@@ -4,11 +4,10 @@
 use crate::dates::{self, Length, short_length};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
-use launcher_core::{NAME, Action, Block, Engine, Event, Icon, Item, Kind, Line, Output, Source, Tone, entry::clean};
+use launcher_core::{Action, Block, Engine, Event, Icon, Item, Kind, Line, Output, Source, Tone, complain, entry::clean};
 use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
 use rustix::time::{ClockId, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec, clock_gettime, timerfd_create, timerfd_settime};
 use serde::{Deserialize, Serialize};
-use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
@@ -160,11 +159,6 @@ fn capital(text: &str) -> String {
 
 fn plain(text: &str, tone: Tone) -> Block {
     Block::Text(vec![Line::toned(text, tone)])
-}
-
-/// `eprintln` would panic when nobody can hear it, on a full disk for example.
-fn complain(what: String) {
-    let _ = writeln!(std::io::stderr(), "{NAME}: {what}");
 }
 
 pub struct Timers {
