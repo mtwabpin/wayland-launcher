@@ -1,13 +1,14 @@
 # Wayland launcher
 
-A keyboard-first launcher for Wayland, in Rust: one prompt, a lasting log, sandboxed Lua and JavaScript plugins, and GLSL shader
-wallpapers. "Launcher" is a working title.
+A keyboard-first launcher for Wayland, in Rust: one prompt, a lasting log and GLSL shader wallpapers, with Lua and JavaScript plugins to
+come. "Launcher" is a working title.
 
 **It is early**, but usable:
 - **Search** for apps (most used first), open windows and commands. `pin`, `hide` and `rename` change what an app is called and where it shows
 - **Type** a sum (`18 * 1.21`), a conversion (`5 ft 3 in to cm`), a date (`next friday`), or `$` and a shell command. Answers and output stay in the log
 - **Commands** for timers, reminders and a stopwatch, open windows, media players and volume, live wallpapers, themes, aliases. `help` lists them all
-- **Not finished:** plugins run, but their pages don't show yet, and the review of their sandbox isn't done: use only plugins you wrote or read
+- **Not finished:** plugins are off. They are experimental, and the sandbox they run in is still being fixed. While the setting `plugins` is off,
+  no plugin is read or started
 
 - [docs/PLAN.md](docs/PLAN.md): what it will be, and the milestones
 - [docs/mockup/index.html](docs/mockup/index.html): the look, as an interactive page. Open it in a browser

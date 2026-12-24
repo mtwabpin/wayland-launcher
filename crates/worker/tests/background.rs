@@ -1,6 +1,7 @@
 //! Timers, events, saving, and what happens to a plugin that keeps failing.
 mod common;
 use common::{Launcher, folder, write};
+use launcher_core::config::Config;
 use launcher_core::{Entry, Event, Source, State};
 use launcher_plugins::Http;
 use std::time::Duration;
@@ -130,4 +131,29 @@ fn saving() {
     write(&l.dir.join("launcher/plugins/copied"), "copied", "[[command]]\nname = 'copied'\n", &[("main.js", "command('copied', () => 'yes')")]);
     std::thread::sleep(Duration::from_millis(400));
     assert!(l.error("copied").contains("needs your permission"));
+}
+
+/// The setting `plugins` is switched off while plugins are at work.
+#[test]
+fn switched_off_while_running() {
+    let l = Launcher::new(folder(), Http::default());
+    let lua = "command('spin', function() while true do end end) on('opened', function() log('hello') end) command('fine', function() return 'fine' end)";
+    l.install("busy", "events = ['opened']\n[search]\nprefix = 'b'\n[[command]]\nname = 'spin'\n[[command]]\nname = 'fine'\n", &[("main.lua", lua)]);
+    l.text("plugin allow busy");
+    assert_eq!(l.text("fine"), "fine");
+    let spin = l.engine.submit("spin").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let start = std::time::Instant::now();
+    l.engine.set_config(Config::default());
+    l.finished(spin);
+    assert!(start.elapsed() < Duration::from_secs(2), "it went on for {:?}", start.elapsed());
+    assert!(matches!(l.run("fine").state, State::Failed(_)));
+    for line in ["plugin", "plugin allow busy", "plugin reload", "plugin new other"] {
+        assert_eq!(l.error(line), launcher_plugins::OFF);
+    }
+    l.engine.opened();
+    quiet(&l);
+    // And on again.
+    l.engine.set_config(Config { plugins: true, ..Config::default() });
+    assert_eq!(l.text("fine"), "fine");
 }
