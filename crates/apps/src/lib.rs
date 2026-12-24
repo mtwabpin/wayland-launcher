@@ -4,6 +4,7 @@ mod env;
 mod exec;
 mod icons;
 mod memory;
+mod scope;
 mod search;
 mod start;
 #[cfg(test)]
@@ -123,7 +124,9 @@ impl Inner {
         let home = Some(self.env.home()).filter(|h| h.is_dir()).unwrap_or_else(|| "/".into());
         let dir = if app.dir.is_empty() { home } else { home.join(&app.dir) };
         let env = start::environment(&self.env, &dir, activation.token.as_deref());
-        start::detached(&start::Start { program: &program, args: &args, dir: &dir, env }).map(drop).map_err(|failed| explain(failed, &program, &dir))
+        let start = start::Start { program: &program, args: &args, dir: &dir, env };
+        let place = |pid| drop(scope::place(&start.env, &app.id, pid));
+        start::detached(&start, place).map_err(|failed| explain(failed, &program, &dir))
     }
 }
 
@@ -306,6 +309,9 @@ mod tests {
     fn starts_a_program_on_its_own() {
         let t = Folder::new("start");
         let out = witness(&t, "bin/show");
+        // A systemd that takes note of whether the program was still held back. The process is a copy of ours until then.
+        let (sh, readlink) = (std::fs::canonicalize("/bin/sh").unwrap(), tool("readlink"));
+        t.script("bin/busctl", &format!("#!{}\nfor p; do case $last in 1) {readlink} /proc/$p/exe >> '{}' ;; esac; last=$p; done; exit 1\n", sh.display(), t.path("held").display()));
         entry(&t, "one/applications/show.desktop", "Show \"$HOME\"", "Icon=pic\nExec=show \"a  b\" ; $(x) %U %c %i 100%%\nActions=two;\n[Desktop Action two]\nName=Two\nExec=show two");
         let apps = apps(&t);
         apps.opened();
@@ -317,6 +323,7 @@ mod tests {
         let Action::Activate(data) = &item.action else { panic!() };
         assert_eq!(apps.activate(data, &Activation { token: Some("token-1".into()) }), Ok(After::Hide));
         let said = wait(&out);
+        assert_eq!(wait(&t.path("held")).trim(), std::env::current_exe().unwrap().to_str().unwrap());
         let lines = |prefix: &str| said.lines().filter_map(|l| l.strip_prefix(prefix)).collect::<Vec<_>>();
 
         assert_eq!(lines("arg:")[1..], ["a  b", ";", "$(x)", "Show \"$HOME\"", "--icon", "pic", "100%"]);
@@ -349,6 +356,27 @@ mod tests {
         // No child is left, finished or not.
         // SAFETY: only asks. No test of this crate has children of its own.
         assert_eq!(unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) }, -1);
+    }
+
+    /// Every start has pipes that all others forked at that moment get a copy of.
+    #[test]
+    fn many_starts_at_once() {
+        let t = Folder::new("many");
+        let sh = std::fs::canonicalize("/bin/sh").unwrap();
+        t.script("bin/busctl", &format!("#!{}\nexit 1\n", sh.display()));
+        t.script("bin/one", &format!("#!{}\necho x >> '{}'\n", sh.display(), t.path("count").display()));
+        entry(&t, "one/applications/one.desktop", "One", "Exec=one");
+        let apps = apps(&t);
+        apps.opened();
+        let start = Instant::now();
+        std::thread::scope(|s| {
+            (0..40).for_each(|_| drop(s.spawn(|| apps.activate(&json!({ "app": "one.desktop" }), &Activation::default()).unwrap())));
+        });
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        while wait(&t.path("count")).lines().count() < 40 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]

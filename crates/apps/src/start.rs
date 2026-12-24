@@ -60,8 +60,9 @@ pub enum Failed {
     Program(io::Error),
 }
 
-/// Runs the program and returns when it is running, with its process id. It is nobody's child here, so there is nothing to wait for later.
-pub fn detached(start: &Start) -> Result<i32, Failed> {
+/// Runs the program and returns when it is running. It isn't our child, so there is nothing to wait for later.
+/// `before` gets the process id while the program is still held back.
+pub fn detached(start: &Start, before: impl FnOnce(i32)) -> Result<(), Failed> {
     let other = |e| Failed::Program(e);
     let c = |s: &OsStr| CString::new(s.as_bytes()).map_err(|e| other(e.into()));
     // Everything that needs memory comes before the fork: another thread may hold the lock of the allocator at that moment.
@@ -72,11 +73,12 @@ pub fn detached(start: &Start) -> Result<i32, Failed> {
     let list = |all: &[CString]| -> Vec<*const c_char> { all.iter().map(|a| a.as_ptr()).chain([null()]).collect() };
     let (argv, envp) = (list(&args), list(&env));
     let (mut answer, tell) = pipe().map_err(other)?;
+    let (wait, go) = pipe().map_err(other)?;
 
     // SAFETY: the child only calls functions that are safe after a fork, and uses only memory prepared above.
     let middle = unsafe { libc::fork() };
     if middle == 0 {
-        unsafe { child(tell.as_raw_fd(), &program, &argv, &envp, &dir) }
+        unsafe { child(tell.as_raw_fd(), wait.as_raw_fd(), &program, &argv, &envp, &dir) }
     }
     let error = io::Error::last_os_error();
     drop(tell);
@@ -86,14 +88,20 @@ pub fn detached(start: &Start) -> Result<i32, Failed> {
     let mut status = 0;
     // SAFETY: waits for exactly the process forked above, which ends at once.
     while unsafe { libc::waitpid(middle, &mut status, 0) } < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {}
-    // The pipe closes by itself when the program takes over. Until then come the process id and, if it fails, the step and the error.
-    let mut said = vec![];
-    answer.read_to_end(&mut said).map_err(other)?;
-    let numbers: Vec<i32> = said.chunks_exact(4).map(|b| i32::from_ne_bytes(b.try_into().expect("four bytes"))).collect();
-    match numbers[..] {
-        [pid] => Ok(pid),
-        [.., step, error] => Err(if step == FOLDER { Failed::Folder } else { Failed::Program }(io::Error::from_raw_os_error(error))),
-        _ => Err(other(io::Error::other("it ended before it started"))),
+    // First comes the process id. Then nothing until the program takes over and the pipe closes by itself, or the step that failed and the error.
+    let mut number = || {
+        let mut bytes = [0; 4];
+        answer.read_exact(&mut bytes).ok().map(|()| i32::from_ne_bytes(bytes))
+    };
+    let Some(pid) = number() else { return Err(other(io::Error::other("the system didn't start it"))) };
+    if pid > 0 {
+        before(pid);
+    }
+    drop(go);
+    match (number(), number()) {
+        (Some(FOLDER), Some(e)) => Err(Failed::Folder(io::Error::from_raw_os_error(e))),
+        (Some(_), Some(e)) => Err(other(io::Error::from_raw_os_error(e))),
+        _ => Ok(()),
     }
 }
 
@@ -101,7 +109,7 @@ const FOLDER: i32 = 1;
 const PROGRAM: i32 = 2;
 
 /// The child forks once more and ends, so that the program belongs to the system and not to us.
-unsafe fn child(tell: RawFd, program: &CString, argv: &[*const c_char], envp: &[*const c_char], dir: &CString) -> ! {
+unsafe fn child(tell: RawFd, wait: RawFd, program: &CString, argv: &[*const c_char], envp: &[*const c_char], dir: &CString) -> ! {
     unsafe {
         let say = |numbers: &[i32]| {
             libc::write(tell, numbers.as_ptr().cast(), size_of_val(numbers));
@@ -116,7 +124,20 @@ unsafe fn child(tell: RawFd, program: &CString, argv: &[*const c_char], envp: &[
             _ => libc::_exit(0),
         }
         libc::setsid();
+        let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
+        for fd in 0..3 {
+            libc::dup2(null, fd);
+        }
+        // Close everything else now, except the two that close when the program takes over. Two starts at the same moment have copies of each other's
+        // pipes, and would wait for each other.
+        let (low, high) = (tell.min(wait) as c_uint, tell.max(wait) as c_uint);
+        for (first, last) in [(3, low.saturating_sub(1)), (low + 1, high.saturating_sub(1)), (high + 1, c_uint::MAX)] {
+            libc::syscall(libc::SYS_close_range, first, last, 0);
+        }
+        // Wait until the other end closes: the launcher is ready, or gone.
         say(&[libc::getpid()]);
+        let mut nothing = 0_u8;
+        libc::read(wait, (&raw mut nothing).cast(), 1);
         // Signals: nothing blocked, nothing ignored. Rust ignores SIGPIPE, and that would be inherited.
         for signal in 1..=64 {
             libc::signal(signal, libc::SIG_DFL);
@@ -124,12 +145,6 @@ unsafe fn child(tell: RawFd, program: &CString, argv: &[*const c_char], envp: &[
         let mut none = std::mem::zeroed();
         libc::sigemptyset(&mut none);
         libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
-        let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
-        for fd in 0..3 {
-            libc::dup2(null, fd);
-        }
-        // Everything else closes when the program takes over, and not earlier: `tell` is among them.
-        libc::syscall(libc::SYS_close_range, 3 as c_uint, c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC);
         if libc::chdir(dir.as_ptr()) != 0 {
             say(&[FOLDER, errno()]);
             libc::_exit(1);
