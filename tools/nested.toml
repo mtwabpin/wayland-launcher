@@ -1,0 +1,8 @@
+# Config for the headless test compositor only. Never loaded by the real session.
+[general]
+xwayland = false
+autostart = []
+
+[appearance.blur]
+enabled = true
+client_requests = true
