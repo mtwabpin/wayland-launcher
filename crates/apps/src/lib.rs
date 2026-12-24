@@ -3,6 +3,7 @@ mod commands;
 mod desktop;
 mod env;
 mod exec;
+mod file;
 mod icons;
 mod memory;
 mod scope;
@@ -17,11 +18,12 @@ pub use url::open_url;
 use desktop::{App, Found, Session};
 use env::Env;
 use launcher_core::config::Config;
+use launcher_core::matching::{Search, Texts};
 use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, Provider, Query};
 use memory::Memory;
-use search::{Search, Texts};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
@@ -35,6 +37,8 @@ pub struct Apps(Arc<Inner>);
 struct Inner {
     env: Env,
     apps: RwLock<Arc<Vec<Ready>>>,
+    /// Apps that are never offered, but have windows like any other.
+    helpers: RwLock<Arc<Vec<Ready>>>,
     /// The files the list was made from. Held while loading, so that two loads don't cross.
     found: Mutex<Vec<Found>>,
     memory: Mutex<Memory>,
@@ -71,6 +75,7 @@ impl Apps {
         Apps(Arc::new(Inner {
             env,
             apps: RwLock::default(),
+            helpers: RwLock::default(),
             found: Mutex::default(),
             memory: Mutex::new(Memory::load(state)),
             saving: Mutex::default(),
@@ -78,6 +83,28 @@ impl Apps {
             engine: OnceLock::new(),
         }))
     }
+
+    /// Name and icon of the app that a window belongs to, by the window's app id. From memory, so it may be asked at any time.
+    pub fn of_window(&self, app_id: &str) -> Option<(String, Icon)> {
+        let wanted = small_id(app_id);
+        if wanted.is_empty() {
+            return None;
+        }
+        let last = |id: &str| id.rsplit('.').next().unwrap_or_default().to_string();
+        let (apps, helpers) = (self.0.apps(), self.0.helpers());
+        let find = |fits: &dyn Fn(&str, &Ready) -> bool| apps.iter().chain(helpers.iter()).find(|r| fits(&small_id(&r.app.id), r));
+        let found = find(&|id, _| id == wanted)
+            .or_else(|| find(&|_, r| r.app.window.to_lowercase() == wanted))
+            // "firefox" and "org.mozilla.firefox" are the same, "org.a.viewer" and "org.b.viewer" are not.
+            .or_else(|| find(&|id, _| last(id) == wanted || id == last(&wanted)))?;
+        Some((found.title.clone(), found.icon.clone()))
+    }
+}
+
+/// Without ".desktop", in small letters.
+fn small_id(id: &str) -> String {
+    let id = id.to_lowercase();
+    id.strip_suffix(".desktop").unwrap_or(&id).into()
 }
 
 impl Inner {
@@ -89,8 +116,7 @@ impl Inner {
         if *found == now {
             return;
         }
-        let mut apps = desktop::load(&now, &Session::new(&self.env));
-        apps.retain(|a| a.shown);
+        let apps = desktop::load(&now, &Session::new(&self.env));
         *found = now;
         // The apps first, with the icons known so far. Looking for icons takes longer.
         let known: HashMap<String, Icon> = self.apps().iter().map(|r| (r.app.icon.clone(), r.icon.clone())).collect();
@@ -106,12 +132,14 @@ impl Inner {
             let make = |app: App| {
                 let title = memory.names.get(&app.id).unwrap_or(&app.name).clone();
                 let (pinned, hidden) = (memory.pinned.contains(&app.id), memory.hidden.contains(&app.id));
-                Ready { icon: icon(&app.icon), texts: Texts::new(&app, &title), title, pinned, hidden, app }
+                Ready { icon: icon(&app.icon), texts: search::texts(&app, &title), title, pinned, hidden, app }
             };
             apps.map(make).collect()
         };
         ready.sort_by_cached_key(|r| (r.title.to_lowercase(), r.app.id.clone())); // What a search finds equally good stays in this order.
-        *self.apps.write().unwrap() = Arc::new(ready);
+        let (apps, helpers) = ready.into_iter().partition(|r| r.app.shown);
+        *self.apps.write().unwrap() = Arc::new(apps);
+        *self.helpers.write().unwrap() = Arc::new(helpers);
     }
 
     /// Something the user wants to have different. Shown at once, and kept.
@@ -119,9 +147,13 @@ impl Inner {
         let _no_loading = self.found.lock().unwrap();
         change(&mut self.memory.lock().unwrap());
         let saved = self.save();
-        let apps = self.apps();
-        let icons: HashMap<&str, &Icon> = apps.iter().map(|r| (r.app.icon.as_str(), &r.icon)).collect();
-        self.publish(apps.iter().map(|r| r.app.clone()), |name| icons[name].clone());
+        let (apps, helpers) = (self.apps(), self.helpers());
+        let all = || apps.iter().chain(helpers.iter());
+        let icons: HashMap<&str, &Icon> = all().map(|r| (r.app.icon.as_str(), &r.icon)).collect();
+        self.publish(all().map(|r| r.app.clone()), |name| icons[name].clone());
+        if let Some(engine) = self.engine.get().and_then(Weak::upgrade) {
+            engine.search_again(); // The list on the screen is from before.
+        }
         saved.map_err(|e| format!("this works until the launcher ends, but it couldn't be saved: {e}"))
     }
 
@@ -159,6 +191,10 @@ impl Inner {
         self.apps.read().unwrap().clone()
     }
 
+    fn helpers(&self) -> Arc<Vec<Ready>> {
+        self.helpers.read().unwrap().clone()
+    }
+
     /// Starts an app or one of its actions, and remembers that it was used.
     fn open(self: &Arc<Self>, ready: &Ready, action: Option<&str>, activation: &Activation) -> Result<(), String> {
         let app = &ready.app;
@@ -180,6 +216,11 @@ impl Inner {
         });
         Ok(())
     }
+}
+
+/// The environment for a program that another part of the launcher starts in `dir`: the launcher's own, without what is only meant for the launcher.
+pub fn child_environment(dir: &Path) -> Vec<(OsString, OsString)> {
+    start::environment(&Env::current(), dir, None).0
 }
 
 /// Runs an Exec line of an app, with an address to open if there is one.
@@ -385,6 +426,100 @@ mod tests {
     }
 
     #[test]
+    fn knows_whose_window_it_is() {
+        let t = Folder::new("windows");
+        for (id, name, rest) in [
+            ("org.mozilla.firefox", "Firefox", "Exec=a\nIcon=fox"), ("code", "Editor", "Exec=a\nStartupWMClass=Code - OSS"), ("Calc", "Calculator", "Exec=a"),
+            ("org.a.viewer", "Viewer A", "Exec=a"), ("helper", "Helper", "Exec=a\nNoDisplay=true"), ("hidden", "Hidden", "Exec=a\nHidden=true"),
+            ("wrapped", "Wrapped", "Exec=a\nStartupWMClass=calc"),
+        ] {
+            entry(&t, &format!("one/applications/{id}.desktop"), name, rest);
+        }
+        let fox = t.file("one/icons/hicolor/scalable/apps/fox.svg", "x");
+        let apps = apps(&t);
+        assert_eq!(apps.of_window("code"), None); // Nothing is loaded yet.
+        apps.opened();
+        assert_eq!(apps.of_window("firefox"), Some(("Firefox".into(), Icon::File(fox))));
+        let name = |id: &str| apps.of_window(id).map(|w| w.0).unwrap_or_default();
+        for (id, want) in [
+            ("org.mozilla.Firefox", "Firefox"), ("org.mozilla.firefox.desktop", "Firefox"), ("Code", "Editor"), ("code - oss", "Editor"), ("CALC", "Calculator"),
+            ("org.example.Calc", "Calculator"), ("viewer", "Viewer A"), ("org.b.viewer", ""), ("helper", "Helper"), ("hidden", ""), ("", ""), (".", ""),
+            ("org.", ""), (".desktop", ""), ("mozilla", ""),
+        ] {
+            assert_eq!(name(id), want, "{id:?}");
+        }
+        assert!(!titles(&apps, "").contains(&"Helper".to_string()));
+        apps.0.change(|m| drop(m.names.insert("code.desktop".into(), "Mine".into()))).unwrap();
+        assert_eq!((name("code"), name("helper")), ("Mine".into(), "Helper".into()));
+    }
+
+    #[test]
+    fn one_strange_folder_does_not_hide_the_others() {
+        let t = Folder::new("loops");
+        t.file("own/applications/keep", "");
+        for i in 0..10 {
+            std::os::unix::fs::symlink(".", t.path(&format!("own/applications/l{i}"))).unwrap();
+        }
+        std::os::unix::fs::symlink("..", t.path("own/applications/up")).unwrap();
+        entry(&t, "own/applications/a.desktop", "Once", "Exec=a");
+        entry(&t, "own/applications/z/z/z/deep.desktop", "Deep", "Exec=a");
+        for i in 0..11_000 {
+            t.file(&format!("own/applications/m/{i}"), "");
+        }
+        entry(&t, "one/applications/firefox.desktop", "Firefox", "Exec=a");
+        // Two links to the same folder, and the folder itself, each in a data folder of its own: the ids differ, so all count.
+        std::fs::create_dir_all(t.path("two/applications")).unwrap();
+        std::os::unix::fs::symlink(t.path("one/applications"), t.path("two/applications/other")).unwrap();
+        let apps = apps(&t);
+        let start = Instant::now();
+        apps.opened();
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        let ids: Vec<_> = apps.search(&Query::new("")).into_iter().map(|i| i.id).collect();
+        for id in ["a.desktop", "firefox.desktop", "other-firefox.desktop"] {
+            assert_eq!(ids.iter().filter(|i| *i == id).count(), 1, "{id}: {ids:?}");
+        }
+        assert_eq!(titles(&apps, "once"), ["Once"]);
+    }
+
+    /// Pipes, devices and files without end in all the places we read. Each would stop or fill the launcher if it were simply read.
+    #[test]
+    fn strange_files_do_no_harm() {
+        let t = Folder::new("strange");
+        entry(&t, "two/applications/good.desktop", "Good", "Exec=a\nIcon=pic\nMimeType=x-scheme-handler/https;");
+        t.file("two/icons/hicolor/scalable/apps/pic.svg", "x");
+        t.file("own/applications/keep", "");
+        t.pipe("own/applications/pipe.desktop");
+        std::fs::File::create(t.path("own/applications/sparse.desktop")).unwrap().set_len(200 << 30).unwrap();
+        t.file("own/icons/hicolor/scalable/apps/keep", "");
+        t.pipe("own/icons/hicolor/scalable/apps/pic.svg");
+        t.pipe("own/applications/mimeapps.list");
+        t.file("config/gtk-4.0/keep", "");
+        t.pipe("config/gtk-4.0/settings.ini");
+        std::os::unix::fs::symlink("/dev/zero", t.path("config/mimeapps.list")).unwrap();
+        for (i, index) in ["pipe", "sparse", "endless"].into_iter().enumerate() {
+            let at = format!("one/icons/hicolor{}/index.theme", if i == 0 { "" } else { index });
+            t.file(&at, "");
+            std::fs::remove_file(t.path(&at)).unwrap();
+            match i {
+                0 => t.pipe(&at),
+                1 => std::fs::File::create(t.path(&at)).unwrap().set_len(200 << 30).unwrap(),
+                _ => std::os::unix::fs::symlink("/dev/zero", t.path(&at)).unwrap(),
+            }
+            t.file("config/gtk-3.0/settings.ini", &format!("[Settings]\ngtk-icon-theme-name=hicolor{index}\n"));
+            let (apps, (tell, done)) = (apps(&t), std::sync::mpsc::channel());
+            std::thread::spawn(move || {
+                apps.opened();
+                let browser = url::open(&apps.0.env, &[], None, "https://a.example").unwrap_err();
+                let _ = tell.send((apps.search(&Query::new("")), browser));
+            });
+            let (items, browser) = done.recv_timeout(Duration::from_secs(10)).expect("an answer in time");
+            assert_eq!(items.len(), 1, "{index}");
+            assert_eq!(items[0].icon, Icon::File(t.path("two/icons/hicolor/scalable/apps/pic.svg")), "{index}");
+            assert!(browser.contains("program a isn't installed"), "{browser}"); // It was found, although the lists are nonsense.
+        }
+    }
+
+    #[test]
     fn starts_a_program_on_its_own() {
         let t = Folder::new("start");
         let out = witness(&t, "bin/show");
@@ -510,7 +645,7 @@ mod tests {
         let t = Folder::new("commands");
         let out = witness(&t, "bin/web");
         entry(&t, "one/applications/web.desktop", "Web", "Exec=web");
-        entry(&t, "one/applications/two.desktop", "Web Two", "Exec=a");
+        entry(&t, "one/applications/odd && \"id\".desktop", "Web Two", "Exec=a");
         entry(&t, "one/applications/mail.desktop", "Mail", "Exec=a");
         let apps = Arc::new(apps(&t));
         let (engine, events) = Engine::new(Config::default(), Arc::new(launcher_core::store::Memory::default()), vec![apps.clone()]);
@@ -556,12 +691,36 @@ mod tests {
         assert!(good(&format!("{}Net Zwei\u{7}", more("web", "Rename…"))).contains("called Net Zwei"));
         assert_eq!((titles(&apps, "zwei"), titles(&apps, "web")), (vec!["Net Zwei".to_string()], vec!["Net Zwei".into()]));
 
+        // The list on the screen follows without another key press. A slow round may show less first, so only the last list counts.
+        let search = engine.search("mail");
+        let shows = |wanted: &[&str]| {
+            let start = Instant::now();
+            let mut last = vec![];
+            while start.elapsed() < Duration::from_secs(5) {
+                match events.try_recv() {
+                    Ok(launcher_core::Event::Results { search: number, items }) if number == search => {
+                        last = items.into_iter().map(|i| i.title).collect::<Vec<_>>();
+                        if last == wanted {
+                            return;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => std::thread::sleep(Duration::from_millis(1)),
+                }
+            }
+            panic!("shows {last:?} and not {wanted:?}");
+        };
+        shows(&["Mail"]);
+        for (line, after) in [("rename mail Post", &["Post"][..]), ("hide mail", &[]), ("unhide mail", &["Post"]), ("rename mail", &["Mail"])] {
+            engine.submit(line).unwrap();
+            shows(after);
+        }
+
         // Kept after a restart, and undone.
         let again = self::apps(&t);
         again.opened();
         assert_eq!(titles(&again, ""), ["Net Zwei", "Mail"]);
-        good("unhide two");
-        good("rename net zwei");
+        good("unhide two && rename net zwei");
         assert_eq!(titles(&apps, ""), ["Web", "Mail", "Web Two"]);
         for line in ["open", "pin", "hide", "rename"] {
             assert!(bad(line).contains("name an app"), "{line}");
