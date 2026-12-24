@@ -119,7 +119,7 @@ impl Renderer {
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
             gl.disable(glow::DITHER);
             let has_timer = gl.supported_extensions().contains("GL_EXT_disjoint_timer_query");
-            let copy = link(&gl, vertex, COPY).map_err(|e| format!("the driver refused a plain shader: {e}"))?;
+            let copy = link(&gl, vertex, COPY).map_err(|e| format!("The driver refused a plain shader: {e}"))?;
             gl.use_program(Some(copy));
             gl.uniform_1_i32(gl.get_uniform_location(copy, "picture").as_ref(), 2);
             let (copy_alpha, copy_size) = (gl.get_uniform_location(copy, "alpha"), gl.get_uniform_location(copy, "size"));
@@ -192,7 +192,7 @@ impl Renderer {
             gl.active_texture(glow::TEXTURE0);
             if gl.get_error() == glow::OUT_OF_MEMORY {
                 gl.delete_texture(texture);
-                return Err("the graphics card has no room for this photo".into());
+                return Err("The graphics card has no room for this photo".into());
             }
             Ok(Photo { texture, size })
         }
@@ -485,7 +485,7 @@ impl Canvas {
                 glow::FRAMEBUFFER_COMPLETE => Ok(canvas),
                 s => {
                     canvas.delete(r);
-                    Err(format!("the graphics card can't make a {width}x{height} picture (status {s:#x})"))
+                    Err(format!("The graphics card can't make a {width}x{height} picture (status {s:#x})"))
                 }
             }
         }

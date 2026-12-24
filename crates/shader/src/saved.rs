@@ -52,7 +52,7 @@ impl Saved {
             std::fs::write(&part, serde_json::to_vec_pretty(self)?)?;
             std::fs::rename(&part, path)
         };
-        write().map_err(|e| format!("can't save the wallpaper settings in {}: {e}", path.display()))
+        write().map_err(|e| format!("Can't save the wallpaper settings in {}: {}", path.display(), crate::why(&e)))
     }
 
     pub fn wanted(&self, monitor: &str) -> Option<&Choice> {

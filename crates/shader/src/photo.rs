@@ -1,6 +1,8 @@
 //! Reads the user's photos.
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits, imageops::FilterType};
-use crate::{Photo, Renderer, Shader};
+use image::{DynamicImage, ImageError, ImageDecoder, ImageReader, Limits, imageops::FilterType};
+use crate::{Photo, Renderer, Shader, why};
+use std::fs::File;
+use std::io::{BufReader, ErrorKind::UnexpectedEof};
 use std::path::{Path, PathBuf};
 
 /// The photo a shader is to show: named after "photo:", or chosen beside it.
@@ -28,11 +30,13 @@ pub struct Pixels {
 
 /// JPEG, PNG or WebP, turned the way the camera was held, and no longer than `longest` on either side.
 pub fn load(path: &Path, longest: u32) -> Result<Pixels, String> {
-    let fail = |why: String| format!("can't show {}: {why}", path.display());
-    if !std::fs::metadata(path).map_err(|e| fail(e.to_string()))?.is_file() {
+    let fail = |why: String| format!("Can't show {}: {why}", path.display());
+    if !std::fs::metadata(path).map_err(|e| fail(why(&e)))?.is_file() {
         return Err(fail("it isn't a file".into()));
     }
-    let mut reader = ImageReader::open(path).and_then(ImageReader::with_guessed_format).map_err(|e| fail(e.to_string()))?;
+    // By what is in it: its name may be wrong.
+    let reader = File::open(path).and_then(|f| ImageReader::new(BufReader::new(f)).with_guessed_format());
+    let mut reader = reader.map_err(|e| fail(why(&e)))?;
     if reader.format().is_none() {
         return Err(fail("it isn't a JPEG, PNG or WebP picture".into()));
     }
@@ -47,7 +51,15 @@ pub fn load(path: &Path, longest: u32) -> Result<Pixels, String> {
         picture.apply_orientation(turned);
         Ok(picture)
     };
-    let mut picture = read().map_err(|e| fail(e.to_string()))?;
+    let mut picture = read().map_err(|e| {
+        fail(match e {
+            ImageError::Limits(_) => "this picture is too big".into(),
+            ImageError::Decoding(_) => "this picture is damaged".into(),
+            ImageError::IoError(e) if e.kind() == UnexpectedEof => "this picture is damaged".into(),
+            ImageError::IoError(e) => why(&e),
+            other => other.to_string(),
+        })
+    })?;
     if picture.width().max(picture.height()) > longest {
         picture = picture.resize(longest, longest, FilterType::Triangle);
     }
@@ -59,4 +71,25 @@ pub fn load(path: &Path, longest: u32) -> Result<Pixels, String> {
     }
     let size = picture.dimensions();
     Ok(Pixels { rgba: picture.into_raw(), size })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_why_it_cant_show_a_file() {
+        let dir = std::env::temp_dir().join(format!("photo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let why = |name: &str| {
+            let e = load(&dir.join(name), 100).err().unwrap();
+            e.strip_prefix(&format!("Can't show {}: ", dir.join(name).display())).expect(&e).to_string()
+        };
+        std::fs::write(dir.join("text.png"), "not a picture").unwrap();
+        std::fs::write(dir.join("half.png"), b"\x89PNG\r\n\x1a\n\0\0").unwrap();
+        assert_eq!(why("nope.png"), "this file doesn't exist");
+        assert_eq!((why("").as_str(), why("text.png").as_str()), ("it isn't a file", "it isn't a JPEG, PNG or WebP picture"));
+        assert_eq!(why("half.png"), "this picture is damaged");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -83,8 +83,8 @@ impl Param {
         }
         match text.parse::<f32>() {
             Ok(v) if (self.min..=self.max).contains(&v) => Ok(v),
-            _ if !self.choices.is_empty() => Err(format!("{} is one of {}, not “{text}”", self.id, self.choices.join(", "))),
-            _ => Err(format!("{} is a number from {} to {}, not “{text}”", self.id, self.min, self.max)),
+            _ if !self.choices.is_empty() => Err(format!("“{}” is one of {}, not “{text}”", self.id, self.choices.join(", "))),
+            _ => Err(format!("“{}” is a number from {} to {}, not “{text}”", self.id, self.min, self.max)),
         }
     }
 }
@@ -140,7 +140,7 @@ mod tests {
         let [fit, wet] = &h.params[..] else { panic!() };
         assert_eq!((fit.default, fit.max, fit.label.as_str()), (1.0, 2.0, "Photo"));
         assert_eq!((fit.read("Whole"), fit.read("0")), (Ok(2.0), Ok(0.0)));
-        assert_eq!(fit.read("3").unwrap_err(), "fit is one of fill, edges, whole, not “3”");
+        assert_eq!(fit.read("3").unwrap_err(), "“fit” is one of fill, edges, whole, not “3”");
         assert_eq!(wet.follow, Some(("weather.rain".into(), 0.1)));
         assert!(wet.read("nan").is_err() && wet.read("7").is_err());
     }

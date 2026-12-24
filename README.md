@@ -6,7 +6,11 @@ come. "Launcher" is a working title.
 **It is early**, but usable:
 - **Search** for apps (most used first), open windows and commands. `pin`, `hide` and `rename` change what an app is called and where it shows
 - **Type** a sum (`18 * 1.21`), a conversion (`5 ft 3 in to cm`), a date (`next friday`), or `$` and a shell command. Answers and output stay in the log
-- **Commands** for timers, reminders and a stopwatch, open windows, media players and volume, live wallpapers, themes, aliases. `help` lists them all
+- **Commands** for timers, reminders and a stopwatch, open windows, media players, themes, aliases. `help` lists them all
+- **Control the desktop:** volume and microphone, brightness, Wi-Fi, VPN, Bluetooth, power profile, battery, `lock` and `suspend`. `logout`, `reboot` and
+  `poweroff` ask first. A clipboard history, off until you set `clipboard = true`
+- **Live wallpapers:** `wallpaper` opens a page with a gallery, a preview and the settings of each one
+- **By keyboard:** `↓` in the empty prompt goes into the log, `→` at the end of the line lists what else can be done with a result
 - **Not finished:** plugins are off. They are experimental, and the sandbox they run in is still being fixed. While the setting `plugins` is off,
   no plugin is read or started
 
@@ -61,7 +65,8 @@ Trusting a cache means running programs from whoever holds its key.
 "Mod+D" = { action = "spawn launcher toggle", repeat = false }
 ```
 You can type at once: the launcher takes the keyboard before its window is drawn. Only in the first moment, while the compositor starts the command,
-can a letter still reach the program below: usually about 13 ms, but 60 ms were seen on a very busy computer.
+can a letter still reach the program below: usually about 13 ms, but 60 ms were seen on a very busy computer. Letters that you type while Super is
+still down go to the compositor's shortcuts, as in any program.
 
 The module starts the launcher with your session, as the user service `launcher`, so that the key only has to show the window. It restarts it after a
 crash. With `programs.launcher.autostart = false` there is no service, and the first press starts it. This needs a session that starts

@@ -219,7 +219,7 @@ pub fn unattended(host: &Host, plugin: &Plugin, why: &str, result: &Result<(), S
         Ok(()) => return host.count(plugin, None),
         Err(stop) => stop.describe(plugin.name())?,
     };
-    host.db.note(&plugin.id, &format!("{why}: {line}"));
+    host.note(plugin, &format!("{why}: {line}"));
     // Without internet every plugin that needs it fails. That says nothing about the plugin.
     if offline { None } else { host.count(plugin, Some(&line)) }
 }
@@ -231,6 +231,9 @@ pub fn tell(host: &Host, plugin: &Plugin, why: &str, line: String) {
         engine.finish(&out, Err(crate::plugins::sentence(line)));
     }
 }
+
+/// The folder itself went away.
+const ITSELF: u32 = libc::IN_MOVE_SELF | libc::IN_DELETE_SELF;
 
 /// Follows the plugins' folders.
 struct Watch {
@@ -261,7 +264,7 @@ impl Watch {
         });
         for path in now {
             let Ok(name) = CString::new(path.as_os_str().as_bytes()) else { continue };
-            let mask = libc::IN_CLOSE_WRITE | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO | libc::IN_ONLYDIR;
+            let mask = libc::IN_CLOSE_WRITE | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO | libc::IN_ONLYDIR | ITSELF;
             // Again for those we know: a folder that was deleted and made again needs a new one.
             let number = unsafe { libc::inotify_add_watch(fd, name.as_ptr(), mask) };
             if number >= 0 {
@@ -305,7 +308,7 @@ impl Watch {
                 let name = Path::new(std::ffi::OsStr::from_bytes(name));
                 let ours = name.extension().is_some_and(|e| e == "lua" || e == "js" || e == "toml") || event.mask & libc::IN_ISDIR != 0;
                 let hidden = name.as_os_str().as_bytes().starts_with(b".");
-                if let Some((path, _)) = self.folders.iter().find(|(_, n)| **n == event.wd).filter(|_| ours && !hidden) {
+                if let Some((path, _)) = self.folders.iter().find(|(_, n)| **n == event.wd).filter(|_| ours && !hidden || event.mask & ITSELF != 0) {
                     changed.push(path.clone());
                 }
             }

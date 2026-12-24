@@ -993,7 +993,7 @@ mod tests {
         good("unhide two && rename net zwei");
         assert_eq!(titles(&apps, ""), ["Web", "Mail", "Web Two"]);
         for line in ["open", "pin", "hide", "rename"] {
-            assert!(bad(line).contains("name an app"), "{line}");
+            assert!(bad(line).contains("Name an app"), "{line}");
         }
         assert!(bad(&format!("rename web {}", "x".repeat(200))).contains("too long"));
 
@@ -1001,7 +1001,7 @@ mod tests {
         assert!(wait(&out).contains("arg:"));
         settle(&apps);
         assert_eq!(apps.search(&Query::new("open we"))[0].title, "Web");
-        assert!(bad("open mail").contains("program a isn't installed") && bad("open file:///etc/passwd").contains("only http") && bad("open https://a.example").contains("no browser"));
+        assert!(bad("open mail").contains("program a isn't installed") && bad("open file:///etc/passwd").contains("Only http") && bad("open https://a.example").contains("no browser"));
     }
 
     /// Reads the real folders of this machine, changes nothing and starts nothing: `cargo test -p launcher-apps real -- --ignored --nocapture`

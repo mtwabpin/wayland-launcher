@@ -1,6 +1,6 @@
 //! The commands `wallpaper` and `shader`, wallpapers among the search results, and everything the wallpaper process has to be told.
 use crate::page::{self, Change};
-use crate::{Choice, Gallery, Look, Saved, client, gallery::Entry, settings, size, thumbs};
+use crate::{Choice, Gallery, Look, Saved, client, gallery::Entry, settings, size, thumbs, why};
 use launcher_core::config::Config;
 use launcher_core::ipc::Wallpaper;
 use launcher_core::page::Card;
@@ -167,7 +167,7 @@ impl Provider for Shaders {
             ("wallpaper", args) | ("shader", ["set", args @ ..]) => self.shared.set(args, out),
             ("shader", ["export", args @ ..]) => self.shared.export(args, out),
             (_, [other, ..]) => Err(format!("“shader {other}” isn't a command. There are: shader list, shader set, shader export")),
-            _ => Err("this can't be run".into()),
+            _ => Err("This can't be run".into()),
         }
     }
 
@@ -224,21 +224,21 @@ pub(crate) fn full(path: &str) -> PathBuf {
 }
 
 /// What people call a shader, a picture or a colour, as `Gallery::find` wants it.
-fn spec(list: &[(Entry, PathBuf)], words: &[&str]) -> Result<String, String> {
+fn spec(list: &[(Entry, PathBuf)], words: &[&str]) -> Option<String> {
     let text = words.join(" ");
     if let [one] = words {
         if one.starts_with("color:") || one.starts_with('#') {
-            return Ok(format!("color:{}", one.trim_start_matches("color:")));
+            return Some(format!("color:{}", one.trim_start_matches("color:")));
         }
         let path = one.strip_prefix("photo:").unwrap_or(one);
         if path.contains('/') || path != *one {
             let file = full(path);
             let shader = file.extension().is_some_and(|e| e == "frag" || e == "glsl");
-            return Ok(if shader { file.to_string_lossy().into_owned() } else { format!("photo:{}", file.display()) });
+            return Some(if shader { file.to_string_lossy().into_owned() } else { format!("photo:{}", file.display()) });
         }
     }
     let same = |e: &&(Entry, PathBuf)| e.0.id == text || e.0.id == text.replace(' ', "-") || e.0.title.eq_ignore_ascii_case(&text);
-    list.iter().find(same).map(|e| e.0.id.clone()).ok_or_else(|| format!("there is no shader called “{text}”. “shader list” shows them all"))
+    list.iter().find(same).map(|e| e.0.id.clone())
 }
 
 impl Shared {
@@ -336,7 +336,7 @@ impl Shared {
             return Ok(());
         }
         let program = client::program();
-        let fail = |e: std::io::Error| format!("can't start {}: {e}", program.display());
+        let fail = |e: std::io::Error| format!("Can't start {}: {}", program.display(), why(&e));
         let mut command = Command::new(&program);
         command.arg("run").stdin(Stdio::null()).stdout(Stdio::null());
         // SAFETY: setsid may be called between fork and exec.
@@ -345,12 +345,12 @@ impl Shared {
         let start = Instant::now();
         while !client::running() {
             if let Some(status) = child.try_wait().map_err(fail)? {
-                return Err(format!("the wallpaper ended right away ({status}). “{} run” in a terminal says why", program.display()));
+                return Err(format!("The wallpaper ended right away ({status}). “{} run” in a terminal says why", program.display()));
             }
             if start.elapsed() > Duration::from_secs(5) {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("the wallpaper didn't start within 5 seconds".into());
+                return Err("The wallpaper didn't start within 5 seconds".into());
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -420,7 +420,7 @@ impl Shared {
         let mut now: Vec<String> = saved.all.iter().map(|c| format!("Wallpaper: {}", name(c))).collect();
         now.extend(saved.monitors.iter().map(|(m, c)| format!("On {m}: {}", name(c))));
         out.text(&if now.is_empty() { "No wallpaper yet. Enter on one of these shows it.".into() } else { now.join("\n") });
-        let engine = self.engine().ok_or("the launcher is about to end")?;
+        let engine = self.engine().ok_or("The launcher is about to end")?;
         let monitors = self.monitors.lock().unwrap().clone();
         let items = || {
             let list = self.list.lock().unwrap().clone();
@@ -432,7 +432,7 @@ impl Shared {
     }
 
     fn set(&self, args: &[&str], out: &Output) -> Result<(), String> {
-        let engine = self.engine().ok_or("the launcher is about to end")?;
+        let engine = self.engine().ok_or("The launcher is about to end")?;
         let (args, output) = match args {
             [args @ .., "on", monitor] => (args, Some(monitor.to_string())),
             _ => (args, None),
@@ -443,7 +443,7 @@ impl Shared {
         let saved = self.saved();
         let message = if words == ["off"] {
             if !saved.any() {
-                return Err("there is no wallpaper to turn off".into());
+                return Err("There is no wallpaper to turn off".into());
             }
             Wallpaper::Set { output, shader: "off".into(), params: BTreeMap::new(), photo: None }
         } else if words.is_empty() {
@@ -452,12 +452,13 @@ impl Shared {
                 Some(o) => saved.wanted(o),
                 None => saved.all.as_ref().filter(|c| !c.off()).or(saved.monitors.values().find(|c| !c.off())),
             };
-            let now = now.ok_or("there is no wallpaper yet. “wallpaper koi” shows one")?;
+            let now = now.ok_or("There is no wallpaper yet. “wallpaper koi” shows one")?;
             let mut params = now.params.clone();
             params.extend(settings(&crate::Header::parse(&self.gallery.find(&now.shader)?.text), &pairs)?);
             Wallpaper::Set { output, shader: now.shader.clone(), params, photo: photo.take().or(now.photo.clone()) }
         } else {
-            let shader = spec(&self.list.lock().unwrap(), &words)?;
+            let shader = spec(&self.list.lock().unwrap(), &words);
+            let shader = shader.ok_or_else(|| format!("There is no wallpaper called “{}”. “wallpaper” alone shows them all", words.join(" ")))?;
             let params = settings(&crate::Header::parse(&self.gallery.find(&shader)?.text), &pairs)?;
             Wallpaper::Set { output, shader, params, photo }
         };
@@ -476,7 +477,7 @@ impl Shared {
 
     /// Has the wallpaper show something else, and says what is wrong with it.
     fn show(&self, message: &Wallpaper) -> Result<String, String> {
-        let engine = self.engine().ok_or("the launcher is about to end")?;
+        let engine = self.engine().ok_or("The launcher is about to end")?;
         self.ensure(&engine.config())?;
         let problems = client::ask(message)?;
         if !self.saved().any() {
@@ -502,7 +503,7 @@ impl Shared {
     }
 
     fn open_page(self: &Arc<Shared>) -> Result<(), String> {
-        let engine = self.engine().ok_or("the launcher is about to end")?;
+        let engine = self.engine().ok_or("The launcher is about to end")?;
         self.look(&engine.config());
         let names = |monitors: &[Monitor]| monitors.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
         let (saved, monitors, values) = (self.saved(), names(&self.monitors.lock().unwrap()), self.values.lock().unwrap().clone());
@@ -684,7 +685,7 @@ impl Shared {
     // ---------- images ----------
 
     fn export(&self, args: &[&str], out: &Output) -> Result<(), String> {
-        let engine = self.engine().ok_or("the launcher is about to end")?;
+        let engine = self.engine().ok_or("The launcher is about to end")?;
         let (mut words, mut pass, mut file, mut sizes) = (vec![], vec![], None, vec![]);
         let mut args = args.iter();
         while let Some(&arg) = args.next() {
@@ -703,9 +704,10 @@ impl Shared {
             }
         }
         if words.is_empty() {
-            return Err("which shader? For example: shader export koi --size 3840x2160 -o koi.png".into());
+            return Err("Which shader? For example: shader export koi --size 3840x2160 -o koi.png".into());
         }
-        let shader = spec(&self.list.lock().unwrap(), &words)?;
+        let shader = spec(&self.list.lock().unwrap(), &words);
+        let shader = shader.ok_or_else(|| format!("There is no shader called “{}”. “shader list” shows them all", words.join(" ")))?;
         if sizes.is_empty() {
             // One image for each monitor, exactly its size.
             sizes = self.look_at_monitors().iter().map(|m| (m.width, m.height)).collect();
@@ -721,7 +723,8 @@ impl Shared {
             let to = target(file.as_deref(), &shader, &size, sizes.len() > 1);
             let mut command = Command::new(client::program());
             command.args(["export", &shader, "--size", &size, "--theme", &theme, "-o"]).arg(&to).args(&pass);
-            let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+            let child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+            let mut child = child.map_err(|e| format!("Can't start {}: {}", client::program().display(), why(&e)))?;
             let mut errors = child.stderr.take().unwrap();
             let child = Arc::new(Mutex::new(child));
             let stop = child.clone();
@@ -733,7 +736,7 @@ impl Shared {
                 return Ok(());
             }
             if !ok {
-                return Err(if error.trim().is_empty() { "the image wasn't finished".into() } else { error.trim().into() });
+                return Err(if error.trim().is_empty() { "The image wasn't finished".into() } else { error.trim().into() });
             }
             out.block(Block::Image(to.clone()));
             out.dim(&format!("{size}, {}", to.display()));
@@ -814,7 +817,7 @@ mod tests {
         assert_eq!(one(&["~/a b.jpg"]).unwrap(), format!("photo:{home}/a b.jpg"));
         assert_eq!(one(&["photo:/x/y.png"]).unwrap(), "photo:/x/y.png");
         assert_eq!(one(&["/x/sky.frag"]).unwrap(), "/x/sky.frag");
-        assert!(one(&["nothing", "here"]).unwrap_err().contains("“nothing here”"));
+        assert!(one(&["nothing", "here"]).is_none());
     }
 
     #[test]
@@ -844,7 +847,7 @@ mod tests {
             }
             format!("{:?}", engine.log(None, 1)[0].state)
         };
-        assert!(run("wallpaper nothing").contains("no shader called"));
+        assert!(run("wallpaper nothing").contains("There is no wallpaper called “nothing”"));
         assert!(run("wallpaper koi nope=1").contains("no setting"));
         assert!(run("wallpaper koi speed=fast").contains("is a number from"));
         assert!(run("shader set speed=1").contains("no wallpaper yet"));

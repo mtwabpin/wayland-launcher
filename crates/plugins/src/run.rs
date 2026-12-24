@@ -1,6 +1,6 @@
 //! One run of a plugin: its worker, the clock, the limits, and the answers to what it asks.
 use crate::api;
-use crate::host::{Host, Plugin, stamp};
+use crate::host::{Host, Plugin};
 use crate::places::Place;
 use crate::process::{End, MEMORY, Wake, Worker};
 use crate::screen::{Screen, Target};
@@ -122,7 +122,7 @@ impl Run {
         host.watch(&plugin.id, &wake);
         let main = plugin.manifest.as_ref().map_or("", |m| &m.main);
         let lang = if main.ends_with(".js") { "js" } else { "lua" };
-        let source = api::source(plugin, main).map_err(Stop::Error)?;
+        let source = plugin.held().and_then(|h| h.code(main)).map_err(Stop::Error)?;
         // The only place that starts a worker.
         let off = || if host.off() { Err(Stop::NoStart(crate::OFF.into())) } else { Ok(()) };
         off()?;
@@ -131,9 +131,14 @@ impl Run {
         if plugin.ready().is_err() {
             return Err(Stop::Worker(End::Stopped));
         }
-        // After its code was read: the list of plugins may not know yet that there is another folder.
-        if stamp(&plugin.folder) != plugin.stamp {
-            return Err(Stop::NoStart("its folder was exchanged. Try again".into()));
+        // The list of plugins may not know yet that there is another folder, or that somebody moved this one to where another plugin may write.
+        // Reading them all again ends the permissions that don't count any more.
+        let there = plugin.there();
+        let reach = host.within_reach(plugin).or_else(|| host.unfit(plugin)).filter(|_| there);
+        if reach.is_some() || !there {
+            host.reload();
+            crate::manage::refresh(host);
+            return Err(Stop::NoStart(reach.unwrap_or("its folder was exchanged. Try again".into())));
         }
         off()?; // Switched off before this run was in the list of those to stop.
         let (screen, end) = (Screen::new(target, wake.clone()), Instant::now());

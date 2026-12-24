@@ -11,6 +11,8 @@ Choices made while building, one line each with the reason. The big ones (langua
   manager has marked aren't even read. One that sets no mark can't be told from other text.
 - **The confirmation of `logout` warns about unsaved work**: ending the session through logind works with every compositor, but programs can't ask.
 - **Only the centred panel** for now. The side and full-screen styles of the mockup stay possible later, as the plan says.
+- **The settings of a wallpaper say what one sees:** koi has 0 to 3 fish near the surface. Before, it was minutes of rest (`rest`), a leftover from the
+  app it comes from. A value saved under that name is ignored.
 - **Pinned apps are the most used ones** until the user pins some. In the mockup they are fixed.
 - **Descriptions count in the search only from four letters on**, and after names: otherwise "the" finds nearly every command.
 - **Keys typed in the first moment after the launcher key can still reach the program below.** The compositor first has to start `launcher toggle`:
@@ -36,8 +38,8 @@ Choices made while building, one line each with the reason. The big ones (langua
   Frankfurter's blend of many central banks: about 200 currencies instead of the European Central Bank's 30.
 - **The weather doesn't show up while typing**, only as a command: otherwise the plugin would see everything that is typed.
 - **“poweroff”, “reboot” and “logout” always ask first,** also when “poweroff now” is typed as a whole: one rule without exceptions, and it costs one Enter.
-- **A program can answer that question with `launcher run "poweroff now"` while it is on the screen.** Whoever can do this can also switch the
-  computer off directly.
+- **Only Enter or a click on the row answers that question.** A line never does, whoever sends it: not `launcher run`, an alias, a timer or a plugin.
+  After Esc or a while the question is gone.
 - **GPUI is a fixed package and goes into the cache,** so a new version compiles in minutes. The public build may take 180 minutes, because GPUI is lost
   when the job ends before it is uploaded.
 - **Enter on a sum keeps the answer in the log, as in the mockup.** Copying is the first of the other actions: the row says so, and nothing
@@ -58,6 +60,13 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **Programs that a plugin starts end with the call,** so that nothing goes on that the user can't see.
 - **A folder replaced by a copy counts as another plugin** and asks again.
 - **No second lock for official plugins in a folder that the user can write to:** whoever can write there can change the launcher beside them too.
+- **No plugin runs from a folder that another one may write to.** The one whose code could be changed is refused, at every start, and asks again later.
+- **What plugins may do with files:** nothing whose name begins with a dot, and never the home itself. They write no programs, no `.desktop` files, and
+  nothing in folders that programs, settings or services are started or read from. Asked at every start. A project with a Makefile can still be
+  changed, and the question says so.
+- **A plugin that is switched on again must lie in the same folder as when the user agreed,** or it asks again. While it is off its folder isn't held
+  open, so that a disk can be unmounted.
+- **A yes counts only for what the question showed:** this folder, these permissions, and what was said about old data.
 - **A plugin whose folder is a link into the Nix store asks again when a new configuration gives it another folder.** Its data stays. A list of
   permissions in the settings may come later, if somebody needs it.
 - **A plugin that nobody agreed to has no commands**, because their names could be those of apps. `plugin add` asks.

@@ -32,12 +32,12 @@ pub fn listen(wake: Wake) -> Result<(Server, Receiver<Ask>), String> {
                 return e;
             }
             // Compiling a big shader for the first time takes a few seconds.
-            send(&tx, message).recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| failed("the wallpaper didn't answer"))
+            send(&tx, message).recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| failed("The wallpaper didn't answer"))
         })
     });
     match server {
         Ok(server) => Ok((server, asks)),
-        Err(Error::Running) => Err("a wallpaper is already running in this session".into()),
+        Err(Error::Running) => Err("A wallpaper is already running in this session".into()),
         Err(e) => Err(e.to_string()),
     }
 }

@@ -1,5 +1,4 @@
 //! Answers what a plugin asks. The names are in `names`; every permission is checked here, each time.
-use crate::host::Plugin;
 use crate::run::{Run, Stop};
 use crate::values::{Args, any_text, block, list, object, tone};
 use crate::{exec, files, http, manifest, page, time};
@@ -58,13 +57,6 @@ fn call(run: &mut Run, a: &Args) -> Result<Json, Stop> {
     Ok(answer.map(|v| serde_json::to_vec(&v).expect("JSON")))
 }
 
-/// One of the plugin's own files, for its main file and `require`.
-pub fn source(plugin: &Plugin, file: &str) -> Result<String, String> {
-    files::read(std::slice::from_ref(&plugin.folder), file).and_then(|s| {
-        if s.len() > 1 << 20 { Err(format!("{file} is larger than 1 MB")) } else { Ok(s) }
-    })
-}
-
 /// A count that must stay below a limit.
 fn once_more(count: &mut usize, limit: usize, what: &str) -> Result<(), String> {
     *count += 1;
@@ -81,7 +73,7 @@ fn simple(run: &mut Run, a: &Args) -> Answer {
             let lines = crate::values::lines(a.get(0).unwrap_or(&json!("nil")), tone(a.get(1))?)?;
             let text: Vec<String> = lines.iter().take(20).map(|l| l.text()).collect();
             if !run.screen.log(lines)? {
-                text.iter().for_each(|t| run.host.db.note(&run.plugin.id, t));
+                text.iter().for_each(|t| run.host.note(&run.plugin, t));
             }
         }
         "source" => {
@@ -90,7 +82,7 @@ fn simple(run: &mut Run, a: &Args) -> Answer {
                 return Err(format!("require: “{}” isn't the name of a file beside the main one, without its ending", clean(&name)));
             }
             let ending = if run.plugin.manifest.as_ref().is_some_and(|m| m.main.ends_with(".js")) { "js" } else { "lua" };
-            return source(&run.plugin, &format!("{name}.{ending}")).map(Value::from);
+            return run.plugin.held()?.code(&format!("{name}.{ending}")).map(Value::from);
         }
         "copy" => {
             let text = a.text(0, "text")?;
@@ -165,16 +157,21 @@ fn stored(run: &Run, a: &Args) -> Json {
 fn store(run: &mut Run, a: &Args) -> Answer {
     let (db, id) = (&run.host.db, run.plugin.id.as_str());
     let key = |what| key(a, what);
+    let keep = |work: &dyn Fn() -> Answer| run.host.keep(&run.plugin, |_| work())?;
     match a.name {
         "store.set" => match a.get(1) {
-            Some(v) => db.set(id, &key("key")?, v).map(|_| Value::Null),
+            Some(v) => {
+                let key = key("key")?;
+                keep(&|| db.set(id, &key, v).map(|_| Value::Null))
+            }
             None => db.remove(id, &key("key")?).map(|_| Value::Null),
         },
         "store.remove" => db.remove(id, &key("key")?).map(Value::from),
         "store.keys" => db.keys(id, &key("start")?).map(|all| all.into_iter().map(Value::from).collect()),
         "store.add" => {
             let value = a.get(1).ok_or("store.add: there is no value")?;
-            db.add(id, &key("list")?, value).map(Value::from)
+            let list = key("list")?;
+            keep(&|| db.add(id, &list, value).map(Value::from))
         }
         _ => Err(format!("there is no function {}", clean(a.name))),
     }
@@ -285,7 +282,7 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
             let ok = (200..300).contains(&answer.status);
             let v = json!({ "status": answer.status, "ok": ok, "headers": answer.headers, "body": answer.body });
             if age.is_some() && ok {
-                run.host.db.cache(&run.plugin.id, &key, &v.to_string());
+                let _ = run.host.keep(&run.plugin, |db| db.cache(&run.plugin.id, &key, &v.to_string()));
             }
             v
         }
