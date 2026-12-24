@@ -36,7 +36,8 @@ pub enum Event {
 
 pub struct Engine {
     providers: Vec<Arc<dyn Provider>>,
-    commands: HashMap<String, usize>,
+    commands: Mutex<HashMap<String, usize>>,
+    visible: AtomicBool,
     boxes: Vec<Arc<Mailbox>>,
     latest: Arc<AtomicU64>,
     shared: Arc<Shared>,
@@ -85,12 +86,6 @@ impl Engine {
             running: Mutex::default(),
             last_id: AtomicI64::new(last),
         });
-        let mut commands = HashMap::new();
-        for (i, p) in providers.iter().enumerate() {
-            for c in p.commands() {
-                commands.entry(c.name).or_insert(i);
-            }
-        }
         let boxes: Vec<Arc<Mailbox>> = providers.iter().map(|_| Arc::default()).collect();
         for (i, (p, b)) in providers.iter().zip(&boxes).enumerate() {
             let (p, b, shared, all) = (p.clone(), Arc::downgrade(b), shared.clone(), providers.len());
@@ -110,7 +105,28 @@ impl Engine {
             };
             std::thread::Builder::new().name(format!("search-{}", i)).spawn(run).expect("a thread");
         }
-        (Arc::new(Engine { providers, commands, boxes, latest: Arc::default(), shared }), receiver)
+        let engine = Engine {
+            providers, commands: Mutex::default(), visible: AtomicBool::new(false), boxes, latest: Arc::default(), shared,
+        };
+        let engine = Arc::new(engine);
+        let config = engine.config();
+        for p in &engine.providers {
+            p.start(Arc::downgrade(&engine));
+            p.configure(&config);
+        }
+        engine.refresh_commands();
+        (engine, receiver)
+    }
+
+    /// Ask all providers for their commands again.
+    pub fn refresh_commands(&self) {
+        let mut commands = HashMap::new();
+        for (i, p) in self.providers.iter().enumerate() {
+            for c in p.commands() {
+                commands.entry(c.name).or_insert(i);
+            }
+        }
+        *self.commands.lock().unwrap() = commands;
     }
 
     // ---------- the prompt ----------
@@ -178,7 +194,8 @@ impl Engine {
         let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         let rest = rest.trim_start();
         let mut call = Call { line: line.into(), rest: rest.into(), ..Call::default() };
-        if let Some(&i) = self.commands.get(word) {
+        let provider = self.commands.lock().unwrap().get(word).copied();
+        if let Some(i) = provider {
             call.name = word.into();
             call.args = rest.split_whitespace().map(String::from).collect();
             return self.providers[i].run(&call, out);
@@ -260,13 +277,22 @@ impl Engine {
     pub fn set_config(&self, config: crate::config::Config) {
         let config = Arc::new(config);
         *self.shared.config.lock().unwrap() = config.clone();
+        self.providers.iter().for_each(|p| p.configure(&config));
         self.shared.send(Event::Config(config));
     }
     /// The window is about to show.
     pub fn opened(&self) {
+        self.visible.store(true, Ordering::Relaxed);
         for p in self.providers.iter().cloned() {
             std::thread::spawn(move || p.opened());
         }
+    }
+    /// The window has hidden itself.
+    pub fn closed(&self) {
+        self.visible.store(false, Ordering::Relaxed);
+    }
+    pub fn visible(&self) -> bool {
+        self.visible.load(Ordering::Relaxed)
     }
     /// For the socket and for providers that need the window: show, hide, fill the prompt, quit.
     pub fn send(&self, event: Event) {

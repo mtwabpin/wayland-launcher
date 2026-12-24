@@ -9,6 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub trait Provider: Send + Sync + 'static {
     fn id(&self) -> &str;
 
+    /// Called once, before anything else, for providers that write to the log on their own: timers, plugins. Keep the `Weak`.
+    fn start(&self, _engine: std::sync::Weak<crate::Engine>) {}
+    /// The settings, once after `start` and again after each change.
+    fn configure(&self, _config: &Arc<crate::config::Config>) {}
+
     /// Results for the text in the prompt, best first, for each key press. An empty text means the prompt is empty: return what is worth
     /// showing then, such as the most used apps. Aim for a few milliseconds and stop early when `query.cancelled()`.
     fn search(&self, _query: &Query) -> Vec<Item> {
@@ -19,7 +24,7 @@ pub trait Provider: Send + Sync + 'static {
         false
     }
 
-    /// Commands by their first word.
+    /// Commands by their first word. When the list changes later, call `Engine::refresh_commands`.
     fn commands(&self) -> Vec<CommandInfo> {
         vec![]
     }
