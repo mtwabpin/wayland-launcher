@@ -17,6 +17,10 @@ Read `docs/PLAN.md` first. It holds the decisions, the milestones and what "done
   - Stop only processes you started, by their process ID. Never restart or reconfigure Umbriel, Noctalia or the session.
   - Take screenshots only of your own windows or the nested compositor, never of the owner's screen.
 - **Stay in this folder.** Don't read or change other projects. For sandbox tests use files you made yourself, never the owner's real files.
-- **No accounts, publishing or `git push`** unless the owner asks. Small local commits with clear messages.
+- **Push only to this repository**, `mtwabpin/wayland-launcher` on GitHub, remote `origin`. Before each push run `tools/scan-private`, and look
+  yourself at what is new: names, emails, home paths, host names, screenshots, logs. If you find something, don't push, and tell the owner.
+  Commit as mtwabpin, already set in this clone. The repository stays private until the owner says otherwise. No other publishing or
+  accounts unless the owner asks. Small commits with clear messages.
+- **Licence:** our code is GPL-3.0-or-later. Code and shaders from others keep their own licence and credit.
 - Check library APIs against their current source or docs, not memory. Pin versions exactly.
 - Report measured numbers and failures as they are. A risk that turns out badly is a useful result.
