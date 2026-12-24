@@ -106,14 +106,22 @@ impl Provider for Sample {
         println!("ran {}", call.line);
         let span = |text: &str, tone| Span { text: text.into(), tone, bold: false };
         let (later, line) = call.line.strip_prefix("later ").map_or((false, call.line.as_str()), |l| (true, l));
-        if let Some(page) = line.strip_prefix("page ").and_then(|name| pages::page(name, &self.0)) {
+        // "page busy todo" sends all its cards again and again, as a clock does.
+        let name = line.strip_prefix("page ").unwrap_or_default();
+        let (busy, name) = name.strip_prefix("busy ").map_or((false, name), |name| (true, name));
+        if let Some(page) = pages::page(name, &self.0) {
             let engine = self.1.get().and_then(Weak::upgrade).ok_or("too late")?;
             if later {
                 engine.send(Event::Hide);
                 std::thread::sleep(Duration::from_secs(1));
             }
+            let (id, cards) = (page.id, page.cards.clone());
             engine.page("sample", page);
             engine.send(Event::Show { token: None, text: None });
+            for _ in 0..if busy { 40 } else { 0 } {
+                std::thread::sleep(Duration::from_millis(100));
+                cards.iter().for_each(|c| engine.card("sample", id, c.clone()));
+            }
             return Ok(());
         }
         match call.line.as_str() {

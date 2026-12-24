@@ -69,6 +69,12 @@ inside() {
   click 510 290; sleep 0.2; say "a click takes one" told 'Select { card: "walls", index: 0 }'
   click 510 290; sleep 0.2; say "and another click chooses it" told 'Row { card: "walls", row: "t0", button: None }'
   wtype -k Next -k Next; sleep 0.3; shot pictures-end
+  start busy; page "busy pictures"; shot busy
+  wheel 999; shot busy-wheel; sleep 0.7; shot busy-later
+  say "the wheel scrolls while a page is sent again and again" not bar busy busy-wheel
+  say "which doesn't take it back" bar busy-wheel busy-later
+  wtype -k Right; sleep 0.3; shot busy-key; say "but a key does" not bar busy-later busy-key
+
   start shaders; page shaders; sleep 2; shot shaders1; sleep 0.5; shot shaders2
   say "a shader moves" not cmp -s "$shots/shaders1.png" "$shots/shaders2.png"
   preview() { pgrep -P $pid -f 'launcher-wallpaper preview'; }
@@ -88,7 +94,10 @@ inside() {
   # Our own page about the wallpaper, in the real program.
   kill $pid; wait $pid 2>/dev/null || true; export XDG_DATA_DIRS="$shots/none"
   "$bin/launcher-ui" --seconds 30 --show > "$shots/real.log" 2>&1 & pid=$!; until_yes 10 mapped; sleep 0.5
-  wtype wallpaper; sleep 0.4; wtype -k Return; sleep 4; shot wallpaper
+  wtype wallpaper; sleep 0.4; wtype -k Return; sleep 1; wheel 999; shot wallpaper-wheel; sleep 1.5; shot wallpaper-later
+  wheel -999; sleep 1.5; shot wallpaper
+  say "the wheel scrolls while the small pictures come" not bar wallpaper wallpaper-wheel
+  say "which don't take it back either" bar wallpaper-wheel wallpaper-later
   wtype -k Right; sleep 1.5; shot wallpaper-next; wtype -k Tab; sleep 0.3; wtype -k Right -k Right; sleep 1; shot wallpaper-slider
   wtype -k Escape; sleep 0.3; wtype wallpaper; sleep 0.4; wtype -k Return; sleep 1; "$bin/launcher" show zebra; sleep 0.5; shot wallpaper-prompt
   "$bin/launcher" quit
@@ -101,6 +110,9 @@ start() {
 }
 page() { wtype "page $1"; sleep 0.2; wtype -k Return; sleep 0.7; }
 click() { wlrctl pointer move -9999 -9999; wlrctl pointer move $(($1 * 4 / 5)) $(($2 * 4 / 5)); wlrctl pointer click left; } # a pixel of the screenshot
+wheel() { wlrctl pointer move -9999 -9999; wlrctl pointer move 768 400; wlrctl pointer scroll "$1" 0; sleep 0.3; }
+bar() { cmp -s <(edge "$1") <(edge "$2"); } # Is the scroll bar of both screenshots at the same place?
+edge() { magick "$shots/$1.png" -crop 8x600+1474+250 +repage rgb:-; }
 told() { local what; for what in "${@:-.}"; do grep -qE "^page .*$(sed 's/[(){}]/\\&/g' <<< "$what")" "$log" || return 1; done; }
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
 not() { ! "$@"; }

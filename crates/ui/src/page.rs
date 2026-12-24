@@ -89,6 +89,7 @@ impl Open {
 impl Panel {
     /// `Event::Page`, `Event::Card` and `Event::ClosePage`.
     pub fn page_changed(&mut self, event: Event, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let before = self.page_place();
         match event {
             Event::Page(page) => {
                 let page = Arc::unwrap_or_clone(page);
@@ -125,6 +126,27 @@ impl Panel {
         if let Some(window) = window {
             self.page_sync(window, cx);
         }
+        // News from a plugin may come every second. It must not take back what the user has scrolled.
+        if self.page_place() != before {
+            self.page_reveal();
+        }
+    }
+
+    /// The page and what has the focus on it.
+    fn page_place(&self) -> Option<(String, u64, Option<Stop>)> {
+        let state = &self.page.as_ref()?.state;
+        Some((state.page.provider.clone(), state.page.id, state.focus))
+    }
+
+    /// Scroll to what has the focus.
+    fn page_reveal(&self) {
+        let Some(open) = &self.page else { return };
+        if let Some((card, at)) = open.state.focus.and_then(|s| open.state.position(s))
+            && let Some(list) = open.lists.get(&card)
+        {
+            list.scroll_to_item(at, ScrollStrategy::Nearest);
+        }
+        open.reveal.set(true);
     }
 
     /// In a new window: make its text fields, and give the page the keyboard.
@@ -134,6 +156,7 @@ impl Panel {
             open.drag = None;
             open.state.reopened();
             self.page_sync(window, cx);
+            self.page_reveal();
         }
     }
 
@@ -187,6 +210,7 @@ impl Panel {
             Did::Pick(card, field) => self.page_pick(card, field, cx),
         }
         self.page_sync(window, cx);
+        self.page_reveal();
         true
     }
 
@@ -243,12 +267,6 @@ impl Panel {
             Some(t) => t.input.focus(window, cx),
             None => open.focus.focus(window, cx),
         }
-        if let Some((card, at)) = open.state.focus.and_then(|s| open.state.position(s))
-            && let Some(list) = open.lists.get(&card)
-        {
-            list.scroll_to_item(at, ScrollStrategy::Nearest);
-        }
-        open.reveal.set(true);
         self.page_left(cx);
     }
 
