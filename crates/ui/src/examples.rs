@@ -84,7 +84,7 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{CommandInfo, Did, Item, Log, examples, key}; // Not everything: the toolkit has a `test` of its own.
     use launcher_core::{Action, Entry, Kind, Source, State};
 
     fn app(title: &str) -> Item {
