@@ -1,0 +1,18 @@
+[package]
+name = "launcher-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+launcher-core.workspace = true
+launcher-app.workspace = true
+async-channel.workspace = true
+# The only crate that may touch GPUI. Kit and backend versions move on purpose, never by themselves.
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
+
+[[bin]]
+name = "launcher-ui"
+path = "src/main.rs"

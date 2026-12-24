@@ -1,0 +1,128 @@
+//! How a part of the launcher adds commands and search results.
+use crate::entry::{Block, Line, Tone};
+use crate::{Item, engine::Running};
+use serde_json::Value;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Apps, tools, windows, the plugin host: each is one provider. All calls come from background threads, never from the window's.
+pub trait Provider: Send + Sync + 'static {
+    fn id(&self) -> &str;
+
+    /// Results for the text in the prompt, best first, for each key press. An empty text means the prompt is empty: return what is worth
+    /// showing then, such as the most used apps. Aim for a few milliseconds and stop early when `query.cancelled()`.
+    fn search(&self, _query: &Query) -> Vec<Item> {
+        vec![]
+    }
+    /// True when a search may take longer than 10 ms. The window shows the others first.
+    fn slow(&self) -> bool {
+        false
+    }
+
+    /// Commands by their first word.
+    fn commands(&self) -> Vec<CommandInfo> {
+        vec![]
+    }
+    /// Lines without a command word that this provider runs: "$ ls", "18 * 1.21". Asked in the order the providers were added.
+    fn accepts(&self, _line: &str) -> bool {
+        false
+    }
+    /// Run a command, on a thread of its own. Return when it is finished; write to `out` meanwhile. An error becomes a red line.
+    fn run(&self, _call: &Call, _out: &Output) -> Result<(), String> {
+        Err("this can't be run".into())
+    }
+
+    /// Enter on an item with `Action::Activate`.
+    fn activate(&self, _data: &Value, _activation: &Activation) -> Result<After, String> {
+        Err("this can't be opened".into())
+    }
+
+    /// The window is about to show. A good moment to look for new apps or to start plugin workers.
+    fn opened(&self) {}
+}
+
+pub struct Query {
+    pub text: String,
+    pub(crate) number: u64,
+    pub(crate) latest: Arc<AtomicU64>,
+}
+
+impl Query {
+    pub fn new(text: &str) -> Query {
+        Query { text: text.into(), number: 0, latest: Arc::default() }
+    }
+    /// Another key was pressed: nobody wants this answer any more.
+    pub fn cancelled(&self) -> bool {
+        self.latest.load(Ordering::Relaxed) != self.number
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandInfo {
+    pub name: String,
+    /// "[<city>]"
+    pub usage: String,
+    pub about: String,
+}
+
+/// One command to run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Call {
+    /// The whole line, with aliases already replaced.
+    pub line: String,
+    /// The command word, or empty when the provider accepted the line itself.
+    pub name: String,
+    pub args: Vec<String>,
+    /// Everything after the command word, untouched.
+    pub rest: String,
+    /// The text of the command before the pipe.
+    pub input: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Activation {
+    /// An xdg-activation token, so that the compositor lets the new window have the focus.
+    pub token: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    Hide,
+    Stay,
+}
+
+/// Where a running command writes. Cheap to clone and usable from any thread. Block numbers count from 0 in the order they were added.
+#[derive(Clone)]
+pub struct Output(pub(crate) Arc<Running>);
+
+impl Output {
+    pub fn text(&self, text: &str) {
+        self.block(Block::Text(text.lines().map(Line::plain).collect()));
+    }
+    pub fn dim(&self, text: &str) {
+        self.block(Block::Text(text.lines().map(|l| Line::toned(l, Tone::Dim)).collect()));
+    }
+    pub fn big(&self, text: &str) {
+        self.block(Block::Big(crate::entry::clean(text)));
+    }
+    /// Add a block and get its number, for `set` and `append`.
+    pub fn block(&self, block: Block) -> usize {
+        self.0.block(block)
+    }
+    /// Replace a block, for progress and lines that update in place.
+    pub fn set(&self, number: usize, block: Block) {
+        self.0.set(number, block);
+    }
+    /// Add lines to a Text or Output block. The engine keeps the last 10,000 lines and sends updates in batches, so call it freely.
+    pub fn append(&self, number: usize, lines: Vec<Line>) {
+        self.0.append(number, lines);
+    }
+    /// The user asked to stop.
+    pub fn stopped(&self) -> bool {
+        self.0.stopped()
+    }
+    /// Called once when the user asks to stop, or at once if they already did: kill the program, close the connection.
+    pub fn on_stop(&self, action: impl FnOnce() + Send + 'static) {
+        self.0.on_stop(Box::new(action));
+    }
+}

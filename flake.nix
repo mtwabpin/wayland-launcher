@@ -29,7 +29,7 @@
 
       devShells.${system}.default = pkgs.mkShell {
         nativeBuildInputs = lib.attrValues newerRust ++ (with pkgs; [
-          pkg-config cmake
+          pkg-config cmake mold
           # Test tools
           jq grim wtype wlrctl wlr-randr wayland-utils cage sway imagemagick swaybg python3 strace gitleaks
         ]);
@@ -37,6 +37,8 @@
         LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
         # Shared machine: cap every build.
         CARGO_BUILD_JOBS = "4";
+        # A fast linker, for the dev shell only.
+        CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
       };
     };
 }
