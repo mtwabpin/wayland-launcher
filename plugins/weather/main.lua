@@ -10,15 +10,22 @@ local words = {
   [96] = "Thunderstorm with hail", [99] = "Thunderstorm with hail",
 }
 
+-- What went wrong, without the place in this file.
+local function get(url, options)
+  local ok, answer = pcall(http.json, url, options)
+  if not ok then error((tostring(answer):gsub("^main%.lua:%d+: ", "")), 0) end
+  return answer
+end
+
 local function find(city)
-  local answer = http.json("https://geocoding-api.open-meteo.com/v1/search", { query = { name = city, count = 1 }, cache = "30d" })
+  local answer = get("https://geocoding-api.open-meteo.com/v1/search", { query = { name = city, count = 1 }, cache = "30d" })
   local p = answer.results and answer.results[1]
   if not p then error("there is no place called “" .. city .. "”", 0) end
   return { name = p.country and p.name .. ", " .. p.country or p.name, latitude = p.latitude, longitude = p.longitude }
 end
 
 local function forecast(place)
-  return http.json("https://api.open-meteo.com/v1/forecast", {
+  return get("https://api.open-meteo.com/v1/forecast", {
     cache = "15m",
     query = {
       latitude = place.latitude, longitude = place.longitude, timezone = "auto", timeformat = "unixtime",

@@ -214,6 +214,9 @@ impl Http {
         let secure = (url.scheme() == "https" && !plain).then_some(host);
         let answer = web::ask(&addresses, secure, request, body, LIMIT, end).map_err(|e| match e.kind() {
             ErrorKind::TimedOut | ErrorKind::WouldBlock => format!("{host} didn't answer in time"),
+            ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable | ErrorKind::NetworkDown => {
+                format!("{host} can't be reached. Is there an internet connection?")
+            }
             _ => format!("{host}: {e}"),
         })?;
         if answer.body.len() > LIMIT {
