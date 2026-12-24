@@ -98,14 +98,14 @@ Five come with it:
 
 | | | Asks for |
 |---|---|---|
-| `todo` | A list of things to do, with due days | notifications |
-| `notes` | Write things down and find them again | nothing |
+| `todo` | A list of things to do, with due days | seeing what you type in the prompt, to find your todos; notifications |
+| `notes` | Write things down and find them again | seeing what you type after `n ` |
 | `weather` | Rain and temperature, and a warning before it rains | the weather service Open-Meteo, notifications |
-| `feeds` | News from the websites you choose | all websites, opening your browser |
-| `currency` | Money, with the reference rates of central banks | the rates from frankfurter.dev, the clipboard, only to copy a result |
+| `feeds` | News from the websites you choose | all websites, opening your browser, seeing what you type after `f ` |
+| `currency` | Money, with the reference rates of central banks | the rates from frankfurter.dev; seeing what you type in the prompt, to answer `20 usd to eur`; the clipboard, only to copy a result |
 
-Type `plugin add todo` in the launcher, read what it wants, and agree. `plugin` lists them all. To write your own, in Lua or JavaScript, see
-[docs/PLUGINS.md](docs/PLUGINS.md).
+Type `plugin add todo` in the launcher, read what it wants, switch off what you don't like, and agree. `plugin` lists them all.
+To write your own, in Lua or JavaScript, see [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## Licence
 Our code is [GPL-3.0-or-later](LICENSE). The shaders in `crates/shader/shaders` (all but `photo.frag`),
