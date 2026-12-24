@@ -297,8 +297,11 @@ fn search(text: &str, engine: &Engine) -> Vec<Item> {
     for (c, alias) in &all {
         let id = format!("{}:{}", if *alias { "alias" } else { "command" }, c.name);
         if args {
+            // One that takes nothing doesn't fit: “poweroff now” is a question of its provider, which has its own row. Plugins often don't say
+            // what their commands take.
+            let fits = rest.is_empty() || !c.usage.is_empty() || *alias || engine.runs(&c.name) == Some("plugins");
             // The command is known, so this line is the best answer there is.
-            if c.name == word {
+            if c.name == word && fits {
                 let about = if c.usage.is_empty() { c.about.clone() } else { format!("{} {}  {}", c.name, c.usage, c.about) };
                 let action = if rest.is_empty() { enter(c) } else { Action::Run(text.trim_end().into()) };
                 out.push(Item { matched: letters(word), ..item(id, text.trim_end().into(), &about, Kind::Command, EXACT, action) });
@@ -395,13 +398,26 @@ mod tests {
             "other"
         }
         fn commands(&self) -> Vec<CommandInfo> {
-            [("timer", "<time> [name]", "A countdown"), ("weather", "[city]", "Rain and temperature"), ("$", "<command>", "Shell")]
-                .map(|(a, b, c)| CommandInfo { name: a.into(), usage: b.into(), about: c.into() })
-                .into()
+            [
+                ("timer", "<time> [name]", "A countdown"), ("weather", "[city]", "Rain and temperature"), ("$", "<command>", "Shell"),
+                ("poweroff", "", "Switch the computer off"),
+            ]
+            .map(|(a, b, c)| CommandInfo { name: a.into(), usage: b.into(), about: c.into() })
+            .into()
         }
         fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
             out.text(&call.line);
             Ok(())
+        }
+    }
+
+    struct Plugins;
+    impl Provider for Plugins {
+        fn id(&self) -> &str {
+            "plugins"
+        }
+        fn commands(&self) -> Vec<CommandInfo> {
+            vec![CommandInfo { name: "feed".into(), usage: String::new(), about: String::new() }]
         }
     }
 
@@ -411,7 +427,7 @@ mod tests {
         fs::create_dir(dir.0.join("config")).unwrap();
         write(&dir, "[aliases]\nw = 'weather oslo'\nhelp2 = 'help'\ntick = 'timer 1m'\n");
         let commands = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
-        let (engine, events) = Engine::new(commands.config(), Arc::new(Memory::default()), vec![Arc::new(commands.clone()), Arc::new(Other)]);
+        let (engine, events) = Engine::new(commands.config(), Arc::new(Memory::default()), vec![Arc::new(commands.clone()), Arc::new(Other), Arc::new(Plugins)]);
         (dir, engine, events, commands)
     }
     fn write(dir: &Folder, text: &str) {
@@ -442,6 +458,9 @@ mod tests {
         assert_eq!(find("timer "), [("timer".into(), EXACT, Action::Fill("timer ".into()))]);
         assert_eq!(find("w oslo")[0].2, run("w oslo"));
         assert_eq!(find("rain"), [("weather".into(), ABOUT, run("weather"))]);
+        // Commands that take nothing.
+        assert_eq!((find("poweroff now"), find("poweroff ")[0].2.clone()), (vec![], run("poweroff")));
+        assert_eq!(find("feed now")[0].2, run("feed now"), "a plugin may not have said what its command takes");
         let choice = |text: &str| search(text, &engine)[0].choice;
         assert_eq!([choice("rain"), choice("weat")], [Choice::ByHand, Choice::Free], "a word of the description is no reason to run it");
         for nothing in ["", " ", "$ help", "firefox", "helpx y", "ra"] {

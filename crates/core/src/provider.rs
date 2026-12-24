@@ -28,6 +28,11 @@ pub trait Provider: Send + Sync + 'static {
     fn commands(&self) -> Vec<CommandInfo> {
         vec![]
     }
+    /// What the user can do about a line that nobody runs, as a whole sentence: how to add the plugin for it, or how to switch it on. None if it
+    /// means nothing to you either. Only asked when the line has failed, so it may take a moment.
+    fn hint(&self, _line: &str) -> Option<String> {
+        None
+    }
     /// Lines without a command word that this provider runs: "$ ls", "18 * 1.21". Asked in the order the providers were added.
     fn accepts(&self, _line: &str) -> bool {
         false

@@ -372,7 +372,8 @@ impl Engine {
                 let names = commands.iter().map(|c| &c.name).chain(config.aliases.keys()).map(String::as_str);
                 let hint = parse::closest(word, names).map(|c| format!(". Did you mean “{c}”?")).unwrap_or_default();
                 let short: String = if text.chars().count() > 80 { text.chars().take(79).chain(['…']).collect() } else { text.into() };
-                Err(format!("“{short}” isn't a command or an app{hint}"))
+                let help = self.providers.iter().find_map(|p| guard(|| Ok(p.hint(text))).ok().flatten());
+                Err(help.unwrap_or_else(|| format!("“{short}” isn't a command or an app{hint}")))
             }
         }
     }
@@ -472,6 +473,11 @@ impl Engine {
     }
     pub fn config(&self) -> Arc<crate::config::Config> {
         self.shared.config.lock().unwrap().clone()
+    }
+    /// The id of the provider that runs a command.
+    pub(crate) fn runs(&self, command: &str) -> Option<&str> {
+        let at = self.commands.lock().unwrap().by_name.get(command).copied()?;
+        Some(self.providers[at].id())
     }
     pub fn set_config(&self, config: crate::config::Config) {
         let _one = self.configuring.lock().unwrap();
@@ -796,6 +802,9 @@ mod tests {
             self.0.lock().unwrap().push((page, event));
         }
     }
+        fn hint(&self, line: &str) -> Option<String> {
+            (line == "weather tokyo").then(|| "Type “plugin add weather” first".into())
+        }
 
     #[test]
     fn lines() {
@@ -838,6 +847,7 @@ mod tests {
             let State::Failed(e) = run(line).1 else { panic!("{line}") };
             assert!(e.contains(part), "{line}: {e}");
         }
+            ("wether tokyo", "isn't a command"), ("weather tokyo", "Type “plugin add weather” first"),
         let token = Activation { token: Some("t".into()) };
         assert_eq!(done(&rx, engine.submit_with("args 1 | up", token).unwrap()).0.text(), "TOKEN SOME(\"T\")");
         // The first half of a pipe can be stopped too.
