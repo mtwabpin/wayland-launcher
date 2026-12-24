@@ -342,7 +342,7 @@ impl Timers {
             }
             _ => (What::Stopwatch, clock.wall, rest.into()),
         };
-        let name: String = clean(&name).chars().take(LONGEST_NAME).collect();
+        let name: String = clean(name.trim_matches('"')).chars().take(LONGEST_NAME).collect();
         let id = {
             let mut list = self.list.lock().unwrap();
             if list.pending.len() >= MOST {
@@ -388,7 +388,7 @@ impl Timers {
     fn stopped(&self, id: u64) {
         let mut list = self.list.lock().unwrap();
         let Some(i) = list.pending.iter().position(|p| p.saved.id == id) else { return };
-        if self.engine().is_none_or(|e| ending(&e)) {
+        if self.engine().is_none_or(|e| e.ending()) {
             list.pending[i].live = None; // It stays in the file, and goes on after the restart.
             return;
         }
@@ -444,11 +444,6 @@ impl Timers {
         };
         out.block(Block::List(all.iter().map(item).collect()));
     }
-}
-
-fn ending(engine: &Engine) -> bool {
-    let _ = engine;
-    false
 }
 
 /// Its entry in the log says how far it got.
@@ -693,6 +688,11 @@ mod tests {
         let log = t.engine.log(None, 10);
         assert!(log.iter().any(|e| e.text().contains("time is up") && e.text().ends_with(", 1 h ago")), "{log:?}");
         assert!(log.iter().any(|e| e.state == State::Running && e.source == Source::Timer));
+
+        // Quitting is not stopping.
+        t.engine.end();
+        wait(|| t.engine.running().is_empty());
+        assert_eq!(t.saved().len(), 1);
 
         std::fs::write(&path, "{ not json").unwrap();
         let t = Test::new(path.clone());

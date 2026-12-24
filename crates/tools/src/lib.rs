@@ -153,7 +153,10 @@ impl Provider for Tools {
         if matches!(call.name.as_str(), "timer" | "remind" | "stopwatch") {
             return self.timers.run(&call.name, &call.rest, &call.line, out);
         }
-        let found = if call.name.is_empty() { answer(&call.line, false) } else { asked(&call.name, &call.rest) };
+        let found = if call.name.is_empty() { answer(&call.line, false) } else {
+            // "$ cat amounts | convert" asks about what comes through the pipe.
+            asked(&call.name, call.input.as_deref().filter(|_| call.rest.is_empty()).unwrap_or(&call.rest))
+        };
         let found = found.ok_or_else(|| format!("“{}” can't be calculated", call.line))??;
         out.big(&found.shown);
         if found.explain {
@@ -184,6 +187,7 @@ mod tests {
         let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(tools)]);
         for (line, state, block) in [
             ("100/8", State::Done, Block::Big("12.5".into())),
+            ("calc 6*7 | calc", State::Done, Block::Big("42".into())),
             ("calc pi", State::Done, Block::Big("3.1415926536".into())),
             ("convert 1 GB to MB", State::Done, Block::Big("1,000 MB".into())),
             ("date 24 dec 2026", State::Done, Block::Big("Thursday 24 December 2026".into())),
