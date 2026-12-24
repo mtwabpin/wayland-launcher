@@ -1,23 +1,30 @@
 //! GLSL shaders without a window: the gallery, their settings, compiling, drawing, images. No Wayland and no GPUI.
 //! Everything that draws runs in the `launcher-wallpaper` program, so that a crash in the graphics driver can't take the launcher down.
 pub mod client;
+pub mod dmabuf;
 pub mod egl;
 pub mod export;
 pub mod gallery;
 pub mod guard;
 pub mod header;
 pub mod photo;
+pub mod preview;
+pub mod provider;
 pub mod renderer;
 pub mod saved;
+pub mod thumbs;
 pub mod tokens;
 
 pub use export::{Order, Studio};
 pub use gallery::{Gallery, Source};
 pub use header::{Header, Param};
+pub use preview::{Preview, Scene, Shot};
+pub use provider::Shaders;
 pub use renderer::{Canvas, Frame, Part, Photo, Renderer, Shader};
 pub use saved::{Choice, Saved};
 
 use launcher_core::theme::Theme;
+use std::collections::BTreeMap;
 
 /// Where the clock of a shader starts, in seconds. At 0 many scenes are still empty.
 pub const START: f64 = 14.0;
@@ -55,6 +62,20 @@ pub fn date(hour: Option<f32>) -> [f32; 4] {
     };
     let seconds = hour.map_or((tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec) as f32, |h| h * 3600.0);
     [tm.tm_year as f32 + 1900.0, tm.tm_mon as f32 + 1.0, tm.tm_mday as f32, seconds]
+}
+
+/// Settings the way people type them: speed=0.5, fit=whole. The header knows the names and choices.
+pub fn settings<S: AsRef<str>>(header: &Header, pairs: &[S]) -> Result<BTreeMap<String, f32>, String> {
+    let one = |pair: &str| {
+        let (name, value) = pair.split_once('=').ok_or_else(|| format!("a setting looks like speed=0.5, not “{pair}”"))?;
+        let Some(p) = header.params.iter().find(|p| p.id == name) else {
+            let names: Vec<&str> = header.params.iter().map(|p| p.id.as_str()).collect();
+            let has = if names.is_empty() { "it has no settings".into() } else { format!("it has {}", names.join(", ")) };
+            return Err(format!("this shader has no setting “{name}”, {has}"));
+        };
+        Ok((name.to_string(), p.read(value)?))
+    };
+    pairs.iter().map(|p| one(p.as_ref())).collect()
 }
 
 /// "3840x2160"
