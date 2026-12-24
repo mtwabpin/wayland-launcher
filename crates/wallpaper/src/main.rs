@@ -94,8 +94,8 @@ fn run(command: &str, mut a: Args) -> Result<String, String> {
             Wallpaper::Set { output, shader, params, photo }
         }
         "off" => Wallpaper::Set { output: a.text("--output")?, shader: "off".into(), params: BTreeMap::new(), photo: None },
-        "pause" => Wallpaper::Pause { why: a.text("--why")?.unwrap_or("user".into()) },
-        "resume" => Wallpaper::Resume { why: a.text("--why")?.unwrap_or("user".into()) },
+        "pause" => Wallpaper::Pause { why: a.text("--why")?.unwrap_or(app::USER.into()) },
+        "resume" => Wallpaper::Resume { why: a.text("--why")?.unwrap_or(app::USER.into()) },
         "power" => {
             let old = Saved::load(&Saved::path()).power;
             let battery = match a.text("--battery")?.as_deref() {
