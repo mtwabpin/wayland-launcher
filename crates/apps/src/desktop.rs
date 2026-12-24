@@ -1,15 +1,12 @@
 //! Desktop entries: finding the files and reading them, by the freedesktop Desktop Entry Specification 1.5.
 use crate::env::Env;
-use crate::exec;
+use crate::{exec, file};
 use launcher_core::entry::clean;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, Metadata};
-use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-/// Bigger files aren't desktop entries. The largest real ones have about 100 kB of translations.
-const MAX_FILE: u64 = 1024 * 1024;
 const MAX_FILES: usize = 20_000;
 const MAX_DEPTH: usize = 6;
 /// Longer names and too many keywords only slow the search down.
@@ -37,6 +34,8 @@ pub struct App {
     pub shown: bool,
     /// Which kinds of files and links it opens: "text/html", "x-scheme-handler/https".
     pub mimes: Vec<String>,
+    /// The app id its windows have, when that isn't its own id.
+    pub window: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -125,7 +124,7 @@ fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<Found>) {
         let Ok(m) = fs::metadata(&path) else { continue }; // A link to nowhere.
         if m.is_dir() && depth < MAX_DEPTH {
             walk(&path, &format!("{prefix}{name}-"), depth + 1, out);
-        } else if entry && m.is_file() && m.len() <= MAX_FILE {
+        } else if entry && file::fits(&m, file::LARGEST) {
             out.push(Found { id: format!("{prefix}{name}"), stamp: stamp(&m), file: path });
         }
     }
@@ -143,11 +142,8 @@ pub fn load(found: &[Found], session: &Session) -> Vec<App> {
         if seen.contains(&f.id) {
             continue;
         }
-        let mut text = vec![];
-        if fs::File::open(&f.file).and_then(|file| file.take(MAX_FILE).read_to_end(&mut text)).is_err() {
-            continue;
-        }
-        match read(&String::from_utf8_lossy(&text), session) {
+        let Ok(text) = file::read(&f.file) else { continue };
+        match read(&text, session) {
             Ok(app) => {
                 seen.insert(&f.id);
                 apps.extend(app.map(|app| App { id: f.id.clone(), file: f.file.clone(), ..app }));
@@ -218,6 +214,7 @@ pub fn read(text: &str, session: &Session) -> Result<Option<App>, String> {
         terminal: is("Terminal"),
         shown: !is("NoDisplay") && wanted(main, session),
         mimes: main.get("MimeType").map_or(vec![], |m| list(m)),
+        window: main.get("StartupWMClass").map(|w| text_value(w)).unwrap_or_default(),
         actions: actions.collect(),
         name,
         keywords,
