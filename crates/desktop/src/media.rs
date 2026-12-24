@@ -1,6 +1,6 @@
 //! Music and video players, over MPRIS.
 use crate::bus::{Bus, Buses, Properties, explain};
-use crate::controls::Group;
+use crate::controls::{Group, row};
 use launcher_core::entry::clean;
 use launcher_core::{Action, Block, Call, Icon, Item, Kind, Output};
 use std::collections::HashMap;
@@ -10,6 +10,8 @@ use zbus::OwnedVariant;
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const ROOT: &str = "org.mpris.MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+/// What people type for “skip”.
+const NEXT: &str = "next";
 
 pub struct Media {
     buses: Buses,
@@ -72,7 +74,7 @@ impl Media {
     }
 
     fn tell(&self, player: &Player, method: &str) -> Result<(), String> {
-        self.buses.on_session(async |bus| bus.call((&player.service, PATH, PLAYER), method, &()).await).map_err(|e| explain(&player.name, &e))
+        self.buses.on_session(async |bus| bus.call((&player.service, PATH, PLAYER), method, &()).await).map_err(|e| explain(&format!("The player {}", player.name), &e))
     }
 }
 
@@ -138,17 +140,31 @@ impl Group for Media {
             ("playing", "[<player>]", "What is playing. Enter pauses it or goes on"),
             ("play", "[<player>]", "Go on playing"),
             ("pause", "[<player>]", "Pause everything that plays"),
-            // Not “next”: that begins a date, such as “next friday”.
-            ("skip", "[<player>]", "The next song or video"),
+            ("skip", "[<player>]", "Go on to the song or video after this one"),
             ("previous", "[<player>]", "The previous song or video"),
         ]
     }
 
+    /// “next” is no command, because it begins a date, such as “next friday”. Alone it means the next song.
+    fn accepts(&self, line: &str) -> bool {
+        line.trim() == NEXT
+    }
+    fn search(&self, text: &str) -> Vec<Item> {
+        if text.is_empty() || !NEXT.starts_with(text) {
+            return vec![];
+        }
+        // As for a command: its name, or its beginning.
+        let score = if text == NEXT { 1500 } else { 790 };
+        let matched = (0..text.len() as u32).collect();
+        vec![Item { title: NEXT.into(), matched, score, action: Action::Run(NEXT.into()), ..row(NEXT, "", "The next song or video".into()) }]
+    }
+
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
+        let name = if call.name.is_empty() { "skip" } else { &call.name };
         let players = self.players(&call.args.join(" "))?;
         let first = &players[0];
-        let cant = |what: &str| Err(format!("{} can't {what} now", first.name));
-        match call.name.as_str() {
+        let cant = |what: &str| Err(format!("The player {} can't {what} now", first.name));
+        match name {
             "playing" => drop(out.block(Block::List(players.iter().map(Player::item).collect()))),
             "play" if first.status == Status::Playing => out.text(&format!("{} is playing already", first.song())),
             "play" if !first.can.play => return cant("play"),
@@ -170,7 +186,7 @@ impl Group for Media {
             "skip" if !first.can.next => return cant("go to the next one"),
             "previous" if !first.can.previous => return cant("go to the previous one"),
             _ => {
-                let (method, which) = if call.name == "skip" { ("Next", "next") } else { ("Previous", "previous") };
+                let (method, which) = if name == "skip" { ("Next", "next") } else { ("Previous", "previous") };
                 self.tell(first, method)?;
                 out.text(&format!("{} goes to the {which} one", first.name));
             }
@@ -182,7 +198,8 @@ impl Group for Media {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{TestBus, run};
+    use crate::testing::{Desk, TestBus, run};
+    use launcher_core::{Source, State};
     use std::sync::{Arc, Mutex};
     use zbus::Variant;
 
@@ -254,10 +271,16 @@ mod tests {
         assert_eq!(run(&media, "play tape").unwrap(), "Playing “Blue Train” by John Coltrane, Lee Morgan in tape");
         assert_eq!(asked(&tape), ["play"]);
         assert!(run(&media, "play").unwrap().contains("is playing already"));
-        assert_eq!(run(&media, "skip").unwrap_err(), "firefox.instance_1 can't go to the next one now");
+        assert_eq!(run(&media, "skip").unwrap_err(), "The player firefox.instance_1 can't go to the next one now");
         run(&media, "skip TAPE").unwrap();
         run(&media, "previous tape").unwrap();
         assert_eq!(asked(&tape), ["next", "previous"]);
+        // “next” does the same as a whole line. With more behind it, it isn't about music.
+        let desk = Desk::new(Media::new(&bus.buses()), &[]);
+        let failed = |line: &str| if let State::Failed(why) = desk.run(line, Source::User).state { why } else { String::new() };
+        assert_eq!(failed("next"), "The player firefox.instance_1 can't go to the next one now");
+        assert!(failed("next friday").contains("isn't a command"));
+        assert_eq!(["next", "ne"].map(|text| desk.search(text)[0].title.clone()), ["next", "next"]);
         assert_eq!(run(&media, "pause").unwrap(), "Paused firefox.instance_1");
         assert_eq!((asked(&film), asked(&tape)), (vec!["pause".to_string()], vec![]));
         assert_eq!(run(&media, "pause tape").unwrap(), "Nothing is playing");
