@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 async-channel.workspace = true
+nucleo-matcher = { version = "=0.3.1", default-features = false, features = ["unicode-normalization", "unicode-casefold"] }
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true

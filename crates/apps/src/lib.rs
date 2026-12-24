@@ -17,9 +17,9 @@ pub use url::open_url;
 use desktop::{App, Found, Session};
 use env::Env;
 use launcher_core::config::Config;
+use launcher_core::matching::{Search, Texts};
 use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, Provider, Query};
 use memory::Memory;
-use search::{Search, Texts};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -35,6 +35,8 @@ pub struct Apps(Arc<Inner>);
 struct Inner {
     env: Env,
     apps: RwLock<Arc<Vec<Ready>>>,
+    /// Apps that are never offered, but have windows like any other.
+    helpers: RwLock<Arc<Vec<Ready>>>,
     /// The files the list was made from. Held while loading, so that two loads don't cross.
     found: Mutex<Vec<Found>>,
     memory: Mutex<Memory>,
@@ -71,6 +73,7 @@ impl Apps {
         Apps(Arc::new(Inner {
             env,
             apps: RwLock::default(),
+            helpers: RwLock::default(),
             found: Mutex::default(),
             memory: Mutex::new(Memory::load(state)),
             saving: Mutex::default(),
@@ -78,6 +81,28 @@ impl Apps {
             engine: OnceLock::new(),
         }))
     }
+
+    /// Name and icon of the app that a window belongs to, by the window's app id. From memory, so it may be asked at any time.
+    pub fn of_window(&self, app_id: &str) -> Option<(String, Icon)> {
+        let wanted = small_id(app_id);
+        if wanted.is_empty() {
+            return None;
+        }
+        let last = |id: &str| id.rsplit('.').next().unwrap_or_default().to_string();
+        let (apps, helpers) = (self.0.apps(), self.0.helpers());
+        let find = |fits: &dyn Fn(&str, &Ready) -> bool| apps.iter().chain(helpers.iter()).find(|r| fits(&small_id(&r.app.id), r));
+        let found = find(&|id, _| id == wanted)
+            .or_else(|| find(&|_, r| r.app.window.to_lowercase() == wanted))
+            // "firefox" and "org.mozilla.firefox" are the same, "org.a.viewer" and "org.b.viewer" are not.
+            .or_else(|| find(&|id, _| last(id) == wanted || id == last(&wanted)))?;
+        Some((found.title.clone(), found.icon.clone()))
+    }
+}
+
+/// Without ".desktop", in small letters.
+fn small_id(id: &str) -> String {
+    let id = id.to_lowercase();
+    id.strip_suffix(".desktop").unwrap_or(&id).into()
 }
 
 impl Inner {
@@ -89,8 +114,7 @@ impl Inner {
         if *found == now {
             return;
         }
-        let mut apps = desktop::load(&now, &Session::new(&self.env));
-        apps.retain(|a| a.shown);
+        let apps = desktop::load(&now, &Session::new(&self.env));
         *found = now;
         // The apps first, with the icons known so far. Looking for icons takes longer.
         let known: HashMap<String, Icon> = self.apps().iter().map(|r| (r.app.icon.clone(), r.icon.clone())).collect();
@@ -106,12 +130,14 @@ impl Inner {
             let make = |app: App| {
                 let title = memory.names.get(&app.id).unwrap_or(&app.name).clone();
                 let (pinned, hidden) = (memory.pinned.contains(&app.id), memory.hidden.contains(&app.id));
-                Ready { icon: icon(&app.icon), texts: Texts::new(&app, &title), title, pinned, hidden, app }
+                Ready { icon: icon(&app.icon), texts: search::texts(&app, &title), title, pinned, hidden, app }
             };
             apps.map(make).collect()
         };
         ready.sort_by_cached_key(|r| (r.title.to_lowercase(), r.app.id.clone())); // What a search finds equally good stays in this order.
-        *self.apps.write().unwrap() = Arc::new(ready);
+        let (apps, helpers) = ready.into_iter().partition(|r| r.app.shown);
+        *self.apps.write().unwrap() = Arc::new(apps);
+        *self.helpers.write().unwrap() = Arc::new(helpers);
     }
 
     /// Something the user wants to have different. Shown at once, and kept.
@@ -119,9 +145,10 @@ impl Inner {
         let _no_loading = self.found.lock().unwrap();
         change(&mut self.memory.lock().unwrap());
         let saved = self.save();
-        let apps = self.apps();
-        let icons: HashMap<&str, &Icon> = apps.iter().map(|r| (r.app.icon.as_str(), &r.icon)).collect();
-        self.publish(apps.iter().map(|r| r.app.clone()), |name| icons[name].clone());
+        let (apps, helpers) = (self.apps(), self.helpers());
+        let all = || apps.iter().chain(helpers.iter());
+        let icons: HashMap<&str, &Icon> = all().map(|r| (r.app.icon.as_str(), &r.icon)).collect();
+        self.publish(all().map(|r| r.app.clone()), |name| icons[name].clone());
         saved.map_err(|e| format!("this works until the launcher ends, but it couldn't be saved: {e}"))
     }
 
@@ -157,6 +184,10 @@ impl Inner {
 
     fn apps(&self) -> Arc<Vec<Ready>> {
         self.apps.read().unwrap().clone()
+    }
+
+    fn helpers(&self) -> Arc<Vec<Ready>> {
+        self.helpers.read().unwrap().clone()
     }
 
     /// Starts an app or one of its actions, and remembers that it was used.
@@ -382,6 +413,34 @@ mod tests {
         entry(&t, "two/applications/new.desktop", "Renamed", "Exec=a");
         apps.opened();
         assert_eq!((titles(&apps, "new").len(), titles(&apps, "renamed").len()), (0, 1));
+    }
+
+    #[test]
+    fn knows_whose_window_it_is() {
+        let t = Folder::new("windows");
+        for (id, name, rest) in [
+            ("org.mozilla.firefox", "Firefox", "Exec=a\nIcon=fox"), ("code", "Editor", "Exec=a\nStartupWMClass=Code - OSS"), ("Calc", "Calculator", "Exec=a"),
+            ("org.a.viewer", "Viewer A", "Exec=a"), ("helper", "Helper", "Exec=a\nNoDisplay=true"), ("hidden", "Hidden", "Exec=a\nHidden=true"),
+            ("wrapped", "Wrapped", "Exec=a\nStartupWMClass=calc"),
+        ] {
+            entry(&t, &format!("one/applications/{id}.desktop"), name, rest);
+        }
+        let fox = t.file("one/icons/hicolor/scalable/apps/fox.svg", "x");
+        let apps = apps(&t);
+        assert_eq!(apps.of_window("code"), None); // Nothing is loaded yet.
+        apps.opened();
+        assert_eq!(apps.of_window("firefox"), Some(("Firefox".into(), Icon::File(fox))));
+        let name = |id: &str| apps.of_window(id).map(|w| w.0).unwrap_or_default();
+        for (id, want) in [
+            ("org.mozilla.Firefox", "Firefox"), ("org.mozilla.firefox.desktop", "Firefox"), ("Code", "Editor"), ("code - oss", "Editor"), ("CALC", "Calculator"),
+            ("org.example.Calc", "Calculator"), ("viewer", "Viewer A"), ("org.b.viewer", ""), ("helper", "Helper"), ("hidden", ""), ("", ""), (".", ""),
+            ("org.", ""), (".desktop", ""), ("mozilla", ""),
+        ] {
+            assert_eq!(name(id), want, "{id:?}");
+        }
+        assert!(!titles(&apps, "").contains(&"Helper".to_string()));
+        apps.0.change(|m| drop(m.names.insert("code.desktop".into(), "Mine".into()))).unwrap();
+        assert_eq!((name("code"), name("helper")), ("Mine".into(), "Helper".into()));
     }
 
     #[test]

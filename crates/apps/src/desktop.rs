@@ -37,6 +37,8 @@ pub struct App {
     pub shown: bool,
     /// Which kinds of files and links it opens: "text/html", "x-scheme-handler/https".
     pub mimes: Vec<String>,
+    /// The app id its windows have, when that isn't its own id.
+    pub window: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -218,6 +220,7 @@ pub fn read(text: &str, session: &Session) -> Result<Option<App>, String> {
         terminal: is("Terminal"),
         shown: !is("NoDisplay") && wanted(main, session),
         mimes: main.get("MimeType").map_or(vec![], |m| list(m)),
+        window: main.get("StartupWMClass").map(|w| text_value(w)).unwrap_or_default(),
         actions: actions.collect(),
         name,
         keywords,
