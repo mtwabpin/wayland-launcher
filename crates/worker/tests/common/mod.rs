@@ -73,8 +73,7 @@ impl Launcher {
         let home = dir.join("launcher");
         let options = Options { folder: home.join("plugins"), shipped, database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
         let plugins = Arc::new(Plugins::of(user, options).unwrap());
-        let config = Config { plugins: true, ..Config::default() }; // They are off by themselves.
-        let (engine, events) = Engine::new(config, log.clone(), vec![plugins.clone()]);
+        let (engine, events) = Engine::new(Config::default(), log.clone(), vec![plugins.clone()]);
         Launcher { engine, plugins, events, dir, others: Default::default(), log }
     }
 

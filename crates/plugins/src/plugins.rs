@@ -225,8 +225,7 @@ fn prepare(host: &Arc<Host>, plugin: &Arc<Plugin>) {
 }
 
 /// What the log says when somebody wants a plugin and the setting is off.
-pub const OFF: &str = "Plugins are off: they are experimental, and the sandbox they run in is still being fixed. To try them anyway, put \
-    “plugins = true” into config.toml and restart the launcher, and use only plugins that you wrote or read yourself.";
+pub const OFF: &str = "Plugins are off. To use them, remove “plugins = false” from config.toml and restart the launcher";
 
 /// Takes the place of `Plugins` while the setting `plugins` is off. Nothing of a plugin is read or started: this only answers.
 pub struct Off;
@@ -236,7 +235,7 @@ impl Provider for Off {
         crate::ID
     }
     fn commands(&self) -> Vec<CommandInfo> {
-        vec![CommandInfo { usage: String::new(), about: "Plugins are off, because their sandbox is still being fixed".into(), ..manage::info() }]
+        vec![CommandInfo { usage: String::new(), about: "Plugins are off in the settings".into(), ..manage::info() }]
     }
     fn run(&self, _: &Call, _: &Output) -> Result<(), String> {
         Err(OFF.into())

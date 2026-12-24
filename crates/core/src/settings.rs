@@ -510,8 +510,8 @@ mod tests {
             let l = p.read(&format!("web_search = \"{address}\""));
             assert_eq!((l.problems.is_empty(), l.config.web_search == address), (fine, fine), "{address} {:?}", l.problems);
         }
-        // Only a plain `true` switches plugins on.
-        assert!(p.read("plugins = true").config.plugins && !p.read("").config.plugins);
+        // Whoever wants them off and makes a mistake gets them off.
+        assert!(p.read("plugins = true").config.plugins && p.read("").config.plugins && !p.read("plugins = false").config.plugins);
         for wrong in ["'true'", "1", "'on'", "[true]"] {
             let l = p.read(&format!("plugins = {wrong}"));
             assert!(!l.config.plugins && l.problems[0].contains("true or false"), "{wrong} {:?}", l.problems);

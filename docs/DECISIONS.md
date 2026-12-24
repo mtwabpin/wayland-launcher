@@ -26,8 +26,9 @@ Choices made while building, one line each with the reason. The big ones (langua
   close that gap. But it wants a first approval by a person at the keyboard, so it wasn't tried yet, and may come later as an option.
 - **Letters typed while Super is still down go to the compositor's shortcuts,** as with any program. Switching the shortcuts off for a moment was tried
   and left out: in 6 of 25 rounds letters were lost in the middle, when the window took over the keyboard.
-- **Plugins are off until their sandbox is closed** (setting `plugins`). A review found ways out of it, and a warning protects nobody. They come
-  back when each of those is closed and tested, and the reviewer has tried again.
+- **Plugins were off in drops 2 and 3 and are on from drop 4** (setting `plugins`). A review had found ways around their permissions, and a warning
+  protects nobody. Each of those is closed and has a test, and the reviewer has tried again. With `plugins = false` nothing of a plugin is read
+  or started.
 - **Official plugins lie beside the launcher, switched off** (from drop 3). `plugin add todo` switches one on and asks for its permissions: nothing
   runs or shows up in the search that the user didn't choose, and an update of the launcher updates them.
 - **A plugin has 30 seconds to start,** because the kernel can hold up a new sandbox for many seconds on a busy computer, and an error would blame
