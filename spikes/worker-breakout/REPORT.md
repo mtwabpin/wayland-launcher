@@ -30,6 +30,16 @@ intended calls, plus two inert kernel-internal trampoline syscalls (finding B1).
 
 ---
 
+## Status after this review (added by the lead)
+
+Line numbers below refer to the code as reviewed. Fixed in `spikes/worker` since then, and both scripts rerun:
+
+- **F1:** `worker-lab run` shows control characters instead of obeying them. The launcher needs the same rule wherever it shows plugin text.
+- **N1:** `print` goes to the log and `warn` is gone.
+- **N3:** a run may read at most 16 MiB of files, then ends with `Flood`.
+- **N4:** times reported by a worker are forced into the range from the last known moment to now.
+- **B1:** nothing to fix. The kernel exempts these two calls from every seccomp filter.
+
 ## Findings (worst first)
 
 ### F1 — `log()` forwards arbitrary control bytes, incl. terminal escape sequences (attacker A, low, output hygiene)
@@ -63,9 +73,9 @@ intended calls, plus two inert kernel-internal trampoline syscalls (finding B1).
   killed by seccomp (SIGSYS) **except** the 12 intended allow-listed calls — and nr 335/336.
 - **Result (proven).** nr 335 (`uretprobe`) and nr 336 (`uprobe`) behave **identically with seccomp on
   and off** (335 → the kernel raises `SIGILL`; 336 → returns `EPROTO`). An authoritative BPF simulation of
-  the exact filter (`vehicle/dumpbpf.rs`) says the filter *would* kill both; since on == off, the normal
-  syscall-entry seccomp hook simply never gates them — they are the kernel's internal uprobe/uretprobe
-  trampoline syscalls, dispatched off the fast path.
+  the exact filter (`vehicle/dumpbpf.rs`) says the filter *would* kill both; the cause is in the kernel, on
+  purpose: `seccomp_uprobe_exception()` (`kernel/seccomp.c:744` in 6.18) exempts both numbers from every
+  filter, so that debug probes don't break sandboxed programs. No filter of ours can change that.
 - **Impact (plain words).** **None as an escape.** `uretprobe` only crashes the (already sandboxed)
   worker with SIGILL — and `PR_SET_DUMPABLE(0)` (`sandbox.rs:94`) means no core-dump leak; `uprobe`
   returns an error and does nothing. Neither yields any file, network, exec, process or memory capability.

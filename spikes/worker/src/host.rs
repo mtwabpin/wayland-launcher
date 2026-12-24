@@ -285,8 +285,10 @@ impl Worker {
         match self.next(deadline) {
             Ok((proto::READY, b)) if b.len() == 56 => {
                 self.times.ready = now_ns();
+                let mut last = self.times.spawn;
                 for (i, c) in b.chunks(8).enumerate() {
-                    self.times.steps[i] = u64::from_le_bytes(c.try_into().unwrap());
+                    last = reported(u64::from_le_bytes(c.try_into().unwrap()), last);
+                    self.times.steps[i] = last;
                 }
                 Ok(())
             }
@@ -344,7 +346,8 @@ impl Worker {
                 }
                 proto::DONE if body.len() >= 17 => {
                     let time = |i: usize| u64::from_le_bytes(body[i..i + 8].try_into().unwrap());
-                    (self.times.script_start, self.times.script_end) = (time(1), time(9));
+                    self.times.script_start = reported(time(1), self.times.sent);
+                    self.times.script_end = reported(time(9), self.times.script_start);
                     let end = match body[0] {
                         proto::DONE_OK => End::Done,
                         proto::DONE_TIMEOUT => End::TimeLimit,
@@ -487,6 +490,12 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.reap();
     }
+}
+
+/// A time the worker reports about itself, forced into the range from an earlier moment to now. A hostile
+/// worker can still lie within it, but subtracting two of them can't go wrong.
+fn reported(time: u64, earlier: u64) -> u64 {
+    time.clamp(earlier, now_ns().max(earlier))
 }
 
 fn check(rc: c_int, what: &str) -> Result<(), String> {
