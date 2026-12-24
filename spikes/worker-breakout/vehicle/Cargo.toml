@@ -1,0 +1,33 @@
+# Attacker-B vehicle. NO mlua / rquickjs: the engine is irrelevant to the syscall & parent attack
+# surface, and dropping it keeps the build light. Sandbox crates pinned to the same versions as
+# spikes/worker so the copied host.rs/sandbox.rs/proto.rs compile unchanged.
+[package]
+name = "native-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "native_probe"
+path = "src/lib.rs"
+
+[[bin]]
+name = "probe-worker"
+path = "src/bin/probe-worker.rs"
+
+[[bin]]
+name = "native-lab"
+path = "src/bin/native-lab.rs"
+
+# Authoritative, worker-free simulation of the seccomp filter over every syscall number.
+[[bin]]
+name = "dumpbpf"
+path = "src/bin/dumpbpf.rs"
+
+[dependencies]
+libc = "=0.2.192"
+landlock = "=0.4.8"
+seccompiler = "=0.5.0"
+
+[profile.release]
+opt-level = 2

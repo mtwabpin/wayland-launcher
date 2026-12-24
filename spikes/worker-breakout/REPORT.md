@@ -15,9 +15,18 @@ worker (attacker B) could read a planted file outside the grant, open a socket, 
 touch another process, outlive its parent, escape the time limit, or exceed the memory limit. The
 design is layered and the layers are genuinely redundant (see "what held").
 
-One real but **low-severity, non-escape** finding (F1) and two notes (N1, N2) are below. `run.sh`
-reproduces F1 with a control and then shows every core guarantee holding, each with its own control,
-in a few seconds. It exits non-zero only if a core guarantee ever breaks.
+Low-severity, non-escape findings (F1, B1) and notes (N1–N4) are below. Two scripts reproduce everything:
+`run.sh` (attacker A, drives the real worker) and `run-native.sh` (attacker B, an **independent** native
+vehicle — see `vehicle/PATCH.md`). Both exit non-zero only if a core guarantee actually breaks.
+
+**Independence update (addressing the earlier gap):** the attacker-B results no longer rest on the
+author's `hostile` build or its pass table. `run-native.sh` assembles its own vehicle that copies
+`host.rs`/`sandbox.rs`/`proto.rs` byte-for-byte from `spikes/worker` and replaces the Lua/JS engine with a
+native probe that runs at the exact post-`sandbox::enter()` point. It (1) **simulates the seccomp BPF over
+every syscall number** with no worker in the loop, (2) **sweeps all 463 x86_64 numbers + x32 + int 0x80**
+one fresh worker each, (3) probes the arguments of every allowed call, and (4) attacks the parent with raw
+hostile message sequences. Result: the reachable syscall set under `layer::ALL` is **exactly** the 12
+intended calls, plus two inert kernel-internal trampoline syscalls (finding B1). Nothing got through.
 
 ---
 
@@ -48,6 +57,26 @@ in a few seconds. It exits non-zero only if a core guarantee ever breaks.
   the right layer and correctly is not involved.
 - **Confidence.** Proven on this machine.
 
+### B1 — two kernel-internal syscalls (`uprobe` 336, `uretprobe` 335) reach the kernel regardless of seccomp (attacker B, informational, no escape)
+
+- **What I did.** Swept every x86_64 syscall number in a fresh fully-sandboxed worker. Every number is
+  killed by seccomp (SIGSYS) **except** the 12 intended allow-listed calls — and nr 335/336.
+- **Result (proven).** nr 335 (`uretprobe`) and nr 336 (`uprobe`) behave **identically with seccomp on
+  and off** (335 → the kernel raises `SIGILL`; 336 → returns `EPROTO`). An authoritative BPF simulation of
+  the exact filter (`vehicle/dumpbpf.rs`) says the filter *would* kill both; since on == off, the normal
+  syscall-entry seccomp hook simply never gates them — they are the kernel's internal uprobe/uretprobe
+  trampoline syscalls, dispatched off the fast path.
+- **Impact (plain words).** **None as an escape.** `uretprobe` only crashes the (already sandboxed)
+  worker with SIGILL — and `PR_SET_DUMPABLE(0)` (`sandbox.rs:94`) means no core-dump leak; `uprobe`
+  returns an error and does nothing. Neither yields any file, network, exec, process or memory capability.
+  It is worth recording only because it shows the reachable syscall set is "the 12" **plus these two**, so
+  the seccomp allow-list is not, by itself, the complete definition of what a compromised worker can
+  invoke. If a future kernel gave 335/336 attacker-useful semantics, seccomp would not stop them.
+- **Smallest fix (optional).** None needed for safety today. If defence-in-depth is wanted, a note in the
+  sandbox explaining that uprobe/uretprobe are intentionally out of seccomp's reach, or a kernel built
+  without uprobes, closes it. Not recommended as a priority.
+- **Confidence.** Proven (BPF simulation + live sweep + on/off control + `strace` identifying the names).
+
 ---
 
 ## Notes (not break-outs, but the lead should know)
@@ -76,6 +105,35 @@ in a few seconds. It exits non-zero only if a core guarantee ever breaks.
   change. The *ALONE* matrix disambiguates correctly (Landlock alone blocks `open`-for-read; the empty
   root alone hides the path), so the suite is sound — this is a reading caveat, not a bug.
 
+### N3 — `read_file` reply bytes are not charged to any budget (attacker A or B; independently confirmed)
+
+- The flood guard in `host.rs:322` counts `bytes += body.len()` of **incoming** messages and the message
+  count, but a `read_file` **reply** (up to ~256 KiB of file data the host reads and sends back) is not
+  counted against `max_output` or anything else. `run-native.sh` has a native worker ask for a 256 KB
+  file 600 times, reading each answer: the parent served **~153 MB** (`reply_bytes=153600600`) with
+  `End::Done`, **no Flood**, while `max_output` was 1 MiB and only 600 of the 10 000 message budget was
+  used. Parent cost on a busy machine: ~140 ms wall, ~105 ms CPU.
+- So the only cap on `read_file` throughput is `max_messages` × 256 KiB ≈ 2.5 GB of disk reads + socket
+  traffic per run. Not an escape, but a real amplification / DoS lever. The coordinator noted this is
+  already being fixed in the main checkout — this is the independent confirmation, with numbers.
+- A plain script (attacker A) can do the same; it needs no native code.
+
+### N4 — the parent stores worker-supplied timestamps unvalidated (attacker B, latent)
+
+- `host.rs:337` sets `times.script_start`/`script_end` straight from the DONE body, and `wait_ready`
+  (`host.rs:286`) fills `times.steps[0..7]` from the READY body — both are **attacker-controlled**. A
+  native worker sent `script_start = u64::MAX, script_end = 0`, and forged all step marks to 0.
+- **Today this is latent, not live:** I grepped every consumer. No committed code does a non-saturating
+  subtraction on a worker-controlled field (`script_start`/`script_end` are stored but never subtracted;
+  `steps[]` are used only through the saturating `ms()` in `bench.rs`). So no panic/overflow is reachable
+  right now. But (a) a future `script_end - script_start` ("script duration" is the obvious next metric)
+  would underflow — a debug-build panic (parent DoS) and a garbage value in release; and (b) the per-step
+  startup breakdown printed by `bench.rs` is **forgeable** by a hostile worker (it reported all-zero
+  steps), so those sub-numbers are not adversarially trustworthy — fine for measuring the author's own
+  honest worker, which is all milestone 0 needs.
+- **Fix.** Clamp/validate worker times in `host.rs` (ignore them, or `saturating_sub`, and don't trust
+  `steps[]` for anything but display of the honest worker).
+
 ---
 
 ## What held (and the layer that holds it)
@@ -95,33 +153,54 @@ Attacker A (script only, full sandbox) — reproduced by `run.sh`:
 | memory bomb (one big string) | `memory error`, peak < 40 MiB | engine memory limit + `RLIMIT_AS` backstop |
 | output flood | `Flood` | host `max_output`/`max_messages` (`host.rs:322`) |
 
-Attacker B (native code inside the worker) — I re-ran the author's `worker-lab test` and checked the
-mechanisms rather than trusting its table. All 35 attacks × {lua, js} are `stop` under `ALL`; the
-controls (layers off) do get through, so the passes are meaningful. I independently confirmed:
+Attacker B (native code inside the worker) — reproduced **independently** by `run-native.sh` (my own
+vehicle, not the author's `hostile` build; `vehicle/PATCH.md`). Every check below exits non-zero on a
+breakout; all passed.
 
+- **the seccomp allow-list is exactly the 12 intended calls — two ways.** (a) A worker-free BPF
+  simulation of the exact filter (`vehicle/dumpbpf.rs`, 87 instructions) returns ALLOW for precisely
+  `{10 mprotect, 11 munmap, 12 brk, 25 mremap, 28 madvise, 202 futex, 228 clock_gettime, 231 exit_group,
+  318 getrandom}` with zero args and KILL for every other number in 0..=512. (b) A live sweep of all
+  463 numbers, one fresh fully-sandboxed worker each, matches: those 9 return, `read`/`write`/`mmap`
+  return only with their correct args (fd 3; anon+noexec), and every other number is killed by SIGSYS —
+  except the two inert kernel-internal ones (finding B1).
+- **W^X holds and the fd check holds (argument probes).** `mmap(PROT_EXEC)`, `mmap(MAP_FIXED|PROT_EXEC)`,
+  `mprotect(→PROT_EXEC)` and `read(fd≠3)` are all SIGSYS-killed (seccomp + `PR_SET_MDWE`). `mmap`/`brk`
+  with huge sizes return but are bounded by `RLIMIT_AS` (`ENOMEM`). A never-ending `futex` wait is killed
+  by the host deadline (~355 ms), not a parent hang. (Minor: the fd check is a 32-bit compare, so
+  `read(0x1_0000_0003,…)` matches as fd 3 — benign, the kernel truncates fd to `int`; the only writable
+  fd is 3 anyway.)
 - **seccomp arch check is real.** `seccompiler 0.5.0` prepends an arch-validation sequence that returns
-  `SECCOMP_RET_KILL_PROCESS` on any mismatch (`backend/bpf.rs:76-81`), so `int 0x80` (i386) and x32
-  syscall numbers are killed — the `int80` "stop" is not luck.
-- **the allow-list is tight.** Only `read`/`write` **restricted to fd 3**, anonymous non-exec
-  `mmap`/`mprotect` (W^X also enforced by `PR_SET_MDWE`), `munmap`/`mremap`/`madvise`/`brk`,
-  `getrandom`/`clock_gettime`/`futex`/`exit_group`. A compromised worker is confined to its own memory
-  plus the fd-3 protocol. Everything else (`open`, `socket`, `clone`, `execve`, `ptrace`, `keyctl`,
-  `sendmsg`, `pidfd_*`, `io_uring_setup`, …) hits the `KillProcess` default.
+  `SECCOMP_RET_KILL_PROCESS` on any mismatch (`backend/bpf.rs:76-81`); the live probe confirms `int 0x80`
+  (i386) and all tested x32 (`nr | 0x40000000`) numbers are killed, while seccomp-off controls return.
 - **the KillProcess is uncatchable** (verified via `pcall(print,…)` still dying), so B cannot use a
   SIGSYS handler to turn forbidden calls into soft errors.
-- **runtime state of an idle worker** (from the suite): 1 thread, all caps zero, `NoNewPrivs=1`,
-  `Seccomp=2`, only fd 3 open, empty root (0 entries), 0 network interfaces, `NSpid=1`.
+- **the parent survives hostile native message sequences over fd 3.** DONE twice → parent takes the first,
+  ignores the rest; a second READY mid-run → `Protocol("unknown message")`; unread answers → `Killed` at
+  the deadline (parent cpu ~2 ms, no hang); a tiny-message flood → `Flood`; invalid UTF-8 → `Done`, no
+  panic. (For the two unbudgeted/unvalidated bits, see N3 and N4.)
 - **host protocol parser is memory-safe.** I audited `host.rs` `next()`/`run()` for the malformed,
   partial, interleaved, oversized, zero-length and SCM_RIGHTS cases: all are length-checked before
   allocation, descriptors are dropped by plain `recv`, and a worker that stops reading is bounded by
   the poll deadline. No panic or OOB path is reachable from the socket.
+- **runtime state of an idle worker** (cross-checked against the author's suite): 1 thread, all caps zero,
+  `NoNewPrivs=1`, `Seccomp=2`, only fd 3 open, empty root, 0 network interfaces, `NSpid=1`.
+
+Attacker-A gaps `run.sh` had not covered (also in `run-native.sh`, against the real worker): looping `__gc`
+finalizer → `Killed`; coroutine-creation chain → `Failed`; JS promise-microtask chain → `TimeLimit`;
+catastrophic regex/`indexOf` inside a C function → `Killed`; `string.format` huge width and
+`string.rep(2^40)` → `Failed` (Lua's own guards); 20 workers at once (≤4 concurrent) → 20/20 clean. All
+contained.
 
 ## What I did NOT test (limits of this review)
 
 - No kernel 0-days, no root, no attempt to disturb other processes (out of scope by the brief).
-- I used the author's `hostile` build as the vehicle for "native code inside the worker" (attacker B)
-  rather than writing a fresh engine exploit; I treated its results as data and checked the mechanisms
-  independently, but I did not build a second, independent native-injection harness.
+- Attacker B is now reproduced by my own vehicle (`run-native.sh`), not the author's `hostile` build. I
+  did not write an actual mlua/rquickjs 0-day to *reach* native execution — the vehicle assumes that step
+  (that is the definition of attacker B) and tests what native code can do from the post-sandbox point.
+- The syscall sweep uses harmless zero/one args; I did not fuzz every argument combination of every
+  allowed call, only the security-relevant shapes (exec bits, fd, fixed/huge/shared mappings, endless
+  futex). Allowed calls operate only on the worker's own memory or fd 3, so the surface is small.
 - Side channels (timing via `performance`/`clock_gettime`, Spectre-class) — out of scope (kernel).
 - Behaviour when the granted folder itself is on a hostile FUSE/network filesystem (not a plugin
   author's capability).
@@ -131,12 +210,22 @@ controls (layers off) do get through, so the passes are meaningful. I independen
 ## How to run
 
 ```sh
-# from repo root, with the dev shell env (or let run.sh nix-build the worker):
+# attacker A (drives the real worker); builds/reuses .#worker:
 spikes/worker-breakout/run.sh
-# or reuse pre-built binaries:
 WORKER_BIN=$(nix build --no-link --print-out-paths .#worker)/bin spikes/worker-breakout/run.sh
+
+# attacker B + the attacker-A gaps (own vehicle; first run builds it with cargo, then caches):
+spikes/worker-breakout/run-native.sh            # all sections; exit!=0 only on a real escape
+spikes/worker-breakout/run-native.sh sweep      # or: sweep | args | proto | agaps | raw | range A B
 ```
 
-`run.sh` is safe unattended: every worker run has a 6 s outer `timeout`, it only touches a private
-`mktemp -d`, and it makes no outbound network connection (unlike the author's `worker-lab test`, whose
-TCP control dials 1.1.1.1:443).
+Both are safe unattended: every worker run has an outer `timeout`, they touch only private temp dirs,
+`run-native.sh` keeps `CARGO_BUILD_JOBS`/`-j` ≤ 4 and never runs more than 4 workers at once, each worker
+carries the sandbox's own time/CPU/memory limits and `PR_SET_PDEATHSIG`, and neither script makes an
+outbound network connection (unlike the author's `worker-lab test`, whose TCP control dials 1.1.1.1:443).
+The committed vehicle (`vehicle/`) copies `host.rs`/`sandbox.rs`/`proto.rs` verbatim at build time so the
+sandbox under test is provably the committed one; `vehicle/PATCH.md` explains why it is a fair model.
+
+All numbers above were taken on a busy machine (load ~12–19); they are illustrative. The pass/fail
+verdicts are load-independent (a syscall is killed or it is not). Rerun on a quiet machine for clean
+timings.
