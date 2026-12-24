@@ -1,5 +1,6 @@
 //! The commands that control the desktop, in groups. One provider for all: each provider costs a thread.
-use launcher_core::{Action, Call, CommandInfo, Engine, Icon, Item, Kind, Output, Provider, Query};
+use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, Output, Provider, Query};
+use serde_json::Value;
 use std::sync::Weak;
 
 pub trait Group: Send + Sync + 'static {
@@ -11,6 +12,10 @@ pub trait Group: Send + Sync + 'static {
     /// See `Provider::search`.
     fn search(&self, _text: &str) -> Vec<Item> {
         vec![]
+    }
+    /// See `Provider::activate`. None: this item isn't from here.
+    fn activate(&self, _data: &Value) -> Option<Result<After, String>> {
+        None
     }
     /// See `Provider::accepts`.
     fn accepts(&self, _line: &str) -> bool {
@@ -82,6 +87,9 @@ impl Provider for Controls {
     fn search(&self, query: &Query) -> Vec<Item> {
         self.0.iter().flat_map(|g| g.search(query.text.trim())).collect()
     }
+    fn activate(&self, data: &Value, _: &Activation) -> Result<After, String> {
+        self.0.iter().find_map(|g| g.activate(data)).unwrap_or_else(|| Err("This can't be opened".into()))
+    }
     fn accepts(&self, line: &str) -> bool {
         self.0.iter().any(|g| g.accepts(line))
     }
@@ -89,8 +97,8 @@ impl Provider for Controls {
         self.0.iter().for_each(|g| g.closed());
     }
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
-        let mine = |g: &&Box<dyn Group>| if call.name.is_empty() { g.accepts(&call.line) } else { g.commands().iter().any(|c| c.0 == call.name) };
-        let group = self.0.iter().find(mine);
+        let mine = |g: &dyn Group| if call.name.is_empty() { g.accepts(&call.line) } else { g.commands().iter().any(|c| c.0 == call.name) };
+        let group = self.0.iter().map(|g| &**g).find(|g| mine(*g));
         group.ok_or_else(|| format!("“{}” isn't a command for the desktop", call.name))?.run(call, out)
     }
 }

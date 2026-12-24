@@ -117,7 +117,7 @@ if [[ ${1:-} == inside ]]; then inside; echo "the end"; exit; fi
 export shots; shots=$(realpath -m "${1:-$TMPDIR/ui-pages}"); mkdir -p "$shots/files"
 magick -size 1200x500 gradient:'#d9a441-#3a6ea5' "$shots/files/wide.png"
 magick -size 300x600 plasma:'#8ec07c-#282828' "$shots/files/tall.png"
-magick -size 20000x9000 xc:red "$shots/files/bomb.png"
+cp "$root/crates/ui/samples/too-large.png" "$shots/files/bomb.png" # 20000 x 9000 in 22 KB. Making it needs 3 GB of memory.
 printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$shots/nested.toml"
 "$root/tools/nested" -t 220 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
 grep -v '^the end$' "$shots/said" || true
