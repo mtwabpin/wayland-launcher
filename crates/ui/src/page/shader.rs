@@ -6,7 +6,7 @@ use gpui_kit::{App, AppContext, AsyncApp, Context, RenderImage, Task, WeakEntity
 use image::{Frame, RgbaImage};
 use launcher_core::page::Body;
 use launcher_shader::{Preview, Scene, Shot};
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 const FPS: f32 = 30.;
 /// The provider that is ours and may name files. Others may be plugins.
@@ -25,14 +25,15 @@ pub struct Shader {
     _work: Task<()>,
 }
 
-/// What a card asks for, or why it can't have it.
-fn wanted(provider: &str, source: &str) -> Result<(String, Option<String>, Option<PathBuf>), String> {
+/// What a card asks for, as `shader` and `text` of a scene, or why it can't have it. A plugin that could name files here, for example with
+/// "photo:/path", would show pictures it isn't allowed to read.
+fn wanted(provider: &str, source: &str) -> Result<(String, Option<String>), String> {
     let name = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
     if source.contains("mainImage") {
-        return Ok(("this page's shader".into(), Some(source.into()), None));
+        return Ok(("this page's shader".into(), Some(source.into())));
     }
     if provider == OURS || (!source.is_empty() && source.len() <= 100 && source.chars().all(name)) {
-        return Ok((source.into(), None, source.strip_prefix("photo:").map(PathBuf::from)));
+        return Ok((source.into(), None));
     }
     Err("This isn't a shader: there is no mainImage in it, and it isn't the name of one either.".into())
 }
@@ -59,9 +60,9 @@ impl Panel {
         old.into_iter().filter_map(|s| s.image).for_each(|i| cx.drop_image(i, None));
         for card in &state.page.cards {
             let Body::Shader { source, params } = &card.body else { continue };
-            let (shader, text, photo, problem) = match wanted(&state.page.provider, source) {
-                Ok((shader, text, photo)) => (shader, text, photo, None),
-                Err(e) => (String::new(), None, None, Some(e)),
+            let (shader, text, problem) = match wanted(&state.page.provider, source) {
+                Ok((shader, text)) => (shader, text, None),
+                Err(e) => (String::new(), None, Some(e)),
             };
             let pixels = |v: f32| (v * scale).round().max(1.) as u32;
             let scene = Scene {
@@ -69,7 +70,7 @@ impl Panel {
                 text,
                 params: params.clone(),
                 values: Default::default(),
-                photo,
+                photo: None, // Named after the shader where it is allowed.
                 theme: theme.clone(),
                 width: pixels(width),
                 height: pixels(height),
@@ -163,12 +164,24 @@ mod tests {
 
     #[test]
     fn plugins_cant_name_files() {
-        for bad in ["photo:/etc/passwd", "/etc/passwd", "../x", "color:#112233", "", "a b"] {
+        let files = [
+            "photo:/etc/passwd",
+            "rain photo:/etc/passwd",
+            "/etc/passwd",
+            "/tmp/x.frag",
+            "../x",
+            "~/x",
+            "file:///etc/passwd",
+            "https://example.org/x",
+        ];
+        for bad in files.into_iter().chain(["color:#112233", "", "a b", "a\nb"]) {
             assert!(wanted("plugins", bad).is_err(), "{bad}");
         }
-        let text = "void mainImage(out vec4 c, in vec2 p) { c = vec4(1); } // /etc/passwd";
-        assert_eq!(wanted("plugins", text).unwrap().1.as_deref(), Some(text));
-        assert_eq!(wanted("plugins", "rain-valley").unwrap().0, "rain-valley");
-        assert_eq!(wanted(OURS, "photo:/a b.jpg").unwrap().2, Some(PathBuf::from("/a b.jpg")));
+        // With the word in it, it is only ever text for the compiler.
+        for text in ["void mainImage(out vec4 c, in vec2 p) { c = vec4(1); }", "photo:/etc/mainImage", "rain photo:/home/mainImage.png"] {
+            assert_eq!(wanted("plugins", text), Ok(("this page's shader".into(), Some(text.into()))));
+        }
+        assert_eq!(wanted("plugins", "rain-valley"), Ok(("rain-valley".into(), None)));
+        assert_eq!(wanted(OURS, "rain photo:/a b.jpg"), Ok(("rain photo:/a b.jpg".into(), None)));
     }
 }

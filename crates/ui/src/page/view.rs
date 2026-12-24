@@ -45,6 +45,7 @@ impl Panel {
         let columns: Vec<_> = if two { vec![column(Some(0), cx), column(Some(1), cx)] } else { vec![column(None, cx)] };
         let content = div().flex().gap(px(18.)).children(columns);
         let body = div().id("page").min_h_0().overflow_y_scroll().track_scroll(&open.scroll).px(px(18.)).pt(px(12.)).pb(px(18.)).child(content);
+        let body = div().relative().flex().flex_col().min_h_0().child(body).child(more(open.scroll.clone(), &look));
         let buttons = &open.state.page.buttons;
         let row = (!buttons.is_empty()).then(|| {
             let one = |(i, b): (usize, &Button)| self.page_button(open, Stop::Button(i), &b.label, b.tone, false, &look, cx);
@@ -78,7 +79,7 @@ impl Panel {
                 .rounded(px(10.))
                 .cursor_pointer()
                 .text_color(if on { look.fg } else { look.dim })
-                .map(|t| if on { t.bg(look.surface).font_weight(FontWeight::MEDIUM) } else { t.hover(move |t| t.bg(hover)) })
+                .map(|t| if on { t.bg(soft(look)).font_weight(FontWeight::MEDIUM) } else { t.hover(move |t| t.bg(hover)) })
                 .child(t.clone())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(open) = &mut this.page {
@@ -138,7 +139,7 @@ impl Panel {
                 let bar = div().h_full().w(relative(part)).rounded(px(4.)).bg(look.accent);
                 div()
                     .when(!label.is_empty(), |d| d.child(div().mb(px(6.)).child(label.clone())))
-                    .child(div().h(px(8.)).rounded(px(4.)).bg(look.surface).child(bar))
+                    .child(div().h(px(8.)).rounded(px(4.)).bg(soft(look)).child(bar))
                     .into_any_element()
             }
             Body::Code { text, language } => {
@@ -207,7 +208,7 @@ impl Panel {
                 let row = move |this: &mut Self, range: Range<usize>, _: &mut Window, cx: &mut Context<Self>| {
                     range.filter_map(|i| this.page_row(c, i, cx)).collect::<Vec<_>>()
                 };
-                d.child(div().mx(px(-10.)).child(long(open, c, uniform_list(("list", c), shown, cx.processor(row)), shown, ROW)))
+                d.child(long(open, c, uniform_list(("list", c), shown, cx.processor(row)), shown, ROW, look).mx(px(-10.)))
             })
     }
 
@@ -282,13 +283,18 @@ impl Panel {
         div()
             .text_size(px(14.))
             .when(!head.is_empty(), |d| d.child(div().h(px(LINE)).flex().items_center().gap(px(16.)).text_color(look.dim).children(heads)))
-            .when(shown > 0, |d| d.child(long(open, c, uniform_list(("table", c), shown, cx.processor(lines)), shown, LINE)))
+            .when(shown > 0, |d| d.child(long(open, c, uniform_list(("table", c), shown, cx.processor(lines)), shown, LINE, look)))
     }
 }
 
 /// What the Kit calls an element.
 pub fn name(stop: Stop) -> SharedString {
     format!("{stop:?}").into()
+}
+
+/// For the empty part of a bar and for what is chosen. The colour for surfaces is hardly to be seen on a light panel.
+pub fn soft(look: &Look) -> Hsla {
+    look.fg.opacity(0.14)
 }
 
 /// Around what has the focus.
@@ -327,11 +333,41 @@ fn tick(on: bool, look: &Look) -> Div {
 }
 
 /// All rows below each other, or a part that scrolls when there are many.
-fn long(open: &Open, c: usize, list: UniformList, rows: usize, height: f32) -> UniformList {
+fn long(open: &Open, c: usize, list: UniformList, rows: usize, height: f32, look: &Look) -> Div {
     match open.lists.get(&open.state.page.cards[c].id) {
-        Some(handle) => list.track_scroll(handle).h(px(VISIBLE as f32 * height)),
-        None => list.h(px(rows as f32 * height)),
+        Some(handle) => {
+            let scroll = handle.0.borrow().base_handle.clone();
+            div().relative().child(list.track_scroll(handle).h(px(VISIBLE as f32 * height))).child(more(scroll, look))
+        }
+        None => div().child(list.h(px(rows as f32 * height))),
     }
+}
+
+/// Over something that scrolls: a bar at its side, and a soft edge where it goes on.
+fn more(scroll: ScrollHandle, look: &Look) -> impl IntoElement + use<> {
+    const EDGE: Pixels = px(12.);
+    // A shadow, because the colour of the glass isn't known.
+    let (dark, bar) = (black().opacity(0.3), look.fg.opacity(0.3));
+    let paint = move |area: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+        let (above, hidden) = (-scroll.offset().y, scroll.max_offset().y.abs());
+        if hidden < px(1.) {
+            return;
+        }
+        let edge = |top: Pixels, angle: f32| {
+            let soft = linear_gradient(angle, linear_color_stop(dark.opacity(0.), 0.), linear_color_stop(dark, 1.));
+            fill(Bounds::new(point(area.left(), top), size(area.size.width, EDGE)), soft)
+        };
+        if above > px(1.) {
+            window.paint_quad(edge(area.top(), 0.));
+        }
+        if hidden - above > px(1.) {
+            window.paint_quad(edge(area.bottom() - EDGE, 180.));
+        }
+        let part = |v: Pixels| area.size.height * (v / (area.size.height + hidden));
+        let place = Bounds::new(point(area.right() - px(6.), area.top() + part(above)), size(px(3.), part(area.size.height)));
+        window.paint_quad(fill(place, bar).corner_radii(px(1.5)));
+    };
+    canvas(|_, _, _| {}, paint).absolute().inset_0()
 }
 
 /// How much room each column of a table gets, by its longest text.

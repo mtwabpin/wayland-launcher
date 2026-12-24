@@ -3,7 +3,7 @@ use super::Open;
 use super::chart::{self, chart};
 use super::picture::{self, Picture};
 use super::state::{Did, State, Stop, range};
-use super::view::{name, reveal, ring};
+use super::view::{name, reveal, ring, soft};
 use crate::home::text;
 use crate::look::{Look, MONO};
 use crate::panel::Panel;
@@ -46,10 +46,11 @@ impl Panel {
             Body::Grid(lines) => self.page_grid(lines, width, look).into_any_element(),
             Body::Shader { .. } => {
                 let shader = open.shaders.get(&card.id);
-                let problem = shader.and_then(|s| s.problem.clone()).map(|p| div().mt(px(6.)).text_color(look.dim).child(p));
+                let problem =
+                    shader.and_then(|s| s.problem.as_ref()).map(|p| div().mt(px(6.)).text_color(look.dim).child(launcher_core::sentence(p)));
                 let image = shader.and_then(|s| s.image.clone()).map(|i| img(i).size_full().rounded(px(10.)));
                 let nothing = problem.is_some() && image.is_none();
-                let picture = div().w(px(width)).h(px(shader_height(width))).rounded(px(10.)).bg(look.surface).children(image);
+                let picture = div().w(px(width)).h(px(shader_height(width))).rounded(px(10.)).bg(soft(look)).children(image);
                 div().children((!nothing).then_some(picture)).children(problem).into_any_element()
             }
             _ => div().into_any_element(),
@@ -90,7 +91,7 @@ impl Panel {
                 .border_color(edge)
                 .text_size(px(14.))
                 .cursor_pointer()
-                .child(div().w(px(w)).h(px(h)).mb(px(5.)).rounded(px(7.)).bg(look.surface).children(image))
+                .child(div().w(px(w)).h(px(h)).mb(px(5.)).rounded(px(7.)).bg(soft(look)).children(image))
                 .child(title.children(note))
                 .children((on && focused).then(|| reveal(open)))
                 // The first click chooses, and one on what is chosen is Enter.

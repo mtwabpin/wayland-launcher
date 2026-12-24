@@ -1,7 +1,7 @@
 //! The fields of a form.
 use super::graphic::short;
 use super::state::{Did, State, Stop};
-use super::view::{name, reveal, ring};
+use super::view::{name, reveal, ring, soft};
 use super::{Field, Open};
 use crate::look::{Look, MONO};
 use crate::panel::Panel;
@@ -49,7 +49,7 @@ impl Panel {
                     let (on, new) = (o == value, o.clone());
                     let option = div().id(SharedString::from(format!("{stop:?} {i}"))).h(px(36.)).px(px(12.)).flex().items_center().rounded(px(8.));
                     let option = option.cursor_pointer().child(o.clone()).map(|d| match on {
-                        true => d.bg(look.surface).font_weight(FontWeight::MEDIUM),
+                        true => d.bg(soft(&look)).font_weight(FontWeight::MEDIUM),
                         false => d.text_color(look.dim).hover(move |d| d.bg(hover)),
                     });
                     option.on_click(cx.listener(move |this, _, window, cx| {
@@ -78,7 +78,7 @@ impl Panel {
                 let part = if max > min { ((value - min) / (max - min)).clamp(0., 1.) } else { 0. };
                 let bar = || div().absolute().top(px(13.)).left_0().h(px(4.)).rounded(px(2.));
                 let knob = div().absolute().top(px(7.)).left(relative(part)).ml(px(-8.)).size(px(16.)).rounded(px(8.)).bg(look.accent);
-                let track = div().relative().h(px(30.)).mx(px(8.)).child(bar().w_full().bg(look.surface));
+                let track = div().relative().h(px(30.)).mx(px(8.)).child(bar().w_full().bg(soft(&look)));
                 let track = track.child(bar().w(relative(part)).bg(look.accent)).child(knob);
                 let track = track.child(self.page_pointer(stop, move |s, x| s.slide(c, f, x), cx));
                 let head = div().flex().justify_between().child(field.label.clone());
@@ -88,7 +88,9 @@ impl Panel {
             }
         };
         let label = (!field.label.is_empty()).then(|| div().mb(px(4.)).text_size(px(14.)).child(field.label.clone()));
-        div().children(label).child(control).children(about()).into_any_element()
+        // Before the control, which would ask to be seen without its label and help.
+        let whole = (open.state.focus == Some(stop)).then(|| reveal(open));
+        div().relative().children(whole).children(label).child(control).children(about()).into_any_element()
     }
 
     pub(super) fn page_text(&self, open: &Open, stop: Stop, look: &Look) -> AnyElement {

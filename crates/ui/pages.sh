@@ -75,9 +75,24 @@ inside() {
   preview() { pgrep -P $pid -f 'launcher-wallpaper preview'; }
   say "it has a process of its own" preview
   wtype -k Escape; sleep 0.5; say "which ends with the page" not preview
+  for theme in gruvbox-light nord rose-pine; do
+    export SAMPLE_THEME=$theme
+    start permissions; page permissions; sleep 0.5; wtype -k Tab; sleep 0.2; shot permissions-$theme
+    [[ $theme == gruvbox-light ]] || continue
+    for p in todo form charts pictures; do start $p; page $p; shot $p-light; done
+  done
+  unset SAMPLE_THEME
   start game; page game; shot game
   wtype -k space; sleep 0.2; say "a game gets its keys" told 'Key("space")'
   say "and needs no processor time while nothing changes: $(cpu 2) ms in 2 s" test "$(cpu 2)" -lt 5
+
+  # Our own page about the wallpaper, in the real program.
+  kill $pid; wait $pid 2>/dev/null || true; export XDG_DATA_DIRS="$shots/none"
+  "$bin/launcher-ui" --seconds 30 --show > "$shots/real.log" 2>&1 & pid=$!; until_yes 10 mapped; sleep 0.5
+  wtype wallpaper; sleep 0.4; wtype -k Return; sleep 4; shot wallpaper
+  wtype -k Right; sleep 1.5; shot wallpaper-next; wtype -k Tab; sleep 0.3; wtype -k Right -k Right; sleep 1; shot wallpaper-slider
+  wtype -k Escape; sleep 0.3; wtype wallpaper; sleep 0.4; wtype -k Return; sleep 1; "$bin/launcher" show zebra; sleep 0.5; shot wallpaper-prompt
+  "$bin/launcher" quit
 }
 
 start() {
@@ -105,7 +120,7 @@ magick -size 1200x500 gradient:'#d9a441-#3a6ea5' "$shots/files/wide.png"
 magick -size 300x600 plasma:'#8ec07c-#282828' "$shots/files/tall.png"
 magick -size 20000x9000 xc:red "$shots/files/bomb.png"
 printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$shots/nested.toml"
-"$root/tools/nested" -t 170 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
+"$root/tools/nested" -t 220 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
 grep -v '^the end$' "$shots/said" || true
 grep -q '^the end$' "$shots/said" || { echo "  FAIL  it stopped before the end"; exit 1; }
 echo "screenshots: $shots"
