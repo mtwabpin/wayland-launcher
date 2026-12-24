@@ -6,6 +6,8 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **Power off, restart and log out ask first**, and a second Enter within 30 seconds does it. Lock and suspend run at once, because nothing is lost by them.
 - **The confirmed form ("poweroff now") isn't kept in the history**, so Up and Enter can't switch the computer off.
 - **A line that starts with a space isn't kept**, neither in the history nor in the log on disk, as in most shells: for lines with something private in them.
+- **What is typed and not sent yet never reaches the disk through the launcher**, because it may be half a password: the error of a plugin's search is
+  only in the window, and its answers from the web stay in memory, so that it is as fast as before.
 - **The clipboard history is off by default**: most desktop shells keep one, and a second one only doubles the copies of private text.
 - **It stays in memory, and shows only after the word `clipboard`**, never in the log, because the log is on the disk. Copies that a password
   manager has marked aren't even read. One that sets no mark can't be told from other text.

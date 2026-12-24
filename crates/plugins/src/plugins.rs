@@ -177,14 +177,19 @@ fn search_one(host: &Arc<Host>, plugin: &Arc<Plugin>, text: &str, private: bool,
         },
     };
     let result = result.and_then(|mut run| {
-        run.private = private;
+        (run.private, run.typing) = (private, true);
         let value = run.event("event", "search", vec![text.into()], Limits::SEARCH);
         offline = run.used.offline;
         values::items_of(&value?, plugin, private).map_err(Stop::Error)
     });
     prepare(host, plugin);
-    if let Some(line) = unattended(host, plugin, "search", &result.as_ref().map(drop).map_err(Stop::clone), offline, private) {
-        tell_as(host, plugin, "search", line, private);
+    // The words of the plugin can repeat what was typed, so they are only in the window.
+    let words = matches!(result, Err(Stop::Error(_)));
+    if words && !private {
+        host.note(plugin, "search: it stopped with an error, which isn't kept, because it may hold what was typed");
+    }
+    if let Some(line) = unattended(host, plugin, "search", &result.as_ref().map(drop).map_err(Stop::clone), offline, private || words) {
+        tell_as(host, plugin, "search", line, private || words);
     }
     result.unwrap_or_default()
 }
