@@ -25,17 +25,8 @@
     in
     {
       packages.${system} = spikes // {
-        ${name} = launcher; # not finished: the workspace is still being written
-        # What people and the cache get. The prototypes to look at, until the launcher opens apps. Then: default = launcher;
-        default = pkgs.symlinkJoin {
-          name = "launcher-prototypes";
-          paths = [ spikes.spike-ui spikes.spike-wallpaper ];
-          meta = {
-            description = "Prototypes of a launcher panel and of shader wallpapers. Not a launcher yet";
-            license = with lib.licenses; [ gpl3Plus mit ];
-            mainProgram = "ui-fast";
-          };
-        };
+        ${name} = launcher;
+        default = launcher;
       };
 
       nixosModules.default = import ./nix/module.nix { inherit self name; };
