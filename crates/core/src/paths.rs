@@ -1,7 +1,10 @@
 //! Folders and sockets, all named after the launcher.
 use crate::NAME;
 use std::env::var_os;
-use std::path::PathBuf;
+use std::fs::{DirBuilder, Permissions};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 fn base(var: &str, below_home: &str) -> PathBuf {
     let set = var_os(var).map(PathBuf::from).filter(|p| p.is_absolute());
@@ -28,4 +31,13 @@ pub fn socket(part: &str) -> Option<PathBuf> {
     let display = PathBuf::from(display).file_name()?.to_string_lossy().into_owned();
     let part = if part.is_empty() { String::new() } else { format!("{part}-") };
     Some(dir.join(format!("{NAME}-{part}{display}.sock")))
+}
+
+/// Make a folder that only the user can look into, or make sure that this one is.
+pub fn private(folder: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+    if folder.metadata()?.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }

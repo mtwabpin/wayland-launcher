@@ -1,0 +1,219 @@
+//! What is below an empty prompt: the most used apps, then the log.
+use crate::log::{Part, Row};
+use crate::look::{Look, MONO, icon};
+use crate::panel::{Panel, author};
+use gpui_kit::{prelude::*, *};
+use launcher_core::{Block, EntryId, Item, Line, State, Tone};
+use std::time::SystemTime;
+
+/// Longer lines are cut on screen. The store keeps them whole, and so does copying.
+const MAX_LINE: usize = 20_000;
+
+impl Panel {
+    pub fn home(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let rows = cx.processor(|this: &mut Self, row, window, cx| this.row(row, window, cx));
+        list(self.log.list.clone(), rows).with_sizing_behavior(ListSizingBehavior::Infer).flex_shrink(1.).min_h_0().w_full()
+    }
+
+    fn row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let look = Look::of(cx);
+        match self.log.row(row) {
+            Row::Pins => self.pinned(&look, window, cx),
+            Row::Empty => {
+                let text = "The log is empty. What you run shows up here.";
+                div().px(px(18.)).pb(px(18.)).text_color(look.dim).child(text).into_any_element()
+            }
+            Row::Head(e) => self.head(e, &look, cx),
+            Row::Body(e, part) => self.body(e, part, &look, window, cx),
+        }
+    }
+
+    fn pinned(&mut self, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let pins = self.pins.clone();
+        let button = |(i, item): (usize, &Item)| {
+            let own = item.clone();
+            div()
+                .id(("pin", i))
+                .flex_none()
+                .w(px(76.))
+                .py(px(8.))
+                .px(px(2.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(12.))
+                .border_2()
+                .border_color(if self.pin == Some(i) { look.accent } else { transparent_black() })
+                .cursor_pointer()
+                .hover(|b| b.bg(look.hover))
+                .child(self.tile(item, 42., 11., look.surface, window, cx))
+                .child(div().w_full().truncate().text_center().text_size(px(13.)).child(item.title.clone()))
+                .on_click(cx.listener(move |this, _, window, cx| this.activate(own.clone(), window, cx)))
+        };
+        let buttons: Vec<_> = pins.iter().enumerate().map(button).collect();
+        let row = div().flex().gap(px(6.)).px(px(18.)).pt(px(if pins.is_empty() { 10. } else { 14. }));
+        row.when(!pins.is_empty(), |r| r.pb(px(12.))).children(buttons).into_any_element()
+    }
+
+    fn head(&self, at: usize, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let e = &self.log.entries[at];
+        let (id, input, fg) = (e.id, e.input.clone(), look.fg);
+        let note = match e.state {
+            State::Running => Some("running"),
+            State::Stopped => Some("stopped"),
+            _ => None,
+        };
+        let copy = div()
+            .id("copy")
+            .invisible()
+            .group_hover("entry", |c| c.visible())
+            .cursor_pointer()
+            .child(svg().path(icon("copy")).size(px(16.)).text_color(look.dim))
+            .on_click(cx.listener(move |this, _, _, cx| this.copy_entry(id, cx)));
+        let line = div()
+            .id(("head", id as u64))
+            .group("entry")
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .pt(px(12.))
+            .when(e.blocks.is_empty(), |l| l.pb(px(12.)))
+            .border_t_1()
+            .border_color(look.hover)
+            .font_family(MONO)
+            .text_size(px(14.))
+            .line_height(px(21.))
+            .text_color(look.dim)
+            .child(div().text_color(look.accent).child("›"))
+            .child(
+                div()
+                    .id("again")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .cursor_pointer()
+                    .hover(move |t| t.text_color(fg))
+                    .child(e.input.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| this.fill(&input, window, cx))),
+            )
+            .child(copy)
+            .children(author(&e.source))
+            .children(note)
+            .child(time(e.at));
+        self.end(at, e.blocks.iter().all(empty), div().px(px(18.)).child(line))
+    }
+
+    /// Room below the very last row.
+    fn end(&self, entry: usize, last: bool, row: Div) -> AnyElement {
+        row.when(last && entry + 1 == self.log.entries.len(), |r| r.pb(px(18.))).into_any_element()
+    }
+
+    fn body(&mut self, at: usize, part: Part, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let e = &self.log.entries[at];
+        let block = &e.blocks[part.block];
+        let row = div()
+            .px(px(18.))
+            .pl(px(36.))
+            .when(part.block == 0 && part.at == 0, |r| r.pt(px(4.)))
+            .when(part.last, |r| r.pb(px(12.)));
+        let mono = |r: Div| r.font_family(MONO).text_size(px(14.)).line_height(px(21.));
+        let row = match block {
+            Block::Text(lines) => row.child(text(&lines[part.at], look)),
+            Block::Output(lines) => mono(row).child(text(&lines[part.at], look)),
+            Block::Big(big) => row.child(div().font_family(MONO).text_size(px(26.)).line_height(relative(1.2)).child(big.clone())),
+            Block::Progress { value, label } => row.child(label.clone()).child(
+                div().mt(px(6.)).mb(px(4.)).h(px(8.)).max_w(px(360.)).rounded(px(4.)).bg(look.surface).child(
+                    div().h_full().w(relative(if value.is_finite() { value.clamp(0., 1.) } else { 0. })).rounded(px(4.)).bg(look.accent),
+                ),
+            ),
+            Block::Table { head, rows } => {
+                let is_head = !head.is_empty() && part.at == 0;
+                let cells = if is_head { head } else { &rows[part.at - !head.is_empty() as usize] };
+                let wide = |column: usize| {
+                    let some = std::iter::once(head).chain(rows.iter().take(50)).filter_map(|r| r.get(column));
+                    some.map(|c| c.chars().count()).max().unwrap_or(0).clamp(3, 40) as f32
+                };
+                let cells = cells.iter().enumerate().map(|(i, c)| {
+                    div().flex_grow(wide(i)).flex_shrink(1.).flex_basis(px(0.)).min_w_0().truncate().child(c.clone())
+                });
+                row.child(
+                    div().flex().gap(px(16.)).py(px(2.)).text_size(px(14.)).children(cells).when(is_head, |r| r.text_color(look.dim)),
+                )
+            }
+            Block::List(items) => {
+                let (item, look) = (items[part.at].clone(), *look);
+                let own = item.clone();
+                row.child(
+                    div()
+                        .id(("item", part.at))
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .min_h(px(40.))
+                        .mx(px(-10.))
+                        .px(px(10.))
+                        .rounded(px(10.))
+                        .cursor_pointer()
+                        .hover(|r| r.bg(look.hover))
+                        .child(self.tile(&item, 28., 7., look.surface, window, cx))
+                        .child(div().min_w_0().truncate().child(item.title.clone()))
+                        .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(look.dim).child(item.subtitle.clone()))
+                        .on_click(cx.listener(move |this, _, window, cx| this.activate(own.clone(), window, cx))),
+                )
+            }
+            Block::Image(path) => row.child(img(path.clone()).max_w(px(460.)).max_h(px(320.)).rounded(px(10.)).my(px(4.))),
+        };
+        self.end(at, part.last, row)
+    }
+
+    pub fn copy_entry(&mut self, id: EntryId, cx: &mut Context<Self>) {
+        if let Some(e) = self.log.entries.iter().find(|e| e.id == id) {
+            let text = e.text();
+            cx.write_to_clipboard(ClipboardItem::new_string(if text.is_empty() { e.input.clone() } else { text }));
+        }
+    }
+}
+
+fn empty(block: &Block) -> bool {
+    matches!(block, Block::Text(l) | Block::Output(l) if l.is_empty())
+}
+
+fn text(line: &Line, look: &Look) -> StyledText {
+    let mut all = String::new();
+    let mut marks = vec![];
+    for span in &line.0 {
+        let start = all.len();
+        all.extend(span.text.chars().take(MAX_LINE.saturating_sub(all.len())));
+        if span.tone != Tone::Normal || span.bold {
+            let weight = span.bold.then_some(FontWeight::MEDIUM);
+            marks.push((start..all.len(), HighlightStyle { color: Some(look.tone(span.tone)), font_weight: weight, ..Default::default() }));
+        }
+    }
+    // An empty line keeps its height.
+    if all.is_empty() {
+        all.push(' ');
+        marks.clear();
+    }
+    StyledText::new(all).with_highlights(marks)
+}
+
+/// "14:05" today, "3 Dec 14:05" on another day.
+fn time(at: i64) -> String {
+    let local = |seconds: i64| {
+        // SAFETY: both pointers are valid for the call, and all-zero is a valid `tm`.
+        unsafe {
+            let mut out: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&seconds, &mut out);
+            out
+        }
+    };
+    let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64;
+    let (then, now) = (local(at / 1000), local(now));
+    let clock = format!("{:02}:{:02}", then.tm_hour, then.tm_min);
+    if (then.tm_year, then.tm_yday) == (now.tm_year, now.tm_yday) {
+        return clock;
+    }
+    let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][then.tm_mon.clamp(0, 11) as usize];
+    format!("{} {month} {clock}", then.tm_mday)
+}

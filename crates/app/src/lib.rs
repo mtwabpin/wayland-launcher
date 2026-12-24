@@ -1,5 +1,5 @@
 //! Puts the parts together, without a window. New providers are added here and nowhere else.
-use launcher_core::{Engine, Event, Provider, config::Config, store::Memory};
+use launcher_core::{Commands, Database, Engine, Event, Line, Provider, Tone, config::Config, paths, server};
 use std::sync::Arc;
 
 /// Things the window can't do itself: `Event::Notify` and `Event::Open`.
@@ -7,7 +7,17 @@ pub fn outside(event: &Event) {
     let _ = event; // The desktop track fills this in.
 }
 
-pub fn start() -> (Arc<Engine>, async_channel::Receiver<Event>) {
-    let providers: Vec<Arc<dyn Provider>> = vec![Arc::new(launcher_tools::Tools), Arc::new(launcher_apps::Apps)];
-    Engine::new(Config::default(), Arc::new(Memory::default()), providers)
+/// Start the launcher and its socket. `Error::Running` when there is one in this Wayland session already: say so and end.
+/// Call `Engine::end` at the very end.
+pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::Error> {
+    let claim = server::claim("")?;
+    let providers: Vec<Arc<dyn Provider>> =
+        vec![Arc::new(Commands::new()), Arc::new(launcher_tools::Tools::default()), Arc::new(launcher_apps::Apps::new())];
+    let (log, problem) = Database::open(&paths::state());
+    let (engine, events) = Engine::new(Config::default(), Arc::new(log), providers);
+    if let Some(p) = problem {
+        engine.notice("log", vec![Line::toned(&p, Tone::Warn)]);
+    }
+    server::start(claim, &engine)?;
+    Ok((engine, events))
 }
