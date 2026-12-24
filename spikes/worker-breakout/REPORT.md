@@ -5,7 +5,7 @@ the sandbox before real plugins exist. All testing used files, sockets and proce
 I did not touch the owner's files, session bus, Wayland or Noctalia.
 
 Machine: NixOS 26.11, kernel 6.18.69, x86_64. Reference binaries built from the branch's own
-`spikes/worker` with `nix build .#worker`. I did **not** modify `spikes/worker`.
+`spikes/worker` with `nix build .#spike-worker`. I did **not** modify `spikes/worker`.
 
 ## Verdict
 
@@ -220,9 +220,9 @@ contained.
 ## How to run
 
 ```sh
-# attacker A (drives the real worker); builds/reuses .#worker:
+# attacker A (drives the real worker); builds/reuses .#spike-worker:
 spikes/worker-breakout/run.sh
-WORKER_BIN=$(nix build --no-link --print-out-paths .#worker)/bin spikes/worker-breakout/run.sh
+WORKER_BIN=$(nix build --no-link --print-out-paths .#spike-worker)/bin spikes/worker-breakout/run.sh
 
 # attacker B + the attacker-A gaps (own vehicle; first run builds it with cargo, then caches):
 spikes/worker-breakout/run-native.sh            # all sections; exit!=0 only on a real escape

@@ -15,8 +15,8 @@ root=$(cd "$here/../.." && pwd)
 
 # --- locate / build the worker binaries (the author's committed spikes/worker) -------------------
 if [ -z "${WORKER_BIN:-}" ]; then
-  echo "building $root#worker (cached after the first time) ..." >&2
-  out=$(nix build --no-link --print-out-paths --max-jobs 1 --cores 4 "$root#worker" 2>/dev/null) || {
+  echo "building $root#spike-worker (cached after the first time) ..." >&2
+  out=$(nix build --no-link --print-out-paths --max-jobs 1 --cores 4 "$root#spike-worker" 2>/dev/null) || {
     echo "FATAL: nix build failed. Set WORKER_BIN=/path/to/bin and retry." >&2; exit 2; }
   WORKER_BIN="$out/bin"
 fi
