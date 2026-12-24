@@ -4,6 +4,7 @@ use launcher_core::theme::Theme;
 use launcher_shader::egl::{Egl, Target};
 use launcher_shader::{Preview, Renderer, Scene, Shot, dmabuf};
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
@@ -116,6 +117,27 @@ fn mistakes_are_reported_and_the_next_one_works() {
 }
 
 #[test]
+fn nothing_comes_of_the_shader_before() {
+    let Some((p, shots)) = start(true) else { return };
+    let plain = |level: f32| scene(&format!("void mainImage(out vec4 c, in vec2 p) {{ c = vec4(vec3({level:?} + 0.0001 * fract(time)), 1.); }}"));
+    assert!(p.show(&plain(0.0)));
+    let Shot::Buffers { buffers, .. } = wait(&shots) else { panic!("buffers first") };
+    wait(&shots);
+    for i in 1..=30 {
+        // A frame of the one before is on its way more often than not.
+        p.next();
+        std::thread::sleep(Duration::from_millis(i % 7));
+        let level = if i % 2 == 0 { 0.0 } else { 1.0 };
+        while shots.try_recv().is_ok() {}
+        assert!(p.show(&plain(level)));
+        let Shot::Frame(n) = wait(&shots) else { panic!("a frame") };
+        assert!(p.right());
+        assert_eq!(buffers[n].read(40).unwrap()[0], (level * 255.0) as u8, "after {i} changes");
+        assert!(!p.show(&plain(level)), "the same shader again");
+    }
+}
+
+#[test]
 fn ends_when_the_window_does() {
     let Some((p, shots)) = start(true) else { return };
     p.show(&scene(PLACE));
@@ -131,6 +153,55 @@ fn ends_when_the_window_does() {
             Err(e) => panic!("{e}"),
         }
     }
+}
+
+/// A preview of a new shader starts with its small picture, and who moves on quickly doesn't wait for those in between.
+fn small_picture_comes_first(home: &Path) {
+    let program = home.join("program");
+    std::fs::write(&program, format!("#!/bin/sh\nexport XDG_CACHE_HOME='{}'\nexec '{PROGRAM}' \"$@\"\n", home.join("cache").display())).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (tx, shots) = channel();
+    let p = Preview::start_as(&program, true, move |shot| drop(tx.send((Instant::now(), shot)))).unwrap();
+    let next = || shots.recv_timeout(Duration::from_secs(20)).expect("an answer");
+    let show = |shader: &str| {
+        // Its own size, so the pixels are those of the file.
+        assert!(p.show(&Scene { shader: shader.into(), text: None, width: 480, height: 270, fps: 0.0, ..scene("") }));
+        Instant::now()
+    };
+    let list = launcher_shader::Gallery::default();
+    let small = |shader: &str| {
+        let look = launcher_shader::Look::from(&Theme::default());
+        let file = launcher_shader::thumbs::path(&list.find(shader).unwrap(), &look);
+        let mut pixels = image(&home.join("cache/launcher/shaders").join(file.file_name().unwrap()));
+        pixels.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+        pixels
+    };
+    show("koi");
+    let (_, Shot::Buffers { buffers, .. }) = next() else { panic!("buffers first") };
+    let (_, Shot::Frame(n)) = next() else { panic!("the small picture") };
+    assert!(buffers[n].read(270).unwrap() == small("koi"));
+    assert!(matches!(next().1, Shot::Frame(m) if m == 1 - n));
+    let passed = ["jellyfish", "earth", "humpback", "dunes"];
+    for shader in passed {
+        show(shader);
+    }
+    let asked = show("mountains");
+    let wanted = small("mountains");
+    let first = loop {
+        // On a busy computer one of those before can be on its way already.
+        let (at, Shot::Frame(n)) = next() else { panic!("the small picture") };
+        if buffers[n].read(270).unwrap() == wanted {
+            break at;
+        }
+    };
+    let (then, Shot::Frame(_)) = next() else { panic!("the shader") };
+    eprintln!("small picture after {:?}, the shader itself after {:?}", first - asked, then - asked);
+    assert!(shots.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+/// Red, green, blue, alpha of a PNG.
+fn image(file: &Path) -> Vec<u8> {
+    launcher_shader::photo::load(file, 9999).unwrap().rgba
 }
 
 #[test]
@@ -164,5 +235,6 @@ fn small_pictures_are_made_once() {
     assert!(first.iter().any(|f| f.0.starts_with("mine-")) && first.iter().all(|f| f.0.ends_with(".png")));
     run();
     assert_eq!(first, files());
+    small_picture_comes_first(&home);
     std::fs::remove_dir_all(home).unwrap();
 }

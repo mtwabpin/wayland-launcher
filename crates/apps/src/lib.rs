@@ -604,6 +604,28 @@ mod tests {
         assert_eq!(titles(&apps, ""), ["Good"]);
     }
 
+    /// An app with exactly this name comes before the command "web".
+    #[test]
+    fn a_whole_name_comes_before_a_command() {
+        let t = Folder::new("named");
+        entry(&t, "one/applications/f.desktop", "Zebra", "Exec=zebra\nGenericName=Web Browser");
+        let own = launcher_core::Commands::new(launcher_core::Settings::new(vec![t.path("settings")], t.path("settings")));
+        let apps = Arc::new(apps(&t));
+        apps.opened();
+        let providers: Vec<Arc<dyn Provider>> = vec![Arc::new(own), apps];
+        let (engine, events) = Engine::new(Config::default(), Arc::new(launcher_core::store::Memory::default()), providers);
+        let best = |text: &str| {
+            let search = engine.search(text);
+            loop {
+                if let launcher_core::Event::Results { search: s, items, whole: true } = events.recv_blocking().unwrap() && s == search {
+                    break items[0].id.clone();
+                }
+            }
+        };
+        let texts = ["web browser", "Web  Browser", "open web browser", "web browse", "web browsers", "web"];
+        assert_eq!(texts.map(&best), ["f.desktop", "f.desktop", "f.desktop", "command:web", "command:web", "command:web"]);
+    }
+
     #[test]
     fn searches_the_web_last_and_only_when_asked() {
         let t = Folder::new("web");
@@ -619,19 +641,6 @@ mod tests {
         for none in ["", "$ ls", "open browser", "gs x", "brow | browser"] {
             assert!(!list(none).contains(&"web".into()), "{none}");
         }
-        // An app with exactly this name comes before the command "web".
-        entry(&t, "one/applications/f.desktop", "Zebra", "Exec=zebra\nGenericName=Web Browser");
-        apps.opened();
-        let best = |text: &str| {
-            let search = engine.search(text);
-            loop {
-                if let launcher_core::Event::Results { search: s, items, whole: true } = events.recv_blocking().unwrap() && s == search {
-                    break items[0].id.clone();
-                }
-            }
-        };
-        let texts = ["web browser", "Web  Browser", "open web browser", "web browse", "web browsers", "web"];
-        assert_eq!(texts.map(&best), ["f.desktop", "f.desktop", "f.desktop", "command:web", "command:web", "command:web"]);
         let opened = || {
             let said = wait(&out);
             std::fs::remove_file(&out).unwrap();
@@ -948,7 +957,7 @@ mod tests {
 
         good(&more("web two", "Hide"));
         assert_eq!((titles(&apps, "two").len(), good("apps"), good("unhide")), (0, "Mail\nWeb".into(), "Web Two".into()));
-        assert!(bad("pin web two").contains("is hidden") && bad("unhide web").contains("isn't hidden") && bad("hide nonsense").contains("no app fits"));
+        assert!(bad("pin web two").contains("is hidden") && bad("unhide web").contains("isn't hidden") && bad("hide nonsense").contains("No app fits"));
         assert!(good(&format!("{}Net Zwei\u{7}", more("web", "Rename…"))).contains("called Net Zwei"));
         assert_eq!((titles(&apps, "zwei"), titles(&apps, "web")), (vec!["Net Zwei".to_string()], vec!["Net Zwei".into()]));
 
@@ -984,7 +993,7 @@ mod tests {
         good("unhide two && rename net zwei");
         assert_eq!(titles(&apps, ""), ["Web", "Mail", "Web Two"]);
         for line in ["open", "pin", "hide", "rename"] {
-            assert!(bad(line).contains("name an app"), "{line}");
+            assert!(bad(line).contains("Name an app"), "{line}");
         }
         assert!(bad(&format!("rename web {}", "x".repeat(200))).contains("too long"));
 
@@ -992,7 +1001,7 @@ mod tests {
         assert!(wait(&out).contains("arg:"));
         settle(&apps);
         assert_eq!(apps.search(&Query::new("open we"))[0].title, "Web");
-        assert!(bad("open mail").contains("program a isn't installed") && bad("open file:///etc/passwd").contains("only http") && bad("open https://a.example").contains("no browser"));
+        assert!(bad("open mail").contains("program a isn't installed") && bad("open file:///etc/passwd").contains("Only http") && bad("open https://a.example").contains("no browser"));
     }
 
     /// Reads the real folders of this machine, changes nothing and starts nothing: `cargo test -p launcher-apps real -- --ignored --nocapture`

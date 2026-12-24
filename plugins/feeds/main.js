@@ -6,8 +6,9 @@ function when(date) {
   try { return time.parse(date); } catch { return time.now(); }
 }
 
-function read(url) {
-  const answer = http.get(url, { timeout: 8, cache: "10m" });
+// `cache`: how old the answer may be.
+function read(url, cache) {
+  const answer = http.get(url, { timeout: 8, cache });
   if (!answer.ok) throw new Error(`the website answered with ${answer.status}`);
   return answer.body;
 }
@@ -23,6 +24,7 @@ function update(key, feed_, text) {
 
 // The address may be a website that only names its feed.
 function add(address) {
+  if (!/^\S+\.\S+$/.test(address)) throw new Error(`“${address}” isn't the address of a website, such as www.example.org`);
   let url = address.replace(/^http:/, "https:");
   if (!url.startsWith("https://")) url = "https://" + url;
   let text = read(url);
@@ -90,37 +92,42 @@ function show(problem) {
         try { if (address.trim()) add(address.trim()); } catch (e) { problem = e.message; }
         show(problem);
       },
-      button: () => { fetch(); show(); },
+      button: () => { fetch(null); show(); }, // Whoever asks wants to know it now.
     },
   });
 }
 
 // The ones that waited longest come first, because the time may run out.
-function fetch() {
+function fetch(cache = "10m") {
   const feeds = store.all("feed").sort((a, b) => (a.value.checked ?? 0) - (b.value.checked ?? 0));
   const start = time.now();
   let failed = 0, error;
   for (const { key, value } of feeds.slice(0, 45)) {
     if (time.now() - start > 40) break;
+    // A feed that ends the whole program can't be caught. This one did, so the others come first for a day.
+    if (value.reading && time.now() - value.checked < 86400) continue;
+    store.set(key, { ...value, checked: time.now(), reading: true, error: "this feed can't be read" });
     try {
-      update(key, value, read(value.url));
+      update(key, { ...value, reading: false }, read(value.url, cache));
     } catch (e) {
       failed++;
       error = e;
-      store.set(key, { ...value, checked: time.now(), error: e.message });
+      store.set(key, { ...value, reading: false, checked: time.now(), error: e.message });
     }
   }
   if (failed > 0 && failed === feeds.length) throw error; // No internet, most likely. Then the launcher tries again sooner.
 }
 
 command("feeds", args => {
-  if (args[0] === "add" && args[1]) return `Added ${add(args[1])}`;
-  if (args.length) throw new Error("type “feeds” or “feeds add www.example.org”");
+  if (args[0] === "add" && args[1]) {
+    try { return `Added ${add(args[1])}`; } catch (e) { throw e.message.replace("feed.parse: ", ""); } // The place in the code helps nobody.
+  }
+  if (args.length) throw "type “feeds” or “feeds add www.example.org”";
   show();
   store.set("visited", time.now());
 });
 
-timer("fetch", fetch);
+timer("fetch", () => fetch());
 
 search(text => {
   const words = text.toLowerCase().split(/\s+/);

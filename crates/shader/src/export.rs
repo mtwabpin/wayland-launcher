@@ -1,9 +1,9 @@
 //! Pictures from shaders, with no window and no compositor: images as files, thumbnails.
 use crate::egl::{Egl, Target};
-use crate::{Canvas, Frame, Gallery, Look, Part, Photo, Renderer, START, Shader, date, photo};
+use crate::{Canvas, Frame, Gallery, Look, Part, Photo, Pointer, Renderer, START, Shader, date, photo, why};
 use png::{BitDepth, ColorType, DeflateCompression, Filter};
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{ErrorKind::NotFound, Write};
 use std::path::{Path, PathBuf};
 
 /// Pixels drawn and read back at a time, so that a big image needs little memory.
@@ -60,6 +60,7 @@ impl Studio {
         let time = order.at.or(shader.header.still).unwrap_or(START);
         let frame = Frame {
             width, height, time, date: date(order.hour), scale: 1.0, look: &order.look, params: &order.params, values: &order.values, photo,
+            pointer: Pointer::default(),
         };
         r.cost(shader, &frame)?;
         let band = (BAND / width).clamp(1, height);
@@ -71,7 +72,7 @@ impl Studio {
                 canvas.bind(r);
                 r.draw_gently(shader, &frame, part, order.transparent)?;
                 if self.egl.lost() {
-                    return Err("the graphics card was reset".into());
+                    return Err("The graphics card was reset".into());
                 }
                 rows(canvas.read(r, part.height))?;
                 top = part.y;
@@ -87,7 +88,8 @@ impl Studio {
     pub fn export(&self, gallery: &Gallery, order: &Order, out: &Path) -> Result<(), String> {
         let (shader, photo) = self.prepare(gallery, order)?;
         let result = write_png(out, order.size, order.transparent, |png| {
-            self.draw(order, &shader, photo.as_ref(), |rows| png.write_all(&for_png(rows, order.transparent)).map_err(|e| e.to_string()))
+            let fail = |e| format!("Can't write {}: {}", out.display(), why(&e));
+            self.draw(order, &shader, photo.as_ref(), |rows| png.write_all(&for_png(rows, order.transparent)).map_err(fail))
         });
         self.renderer.delete(shader);
         photo.into_iter().for_each(|p| self.renderer.delete_photo(p));
@@ -114,22 +116,25 @@ fn for_png(mut rows: Vec<u8>, alpha: bool) -> Vec<u8> {
 }
 
 fn write_png(path: &Path, size: (u32, u32), alpha: bool, fill: impl FnOnce(&mut dyn Write) -> Result<(), String>) -> Result<(), String> {
-    let fail = |e: &dyn std::fmt::Display| format!("can't write {}: {e}", path.display());
+    let fail = |e: std::io::Error| format!("Can't write {}: {}", path.display(), why(&e));
     let mut part = path.as_os_str().to_owned();
     part.push(format!(".{}.part", std::process::id()));
     let part = PathBuf::from(part);
     let write = || -> Result<(), String> {
-        let file = std::fs::File::create(&part).map_err(|e| fail(&e))?;
+        let file = std::fs::File::create(&part).map_err(|e| match e.kind() {
+            NotFound => format!("Can't write {}: its folder doesn't exist", path.display()),
+            _ => fail(e),
+        })?;
         let mut e = png::Encoder::new(std::io::BufWriter::new(file), size.0, size.1);
         e.set_color(if alpha { ColorType::Rgba } else { ColorType::Rgb });
         e.set_depth(BitDepth::Eight);
         e.set_deflate_compression(DeflateCompression::Level(1));
         e.set_filter(Filter::Paeth);
         e.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-        let mut png = e.write_header().and_then(|w| w.into_stream_writer_with_size(1 << 18)).map_err(|e| fail(&e))?;
+        let mut png = e.write_header().and_then(|w| w.into_stream_writer_with_size(1 << 18)).map_err(|e| fail(e.into()))?;
         fill(&mut png)?;
-        png.finish().map_err(|e| fail(&e))?;
-        std::fs::rename(&part, path).map_err(|e| fail(&e))
+        png.finish().map_err(|e| fail(e.into()))?;
+        std::fs::rename(&part, path).map_err(fail)
     };
     let result = write();
     if result.is_err() {

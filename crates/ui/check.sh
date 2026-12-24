@@ -24,6 +24,9 @@ inside() {
   # The log, with every kind of block, a long one, and stopping.
   kill $pid; wait $pid 2>/dev/null || true; start "$shots/log-sample" --show --sample "$shots/icons"
   line '$ everything'; sleep 0.5; shot everything
+  wtype -k Down; sleep 0.1; wtype -k Tab; sleep 0.2; shot log-item; wtype -k Return
+  say "Tab reaches what is in an entry, and Enter opens it" until_yes 3 grep -q '^activated' "$shots/log-sample"
+  kill $pid; wait $pid 2>/dev/null || true; start "$shots/log-sample" --show --sample "$shots/icons"
   line '$ many'; sleep 1.5; shot many
   wtype -k Next; sleep 0.3; shot many-down
   wtype -k Up; sleep 0.2; wtype -k Up; sleep 0.3; shot recalled; wtype -k Escape
@@ -38,13 +41,19 @@ inside() {
   kill $pid; wait $pid 2>/dev/null || true
   # Only made-up ones: a test must not start what is installed here.
   mkdir -p "$XDG_DATA_HOME/applications"; export XDG_DATA_DIRS="$shots/none"
-  printf '[Desktop Entry]\nType=Application\nName=Zebra test\nExec=touch %s/started\n' "$shots" > "$XDG_DATA_HOME/applications/zebra.desktop"
-  "$bin/launcher-ui" --seconds 150 > "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
+  printf '[Desktop Entry]\nType=Application\nName=Zebra test\nExec=touch %s/started\nActions=two;\n[Desktop Action two]\nName=Second thing\nExec=touch %s/second\n' "$shots" "$shots" > "$XDG_DATA_HOME/applications/zebra.desktop"
+  "$bin/launcher-ui" --seconds 200 > "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
   say "without --show it starts hidden" not mapped
   "$bin/launcher" toggle; say "toggle opens it" until_yes 3 mapped; sleep 0.4
   wtype zebr; sleep 0.3; shot real; wtype -k Return
   say "Enter starts a real program" until_yes 3 test -e "$shots/started"
   say "and hides the window" until_yes 3 not mapped
+  "$bin/launcher" show; until_yes 3 mapped; sleep 0.3; wtype zebr; sleep 0.4; wtype -k Right; sleep 0.2; shot menu
+  wtype -k Down; sleep 0.1; wtype -k Return
+  say "the right arrow key lists what else an app can do, and Enter does it" until_yes 3 test -e "$shots/second"
+  say "that hides the window too" until_yes 3 not mapped
+  rm -f "$shots/started"; "$bin/launcher" show; until_yes 3 mapped; sleep 0.3; wtype zebr; sleep 0.4; wtype -k Right; sleep 0.1; wtype -k Left; sleep 0.1; wtype -k Return
+  say "the left one goes back to the results" until_yes 3 test -e "$shots/started"; until_yes 3 not mapped
   # Impatient: three Enters start it once.
   printf '[Desktop Entry]\nType=Application\nName=Count test\nExec=sh -c "echo x >> %s/count"\n' "$shots" > "$XDG_DATA_HOME/applications/count.desktop"
   : > "$shots/count"; sleep 0.5; "$bin/launcher" toggle; until_yes 3 mapped; wtype 'count t'; sleep 0.4
@@ -62,6 +71,22 @@ inside() {
   say "a command keeps the window" mapped; shot command
   "$bin/launcher" toggle; say "toggle hides it" until_yes 3 not mapped
 
+  # The log without a mouse: down from the empty prompt.
+  "$bin/launcher" show; until_yes 3 mapped; sleep 0.4
+  line '$ echo older'; sleep 0.5; line '$ echo newer'; sleep 0.5; wtype -k Down; sleep 0.2; shot log-chosen
+  wtype -k Down; sleep 0.1; wtype -k Return; sleep 0.3; wtype " >> $shots/again" -k Return
+  say "Enter on an entry of the log puts its line into the prompt" until_yes 3 grep -qx older "$shots/again"; sleep 0.3
+  wtype -k Down; sleep 0.1; wtype -k Delete; sleep 0.4; shot log-removed; wtype -k Return; sleep 0.3; wtype " >> $shots/removed" -k Return
+  say "Delete takes an entry out, and the next one is chosen" until_yes 3 grep -qx newer "$shots/removed"; sleep 0.3
+  line '$ echo copy me'; sleep 0.5; wtype -k Down; sleep 0.1; wtype -M ctrl c -m ctrl; sleep 0.3; shot log-copied
+  wtype "\$ echo '"; wtype -M ctrl v -m ctrl; sleep 0.2; wtype "' > $shots/copied" -k Return
+  say "Ctrl+C copies it, and letters go to the prompt again" until_yes 3 grep -q 'copy me' "$shots/copied"; sleep 0.3
+  line "\$ sh -c 'echo \$\$ > $shots/pid; exec sleep 41'"; until_yes 3 test -s "$shots/pid"; sleep 0.2
+  wtype -k Down; sleep 0.2; shot log-running; wtype -M ctrl c -m ctrl
+  say "or stops it while it runs" until_yes 3 ended "$shots/pid"
+  wtype -k Escape; sleep 0.2; say "Esc goes back to the prompt" mapped
+  wtype -k Escape; say "and once more hides the window" until_yes 3 not mapped
+
   # A click outside, with the pointer on the wallpaper; one inside doesn't hide it.
   "$bin/launcher" toggle; until_yes 3 mapped; sleep 0.4
   wlrctl pointer move -9999 -9999; wlrctl pointer move 768 150; wlrctl pointer click left; sleep 0.4
@@ -75,17 +100,18 @@ inside() {
   rm -f "$shots/sent"; sleep 0.5; "$bin/launcher" toggle; until_yes 3 mapped; sleep 0.4
   wtype 'qq secret1'; sleep 0.4; shot web; wtype -k Return; kept "Enter alone"
   wtype 'qq secret2' -k Return; kept "Enter right after the last letter"
-  wtype 'qq secret3' -k Down -k Return; kept "an arrow key and Enter before the row was there"
-  wtype 'qq secret4'; sleep 0.4; wtype -k Tab; sleep 0.1; wtype -k Return; kept "Tab and Enter"
-  wtype 'qq secret5'; sleep 0.4; wlrctl pointer move -9999 -9999; wlrctl pointer move 768 220; wlrctl pointer move 5 3; sleep 0.2; shot web-pointer; wtype -k Return; kept "a pointer over the row and Enter"
-  wtype 'qq secret6'; sleep 0.4; wtype -k Down; sleep 0.1; wtype x; sleep 0.4; shot web-letter; wtype -k Return; kept "another letter after choosing the row"
-  wtype 'qq secret7'; sleep 0.4; wtype -k Next; sleep 0.1; wtype -M ctrl n -m ctrl; sleep 0.1; wtype -k Return; kept "other keys that move the choice"
+  quick secret3 -k Down -k Return; kept "an arrow key and Enter before the row was there"
+  quick secret9 -s 100 -k Down -s 30 -k Return; kept "or before anybody can have read it"
+  wtype 'qq secret4'; sleep 0.8; wtype -k Tab; sleep 0.1; wtype -k Return; kept "Tab and Enter"
+  wtype 'qq secret5'; sleep 0.8; wlrctl pointer move -9999 -9999; wlrctl pointer move 768 220; wlrctl pointer move 5 3; sleep 0.2; shot web-pointer; wtype -k Return; kept "a pointer over the row and Enter"
+  wtype 'qq secret6'; sleep 0.8; wtype -k Down; sleep 0.1; wtype x; sleep 0.4; shot web-letter; wtype -k Return; kept "another letter after choosing the row"
+  wtype 'qq secret7'; sleep 0.8; wtype -k Next; sleep 0.1; wtype -M ctrl n -m ctrl; sleep 0.1; wtype -k Return; kept "other keys that move the choice"
   "$bin/launcher" hide; until_yes 3 not mapped; "$bin/launcher" toggle & wtype 'qq secret8' -k Down -k Return; kept "all of that while the window opens"
   "$bin/launcher" show; until_yes 3 mapped; sleep 0.3; wtype -k Escape; sleep 0.2; "$bin/launcher" show; until_yes 3 mapped; sleep 0.3
   wtype 'zeb'; sleep 0.4; wtype -k Down; sleep 0.1; shot web-second; wtype -k Escape; sleep 0.2
-  wtype 'qq words1'; sleep 0.4; wtype -k Down; sleep 0.1; shot web-chosen; wtype -k Return
+  wtype 'qq words1'; sleep 0.8; wtype -k Down; sleep 0.1; shot web-chosen; wtype -k Return
   say "the arrow key and Enter search the web" until_yes 3 grep -q 'words1$' "$shots/sent"; until_yes 3 not mapped
-  "$bin/launcher" show; until_yes 3 mapped; sleep 0.3; wtype 'qq words2'; sleep 0.4
+  "$bin/launcher" show; until_yes 3 mapped; sleep 0.3; wtype 'qq words2'; sleep 0.8
   wlrctl pointer move -9999 -9999; wlrctl pointer move 768 220; wlrctl pointer click left
   say "so does a click" until_yes 3 grep -q 'words2$' "$shots/sent"
   "$bin/launcher" show; until_yes 3 mapped; sleep 0.3; wtype 'web words3' -k Return
@@ -115,6 +141,16 @@ start() { local log=$1; shift; "$bin/launcher-ui" --seconds 40 "$@" > "$log" 2>&
 line() { wtype "$1"; sleep 0.2; wtype -k Return; }
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
 not() { ! "$@"; }
+ended() { local p; p=$(cat "$1") && [[ $p =~ ^[0-9]+$ ]] && ! kill -0 "$p"; }
+# Types it with the keys after it in one go. The row counts from 250 ms after it was drawn, so a round that took longer says nothing.
+quick() {
+  local i from
+  for ((i = 0; i < 10; i++)); do
+    from=${EPOCHREALTIME/./}; wtype "qq $1" "${@:2}"; ((${EPOCHREALTIME/./} - from >= 240000)) || return 0
+    sleep 0.5; rm -f "$shots/sent"; "$bin/launcher" show; wtype -k Escape; sleep 0.2; "$bin/launcher" show; until_yes 3 mapped; sleep 0.3
+  done
+  echo "  skip  the computer is too busy to type quickly"
+}
 kept() { sleep 0.6; say "nothing goes to the web: $1" test ! -e "$shots/sent"; rm -f "$shots/sent"; }
 window() { umbriel windows 2>/dev/null | grep -q "$1"; }
 until_yes() { local i; for ((i = 0; i < $1 * 20; i++)); do "${@:2}" && return; sleep 0.05; done; }
@@ -131,13 +167,13 @@ if [[ ${1:-} == inside ]]; then
   inside; echo "the end"; exit
 fi
 
-export shots; shots=$(realpath -m "${1:-$TMPDIR/ui-check}"); mkdir -p "$shots/icons"; rm -f "$shots/started"
+export shots; shots=$(realpath -m "${1:-$TMPDIR/ui-check}"); mkdir -p "$shots/icons"; rm -f "$shots"/{started,second,again,removed,copied,pid}
 magick -size 1920x1080 gradient:'#3a6ea5-#d9a441' \( -size 24x24 xc:black -fill white -draw 'rectangle 0,0 11,11 rectangle 12,12 23,23' -write mpr:t +delete -size 1920x1080 tile:mpr:t \) \
   -compose blend -define compose:args=45 -composite -depth 8 "$shots/wallpaper.png"
 magick -size 256x256 radial-gradient:orange-red "$shots/icons/Firefox.png"
 echo '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="12" width="56" height="42" rx="6" fill="#2563a8"/><path d="M4 24h56" stroke="#fff" stroke-width="3"/></svg>' > "$shots/icons/Files.svg"
 printf '[general]\nxwayland = false\nautostart = []\n[appearance.blur]\nenabled = true\nclient_requests = true\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$shots/nested.toml"
-"$root/tools/nested" -t 180 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
+"$root/tools/nested" -t 240 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
 grep -v '^the end$' "$shots/said" || true
 grep -q '^the end$' "$shots/said" || { echo "  FAIL  it stopped before the end"; exit 1; }
 echo "screenshots: $shots"

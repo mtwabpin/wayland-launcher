@@ -19,10 +19,23 @@ const FOLDER: &str = "folder";
 #[derive(Clone)]
 pub struct Question {
     pub plugin: String,
-    /// What the page shows. The user agrees to this and not to what plugin.toml says by then.
-    pub shown: Permissions,
+    shown: Shown,
     /// The line to run once the user agreed.
     pub line: Option<String>,
+}
+
+/// What the page says. The user agrees to exactly this, and not to what is there by then.
+#[derive(Clone, PartialEq)]
+struct Shown {
+    folder: PathBuf,
+    stamp: String,
+    permissions: Permissions,
+    leftover: Option<String>,
+}
+
+fn shown(p: &Plugin) -> Option<Shown> {
+    let permissions = p.manifest.as_ref()?.permissions.clone();
+    Some(Shown { folder: p.folder.clone(), stamp: p.stamp.clone(), permissions, leftover: p.leftover() })
 }
 
 pub fn show(host: &Host, p: &Plugin, line: Option<String>) {
@@ -30,9 +43,11 @@ pub fn show(host: &Host, p: &Plugin, line: Option<String>) {
 }
 
 fn show_with(host: &Host, p: &Plugin, line: Option<String>, problem: Option<&str>) {
-    if let Some(m) = &p.manifest {
-        let id = host.ask(Question { plugin: p.id.clone(), shown: m.permissions.clone(), line });
+    if let Some(shown) = shown(p) {
+        let id = host.ask(Question { plugin: p.id.clone(), shown, line });
         page(host, p, id, problem);
+    } else if problem.is_some() {
+        crate::background::tell(host, p, "it asked for permission", format!("{}: {}", p.name(), p.error));
     }
 }
 
@@ -48,7 +63,7 @@ fn page(host: &Host, p: &Plugin, id: u64, problem: Option<&str>) {
         fields.push(Field {
             id: w.id.into(),
             label: if is_new { format!("{} (new)", w.title) } else { w.title.into() },
-            help: format!("{}. Its reason: {}", w.detail, clean(&w.why)),
+            help: clean(&w.text()),
             warn: w.warning.unwrap_or_default(),
             input: Input::Switch(on),
         });
@@ -67,6 +82,8 @@ fn page(host: &Host, p: &Plugin, id: u64, problem: Option<&str>) {
         (None, true) => "This plugin asks for nothing special. It can only show things and remember its own data.",
         (None, false) => "This plugin runs in a sandbox. It gets only what you switch on here.",
     }));
+    text.extend(p.leftover().map(|t| Line::toned(&t, Tone::Warn)));
+    text.extend(manage::words(m));
     text.push(Line::toned(&format!("{} {}, from {}", p.id, m.version, p.folder.display()), Tone::Dim));
     let card = |id: &str, body| Card { id: id.into(), title: String::new(), column: 0, body };
     let page = Page {
@@ -85,8 +102,13 @@ pub fn event(host: &Host, id: u64, question: &Question, event: PageEvent) {
     match event {
         PageEvent::Closed => host.forget_page(id),
         PageEvent::Submit { card, values } if card == FORM => {
+            if host.plugin(&question.plugin).is_none_or(|p| !p.there()) {
+                host.reload();
+                manage::refresh(host);
+            }
             let Some(p) = host.plugin(&question.plugin) else { return crate::page::close(host, id) };
-            if p.manifest.as_ref().map(|m| &m.permissions) != Some(&question.shown) {
+            // `decide` makes sure that this is still the plugin when the answer counts.
+            if shown(&p).as_ref() != Some(&question.shown) {
                 crate::page::close(host, id);
                 return show_with(host, &p, question.line.clone(), Some("The plugin changed while you were reading. Please look again."));
             }
@@ -114,13 +136,14 @@ fn agree(host: &Host, p: &Plugin, values: &BTreeMap<String, Value>) -> Result<()
         if folder.is_empty() {
             return Err("Choose the folder it may use, or switch Files off".into());
         }
-        folders.push(files::check_choice(&manage::home(folder), &host.taken())?);
+        folders.push(files::check_choice(&manage::home(folder), &host.taken(), m.permissions.writes())?);
     }
     host.decide(p, |c| {
+        let new = m.permissions.new_since(c.agreed.as_ref());
         c.allowed = m.permissions.wants().iter().map(|w| w.id).filter(|id| on(id)).map(String::from).collect();
         (c.on, c.paused, c.failures, c.agreed) = (true, false, 0, Some(m.permissions.clone()));
-        // The folders after the first were given with a command; they stay as long as files are allowed.
-        let more = c.folders.iter().skip(1).filter(|f| !folders.contains(f)).cloned().collect::<Vec<_>>();
+        // The folders after the first were given with a command; they stay as long as files are allowed and it can do no more with them.
+        let more = c.folders.iter().skip(1).filter(|f| !new.contains(&"files") && !folders.contains(f)).cloned().collect::<Vec<_>>();
         c.folders = if folders.is_empty() { vec![] } else { folders.into_iter().chain(more).collect() };
     })?;
     manage::refresh(host);

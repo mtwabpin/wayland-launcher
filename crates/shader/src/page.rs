@@ -153,7 +153,7 @@ impl State {
 
     /// The same as the wallpaper wants it, or what is missing.
     pub fn wish(&self) -> Result<Choice, String> {
-        let e = self.entry().ok_or("there is no shader")?;
+        let e = self.entry().ok_or("There is no shader")?;
         match self.choice() {
             Choice { photo: None, .. } if e.header.needs_photo => Err("Choose a photo first, in the settings below.".into()),
             // As the command `wallpaper` does it, so that both mean the same picture.
@@ -187,7 +187,7 @@ impl State {
         }
         let Some(e) = self.entry() else { return Change::Nothing };
         match (param, value) {
-            (Some("photo"), Value::String(path)) => choice.photo = Some(crate::provider::full(path)).filter(|_| !path.trim().is_empty()),
+            (Some("photo"), Value::String(path)) => choice.photo = (!path.trim().is_empty()).then(|| crate::provider::full(path)),
             (Some(param), value) => {
                 let Some(p) = e.header.params.iter().find(|p| p.id == param) else { return Change::Nothing };
                 let number = match value {

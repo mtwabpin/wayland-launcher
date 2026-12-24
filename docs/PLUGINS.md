@@ -4,12 +4,12 @@ A plugin adds commands, search results, timers and pages. It is a folder with a 
 through the functions below, and only what the user agreed to.
 
     plugin                    what is installed, and what comes with the launcher
-    plugin add todo           use one that comes with the launcher: todo, notes, weather, feeds
+    plugin add todo           use one that comes with the launcher, such as todo, notes, weather or feeds
     plugin new hello          make a plugin to start from (“plugin new hello js” for JavaScript)
     plugin add ~/code/hello   use a folder from somewhere else
     plugin info hello         what it does and may do. Also: allow, deny, enable, disable, set, log, remove, reload
 
-Save a file and the next run uses it. A mistake that stops the plugin from loading shows up in the log. The four that come with the launcher
+Save a file and the next run uses it. A mistake that stops the plugin from loading shows up in the log. The ones that come with the launcher
 use nothing but what this page describes: read them in `plugins/`.
 
 ## plugin.toml
@@ -32,7 +32,7 @@ name = "refresh"
 every = "30m"                 # or at = "08:00". Once a minute at most
 
 [search]                      # results while the user types
-prefix = "r"                  # only after “r ”. Without a prefix it needs why = "...", and the user is asked
+prefix = "r"                  # only after “r ”. Without a prefix it sees everything and needs why = "...". The user agrees to either
 min = 2                       # letters
 
 [[setting]]                   # settings.city in the code, “plugin set rain city Utrecht” for the user
@@ -67,8 +67,13 @@ timer("refresh", () => log("checked"));
 on("opened", () => {});
 search(text => [{ title: "Rain in " + text, run: ["rain", text] }]);
 ```
-Calls wait for their answer; there is nothing to `await`. Lua counts from 1 and JavaScript from 0. A failed call raises an error; catch it with
-`pcall` or `try`. Tones: normal, dim, accent, good, warn, error, info.
+Calls wait for their answer; there is nothing to `await`. Lua counts from 1 and JavaScript from 0. Lua has its `string`, `table`, `math`, `utf8`
+and `coroutine`, but no `os`, `io` or `debug`. Text or a number that a command returns is shown in the log. `call.rest` is exactly what the user
+typed, `args` its words without quotes. Tones: normal, dim, accent, good, warn, error, info.
+
+A failed call raises an error, which ends the run and is shown to the user. Catch it with `pcall` or `try`. In Lua its text starts with the place,
+“main.lua:24: ”, which `text:gsub("^[^:]+:%d+: ", "")` takes away. `error("There is no such city", 0)` shows the user this line and no
+place, and so does `throw "There is no such city"` in JavaScript, where `e.message` never has the place.
 
 | Function | |
 |---|---|
@@ -77,8 +82,8 @@ Calls wait for their answer; there is nothing to `await`. Lua counts from 1 and 
 | `store.get(key)`, `store.set(key, value)`, `store.remove(key)`, `store.keys(start)` | Its own data, 5 MB. Values are anything JSON can hold |
 | `store.add(list, value)`, `store.all(list)` | A list in the store. `add` returns the key; `all` returns `{ key, value }` in order |
 | `json.encode(value)`, `json.decode(text)` | In Lua, `null` stands for an empty place in a list |
-| `time.now()`, `time.format(at, "%H:%M", zone)`, `time.parts(at, zone)`, `time.from(parts, zone)`, `time.parse(text, zone)` | Seconds since 1970. Without a zone it is the user's time |
-| `http.get(url, options)`, `http.json(url, options)`, `http.post(url, body, options)`, `http.request(options)` | Only https, only the hosts in the manifest. Options: `query = { city = "New York" }`, `headers`, `cache = "30m"`, `timeout` in seconds; `request` also `url`, `method`, `body`. Returns `{ status, ok, headers, body }`, `http.json` the content |
+| `time.now()`, `time.format(at, "%H:%M", zone)`, `time.parts(at, zone)`, `time.from(parts, zone)`, `time.parse(text, zone)` | Seconds since 1970. Without a zone such as "Europe/Amsterdam" it is the user's time. Formats as in `date`: %Y %m %d %-d %H %M %a %A %b %B. `parse` reads "2026-12-24", "2026-12-24 18:30", "2026-12-24T17:30:00Z" and dates of mails and feeds |
+| `http.get(url, options)`, `http.json(url, options)`, `http.post(url, body, options)`, `http.request(options)` | Only https, only the hosts in the manifest. Options: `query = { city = "New York" }`, `headers`, `cache = "30m"`, `timeout` in seconds; `request` also `url`, `method`, `body`. Returns `{ status, ok, headers, body }`, `http.json` only the content. All of them raise an error when nobody answers; `http.json` also when the status isn't 200 to 299 or the content isn't JSON |
 | `feed.parse(text)` | RSS and Atom: `{ title, link, items }`, each item with `id`, `title`, `link`, `date` and `text` without HTML. `time.parse` reads the dates |
 | `files.folders()`, `files.list(path)`, `files.read(path)`, `files.write(path, text)` | Paths are inside the first chosen folder, or whole ones inside any of them |
 | `exec(program, args, { input, folder, timeout })` | Returns `{ ok, code, out, err }` |
@@ -86,7 +91,9 @@ Calls wait for their answer; there is nothing to `await`. Lua counts from 1 and 
 | `require("name")` | `name.lua` or `name.js` beside the main file. JavaScript modules set `exports` |
 
 **Rows** in `out.list` and search results: `title`, `subtitle`, and one of `run = { "command", "argument" }` (its own commands), `copy`, `open` or
-`data`, which goes to `on("activate", f)`. `more = { ... }` are further actions. Search results also take `score`, 0 to 900.
+`data`, which goes to `on("activate", f)` (nothing to list in `events`). `copy` and `open` need their permissions. `more` is a list of further
+actions, each with a `title`. Search results also take a `score` up to 900; without one it is 500. Apps have 0 to 1000 by how well their name fits,
+names of commands 1500 and sums 2000. A search may use `http` if that answers within its 1.5 seconds.
 
 ## Pages
 ```lua
@@ -109,22 +116,24 @@ command("todo", show)
 ```
 The plugin keeps running while its page is open, so variables stay. `page.open` again replaces the page, `page.card(id, card)` changes one card,
 `page.close()` closes it. A page opens only from a command, a result or another page. It has `title`, `tabs`, `tab`, `columns` (1 or 2), `cards`,
-`buttons = { { id, label, tone } }`, `keys = { { key = "space", label = "Pause" } }` and `every`, the seconds between ticks.
+`buttons = { { id = "add", label = "Add", tone = "accent" } }`, `keys = { { key = "space", label = "Pause" } }` and `every`, the seconds between ticks. New settings
+reach it when it is opened again.
 
 | Card | With |
 |---|---|
 | `text = ...` | `tone` |
-| `stat = 12`, `progress = 0.5` | `label` |
-| `list = rows` | `search`, `empty`. A row is text or `{ id, title, subtitle, note, check, buttons }` |
+| `stat = 12` (or a text), `progress = 0.5` | `label` |
+| `list = rows` | `search`, `empty`. A row is text, or has `title` and any of `id`, `subtitle`, `note`, `check = false`, `buttons` |
 | `table = rows` | `head`, `sort` |
-| `chart = "line"`, `"bars"` or `"dots"` | `series = { 1, 2 }` or `{ { name, values } }`, `labels`, `unit`, `selected` |
-| `form = fields` | `submit`. A field has `id`, `label`, `help` and its value: `text` (`hint`, `lines`), `choice` (`options`), `switch`, `date`, `slider` (`min`, `max`, `step`) |
+| `chart = "line"`, `"bars"` or `"dots"` | `series = { 1, 2 }` or `{ { name = "Rain", values = { 1, 2 } } }`, `labels`, `unit`, `selected` |
+| `form = fields` | `submit`. A field has `id`, `label`, `help` and its value: `text = ""` (`hint`, `lines`), `choice = "a"` (`options = { "a", "b" }`), `switch = true`, `date = "2026-12-24"` or `slider = 5` (`min`, `max`, `step`) |
 | `code = ...` | `language` |
 | `grid = ...` | Text in fixed squares, for games and clocks |
 | `image = "a.png"`, `shader = "a.frag"` | A file beside the main one. Shaders are GLSL with `void mainImage(out vec4 color, in vec2 p)` and take `params = { rain = 0.5 }`; a picture has 4 MB at most |
 
 What the user typed in a form stays when the page changes. A field takes your value when it differs from the last one you sent, and after
 `submit` the next version of the form sets all its fields. Text sends `change` after a short pause, so don't replace the form in answer to it.
+`change` brings one field: keep the others in variables if you calculate with several.
 
 Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `row(row, button, card)`, `check(row, on, card)`, `select(index, card)`,
 `change(field, value, card)`, `submit(values, card)`, `tab(number)`, `key(name)`, `tick()` (only while the window is visible) and `closed()`.
@@ -134,11 +143,31 @@ Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `r
   and 1.5 seconds.
 - All plugins together: 6 commands and open pages (4 pages at most), 4 timers and events, 4 searches at the same time. One plugin runs one
   timer and one event at a time; the others wait.
-- 50 requests and 20 MB from the web and files, 5 notifications, 3 links and 100 programs in one run. An answer or file has 4 MB at most.
+- 50 requests and 20 MB from the web and files, 5 notifications, 3 links and 100 programs in one run. An answer or file has 4 MB at most,
+  the shaders of a page 256 KB together.
+- 5000 lines or rows in one block, 20,000 in one run, 100 columns, 50,000 tables or objects in one call. What the launcher does for a plugin,
+  such as reading its store, counts as the plugin's processor time.
 - After 5 failures in a row on its own (timers, events, searches) a plugin is paused. No internet doesn't count.
 
 ## Permissions
-Nothing runs before the user agreed. An update that wants more asks again. `plugin info <plugin>` shows what is on, `plugin deny` switches it off.
+A plugin can't have the id of one that comes with the launcher, or lie in a folder that another plugin may use.
+Nothing runs before the user agreed, and until then a plugin's commands don't exist. An update that wants more, or another word for `search`,
+asks again. The id and the folder can't change: remove the plugin and add it again. If its folder disappears or is exchanged, its permissions
+end. `plugin info <plugin>` shows what is on, `plugin deny` switches it off.
+
+**`files`** works only in the folders that the user chose for this plugin, and never through a link that leads out of them. Refused is, for all:
+- a folder whose real path has a part that begins with a dot, such as ~/.ssh or ~/.config, and one with files of the launcher or of a plugin.
+  Inside a chosen folder such names aren't there: `files.list` leaves them out, and reading or writing one is an error
+
+and for a plugin with `write = true`:
+- the home folder itself and everything above it
+- a folder in `PATH` and the folders for settings, data and caches (`XDG_CONFIG_HOME` and so on), and any folder inside or around these
+- a folder that one of the user's settings leads to: a link in the home whose name begins with a dot, a link in ~/.config or in
+  ~/.config/systemd/user, or /etc/nixos
+- writing a file that is a program or ends in .desktop. New files are never programs. A FAT disk marks every file as one, so nothing can be
+  written there
+
+These rules are looked at before each run, so a folder can also stop working later.
 
 **`exec` leaves the sandbox.** The program has all of the user's rights, so agree only if you trust the plugin; it is off until you switch it on
-yourself. If such a program starts other programs, those can keep running when the launcher itself is killed by force.
+yourself. Programs that it starts end with it. Those that make a session of their own can go on, and others when the launcher is killed by force.

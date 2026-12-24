@@ -65,7 +65,7 @@ clipboard() {
   start
   local png=$XDG_RUNTIME_DIR/a.png; { printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x07\x80\0\0\x04\x38'; head -c 300000 /dev/urandom; } > "$png"
   copy() { wl-copy "$@" > /dev/null 2>&1; }
-  say "nothing copied, nothing listed" answers "> clipboard" "Nothing was copied yet"
+  say "nothing copied, nothing listed" answers "> clipboard" "The clipboard history is empty*"
   copy "first thing"; say "a copy is listed" soon_answers "? clipboard" "first thing | just now | *"
   copy "second thing"; say "the newest first" soon_answers "? clipboard" "second thing |*/first thing |*"
   copy "   "; copy --sensitive "a password"; head -c 2000000 /dev/zero | tr '\0' x | copy; sleep 0.5; copy "third"

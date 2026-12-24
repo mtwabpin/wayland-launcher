@@ -13,13 +13,13 @@ vec4 sk_saturate(vec4 x){return clamp(x,0.,1.);}
 // @version 1.0
 // @license MIT
 // @tags scene, night, unlocks
-// @param d1 0.0..1.0 = 0.35 Lantern 1
-// @param d2 0.0..1.0 = 0.6 Lantern 2
-// @param d3 0.0..1.0 = 0.2 Lantern 3
-// @param d4 0.0..1.0 = 0.75 Lantern 4
-// @param d5 0.0..1.0 = 0.45 Lantern 5
-// @param d6 0.0..1.0 = 0.9 Lantern 6
-// @param d7 0.0..1.0 = 0.4 Lantern 7
+// @param d1 0.0..1.0 = 0.35 Height of lantern 1
+// @param d2 0.0..1.0 = 0.6 Height of lantern 2
+// @param d3 0.0..1.0 = 0.2 Height of lantern 3
+// @param d4 0.0..1.0 = 0.75 Height of lantern 4
+// @param d5 0.0..1.0 = 0.45 Height of lantern 5
+// @param d6 0.0..1.0 = 0.9 Height of lantern 6
+// @param d7 0.0..1.0 = 0.4 Height of lantern 7
 // @animated
 // @fps 10
 //

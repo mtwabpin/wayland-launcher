@@ -207,7 +207,7 @@ impl Provider for Clipboard {
             state.copies.clear();
             out.text("The clipboard history is empty. What is in the clipboard now stays there");
         } else if state.find(&text).is_empty() {
-            out.text(if text.is_empty() { "Nothing was copied yet" } else { "Nothing that was copied has these words" });
+            out.text(if text.is_empty() { "The clipboard history is empty. It holds what was copied since the launcher started" } else { "Nothing that was copied has these words" });
         } else if let Some(engine) = self.engine.get().and_then(Weak::upgrade) {
             // The results show them.
             engine.send(Event::Fill(format!("{NAME} {text}")));

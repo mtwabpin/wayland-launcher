@@ -2,7 +2,7 @@
 //!
 //! The window asks for each frame, so a preview that nobody looks at costs nothing. Frames stay on the graphics card ("dmabuf"), or come as
 //! pixels in shared memory where the window can't open those.
-use crate::client;
+use crate::{client, why};
 use crate::dmabuf::Buffer;
 use launcher_core::theme::Theme;
 use rustix::net::{
@@ -18,7 +18,8 @@ use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// What to draw.
@@ -53,7 +54,8 @@ pub enum Shot {
 
 #[derive(Serialize, Deserialize)]
 pub enum Ask {
-    Show(Box<Scene>),
+    /// Each has a higher number than the one before.
+    Show(Box<Scene>, u64),
     Next,
 }
 
@@ -61,12 +63,20 @@ pub enum Ask {
 pub enum Tell {
     /// Two files come with it. For each: layout, bytes in a row, offset.
     Buffers { width: u32, height: u32, layout: [(u64, u32, u32); 2] },
-    Frame(usize),
-    Problem(String),
+    /// And the number of the scene that is on it.
+    Frame(usize, u64),
+    /// With the number of the scene too, or `ALWAYS`.
+    Problem(String, u64),
 }
+pub const ALWAYS: u64 = u64::MAX;
 
 pub struct Preview {
     wire: Mutex<Wire>,
+    shown: Mutex<(u64, Option<Scene>)>,
+    /// The first number with the shader that is on now. What still comes with a lower one shows another shader.
+    since: Arc<AtomicU64>,
+    /// The number of the last frame.
+    last: Arc<AtomicU64>,
 }
 
 impl Preview {
@@ -76,18 +86,24 @@ impl Preview {
     }
 
     pub fn start_as(program: &Path, pixels: bool, mut on: impl FnMut(Shot) + Send + 'static) -> Result<Preview, String> {
-        let fail = |e: std::io::Error| format!("can't start {}: {e}", program.display());
+        let fail = |e: std::io::Error| format!("Can't start {}: {}", program.display(), why(&e));
         let (ours, theirs) = UnixStream::pair().map_err(fail)?;
         let mut wire = Wire::new(ours.try_clone().map_err(fail)?);
         let mut command = Command::new(program);
         command.arg("preview").args(pixels.then_some("--pixels")).stdin(OwnedFd::from(theirs)).stdout(Stdio::null());
         let child = command.spawn().map_err(fail)?;
         drop(command); // It holds their end of the socket, which would never close.
+        let (since, last) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let (from, newest) = (since.clone(), last.clone());
         let listen = move || {
             while let Ok(message) = wire.receive(None) {
                 match message {
-                    Some(Tell::Frame(n)) => on(Shot::Frame(n.min(1))),
-                    Some(Tell::Problem(e)) => on(Shot::Problem(e)),
+                    Some(Tell::Frame(_, number) | Tell::Problem(_, number)) if number < from.load(Relaxed) => {}
+                    Some(Tell::Frame(n, number)) => {
+                        newest.store(number, Relaxed);
+                        on(Shot::Frame(n.min(1)));
+                    }
+                    Some(Tell::Problem(e, _)) => on(Shot::Problem(e)),
                     Some(Tell::Buffers { width, height, layout }) => {
                         let mut one = |(modifier, stride, offset)| Some(Buffer { fd: wire.files.pop_front()?, modifier, stride, offset });
                         let [a, b] = layout.map(&mut one);
@@ -99,16 +115,31 @@ impl Preview {
                 }
             }
             if !end(child) {
-                on(Shot::Problem("the preview ended unexpectedly".into()));
+                on(Shot::Problem("The preview ended unexpectedly".into()));
             }
         };
         std::thread::Builder::new().name("preview".into()).spawn(listen).map_err(fail)?;
-        Ok(Preview { wire: Mutex::new(Wire::new(ours)) })
+        Ok(Preview { wire: Mutex::new(Wire::new(ours)), shown: Mutex::default(), since, last })
     }
 
     /// Shows this from now on, and draws the first frame without being asked. The same shader with other settings is there at once.
-    pub fn show(&self, scene: &Scene) {
-        self.send(&Ask::Show(Box::new(scene.clone())));
+    /// True when it is another shader or photo than before: then the last frame shows the wrong thing and has to go, and the next one that
+    /// comes is right. That may take half a second.
+    pub fn show(&self, scene: &Scene) -> bool {
+        let mut shown = self.shown.lock().unwrap();
+        let same = |s: &Scene| s.shader == scene.shader && s.text == scene.text && s.photo == scene.photo;
+        let other = !shown.1.as_ref().is_some_and(same);
+        *shown = (shown.0 + 1, Some(scene.clone()));
+        if other {
+            self.since.store(shown.0, Relaxed);
+        }
+        self.send(&Ask::Show(Box::new(scene.clone()), shown.0));
+        other
+    }
+
+    /// Whether the last frame shows what `show` wants. A window that reads its messages later than they come has to ask before it shows one.
+    pub fn right(&self) -> bool {
+        self.last.load(Relaxed) >= self.since.load(Relaxed)
     }
 
     /// The window is done with the last frame and wants another. It comes when it is due, or never if the picture stands still.

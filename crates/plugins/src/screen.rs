@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 /// Blocks that one run may make.
 const BLOCKS: usize = 200;
+/// And the lines and rows in them, together. The log keeps them all.
+const LINES: usize = 20_000;
 /// Changes to the same block reach the window at most this often, however fast a plugin makes them.
 const PAUSE: Duration = Duration::from_millis(40);
 
@@ -26,6 +28,8 @@ pub struct Screen {
     blocks: Vec<usize>,
     /// The last block, while it is made of `log` lines.
     log: Option<usize>,
+    /// So far, in all blocks.
+    lines: usize,
     changed: BTreeMap<usize, Block>,
     shown: Instant,
     pub page: Option<Open>,
@@ -37,7 +41,7 @@ impl Screen {
             let wake = wake.clone();
             out.on_stop(move || wake.stop());
         }
-        Screen { target, wake, blocks: vec![], log: None, changed: BTreeMap::new(), shown: Instant::now(), page: None }
+        Screen { target, wake, blocks: vec![], log: None, lines: 0, changed: BTreeMap::new(), shown: Instant::now(), page: None }
     }
 
     fn output(&mut self) -> Option<&Output> {
@@ -55,7 +59,18 @@ impl Screen {
         }
     }
 
+    fn count(&mut self, lines: usize) -> Result<(), String> {
+        self.lines += lines;
+        if self.lines > LINES { Err(format!("a run can write {LINES} lines to the log at most. Show the part that matters")) } else { Ok(()) }
+    }
+
     pub fn block(&mut self, block: Block) -> Result<usize, String> {
+        self.count(match &block {
+            Block::Text(l) | Block::Output(l) => l.len(),
+            Block::Table { rows, .. } => rows.len(),
+            Block::List(items) => items.len(),
+            _ => 1,
+        })?;
         if self.blocks.len() >= BLOCKS {
             return Err(format!("a run can make {BLOCKS} blocks in the log. Change one with set(), or use a table or list"));
         }
@@ -75,8 +90,9 @@ impl Screen {
     /// False: there is no log to write to.
     pub fn log(&mut self, lines: Vec<Line>) -> Result<bool, String> {
         if let Some(number) = self.log
-            && let Some(out) = self.output()
+            && let Some(out) = self.output().cloned()
         {
+            self.count(lines.len())?;
             out.append(number, lines);
             return Ok(true);
         }
@@ -102,7 +118,7 @@ impl Screen {
     /// Another place for what comes next.
     pub fn write_to(&mut self, target: Target) {
         self.flush();
-        (self.target, self.log) = (target, None);
+        (self.target, self.log, self.lines) = (target, None, 0);
         self.blocks.clear();
     }
     pub fn flush(&mut self) {
@@ -135,7 +151,7 @@ impl Screen {
             && let (Some(engine), Some(out)) = (engine.upgrade(), made.take())
         {
             engine.finish(&out, error.map_or(Ok(()), Err));
-            self.log = None;
+            (self.log, self.lines) = (None, 0);
             self.blocks.clear();
         }
     }

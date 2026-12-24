@@ -5,7 +5,7 @@ use crate::process::End;
 use crate::run::{Run, Stop};
 use crate::screen::Target;
 use crate::values::{any_text, cells, lines, list, object, plain, tone};
-use crate::{api, files};
+use crate::api;
 use launcher_core::entry::clean;
 use launcher_core::page::{Body, Button, Card, ChartKind, Field, Input, Page, PageEvent, Picture, Row, Series};
 use launcher_core::{Engine, Line, Source, Tone};
@@ -20,8 +20,9 @@ const CARDS: usize = 50;
 const ROWS: usize = 2000;
 const FEW: usize = 20;
 const FIELDS: usize = 50;
-/// The pictures of a page together, in bytes.
+/// The pictures of a page together, in bytes, and its shaders. The window gets a new copy of those with each version of the page.
 const PICTURES: usize = 16 << 20;
+const SHADERS: usize = 256 << 10;
 /// The card that shows what went wrong. No plugin can have one with this id.
 const ERROR: &str = "error!";
 
@@ -234,6 +235,15 @@ fn field(v: &Value) -> Result<Field, String> {
     Ok(Field { label: clean(if f.label.is_empty() { &f.id } else { &f.label }), id: f.id, help: clean(&f.help), warn: String::new(), input })
 }
 
+/// Bytes in pictures and in shaders.
+fn weight(cards: &[Card]) -> (usize, usize) {
+    cards.iter().fold((0, 0), |(p, s), c| match &c.body {
+        Body::Image(new) => (p + new.0.len(), s),
+        Body::Shader { source, .. } => (p, s + source.len()),
+        _ => (p, s),
+    })
+}
+
 /// `old`: the cards that are there, without the one that this one replaces.
 fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card]) -> Result<Card, String> {
     let c: CardIn = object(v)?;
@@ -260,9 +270,8 @@ fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card]) -> Result<Card,
             Body::Progress { value: value.clamp(0.0, 1.0), label: clean(&c.label) }
         }
         "image" => {
-            let new = files::picture(&plugin.folder, c.image.as_deref().unwrap_or_default())?;
-            let others = old.iter().filter_map(|c| if let Body::Image(p) = &c.body { Some(p.0.len()) } else { None }).sum::<usize>();
-            if others + new.len() > PICTURES {
+            let new = plugin.held()?.picture(c.image.as_deref().unwrap_or_default())?;
+            if weight(old).0 + new.len() > PICTURES {
                 return Err(format!("the pictures of a page can have {} MB together", PICTURES >> 20));
             }
             Body::Image(Picture(new.into()))
@@ -303,10 +312,13 @@ fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card]) -> Result<Card,
         }
         _ => {
             let params = if c.params.is_null() || list(&c.params).is_some_and(<[Value]>::is_empty) { BTreeMap::new() } else { object(&c.params)? };
-            let (file, source) = (c.shader.as_deref().unwrap_or_default(), api::source(plugin, c.shader.as_deref().unwrap_or_default())?);
+            let (file, source) = (c.shader.as_deref().unwrap_or_default(), plugin.held()?.code(c.shader.as_deref().unwrap_or_default())?);
             // The window insists on it, and says so less clearly.
             if !source.contains("mainImage") {
                 return Err(format!("{file} has no “void mainImage(out vec4 color, in vec2 p)”"));
+            }
+            if weight(old).1 + source.len() > SHADERS {
+                return Err(format!("the shaders of a page can have {} KB together", SHADERS >> 10));
             }
             Body::Shader { source, params }
         }
@@ -372,6 +384,8 @@ pub struct Open {
     page: Page,
     every: Option<Duration>,
     events: Option<Receiver<Message>>,
+    /// The window doesn't have this version of the page yet.
+    new: bool,
     /// Cards that the window doesn't have yet, by place.
     changed: BTreeSet<usize>,
     /// The page shows an error on top.
@@ -380,9 +394,12 @@ pub struct Open {
 
 impl Open {
     pub fn changed(&self) -> bool {
-        !self.changed.is_empty()
+        self.new || !self.changed.is_empty()
     }
     pub fn flush(&mut self) {
+        if self.new {
+            return self.show(None);
+        }
         if let Some(e) = self.engine.upgrade() {
             for i in std::mem::take(&mut self.changed) {
                 e.card(crate::ID, self.id, self.page.cards[i].clone());
@@ -391,7 +408,7 @@ impl Open {
     }
     fn show(&mut self, error: Option<&str>) {
         self.changed.clear();
-        self.error = error.is_some();
+        (self.new, self.error) = (false, error.is_some());
         let mut page = self.page.clone();
         if let Some(text) = error {
             let text = text.lines().map(|l| Line::toned(l, Tone::Error)).collect();
@@ -413,15 +430,17 @@ pub fn call(run: &mut Run, name: &str, args: &[Value]) -> Result<Value, String> 
                 return Err("a page opens only when the user asked for it: from a command, a result or another page".into());
             }
             let (page, every) = page(first, &plugin).map_err(|e| format!("page.open: {e}"))?;
+            loaded(run, &page.cards)?;
             let open = match &mut run.screen.page {
                 Some(open) => open,
                 none => {
                     let (id, events) = run.host.open_page(&run.plugin.id);
-                    none.insert(Open { id, engine: run.host.engine(), page: Page::default(), every, events: Some(events), changed: BTreeSet::new(), error: false })
+                    none.insert(Open { id, engine: run.host.engine(), page: Page::default(), every, events: Some(events), new: true, changed: BTreeSet::new(), error: false })
                 }
             };
             (open.page, open.every) = (Page { id: open.id, ..page }, every);
-            open.show(None);
+            (open.new, open.error) = (true, false);
+            run.screen.soon();
         }
         "page.card" => {
             let open = run.screen.page.as_mut().ok_or("page.card: there is no open page")?;
@@ -430,7 +449,11 @@ pub fn call(run: &mut Run, name: &str, args: &[Value]) -> Result<Value, String> 
             let mut old = open.page.cards.clone();
             let column = old.remove(i).column;
             let new = card(args.get(1).unwrap_or(&Value::Null), 0, &plugin, &old).map_err(|e| format!("page.card: {e}"))?;
-            open.page.cards[i] = Card { id, column, ..new };
+            let new = Card { id, column, ..new };
+            let size = std::slice::from_ref(&new);
+            loaded(run, size)?;
+            let open = run.screen.page.as_mut().expect("just seen");
+            open.page.cards[i] = new;
             open.changed.insert(i);
             run.screen.soon();
         }
@@ -440,6 +463,13 @@ pub fn call(run: &mut Run, name: &str, args: &[Value]) -> Result<Value, String> 
         }
     }
     Ok(Value::Null)
+}
+
+/// Files in cards count like those that the plugin reads itself.
+fn loaded(run: &mut Run, cards: &[Card]) -> Result<(), String> {
+    let (pictures, shaders) = weight(cards);
+    run.used.loaded += pictures + shaders;
+    if run.used.loaded > api::LOADED { Err(format!("more than {} MB of files at a time", api::LOADED >> 20)) } else { Ok(()) }
 }
 
 pub fn close(host: &Host, id: u64) {
@@ -489,7 +519,7 @@ pub fn stay(mut run: Run) {
         }
         let closed = event == Some(PageEvent::Closed);
         let (name, args) = event.map_or(("tick", vec![]), arguments);
-        run.asked = true;
+        run.asked = !closed; // Closed means closed.
         let result = run.event("page", name, args, host.limits());
         run.screen.finish(None);
         if closed {
@@ -505,7 +535,7 @@ pub fn stay(mut run: Run) {
             // The worker is fine and the page too: say what went wrong on top.
             Err(stop @ Stop::Error(_)) => {
                 let line = stop.describe(plugin.name()).unwrap_or_default();
-                host.db.note(&plugin.id, &format!("page: {line}"));
+                host.note(&plugin, &format!("page: {line}"));
                 if let Some(p) = run.screen.page.as_mut() {
                     p.show(Some(&line));
                 }
@@ -516,7 +546,7 @@ pub fn stay(mut run: Run) {
     };
     close(&host, id);
     if let Some(line) = error {
-        host.db.note(&plugin.id, &format!("page: {line}"));
+        host.note(&plugin, &format!("page: {line}"));
         tell(&host, &plugin, "its page was open", line);
     }
 }

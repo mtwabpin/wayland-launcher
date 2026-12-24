@@ -97,7 +97,7 @@ pub struct Permissions {
     pub internet: Option<Internet>,
     /// Sees what the user types. Comes from `[search]`, not from `[permissions]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub search: Option<Plain>,
+    pub search: Option<Sees>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<Plain>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,6 +114,13 @@ pub struct Permissions {
 #[serde(deny_unknown_fields)]
 pub struct Internet {
     pub hosts: Vec<String>,
+    pub why: String,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Sees {
+    /// Only what follows this word. Empty: everything.
+    pub prefix: String,
     pub why: String,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -349,12 +356,10 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
             return Err(r.inside(at, &s.prefix, "the prefix is a word with small letters, digits and -"));
         }
         let why = launcher_core::entry::clean(&s.why);
-        if s.prefix.is_empty() {
-            if why.trim().is_empty() || why.chars().count() > 200 {
-                return Err(r.error(at, "without a prefix the plugin sees everything the user types. Give a prefix, or a reason: why = \"Finds your notes\""));
-            }
-            permissions.search = Some(Plain { why });
+        if s.prefix.is_empty() && why.trim().is_empty() || why.chars().count() > 200 {
+            return Err(r.error(at, "without a prefix the plugin sees everything the user types. Give a prefix, or a reason: why = \"Finds your notes\""));
         }
+        permissions.search = Some(Sees { prefix: s.prefix.clone(), why });
     }
 
     Ok(Manifest {

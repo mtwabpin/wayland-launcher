@@ -20,6 +20,9 @@ pub struct Shader {
     /// The picture depends on the date or the hour, so a still one goes stale slowly.
     pub uses_date: bool,
     pub uses_photo: bool,
+    pub uses_pointer: bool,
+    /// It also asks how long ago the pointer moved, so the picture changes for a while after that.
+    pub uses_pointer_age: bool,
     program: glow::Program,
     uniforms: HashMap<String, (glow::UniformLocation, u32)>,
 }
@@ -38,6 +41,20 @@ pub struct Photo {
     pub size: (u32, u32),
 }
 
+/// The user's pointer over the picture. Positions are pixels from the bottom left, as `gl_FragCoord` counts them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pointer {
+    /// Where it was last.
+    pub at: Option<[f32; 2]>,
+    /// Seconds since then.
+    pub age: f32,
+    pub pressed: bool,
+    /// For Shadertoy's `iMouse`: where it was pulled to with the button held, where the button went down, and whether that was just now.
+    pub pulled: [f32; 2],
+    pub clicked: [f32; 2],
+    pub just_clicked: bool,
+}
+
 /// What one picture depends on, apart from the shader.
 pub struct Frame<'a> {
     pub width: u32,
@@ -53,6 +70,7 @@ pub struct Frame<'a> {
     pub params: &'a BTreeMap<String, f32>,
     pub values: &'a BTreeMap<String, f32>,
     pub photo: Option<&'a Photo>,
+    pub pointer: Pointer,
 }
 
 /// The part of a picture that the bound framebuffer holds, counted from the bottom left, as OpenGL does.
@@ -101,7 +119,7 @@ impl Renderer {
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
             gl.disable(glow::DITHER);
             let has_timer = gl.supported_extensions().contains("GL_EXT_disjoint_timer_query");
-            let copy = link(&gl, vertex, COPY).map_err(|e| format!("the driver refused a plain shader: {e}"))?;
+            let copy = link(&gl, vertex, COPY).map_err(|e| format!("The driver refused a plain shader: {e}"))?;
             gl.use_program(Some(copy));
             gl.uniform_1_i32(gl.get_uniform_location(copy, "picture").as_ref(), 2);
             let (copy_alpha, copy_size) = (gl.get_uniform_location(copy, "alpha"), gl.get_uniform_location(copy, "size"));
@@ -143,7 +161,11 @@ impl Renderer {
             }
             // The driver drops uniforms that don't change the picture, so this can't be fooled by a comment.
             let has = |name| uniforms.contains_key(name);
-            Ok(Shader { name: source.name.clone(), header, animated: has("time"), uses_date: has("date"), uses_photo: has("photo"), program, uniforms })
+            let uses_pointer_age = has("pointerAge") || has("touchAge");
+            Ok(Shader {
+                name: source.name.clone(), header, animated: has("time"), uses_date: has("date"), uses_photo: has("photo"), uses_pointer_age,
+                uses_pointer: uses_pointer_age || ["pointer", "touch", "pressed", "_mouse"].into_iter().any(has), program, uniforms,
+            })
         }
     }
 
@@ -170,7 +192,7 @@ impl Renderer {
             gl.active_texture(glow::TEXTURE0);
             if gl.get_error() == glow::OUT_OF_MEMORY {
                 gl.delete_texture(texture);
-                return Err("the graphics card has no room for this photo".into());
+                return Err("The graphics card has no room for this photo".into());
             }
             Ok(Photo { texture, size })
         }
@@ -220,7 +242,16 @@ impl Renderer {
             set("scale", &[frame.scale]);
             set("dark", &[frame.look.dark]);
             set("wallpaper", &[1.0]);
-            set("touchAge", &[99.0]);
+            let p = &frame.pointer;
+            let (at, age) = p.at.map_or(([-1.0; 2], 99.0), |at| (at, p.age));
+            set("pointer", &at);
+            set("pointerAge", &[age]);
+            set("pressed", &[p.pressed as u8 as f32]);
+            let sign = |on: bool| if on { 1.0 } else { -1.0 };
+            set("_mouse", &[p.pulled[0], p.pulled[1], p.clicked[0] * sign(p.pressed), p.clicked[1] * sign(p.just_clicked)]);
+            // Kolahal counts from the top.
+            set("touch", &[at[0], if p.at.is_some() { h - at[1] } else { -1.0 }]);
+            set("touchAge", &[age]);
             set("date", &frame.date);
             for (name, color) in Look::NAMES.iter().zip(&frame.look.colors) {
                 set(name, color);
@@ -454,7 +485,7 @@ impl Canvas {
                 glow::FRAMEBUFFER_COMPLETE => Ok(canvas),
                 s => {
                     canvas.delete(r);
-                    Err(format!("the graphics card can't make a {width}x{height} picture (status {s:#x})"))
+                    Err(format!("The graphics card can't make a {width}x{height} picture (status {s:#x})"))
                 }
             }
         }
@@ -529,15 +560,16 @@ unsafe fn link(gl: &glow::Context, vertex: glow::Shader, source: &str) -> Result
 }
 
 /// What a shader can use without declaring it.
-const OFFERED: [(&str, &str); 17] = [
+const OFFERED: [(&str, &str); 21] = [
     ("resolution", "vec2"), ("time", "float"), ("date", "vec4"), ("dark", "float"), ("scale", "float"), ("battery", "float"),
     ("photo", "sampler2D"), ("photoSize", "vec2"), ("bg", "vec4"), ("surface", "vec4"), ("fg", "vec4"), ("dim", "vec4"), ("accent", "vec4"),
-    ("good", "vec4"), ("warn", "vec4"), ("error", "vec4"), ("info", "vec4"),
+    ("good", "vec4"), ("warn", "vec4"), ("error", "vec4"), ("info", "vec4"), ("pointer", "vec2"), ("pointerAge", "float"), ("pressed", "float"),
+    ("_mouse", "vec4"),
 ];
 
 /// Names from Shadertoy, so that many shaders from there work as they are.
 const SHADERTOY: [(&str, &str); 5] = [
-    ("iTime", "time"), ("iGlobalTime", "time"), ("iResolution", "vec3(resolution,1.)"), ("iDate", "date"), ("iMouse", "vec4(0.)"),
+    ("iTime", "time"), ("iGlobalTime", "time"), ("iResolution", "vec3(resolution,1.)"), ("iDate", "date"), ("iMouse", "_mouse"),
 ];
 
 /// The photo at a point of the picture: it fills the screen, cropped from the middle.
