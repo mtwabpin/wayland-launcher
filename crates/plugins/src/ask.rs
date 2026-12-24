@@ -19,10 +19,23 @@ const FOLDER: &str = "folder";
 #[derive(Clone)]
 pub struct Question {
     pub plugin: String,
-    /// What the page shows. The user agrees to this and not to what plugin.toml says by then.
-    pub shown: Permissions,
+    shown: Shown,
     /// The line to run once the user agreed.
     pub line: Option<String>,
+}
+
+/// What the page says. The user agrees to exactly this, and not to what is there by then.
+#[derive(Clone, PartialEq)]
+struct Shown {
+    folder: PathBuf,
+    stamp: String,
+    permissions: Permissions,
+    leftover: Option<String>,
+}
+
+fn shown(p: &Plugin) -> Option<Shown> {
+    let permissions = p.manifest.as_ref()?.permissions.clone();
+    Some(Shown { folder: p.folder.clone(), stamp: p.stamp.clone(), permissions, leftover: p.leftover() })
 }
 
 pub fn show(host: &Host, p: &Plugin, line: Option<String>) {
@@ -30,9 +43,11 @@ pub fn show(host: &Host, p: &Plugin, line: Option<String>) {
 }
 
 fn show_with(host: &Host, p: &Plugin, line: Option<String>, problem: Option<&str>) {
-    if let Some(m) = &p.manifest {
-        let id = host.ask(Question { plugin: p.id.clone(), shown: m.permissions.clone(), line });
+    if let Some(shown) = shown(p) {
+        let id = host.ask(Question { plugin: p.id.clone(), shown, line });
         page(host, p, id, problem);
+    } else if problem.is_some() {
+        crate::background::tell(host, p, "it asked for permission", format!("{}: {}", p.name(), p.error));
     }
 }
 
@@ -87,8 +102,13 @@ pub fn event(host: &Host, id: u64, question: &Question, event: PageEvent) {
     match event {
         PageEvent::Closed => host.forget_page(id),
         PageEvent::Submit { card, values } if card == FORM => {
+            if host.plugin(&question.plugin).is_none_or(|p| !p.there()) {
+                host.reload();
+                manage::refresh(host);
+            }
             let Some(p) = host.plugin(&question.plugin) else { return crate::page::close(host, id) };
-            if p.manifest.as_ref().map(|m| &m.permissions) != Some(&question.shown) {
+            // `decide` makes sure that this is still the plugin when the answer counts.
+            if shown(&p).as_ref() != Some(&question.shown) {
                 crate::page::close(host, id);
                 return show_with(host, &p, question.line.clone(), Some("The plugin changed while you were reading. Please look again."));
             }
@@ -119,10 +139,11 @@ fn agree(host: &Host, p: &Plugin, values: &BTreeMap<String, Value>) -> Result<()
         folders.push(files::check_choice(&manage::home(folder), &host.taken())?);
     }
     host.decide(p, |c| {
+        let new = m.permissions.new_since(c.agreed.as_ref());
         c.allowed = m.permissions.wants().iter().map(|w| w.id).filter(|id| on(id)).map(String::from).collect();
         (c.on, c.paused, c.failures, c.agreed) = (true, false, 0, Some(m.permissions.clone()));
-        // The folders after the first were given with a command; they stay as long as files are allowed.
-        let more = c.folders.iter().skip(1).filter(|f| !folders.contains(f)).cloned().collect::<Vec<_>>();
+        // The folders after the first were given with a command; they stay as long as files are allowed and it can do no more with them.
+        let more = c.folders.iter().skip(1).filter(|f| !new.contains(&"files") && !folders.contains(f)).cloned().collect::<Vec<_>>();
         c.folders = if folders.is_empty() { vec![] } else { folders.into_iter().chain(more).collect() };
     })?;
     manage::refresh(host);

@@ -89,6 +89,11 @@ impl Permissions {
         all
     }
 
+    /// What the user has to agree to: all of it, or what is more than they agreed to before.
+    pub fn new_since(&self, agreed: Option<&Permissions>) -> Vec<&'static str> {
+        self.more_than(agreed.unwrap_or(&Permissions::default()))
+    }
+
     /// Is this in plugin.toml? The error is for the plugin's author.
     pub fn asked(&self, id: &str) -> Result<(), String> {
         let asked = match id {

@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{Error, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 /// The longest file a plugin can read.
@@ -16,19 +16,24 @@ fn outside() -> String {
 }
 
 fn open_beneath(folder: &File, path: &Path, flags: i32, mode: u32) -> Result<File, String> {
+    open(folder.as_raw_fd(), path, flags, mode, libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS)
+}
+
+fn open(folder: i32, path: &Path, flags: i32, mode: u32, resolve: u64) -> Result<File, String> {
     let name = CString::new(path.as_os_str().as_bytes()).map_err(|_| outside())?;
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
     // O_NONBLOCK: a named pipe in the folder must not hang the launcher.
     how.flags = (flags | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY) as u64;
     how.mode = mode as u64;
-    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS;
+    how.resolve = resolve;
     let size = std::mem::size_of_val(&how);
-    let fd = unsafe { libc::syscall(libc::SYS_openat2, folder.as_raw_fd(), name.as_ptr(), &how, size) } as i32;
+    let fd = unsafe { libc::syscall(libc::SYS_openat2, folder, name.as_ptr(), &how, size) } as i32;
     if fd < 0 {
         let e = Error::last_os_error();
         let what = match e.raw_os_error() {
             Some(libc::EXDEV) => return Err(outside()),
             Some(libc::ENOENT) => "there is no such file or folder".into(),
+            Some(libc::ELOOP) => "this path has a link in it, and may lead somewhere else than before".into(),
             _ => e.to_string(),
         };
         return Err(format!("{}: {what}", path.display()));
@@ -46,25 +51,73 @@ fn place<'a>(folders: &[PathBuf], path: &'a str) -> Result<(File, &'a Path), Str
         (first, path)
     };
     let rest = if rest.as_os_str().is_empty() { Path::new(".") } else { rest };
-    // Only a folder: opening a named pipe would wait for its other end.
-    let open = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(folder);
-    Ok((open.map_err(|e| format!("{}: {e}", folder.display()))?, rest))
+    // The path had no links when the user chose the folder. With one it could lead to the code of another plugin now.
+    Ok((open(libc::AT_FDCWD, folder, libc::O_RDONLY | libc::O_DIRECTORY, 0, libc::RESOLVE_NO_SYMLINKS)?, rest))
 }
 
 pub fn read(folders: &[PathBuf], path: &str) -> Result<String, String> {
-    read_all(folders, path, LIMIT).map(|data| String::from_utf8(data).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
-}
-
-/// A plugin's own plugin.toml. Like any of its files it can be a link, a pipe, or without end.
-pub fn read_manifest(folder: &Path) -> Result<String, String> {
-    let name = "plugin.toml";
-    let data = read_all(&[folder.into()], name, 100 << 10)?;
-    String::from_utf8(data).map_err(|_| format!("{name} isn't UTF-8 text"))
-}
-
-fn read_all(folders: &[PathBuf], path: &str, limit: usize) -> Result<Vec<u8>, String> {
     let (folder, rest) = place(folders, path)?;
-    let file = open_beneath(&folder, rest, libc::O_RDONLY, 0)?;
+    read_all(&folder, rest, LIMIT).map(text)
+}
+
+fn text(data: Vec<u8>) -> String {
+    String::from_utf8(data).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+/// Where an open folder is now, without links.
+fn real(folder: &File) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/self/fd/{}", folder.as_raw_fd())).ok()
+}
+
+/// The folder of a plugin. Held open, it stays the same one whatever lies at its path later, and no other one gets its number.
+pub struct Held(File);
+
+impl Held {
+    pub fn open(path: &Path) -> Result<Held, String> {
+        // Only a folder: opening a named pipe would wait for its other end.
+        let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(path);
+        file.map(Held).map_err(|e| format!("{}: {e}", path.display()))
+    }
+    /// Is this what lies at the path?
+    pub fn lies_at(&self, path: &Path) -> bool {
+        let number = |m: std::fs::Metadata| (m.dev(), m.ino());
+        path.metadata().ok().map(number).is_some_and(|n| self.0.metadata().is_ok_and(|m| number(m) == n))
+    }
+    pub fn real(&self) -> Option<PathBuf> {
+        real(&self.0)
+    }
+    pub fn stamp(&self) -> String {
+        self.0.metadata().map(stamp).unwrap_or_default()
+    }
+    /// Like any file of a plugin it can be a link, a pipe, or without end.
+    pub fn manifest(&self) -> Result<String, String> {
+        let name = "plugin.toml";
+        String::from_utf8(read_all(&self.0, Path::new(name), 100 << 10)?).map_err(|_| format!("{name} isn't UTF-8 text"))
+    }
+    pub fn code(&self, name: &str) -> Result<String, String> {
+        read_all(&self.0, Path::new(name), 1 << 20).map(text)
+    }
+    /// The window finds out what is really in it.
+    pub fn picture(&self, name: &str) -> Result<Vec<u8>, String> {
+        let ending = Path::new(name).extension().and_then(OsStr::to_str).unwrap_or_default().to_ascii_lowercase();
+        if !["png", "jpg", "jpeg", "webp", "gif"].contains(&ending.as_str()) {
+            return Err(format!("{name}: a picture is a png, jpg, webp or gif file"));
+        }
+        read_all(&self.0, Path::new(name), LIMIT)
+    }
+}
+
+/// Which folder this is, for the time after a restart: another one has another number, or was made at another time.
+fn stamp(m: std::fs::Metadata) -> String {
+    let made = m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).unwrap_or_default();
+    format!("{}-{}", m.ino(), made.as_nanos())
+}
+pub fn stamp_at(path: &Path) -> String {
+    path.metadata().map(stamp).unwrap_or_default()
+}
+
+fn read_all(folder: &File, name: &Path, limit: usize) -> Result<Vec<u8>, String> {
+    let (file, path) = (open_beneath(folder, name, libc::O_RDONLY, 0)?, name.display());
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err(format!("{path}: not a regular file"));
     }
@@ -139,15 +192,6 @@ pub fn write(folders: &[PathBuf], path: &str, text: &str) -> Result<(), String> 
     result.map_err(|e| format!("{path}: {e}"))
 }
 
-/// A picture in a plugin's own folder. The window finds out what is really in it.
-pub fn picture(folder: &Path, name: &str) -> Result<Vec<u8>, String> {
-    let ending = Path::new(name).extension().and_then(OsStr::to_str).unwrap_or_default().to_ascii_lowercase();
-    if !["png", "jpg", "jpeg", "webp", "gif"].contains(&ending.as_str()) {
-        return Err(format!("{name}: a picture is a png, jpg, webp or gif file"));
-    }
-    read_all(&[folder.into()], name, LIMIT)
-}
-
 /// Can the user give this folder to a plugin? Not one that holds the launcher's own files or lies in them: with those a plugin could
 /// give itself more rights. That rules out the whole home folder too.
 pub fn check_choice(folder: &Path, own: &[PathBuf]) -> Result<PathBuf, String> {
@@ -167,7 +211,7 @@ pub fn check_choice(folder: &Path, own: &[PathBuf]) -> Result<PathBuf, String> {
 }
 
 /// Its real path, as far as it exists.
-fn existing(path: &Path) -> PathBuf {
+pub fn existing(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| match (path.parent(), path.file_name()) {
         (Some(p), Some(n)) => existing(p).join(n),
         _ => path.into(),

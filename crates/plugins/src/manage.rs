@@ -186,13 +186,16 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
     let Some(m) = &p.manifest else { return p.ready().map(drop) };
     let wants = m.permissions.wants();
     let mut folder = None;
+    // Folders that were given for reading don't count when it wants to write.
+    let before = p.choice();
+    let nowhere = before.folders.is_empty() || m.permissions.new_since(before.agreed.as_ref()).contains(&"files");
     let ids: Vec<&str> = match which {
-        [] => wants.iter().map(|w| w.id).filter(|id| *id != "exec").collect(),
+        [] => wants.iter().map(|w| w.id).filter(|id| *id != "exec" && !(*id == "files" && nowhere)).collect(),
         ["files", path] => {
             folder = Some(files::check_choice(&home(path), &host.taken())?);
             vec!["files"]
         }
-        ["files"] if p.choice().folders.is_empty() => {
+        ids if ids.contains(&"files") && nowhere => {
             return Err(format!("which folder may {} use? Type “plugin allow {} files <folder>”", p.name(), p.id));
         }
         ids => ids.to_vec(),
@@ -204,13 +207,11 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
     }
     let leftover = p.leftover();
     host.decide(p, |c| {
-        match &c.agreed {
-            None => c.allowed.clear(),
-            // What an update added and the user doesn't name here stays off, also when a smaller part of it was on before.
-            Some(old) => {
-                let more = m.permissions.more_than(old);
-                c.allowed.retain(|id| !more.contains(&id.as_str()));
-            }
+        // What an update added and the user doesn't name here stays off, also when a smaller part of it was on before.
+        let new = m.permissions.new_since(c.agreed.as_ref());
+        c.allowed.retain(|id| !new.contains(&id.as_str()));
+        if new.contains(&"files") {
+            c.folders.clear();
         }
         (c.on, c.paused, c.failures, c.agreed) = (true, false, 0, Some(m.permissions.clone()));
         c.allowed.extend(ids.iter().map(|id| id.to_string()));
@@ -226,13 +227,13 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
     l.extend(leftover.map(|t| Line::toned(&t, Tone::Warn)));
     // What exactly, because plugin.toml can have changed since the user read it.
     for w in wants.iter().filter(|w| choice.allowed.contains(w.id)) {
-        l.push(Line::toned(&format!("{}: {}", w.title, w.detail), Tone::Dim));
-    }
-    if choice.allowed.contains("files") && choice.folders.is_empty() {
-        l.push(Line::toned(&format!("It has no folder yet. Type “plugin allow {} files <folder>”", p.id), Tone::Warn));
+        let folders: Vec<_> = choice.folders.iter().map(|f| f.display().to_string()).collect();
+        let detail = if w.id == "files" { w.detail.replace("the folders you choose", &folders.join(", ")) } else { w.detail.clone() };
+        l.push(Line::toned(&format!("{}: {detail}", w.title), Tone::Dim));
     }
     for w in wants.iter().filter(|w| !choice.allowed.contains(w.id)) {
-        l.push(Line::toned(&format!("{} is still off: {}. Type “plugin allow {} {}” to allow it", w.title, w.detail, p.id, w.id), Tone::Warn));
+        let more = if w.id == "files" { " <folder>" } else { "" };
+        l.push(Line::toned(&format!("{} is still off: {}. Type “plugin allow {} {}{more}” to allow it", w.title, w.detail, p.id, w.id), Tone::Warn));
         l.extend(w.warning.as_ref().map(|t| Line::toned(t, Tone::Error)));
     }
     out.block(Block::Text(l));
@@ -249,6 +250,8 @@ fn deny(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), Str
             c.folders.clear();
         }
     })?;
+    host.reload(); // Another plugin may lie in a folder that is free now.
+    refresh(host);
     out.text(&match which.is_empty() {
         true => format!("{} has no permissions any more", p.name()),
         false => format!("Switched off for {}: {}", p.name(), which.join(", ")),
@@ -322,10 +325,10 @@ fn new(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
     if folder.exists() && std::fs::read_dir(&folder).map_err(fail)?.next().is_some() {
         return Err(format!("{} exists and isn't empty", folder.display()));
     }
-    std::fs::create_dir_all(&folder).map_err(fail)?;
-    if let Some(why) = host.within_reach(&folder.canonicalize().map_err(fail)?) {
+    if let Some(why) = host.reached(&files::existing(&folder)) {
         return Err(why);
     }
+    std::fs::create_dir_all(&folder).map_err(fail)?;
     for (name, text) in templates::files(id, js) {
         std::fs::write(folder.join(name), text).map_err(fail)?;
     }
@@ -359,7 +362,7 @@ fn add(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
             (folder.clone(), folder)
         }
     };
-    let m = manifest::parse(&files::read_manifest(&folder)?)?;
+    let m = manifest::parse(&files::Held::open(&folder)?.manifest()?)?;
     if let Some(p) = host.plugin(&m.id).filter(|p| p.folder == folder && matches!(p.status(), Status::Asks(_))) {
         ask::show(host, &p, None); // Copied into the launcher's folder, or “Not now” before.
         return Ok(());
@@ -367,7 +370,7 @@ fn add(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
     if let Some(p) = host.plugin(&m.id) {
         return Err(format!("there is a plugin “{}” already, in {}. Type “plugin remove {} yes” if you don't need it any more", m.id, p.folder.display(), m.id));
     }
-    if link.is_absolute() && let Some(why) = host.reserved(&m.id).or_else(|| host.within_reach(&folder)) {
+    if link.is_absolute() && let Some(why) = host.reserved(&m.id).or_else(|| host.reached(&folder)) {
         return Err(why);
     }
     host.db.link(&link, &m.id)?;
