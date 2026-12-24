@@ -11,6 +11,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use toml::de::{DeTable, DeValue};
 
+/// All settings at the top of the file. The command “config” shows each of them.
+pub const KEYS: [&str; 9] = ["theme", "glass", "results", "terminal", "web_search", "clipboard", "plugins", "aliases", "wallpaper"];
 pub const FILE: &str = "config.toml";
 const THEMES: &str = "themes";
 const CHOSEN: &str = "chosen.json";
@@ -343,7 +345,7 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                     }
                 }
             }
-            _ => file.unknown(key, "", &["theme", "glass", "results", "terminal", "web_search", "clipboard", "plugins", "aliases", "wallpaper"]),
+            _ => file.unknown(key, "", &KEYS),
         }
     }
     if doubtful {

@@ -179,6 +179,8 @@ impl Own {
             ("glass", c.glass.to_string()),
             ("results", c.results.to_string()),
             ("terminal", terminal),
+            ("web_search", if c.web_search.is_empty() { "off".into() } else { c.web_search.clone() }),
+            ("clipboard", if c.clipboard { "on" } else { "off" }.into()),
             ("aliases", c.aliases.len().to_string()),
             ("plugins", if c.plugins { "on, experimental" } else { "off" }.into()),
             ("wallpaper.max_fps", c.wallpaper.max_fps.to_string()),
@@ -492,7 +494,11 @@ mod tests {
             assert!(matches!(state, State::Failed(_)) && text.contains(part), "{line}: {text}");
         }
         assert!(run("alias").1.contains("w\tweather oslo"));
-        assert!(run("config").1.contains("theme\tgruvbox-light"));
+        let config = run("config").1;
+        assert!(config.contains("theme\tgruvbox-light"));
+        for key in settings::KEYS {
+            assert!(config.lines().any(|l| l.starts_with(key)), "“config” doesn't show {key}");
+        }
 
         let titles = |text: &str| -> Vec<String> {
             let mut all = commands.search(&Query::new(text));
