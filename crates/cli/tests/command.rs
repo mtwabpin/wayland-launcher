@@ -68,7 +68,7 @@ fn a_day_with_the_launcher() {
     home.expect(&["show", "fire", "fox"], 0, "");
     home.expect(&["hide"], 0, "");
     home.expect(&["run", "--wait", "echo", "a  b"], 0, "a  b\n");
-    home.expect(&["run", "--wait", "fail now"], 1, "now\nit broke");
+    home.expect(&["run", "--wait", "fail now"], 1, "now\nIt broke");
     home.expect(&["run", "fail now"], 0, "");
     home.expect(&["quit"], 0, "");
     home.expect(&["status"], 1, "isn't running");
