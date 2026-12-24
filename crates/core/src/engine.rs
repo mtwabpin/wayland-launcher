@@ -50,6 +50,7 @@ pub struct Engine {
     boxes: Vec<Arc<Mailbox>>,
     latest: Arc<AtomicU64>,
     shared: Arc<Shared>,
+    at_end: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
 
 struct Shared {
@@ -116,6 +117,7 @@ impl Engine {
         }
         let engine = Engine {
             providers, commands: Mutex::default(), visible: AtomicBool::new(false), boxes, latest: Arc::default(), shared,
+            at_end: Mutex::default(),
         };
         let engine = Arc::new(engine);
         let config = engine.config();
@@ -184,18 +186,22 @@ impl Engine {
     }
 
     pub fn submit_from(self: &Arc<Self>, line: &str, source: Source) -> Option<EntryId> {
+        self.launch(line, source).map(|out| out.0.id)
+    }
+
+    /// The same, for those who want to wait for the end: `Running::wait`.
+    pub(crate) fn launch(self: &Arc<Self>, line: &str, source: Source) -> Option<Output> {
         let line = line.trim();
         if line.is_empty() {
             return None;
         }
         let out = self.entry(line, source);
-        let (me, id, line) = (self.clone(), out.0.id, line.to_string());
+        let (me, mine, line) = (self.clone(), out.clone(), line.to_string());
         std::thread::spawn(move || {
-            let result = guard(|| me.run_line(&line, &out));
-            out.0.finish(result);
-            me.shared.running.lock().unwrap().remove(&id);
+            let result = guard(|| me.run_line(&line, &mine));
+            me.finish(&mine, result);
         });
-        Some(id)
+        Some(out)
     }
 
     /// The core track replaces this with the real parser: aliases, pipes, `&&`, quotes.
@@ -228,6 +234,7 @@ impl Engine {
             entry: Mutex::new((entry, Pending::default())),
             stop: AtomicBool::new(false),
             on_stop: Mutex::default(),
+            ended: Condvar::new(),
         });
         self.shared.running.lock().unwrap().insert(id, running.clone());
         Output(running)
@@ -292,7 +299,8 @@ impl Engine {
     /// The window is about to show.
     pub fn opened(&self) {
         self.visible.store(true, Ordering::Relaxed);
-        for p in self.providers.iter().cloned() {
+        for p in &self.providers {
+            let p = p.clone();
             std::thread::spawn(move || p.opened());
         }
     }
@@ -315,7 +323,8 @@ impl Engine {
     /// The window has hidden itself.
     pub fn closed(&self) {
         self.visible.store(false, Ordering::Relaxed);
-        for p in self.providers.iter().cloned() {
+        for p in &self.providers {
+            let p = p.clone();
             std::thread::spawn(move || p.closed());
         }
     }
@@ -325,6 +334,23 @@ impl Engine {
     /// For the socket and for providers that need the window: show, hide, fill the prompt, quit.
     pub fn send(&self, event: Event) {
         self.shared.send(event);
+    }
+
+    /// Something to do at the very end: remove the socket, save the log.
+    pub fn at_end(&self, action: impl FnOnce() + Send + 'static) {
+        self.at_end.lock().unwrap().push(Box::new(action));
+    }
+    /// Call this last, when the window is gone and the program is about to end. Stops what is still running and tidies up,
+    /// in a second at most.
+    pub fn end(&self) {
+        let running: Vec<_> = self.shared.running.lock().unwrap().values().cloned().collect();
+        running.iter().for_each(|r| self.stop(r.id));
+        let until = Instant::now() + Duration::from_millis(500);
+        for r in running {
+            r.wait(until.saturating_duration_since(Instant::now()));
+        }
+        let actions = std::mem::take(&mut *self.at_end.lock().unwrap());
+        actions.into_iter().for_each(|a| a());
     }
 }
 
@@ -362,6 +388,7 @@ pub struct Running {
     entry: Mutex<(Entry, Pending)>,
     stop: AtomicBool,
     on_stop: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+    ended: Condvar,
 }
 
 /// Lines not sent to the window yet, all for one block.
@@ -473,6 +500,13 @@ impl Running {
             };
         });
         self.shared.store.save(&self.entry.lock().unwrap().0);
+        self.ended.notify_all();
+    }
+    /// The entry when it has finished, or None when it is still running after `limit`.
+    pub(crate) fn wait(&self, limit: Duration) -> Option<Entry> {
+        let running = |state: &mut (Entry, Pending)| state.0.state == State::Running;
+        let state = self.ended.wait_timeout_while(self.entry.lock().unwrap(), limit, running).unwrap().0;
+        (state.0.state != State::Running).then(|| state.0.clone())
     }
 }
 
