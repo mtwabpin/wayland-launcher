@@ -17,8 +17,9 @@ const PATIENCE: Duration = Duration::from_millis(50);
 #[derive(Clone, Debug)]
 pub enum Event {
     /// Results for search number `search`, best first. May come more than once for one search, when slow providers answer.
-    /// Ignore numbers older than the newest one `Engine::search` returned.
-    Results { search: u64, items: Vec<Item> },
+    /// Ignore numbers older than the newest one `Engine::search` returned. While `whole` is false, one of the providers that are usually
+    /// quick hasn't answered yet, so the first result can still change: Enter should wait a little.
+    Results { search: u64, items: Vec<Item>, whole: bool },
     /// A new entry, or a new version of one the window has.
     Entry(Arc<Entry>),
     /// A block of an entry changed: first take `replaced` lines from its end, then add `lines`, then take `dropped` from its start.
@@ -98,6 +99,8 @@ struct Results {
     round: u64,
     /// Fast providers that haven't answered yet.
     waiting: usize,
+    /// They had their time: show what there is.
+    late: bool,
     by_provider: Vec<Vec<Item>>,
     closed: bool,
 }
@@ -178,6 +181,16 @@ impl Engine {
             at_end: Mutex::default(),
             providers,
         });
+        let me = Arc::downgrade(&engine);
+        engine.shared.store.on_problem(Box::new(move |text| {
+            // Not here: this may be the store's own thread, and without the engine the store would wait for itself to end.
+            let me = me.clone();
+            let _ = thread(move || {
+                if let Some(engine) = me.upgrade() {
+                    engine.notice("log", vec![Line::toned(&text, crate::Tone::Warn)]);
+                }
+            });
+        }));
         let config = engine.config();
         for p in &engine.providers {
             p.start(Arc::downgrade(&engine));
@@ -228,7 +241,9 @@ impl Engine {
             b.1.notify_one();
         }
         let fast = self.providers.iter().filter(|p| !p.slow()).count();
-        *r = Results { search, text, round, waiting: fast, by_provider: vec![vec![]; self.providers.len()], closed: false };
+        // Asked again, what each of them said before counts until it has something new.
+        let by_provider = if round > 0 { std::mem::take(&mut r.by_provider) } else { vec![vec![]; self.providers.len()] };
+        *r = Results { search, text, round, waiting: fast, late: false, by_provider, closed: false };
         self.shared.searching.notify_one();
     }
 
@@ -246,11 +261,14 @@ impl Engine {
             Some(Action::Activate(data)) => {
                 let (me, title) = (self.clone(), item.title.clone());
                 let Some(p) = self.providers.iter().find(|p| p.id() == item.provider).cloned() else { return };
-                std::thread::spawn(move || match guard(|| p.activate(&data, &activation)) {
+                let run = move || match guard(|| p.activate(&data, &activation)) {
                     Ok(After::Hide) => me.shared.send(Event::Hide),
                     Ok(After::Stay) => {}
                     Err(e) => me.failure(&title, &e),
-                });
+                };
+                if let Err(e) = thread(run) {
+                    self.failure(&item.title, &e);
+                }
             }
         }
     }
@@ -278,10 +296,13 @@ impl Engine {
         }
         let out = self.entry(&line, source);
         let (me, mine) = (self.clone(), out.clone());
-        std::thread::spawn(move || {
+        let run = move || {
             let result = guard(|| me.run_line(&line, activation, &mine));
             me.finish(&mine, result);
-        });
+        };
+        if let Err(e) = thread(run) {
+            self.finish(&out, Err(e));
+        }
         Some(out)
     }
 
@@ -363,10 +384,11 @@ impl Engine {
     }
 
     /// Something the launcher itself has to say, such as a mistake in the settings.
-    pub fn notice(&self, about: &str, lines: Vec<Line>) {
+    pub fn notice(&self, about: &str, lines: Vec<Line>) -> EntryId {
         let out = self.entry(about, Source::Plugin { id: crate::NAME.into(), why: String::new() });
         out.block(Block::Text(lines));
         self.finish(&out, Ok(()));
+        out.0.id
     }
 
     fn failure(&self, input: &str, error: &str) {
@@ -456,7 +478,9 @@ impl Engine {
         self.visible.store(true, Ordering::Relaxed);
         for p in &self.providers {
             let p = p.clone();
-            std::thread::spawn(move || p.opened());
+            if let Err(e) = thread(move || p.opened()) {
+                crate::complain(e);
+            }
         }
     }
 
@@ -474,10 +498,11 @@ impl Engine {
         let mut events = self.page_events[i].lock().unwrap();
         events.queue.push_back((page.id, event));
         if !std::mem::replace(&mut events.busy, true) {
-            let (p, events) = (self.providers[i].clone(), self.page_events[i].clone());
-            std::thread::spawn(move || {
+            let (p, queue) = (self.providers[i].clone(), self.page_events[i].clone());
+            drop(events);
+            let run = move || {
                 loop {
-                    let mut e = events.lock().unwrap();
+                    let mut e = queue.lock().unwrap();
                     let Some((page, event)) = e.queue.pop_front() else {
                         e.busy = false;
                         return;
@@ -488,7 +513,12 @@ impl Engine {
                         Ok(())
                     });
                 }
-            });
+            };
+            if let Err(e) = thread(run) {
+                // The next event tries again, and takes this one along.
+                self.page_events[i].lock().unwrap().busy = false;
+                crate::complain(e);
+            }
         }
     }
     /// The window has hidden itself.
@@ -496,7 +526,9 @@ impl Engine {
         self.visible.store(false, Ordering::Relaxed);
         for p in &self.providers {
             let p = p.clone();
-            std::thread::spawn(move || p.closed());
+            if let Err(e) = thread(move || p.closed()) {
+                crate::complain(e);
+            }
         }
     }
     pub fn visible(&self) -> bool {
@@ -516,8 +548,9 @@ impl Engine {
     pub fn at_end(&self, action: impl FnOnce() + Send + 'static) {
         self.at_end.lock().unwrap().push(Box::new(action));
     }
-    /// Call this last, when the window is gone and the program is about to end. Stops what is still running and tidies up,
-    /// in a second at most.
+    /// Call this last, when the window is gone and the program is about to end. Tells providers through `ending`, stops what is still
+    /// running and gives it half a second, then does what was given to `at_end` and saves the log. Providers count on this order: what
+    /// still runs in `at_end` won't end by itself.
     pub fn end(&self) {
         self.ending.store(true, Ordering::Relaxed);
         let running: Vec<_> = self.shared.running.lock().unwrap().values().cloned().collect();
@@ -549,6 +582,12 @@ type Aliases = BTreeMap<String, String>;
 /// How many commands one line may run, so that a few aliases can't add up to millions.
 const MAX_COMMANDS: usize = 100;
 
+/// `std::thread::spawn` panics when the system has no room for another thread, and that would take the window with it.
+fn thread(work: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    let started = std::thread::Builder::new().spawn(work);
+    started.map(drop).map_err(|e| format!("there is no room for another thread: {e}"))
+}
+
 /// A panic in one provider ends that call, not the launcher.
 fn guard<T>(call: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
@@ -566,25 +605,25 @@ impl Shared {
             r.waiting = r.waiting.saturating_sub(1);
         }
         // The fast ones appear together, so that the list doesn't jump. Each slow one updates it.
-        if r.waiting == 0 {
+        if r.waiting == 0 || r.late {
             self.show(&r);
         }
     }
 
     /// Don't let a provider that is stuck hold back the results of the others.
     fn patience(&self) {
-        let mut done = 0;
+        let mut done = (0, 0);
         loop {
-            let r = self.searching.wait_while(self.results.lock().unwrap(), |r| r.search == done && !r.closed).unwrap();
+            let r = self.searching.wait_while(self.results.lock().unwrap(), |r| (r.search, r.round) == done && !r.closed).unwrap();
             if r.closed {
                 return;
             }
-            done = r.search;
+            done = (r.search, r.round);
             drop(r);
             std::thread::sleep(PATIENCE);
             let mut r = self.results.lock().unwrap();
-            if r.search == done && r.waiting > 0 {
-                r.waiting = 0;
+            if (r.search, r.round) == done && r.waiting > 0 {
+                r.late = true;
                 self.show(&r);
             }
         }
@@ -594,7 +633,7 @@ impl Shared {
         let mut items: Vec<Item> = r.by_provider.iter().flatten().cloned().collect();
         items.sort_by_key(|item| -item.score); // Stable: equal scores keep the order of the providers.
         items.truncate(200);
-        self.send(Event::Results { search: r.search, items });
+        self.send(Event::Results { search: r.search, items, whole: r.waiting == 0 });
     }
 }
 
@@ -670,13 +709,13 @@ mod tests {
         }
         let last = engine.search("fire");
         let items = loop {
-            if let Event::Results { search, items } = rx.recv_blocking().unwrap() && search == last {
+            if let Event::Results { search, items, whole: true } = rx.recv_blocking().unwrap() && search == last {
                 break items;
             }
         };
         assert_eq!((items[0].title.as_str(), items[0].provider.as_str()), ("fire", "echo"));
         engine.search_again();
-        assert!(matches!(rx.recv_blocking().unwrap(), Event::Results { search, items: again } if search == last && again == items));
+        assert!(matches!(rx.recv_blocking().unwrap(), Event::Results { search, items: again, .. } if search == last && again == items));
 
         engine.activate(&items[0], 0, Activation::default());
         assert_eq!(done(&rx, 1).0.text(), "fire");
@@ -786,6 +825,22 @@ mod tests {
         assert!(engine.log(None, 1)[0].id < id);
     }
 
+    /// `Engine::end` as the tools count on it to get rid of commands that ignore being stopped.
+    #[test]
+    fn the_end_has_an_order() {
+        let (engine, _rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Echo)]);
+        let out = engine.entry("deaf", Source::User);
+        let (said, order) = std::sync::mpsc::channel();
+        let (me, tell) = (Arc::downgrade(&engine), said.clone());
+        out.on_stop(move || tell.send(("stop", me.upgrade().unwrap().ending())).unwrap());
+        let me = Arc::downgrade(&engine);
+        engine.at_end(move || said.send(("at_end", !me.upgrade().unwrap().running().is_empty())).unwrap());
+        let start = Instant::now();
+        engine.end();
+        assert_eq!(order.try_iter().collect::<Vec<_>>(), [("stop", true), ("at_end", true)]);
+        assert!(start.elapsed() >= Duration::from_millis(500) && start.elapsed() < Duration::from_secs(5));
+    }
+
     #[test]
     fn page_events_stay_in_order() {
         let words = Arc::new(Words::default());
@@ -796,6 +851,36 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(words.0.lock().unwrap().iter().enumerate().all(|(i, e)| *e == (7, PageEvent::Tab(i))));
+    }
+
+    #[test]
+    fn asked_again_at_once() {
+        /// Takes its time when it is asked again.
+        struct Again;
+        impl Provider for Again {
+            fn id(&self) -> &str {
+                "again"
+            }
+            fn search(&self, q: &Query) -> Vec<Item> {
+                if q.round > 0 {
+                    std::thread::sleep(PATIENCE * 3);
+                }
+                Echo.search(&Query::new(&q.round.to_string()))
+            }
+        }
+        let (engine, rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Again)]);
+        let next = || match rx.recv_blocking().unwrap() {
+            Event::Results { items, whole, .. } => (items.iter().map(|i| i.title.clone()).collect::<Vec<_>>(), whole),
+            other => panic!("{other:?}"),
+        };
+        engine.search("x");
+        while next() != (vec!["0".into()], true) {}
+        std::thread::sleep(PATIENCE / 2);
+        engine.search_again();
+        let start = Instant::now();
+        // The timer of the first round goes off now. It must not show anything, and what was there stays until there is something new.
+        assert_eq!((next(), start.elapsed() >= PATIENCE), ((vec!["0".into()], false), true));
+        assert_eq!(next(), (vec!["1".into()], true));
     }
 
     #[test]
@@ -814,17 +899,27 @@ mod tests {
         let (engine, rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Stuck(Mutex::new(wait))), Arc::new(Echo)]);
         for text in ["a", "b"] {
             let (number, before) = (engine.search(text), Instant::now());
-            let Event::Results { search, items } = rx.recv_blocking().unwrap() else { panic!() };
-            assert_eq!((search, items[0].title.as_str()), (number, text));
+            let Event::Results { search, items, whole } = rx.recv_blocking().unwrap() else { panic!() };
+            assert_eq!((search, items[0].title.as_str(), whole), (number, text, false));
             assert!(before.elapsed() < Duration::from_secs(2));
         }
         go.send(()).unwrap();
         drop(go);
-        assert!(matches!(rx.recv_blocking().unwrap(), Event::Results { search: 2, .. }));
+        assert!(matches!(rx.recv_blocking().unwrap(), Event::Results { search: 2, whole: true, .. }));
     }
 
     #[test]
     fn text_is_cleaned() {
         assert_eq!(Line::plain("a\x1b[31m\tb\u{202e}c\r\n").text(), "a[31m    bc");
+        let same = [
+            "Firefox", "Firefox\u{200b}", "Fire\u{ad}fox", "\u{200f}Firefox", "Fire\u{2028}fox", "\u{3164}Firefox", "Firefox\u{e0041}", "\u{2067}Firefox",
+            "Fire\u{200d}fox", "Fire\u{200c}fox", "Firefox\u{fe0f}", "Fire\u{34f}fox", "\u{feff}Firefox", "Firefox\u{200d}\u{200d}",
+        ];
+        assert!(same.iter().all(|s| Line::plain(s).text() == "Firefox"));
+        // Persian, Hindi, a family, a flag, the flag of Wales, a heart, a key, Arabic with a mark, Korean, Chinese.
+        for whole in ["می\u{200c}خواهم", "क्\u{200d}ष", "👨\u{200d}👩\u{200d}👧", "🏳\u{fe0f}\u{200d}🌈", "🏴\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}", "❤\u{fe0f}", "1\u{fe0f}\u{20e3}", "مُحَمَّد", "한국어", "火狐 é"] {
+            assert_eq!(Line::plain(whole).text(), whole);
+        }
+        assert_eq!(Line::plain("👨\u{200d}\u{200d}👩\u{200c}👧 می\u{200c}").text(), "👨\u{200d}👩👧 می", "one joiner is enough");
     }
 }

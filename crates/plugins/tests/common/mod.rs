@@ -94,7 +94,7 @@ impl Launcher {
     pub fn search(&self, text: &str) -> Vec<Item> {
         let n = self.engine.search(text);
         self.wait(|e| match e {
-            Event::Results { search, items } if *search == n && !items.is_empty() => Some(items.clone()),
+            Event::Results { search, items, .. } if *search == n && !items.is_empty() => Some(items.clone()),
             _ => None,
         })
     }

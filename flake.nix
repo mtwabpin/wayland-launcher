@@ -38,11 +38,16 @@
         };
       };
 
+      nixosModules.default = import ./nix/module.nix { inherit self name; };
+      homeModules.default = import ./nix/module.nix { inherit self name; home = true; };
+
+      checks.${system} = import ./nix/checks.nix { inherit self name pkgs; otherNixpkgs = nixpkgs-rust; };
+
       devShells.${system}.default = pkgs.mkShell {
         nativeBuildInputs = lib.attrValues newerRust ++ (with pkgs; [
           pkg-config cmake mold
           # Test tools
-          jq grim wtype wlrctl wlr-randr wayland-utils cage sway imagemagick swaybg foot python3 strace gitleaks
+          jq grim wtype wlrctl wlr-randr wayland-utils cage sway imagemagick swaybg foot python3 strace gitleaks dbus.out
         ]);
         buildInputs = runtimeLibs ++ (with pkgs; [ wayland-protocols wayland-scanner libxcb libx11 ]);
         LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
