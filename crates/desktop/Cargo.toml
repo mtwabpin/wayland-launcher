@@ -11,3 +11,7 @@ launcher-core.workspace = true
 serde_json.workspace = true
 # The version GPUI already has, with exactly its features: "default" would compile GPUI again.
 zbus = { version = "=6.6.0", default-features = false, features = ["default-rt", "proxy", "service", "object-manager", "tracing"] }
+# The versions GPUI already has, with the same features.
+wayland-client = "=0.31.15"
+wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
