@@ -149,6 +149,8 @@ export PATH=$bin:$PATH; mkfifo "$HOME/in"; "$bin/examples/provider" < "$HOME/in"
 say() { local before; before=$(wc -l < "$HOME/said"); echo "$1" >&3; for _ in {1..400}; do [[ $(wc -l < "$HOME/said") -gt $before ]] && break; sleep 0.05; done; sleep 0.1; tail -n +$((before + 1)) "$HOME/said"; }
 until_is() { local v; for _ in {1..100}; do v=$(get "$2" 2> /dev/null); [[ $v == true ]] && break; sleep 0.1; done; check "$1" "$([[ $v == true ]] && echo 1 || echo 0)" "$(get "$3" 2>&1 | tr -d '\n ')"; }
 sleep 1; check "nothing chosen: no process" "$("$wall" status 2>&1 | grep -c 'no wallpaper is running')" "$("$wall" status 2>&1)"
+echo open >&3; echo "search wallpaper" >&3; for _ in {1..200}; do grep -q ' 13 with' "$HOME/said" && break; sleep 0.1; done; echo close >&3
+check "small pictures come one after another" "$(grep -c 'with a picture' "$HOME/said") >= 13" "$(grep 'with a picture' "$HOME/said" | tail -1)"
 say "wallpaper koi speed=0.5" > /dev/null; pid=$(get .pid); until_is "a command starts it" '.screens[0]|(.shader=="koi" and .params.speed==0.5)' '.screens[0]|[.shader,.params]'
 say "shader set rest=1" > /dev/null; until_is "a setting, the others stay" '.screens[0].params=={"rest":1,"speed":0.5}' '.screens[0].params'
 echo open >&3; until_is "stands still while the window is open" '.paused==["panel"]' '.paused'; still "really"; echo close >&3; until_is "and goes on" '.paused==[]' '.paused'

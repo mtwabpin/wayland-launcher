@@ -350,6 +350,14 @@ impl Shared {
         let entries = self.gallery.list().into_iter();
         let list = entries.filter_map(|e| Some((e.clone(), thumbs::path(&self.gallery.find(&e.id).ok()?, &look)))).collect();
         *self.list.lock().unwrap() = Arc::new(list);
+        self.search_again();
+    }
+
+    /// There is something else to find now, or a picture for it.
+    fn search_again(&self) {
+        if let Some(engine) = self.engine().filter(|e| e.visible()) {
+            engine.search_again();
+        }
     }
 
     /// Has the missing small pictures made, once for each set of shaders and each theme.
@@ -361,7 +369,9 @@ impl Shared {
         let Some(engine) = self.engine() else { return };
         let theme = engine.config().theme.clone();
         drop(engine);
-        let _ = std::thread::Builder::new().name("pictures".into()).spawn(move || thumbs::request(&self.gallery, &theme));
+        let _ = std::thread::Builder::new().name("pictures".into()).spawn(move || {
+            let _ = thumbs::request(&self.gallery, &theme, || self.search_again());
+        });
     }
 
     fn look_at_monitors(&self) -> Vec<Monitor> {
@@ -385,9 +395,7 @@ impl Shared {
         };
         let block = out.block(items());
         // The first time, the small pictures take a few seconds.
-        thumbs::request(&self.gallery, &engine.config().theme)?;
-        out.set(block, items());
-        Ok(())
+        thumbs::request(&self.gallery, &engine.config().theme, || out.set(block, items()))
     }
 
     fn set(&self, args: &[&str], out: &Output) -> Result<(), String> {
