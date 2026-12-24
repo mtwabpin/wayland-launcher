@@ -145,7 +145,7 @@ pub fn cells(v: &Value) -> Option<Vec<String>> {
 }
 
 /// A block of the log from the arguments of `out.<kind>`.
-pub fn block(kind: &str, args: &Args, plugin: &Plugin) -> Result<Block, String> {
+pub fn block(kind: &str, args: &Args, plugin: &Plugin, private: bool) -> Result<Block, String> {
     let wrong = |e: &str| format!("{}: {e}", args.name);
     Ok(match kind {
         "text" => {
@@ -164,7 +164,7 @@ pub fn block(kind: &str, args: &Args, plugin: &Plugin) -> Result<Block, String> 
             let rows = args.get(1).and_then(list).filter(|r| r.len() <= LINES).and_then(|r| r.iter().map(cells).collect::<Option<Vec<_>>>());
             Block::Table { head, rows: rows.ok_or_else(|| wrong(&format!("the rows must be a list of lists of texts, {LINES} rows and {CELLS} columns at most")))? }
         }
-        "list" => Block::List(items_of(args.get(0).unwrap_or(&Value::Null), plugin).map_err(|e| wrong(&e))?),
+        "list" => Block::List(items_of(args.get(0).unwrap_or(&Value::Null), plugin, private).map_err(|e| wrong(&e))?),
         _ => return Err(format!("there is no block “{}”", clean(kind))),
     })
 }
@@ -190,12 +190,13 @@ struct Row {
 
 /// The results of a search or the rows of a list. A result never runs a line in the prompt: its title could say one thing and the
 /// line do another. It can only start the plugin's own commands, copy, or open a link, and the last two need permission.
-pub fn items_of(v: &Value, plugin: &Plugin) -> Result<Vec<Item>, String> {
+/// `private`: what a row does later must not reach the disk either.
+pub fn items_of(v: &Value, plugin: &Plugin, private: bool) -> Result<Vec<Item>, String> {
     let none = Permissions::default();
-    items(v, &plugin.id, plugin.name(), plugin.manifest.as_ref().map_or(&none, |m| &m.permissions))
+    items(v, &plugin.id, plugin.name(), plugin.manifest.as_ref().map_or(&none, |m| &m.permissions), private)
 }
 
-fn items(v: &Value, plugin: &str, name: &str, may: &Permissions) -> Result<Vec<Item>, String> {
+fn items(v: &Value, plugin: &str, name: &str, may: &Permissions, private: bool) -> Result<Vec<Item>, String> {
     if v.is_null() {
         return Ok(vec![]);
     }
@@ -213,7 +214,11 @@ fn items(v: &Value, plugin: &str, name: &str, may: &Permissions) -> Result<Vec<I
             (None, None, None, None) => return Ok(None),
             _ => return Err("a result does one thing: run, copy, open or data".into()),
         };
-        Ok(Some(json!({ "plugin": plugin, "do": one })))
+        let mut action = json!({ "plugin": plugin, "do": one });
+        if private {
+            action["private"] = true.into();
+        }
+        Ok(Some(action))
     };
     let make = |v: &Value| {
         let r: Row = match plain(v) {
@@ -263,7 +268,7 @@ mod tests {
     #[test]
     fn results_cannot_run_lines() {
         let none = Permissions::default();
-        let one = |v: Value| items(&json!([v]), "p", "Plug", &none);
+        let one = |v: Value| items(&json!([v]), "p", "Plug", &none, false);
         let i = &one(json!({ "title": "Firefox\n", "score": 1e9, "run": ["todo", "&& $ rm"] })).unwrap()[0];
         assert_eq!((i.title.as_str(), i.score, i.subtitle.as_str()), ("Firefox", 900, "Plug"));
         assert_eq!(i.action, Action::Activate(json!({ "plugin": "p", "do": { "run": ["todo", "&& $ rm"] } })));
@@ -275,7 +280,7 @@ mod tests {
         for (name, value) in [("choice", "free"), ("choice", "careful"), ("kind", "app"), ("provider", "apps")] {
             assert!(one(json!({ "title": "x", name: value })).unwrap_err().contains(name), "{name}");
         }
-        assert!(items(&json!({}), "p", "P", &none).unwrap().is_empty() && items(&json!("x"), "p", "P", &none).is_err());
+        assert!(items(&json!({}), "p", "P", &none, false).unwrap().is_empty() && items(&json!("x"), "p", "P", &none, false).is_err());
         assert!(one(json!({ "title": "x", "copy": "a" })).unwrap_err().contains("[permissions.copy]"));
     }
 }

@@ -145,7 +145,7 @@ fn saving() {
     // A plugin that somebody copies into the folder is there, and asks.
     write(&l.dir.join("launcher/plugins/copied"), "copied", "[[command]]\nname = 'copied'\n", &[("main.js", "command('copied', () => 'yes')")]);
     std::thread::sleep(Duration::from_millis(400));
-    assert!(l.asks("copied") && l.error("copied").contains("isn't a command"));
+    assert!(l.asks("copied") && l.error("copied").contains("needs your permission first"));
 }
 
 /// The setting `plugins` is switched off while plugins are at work.

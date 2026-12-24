@@ -73,7 +73,7 @@ fn simple(run: &mut Run, a: &Args) -> Answer {
             let lines = crate::values::lines(a.get(0).unwrap_or(&json!("nil")), tone(a.get(1))?)?;
             let text: Vec<String> = lines.iter().take(20).map(|l| l.text()).collect();
             if !run.screen.log(lines)? {
-                text.iter().for_each(|t| run.host.note(&run.plugin, t));
+                text.iter().for_each(|t| run.note(t));
             }
         }
         "source" => {
@@ -135,9 +135,9 @@ fn output(run: &mut Run, a: &Args) -> Answer {
         let number = a.number(0, "number")? as usize;
         let kind = a.text(1, "kind")?;
         let args = Args { name: &format!("out.{}", clean(&kind)), list: a.list.get(2..).unwrap_or_default() };
-        return run.screen.set(number, block(&kind, &args, &plugin)?).map(|_| Value::Null);
+        return run.screen.set(number, block(&kind, &args, &plugin, run.private)?).map(|_| Value::Null);
     }
-    let made = block(&a.name["out.".len()..], a, &plugin)?;
+    let made = block(&a.name["out.".len()..], a, &plugin, run.private)?;
     run.screen.block(made).map(Value::from)
 }
 
@@ -283,7 +283,8 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
             }
             let ok = (200..300).contains(&answer.status);
             let v = json!({ "status": answer.status, "ok": ok, "headers": answer.headers, "body": answer.body });
-            if age.is_some() && ok {
+            // The address can hold what the user typed.
+            if age.is_some() && ok && !run.private {
                 let _ = run.host.keep(&run.plugin, |db| db.cache(&run.plugin.id, &key, &v.to_string()));
             }
             v

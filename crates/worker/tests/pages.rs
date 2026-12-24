@@ -287,8 +287,8 @@ fn the_question_for_permissions() {
     let toml = "[[command]]\nname = 'go'\n[permissions.files]\nwhy = 'Keeps your notes'\n[permissions.copy]\nwhy = 'x'\n[permissions.exec]\nprograms = ['echo']\nwhy = 'Says it'\n";
     let lua = "command('go', function(a) return a[1] .. #files.list() .. (pcall(exec, 'echo') and 'exec' or 'no') .. (pcall(copy, 'x') and 'copy' or 'no') end)";
     l.install("notes", toml, &[("main.lua", lua)]);
-    // Before that its command doesn't exist, which could be the name of an app.
-    assert!(l.error("go there").contains("isn't a command"));
+    // Before that its command doesn't exist, which could be the name of an app. Without such an app the user learns why nothing happens.
+    assert!(l.error("go there").contains("needs your permission first"));
     let add = format!("plugin add {}", l.dir.join("launcher/plugins/notes").display());
     l.engine.submit(&add);
     let p = page(&l);
@@ -418,4 +418,21 @@ fn a_tick_is_no_press() {
     assert_eq!(page(&l).press, 5);
     let second = page(&l);
     assert_eq!((second.title.as_str(), second.press), ("Second", 0));
+}
+
+/// The page behind the question belongs to the press on “Allow”, or it would open without the keyboard.
+#[test]
+fn allow_is_a_press() {
+    let (toml, lua) = ("[[command]]\nname = 'two'\n", "command('two', function() page.open { title = 'Mine', cards = { { text = 'x' } } } end)");
+    let l = Launcher::bare(folder(), Http::default());
+    l.install("two", toml, &[("main.lua", lua)]);
+    l.text("plugin allow two");
+    l.install("two", &format!("{toml}[permissions.copy]\nwhy = 'x'\n"), &[("main.lua", lua)]);
+    let press = |press| Activation { press, ..Default::default() };
+    l.engine.submit_with("two", press(5));
+    let question = page(&l);
+    assert_eq!((question.by.as_str(), question.press), ("Permissions", 5));
+    l.engine.page_event_with(&question, PageEvent::Submit { card: "permissions".into(), values: [("copy".to_string(), json!(true))].into() }, press(6));
+    let mine = page(&l);
+    assert_eq!((mine.title.as_str(), mine.press), ("Mine", 6));
 }

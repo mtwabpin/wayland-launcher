@@ -1,5 +1,5 @@
 //! Pages: what a plugin wrote turned into what the window shows, and the worker that stays while its page is open.
-use crate::background::tell;
+use crate::background::tell_as;
 use crate::host::{Host, Plugin};
 use crate::process::End;
 use crate::run::{Run, Stop};
@@ -487,7 +487,7 @@ pub fn stay(mut run: Run) {
     let Some((mut id, mut events)) = run.screen.page.as_mut().and_then(|p| Some((p.id, p.events.take()?))) else { return };
     let (host, plugin) = (run.host.clone(), run.plugin.clone());
     // What it writes to the log from now on isn't part of the command that opened the page.
-    run.screen.write_to(Target::Later { engine: host.engine(), input: plugin.name().into(), source: Source::User, made: None });
+    run.screen.write_to(Target::Later { engine: host.engine(), input: plugin.name().into(), source: Source::User, private: run.private, made: None });
     let (mut waiting, mut ticked) = (VecDeque::new(), Instant::now());
     let error = loop {
         // Closed by the plugin itself, or by what it did last.
@@ -551,7 +551,7 @@ pub fn stay(mut run: Run) {
             // The worker is fine and the page too: say what went wrong on top.
             Err(stop @ Stop::Error(_)) => {
                 let line = stop.describe(plugin.name()).unwrap_or_default();
-                host.note(&plugin, &format!("page: {line}"));
+                run.note(&format!("page: {line}"));
                 if let Some(p) = run.screen.page.as_mut() {
                     p.show(Some(&line));
                 }
@@ -562,8 +562,8 @@ pub fn stay(mut run: Run) {
     };
     close(&host, id);
     if let Some(line) = error {
-        host.note(&plugin, &format!("page: {line}"));
-        tell(&host, &plugin, "its page was open", line);
+        run.note(&format!("page: {line}"));
+        tell_as(&host, &plugin, "its page was open", line, run.private);
     }
 }
 

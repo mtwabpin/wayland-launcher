@@ -385,7 +385,7 @@ fn add(host: &Host, args: &[&str], press: u64, out: &Output) -> Result<(), Strin
     if matches!(p.status(), Status::Asks(_)) {
         // Whoever adds “weather” wants to see the weather.
         let line = p.manifest.iter().flat_map(|m| &m.commands).find(|c| c.name == p.id && host.official(name).is_some());
-        ask::show(host, &p, line.map(|c| c.name.clone()), press);
+        ask::show(host, &p, line.map(|c| ask::again(&c.name, out)), press);
     }
     Ok(())
 }

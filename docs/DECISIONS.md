@@ -28,6 +28,8 @@ Choices made while building, one line each with the reason. The big ones (langua
   back when each of those is closed and tested, and the reviewer has tried again.
 - **Official plugins lie beside the launcher, switched off** (from drop 3). `plugin add todo` switches one on and asks for its permissions: nothing
   runs or shows up in the search that the user didn't choose, and an update of the launcher updates them.
+- **A plugin has 30 seconds to start,** because the kernel can hold up a new sandbox for many seconds on a busy computer, and an error would blame
+  the plugin.
 - **A plugin may ask for "any website"**, with a plain warning. The feed reader needs it, because the user adds the addresses. Computers in the
   user's own network stay out of reach.
 - **The question for permissions ignores keys and clicks for its first half second and has nothing focused**, so that nobody agrees by typing on

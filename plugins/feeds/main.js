@@ -59,7 +59,7 @@ const short = at => day(at) === day(time.now()) ? time.format(at, "%H:%M") : tim
 
 const visited = store.get("visited") ?? 0; // What came after the last visit is new.
 let tab = 0;
-let looking = null; // { keys: what is left, all: how many there were, time: seconds left, failed: names, error }
+let looking = null; // { keys: what is left, others: what the timer reads now, all: how many there were, time: seconds left, failed: names, error }
 let note = null;
 
 const name = key => { const f = store.get(key); return f?.title ?? f?.url; };
@@ -89,7 +89,7 @@ function show(problem) {
   page.open({
     title: "Feeds", tabs: ["News", "Websites"], tab, cards,
     // In place of the button, so that the news stays where it is.
-    buttons: [looking ? { id: "busy", label: `Looking at website ${looking.all - looking.keys.length + 1} of ${looking.all}` } : { id: "fetch", label: "Look for news" }],
+    buttons: [looking ? { id: "busy", label: `Looking at website ${looking.all - looking.keys.length - looking.others.length + 1} of ${looking.all}` } : { id: "fetch", label: "Look for news" }],
     every: looking ? 0.05 : null,
     on: {
       tick,
@@ -109,9 +109,9 @@ function show(problem) {
         show(problem);
       },
       button: id => {
-        const keys = due();
-        if (id !== "fetch" || !keys.length) return;
-        looking = { keys, all: keys.length, time: TOTAL, failed: [], error: null };
+        const keys = due(), others = store.all("feed").filter(f => reading(f.value)).map(f => f.key);
+        if (id !== "fetch" || !(keys.length + others.length)) return;
+        looking = { keys, others, all: keys.length + others.length, time: TOTAL, failed: [], error: null };
         note = null;
         show();
       },
@@ -122,9 +122,10 @@ function show(problem) {
 // One website or a few quick ones, then the page again. What the user does meanwhile comes in between.
 function tick() {
   if (!looking) return;
-  const { keys, all, failed } = looking, start = time.now();
-  let spent;
-  do {
+  const { keys, others, all, failed } = looking, start = time.now();
+  if (!keys.length && others.some(k => reading(store.get(k)))) return;
+  let spent = 0;
+  while (keys.length && spent < 0.3) {
     const key = keys.shift();
     const error = renew(key, Math.min(EACH, looking.time)); // Without the cache: whoever asks wants to know it now.
     if (error) {
@@ -132,10 +133,13 @@ function tick() {
       looking.error = error;
     }
     spent = time.now() - start;
-  } while (keys.length && spent < 0.3);
+  }
   looking.time -= spent;
   const late = looking.time > 0.2 ? [] : keys.splice(0).map(name).filter(Boolean); // They come first the next time.
-  if (!keys.length) {
+  if (!keys.length && !others.some(k => reading(store.get(k)))) {
+    for (const f of others.map(k => store.get(k))) {
+      if (f?.error) failed.push(f.title ?? f.url), looking.error = new Error(f.error);
+    }
     const lines = [];
     if (failed.length === all) lines.push(`No news: ${plain(looking.error)}`);
     else if (failed.length) lines.push(`No news from ${names(failed)}. The tab “Websites” says why`);
@@ -152,6 +156,9 @@ function due() {
   const feeds = store.all("feed").filter(({ value: f }) => !f.reading || time.now() - f.checked >= 86400);
   return feeds.sort((a, b) => (a.value.checked ?? 0) - (b.value.checked ?? 0)).slice(0, 45).map(f => f.key);
 }
+
+// Is the timer reading it at this moment? Later than that, it has ended the whole program.
+const reading = f => f?.reading && time.now() - f.checked < 10;
 
 // Read one website. Returns what went wrong.
 function renew(key, timeout, cache) {
