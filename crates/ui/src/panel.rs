@@ -84,7 +84,12 @@ struct Open {
 /// Everything the engine reports. With the window, when there is one.
 pub fn event(panel: &Entity<Panel>, event: Event, cx: &mut App) {
     match event {
-        Event::Show { text, .. } => return show(panel, text, cx),
+        Event::Show { text, .. } => {
+            if text.is_some() {
+                panel.update(cx, |p, cx| p.page_end(true, cx)); // It is for the prompt.
+            }
+            return show(panel, text, cx);
+        }
         Event::Notify { .. } | Event::Open { .. } => return launcher_app::outside(&event),
         _ => {}
     }

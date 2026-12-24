@@ -213,7 +213,7 @@ impl Panel {
         }
         cx.notify();
     }
-    fn page_end(&mut self, tell: bool, cx: &mut Context<Self>) {
+    pub fn page_end(&mut self, tell: bool, cx: &mut Context<Self>) {
         if tell {
             self.page_tell(PageEvent::Closed);
         }
