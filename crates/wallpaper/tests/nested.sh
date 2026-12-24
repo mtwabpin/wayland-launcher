@@ -103,7 +103,7 @@ echo "== files are read again when saved"
 f=$shaders/mine.frag; start; "$wall" power --idle 0 --max-fps 60
 printf '// @param red 0.0..1.0 = 1.0 Red\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(red, 0, 0, 1); }\n' > "$f"; "$wall" set mine; sleep 1; picture a
 printf 'void mainImage(out vec4 c, in vec2 p) { c = vec4(0, 1, 0, 1); }\n' > "$f"; sleep 1.5; picture b; check "a saved file shows at once" "$(magick "$HOME/a.png" "$HOME/b.png" -append -format '%[fx:p{9,9}.r==1&&p{9,1000}.r==1&&p{9,1090}.g==1]' info:)" "$(magick "$HOME/a.png" -format '%[pixel:p{9,9}]' info:) to $(magick "$HOME/b.png" -format '%[pixel:p{9,9}]' info:)"
-printf 'void mainImage(out vec4 c, in vec2 p) { c = vec4(0, 1, 0; }\n' > "$f"; sleep 0.5; yes "a mistake is reported" '.error|test("mine:1:")' '.error|split("\n")[1]'; picture c; check "and the picture stays" "$(differs b c) == 0" "differs by $(differs b c)"
+printf 'void mainImage(out vec4 c, in vec2 p) { c = vec4(0, 1, 0; }\n' > "$f"; until_is "a mistake is reported" '.error|test("mine:1:")' '.error|split("\n")[1]'; picture c; check "and the picture stays" "$(differs b c) == 0" "differs by $(differs b c)"
 printf 'void mainImage(out vec4 c, in vec2 p) { c = vec4(0, 0, 1, 1); }\n' > "$f.new"; mv "$f.new" "$f"; sleep 1.5; picture d; check "repaired, with a rename as editors do" "$(magick "$HOME/d.png" -format '%[fx:p{9,9}.b==1]' info:)" "$(magick "$HOME/d.png" -format '%[pixel:p{9,9}]' info:)"
 yes "and the error is gone" '.error==null' '.error'; stop ;;
 
