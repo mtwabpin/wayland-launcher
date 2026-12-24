@@ -17,6 +17,7 @@ pub struct Item {
     #[serde(default)]
     pub matched: Vec<u32>,
     /// Higher comes first. 0..=1000 for an ordinary match; an answer to a sum uses 2000, an exact command name 1500.
+    /// Below zero: always at the end, and never cut off.
     pub score: i32,
     /// What Enter does.
     pub action: Action,
@@ -38,6 +39,10 @@ pub enum Kind {
     Window,
     History,
     Plugin,
+    /// Sends what was typed to the internet. Never chosen by itself, not even when it is the only result: somebody may have typed a password
+    /// or a mistyped command. Only the arrow keys, a click or a command such as "web …" do that.
+    Web,
+    Wallpaper,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

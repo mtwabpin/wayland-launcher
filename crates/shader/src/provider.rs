@@ -181,7 +181,7 @@ fn item((e, picture): &(Entry, PathBuf), monitors: &[Monitor]) -> Item {
         more.push(("Save as an image".into(), Action::Run(format!("shader export {}", e.id))));
     }
     Item {
-        id: format!("shader:{}", e.id), title: e.title.clone(), subtitle: "Wallpaper".into(), kind: Kind::Command, matched: vec![], score: 0, action, more,
+        id: format!("shader:{}", e.id), title: e.title.clone(), subtitle: String::new(), kind: Kind::Wallpaper, matched: vec![], score: 0, action, more,
         icon: if picture.exists() { Icon::File(picture.clone()) } else { Icon::Builtin("command".into()) }, provider: String::new(),
     }
 }
@@ -189,7 +189,7 @@ fn item((e, picture): &(Entry, PathBuf), monitors: &[Monitor]) -> Item {
 fn off() -> Item {
     Item {
         id: "shader:off".into(), title: "No wallpaper".into(), subtitle: "Turns it off on every monitor".into(), icon: Icon::Builtin("command".into()),
-        kind: Kind::Command, matched: vec![], score: 0, action: Action::Run("wallpaper off".into()), more: vec![], provider: String::new(),
+        kind: Kind::Wallpaper, matched: vec![], score: 0, action: Action::Run("wallpaper off".into()), more: vec![], provider: String::new(),
     }
 }
 
