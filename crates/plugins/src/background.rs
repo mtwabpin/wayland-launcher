@@ -1,0 +1,331 @@
+//! What plugins do without being asked: timers, events, and reading a plugin again when somebody saved it.
+use crate::host::{Host, Plugin, Status};
+use crate::manifest::When;
+use crate::process::Wake;
+use crate::run::{Run, Stop};
+use crate::screen::Target;
+use crate::{manage, time};
+use launcher_core::Source;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::ffi::{CString, c_int};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Runs at the same time.
+const RUNS: usize = 4;
+/// When there was no internet, a timer tries again after this many seconds.
+const RETRY: i64 = 300;
+/// The clock of a wait stands still while the computer sleeps, so no wait is longer than this many seconds.
+const NAP: i64 = 60;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Job {
+    plugin: String,
+    /// "timer", "event", or "check": see whether the plugin still loads.
+    kind: &'static str,
+    name: String,
+}
+
+#[derive(Default)]
+struct Jobs {
+    waiting: VecDeque<Job>,
+    running: Vec<Job>,
+    retry: HashMap<Job, i64>,
+}
+
+impl Jobs {
+    fn add(&mut self, job: Job) {
+        // One that is still busy isn't started again.
+        if !self.waiting.contains(&job) && !self.running.contains(&job) {
+            self.waiting.push_back(job);
+        }
+    }
+}
+
+pub struct Background {
+    host: Arc<Host>,
+    wake: Arc<Wake>,
+    jobs: Mutex<Jobs>,
+}
+
+impl Background {
+    pub fn new(host: Arc<Host>) -> Arc<Background> {
+        Arc::new(Background { wake: host.bell.clone(), host, jobs: Mutex::default() })
+    }
+
+    pub fn start(self: &Arc<Self>) -> Result<(), String> {
+        let (me, watch) = (self.clone(), Watch::new()?);
+        std::thread::Builder::new().name("plugins".into()).spawn(move || me.work(watch)).map(drop).map_err(|e| e.to_string())
+    }
+
+    pub fn stop(&self) {
+        self.wake.stop();
+    }
+
+    /// Tell the plugins that asked for this event.
+    pub fn event(&self, name: &str) {
+        for p in self.host.plugins() {
+            if p.ready().is_ok_and(|m| m.events.iter().any(|e| e == name)) {
+                self.jobs.lock().unwrap().add(Job { plugin: p.id.clone(), kind: "event", name: name.into() });
+            }
+        }
+        self.wake.ring();
+    }
+
+    fn work(self: Arc<Self>, mut watch: Watch) {
+        loop {
+            watch.follow(&self.host);
+            let next = self.timers(time::now() as i64);
+            self.run_jobs();
+            let wait = next.map_or(-1, |s| (s - time::now() as i64).clamp(0, NAP) as c_int * 1000);
+            let changed = watch.wait(&self.wake, wait);
+            if self.wake.stopped() {
+                return;
+            }
+            if !changed.is_empty() {
+                self.saved(&changed);
+            }
+        }
+    }
+
+    /// Queue the timers that are due. Returns when the next one is.
+    fn timers(&self, now: i64) -> Option<i64> {
+        let mut next: Option<i64> = None;
+        for p in self.host.plugins() {
+            let Ok(m) = p.ready() else { continue };
+            for t in &m.timers {
+                let job = Job { plugin: p.id.clone(), kind: "timer", name: t.name.clone() };
+                let mut jobs = self.jobs.lock().unwrap();
+                if jobs.running.contains(&job) {
+                    continue; // Its end wakes this thread.
+                }
+                let last = match (self.host.db.last_run(&p.id, &t.name), t.when) {
+                    (Some(last), _) if last <= now => Some(last),
+                    (None, When::Every(_)) => None,
+                    // New, or the clock was set back: count from now.
+                    _ => {
+                        self.host.db.ran(&p.id, &t.name, now);
+                        Some(now)
+                    }
+                };
+                let due = last.map_or(now, |l| t.when.next(l)).max(jobs.retry.get(&job).copied().unwrap_or(0));
+                if due <= now {
+                    jobs.add(job);
+                } else {
+                    next = Some(next.map_or(due, |n| n.min(due)));
+                }
+            }
+        }
+        next
+    }
+
+    fn run_jobs(self: &Arc<Self>) {
+        let mut jobs = self.jobs.lock().unwrap();
+        while jobs.running.len() < RUNS
+            && let Some(job) = jobs.waiting.pop_front()
+        {
+            jobs.running.push(job.clone());
+            let me = self.clone();
+            std::thread::spawn(move || {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.run(&job)));
+                me.jobs.lock().unwrap().running.retain(|j| *j != job);
+                me.wake.ring();
+            });
+        }
+    }
+
+    fn run(&self, job: &Job) {
+        let host = &self.host;
+        let Some(plugin) = host.plugin(&job.plugin) else { return };
+        let (Ok(manifest), Ok(wake)) = (plugin.ready(), Wake::new()) else { return };
+        let began = time::now() as i64;
+        let why = match job.kind {
+            "timer" => manifest.timers.iter().find(|t| t.name == job.name).map(|t| t.when.to_string()).unwrap_or_default(),
+            "event" => crate::manifest::EVENTS.iter().find(|e| e.0 == job.name).map(|e| e.1.to_string()).unwrap_or_default(),
+            _ => "it was saved".into(),
+        };
+        let source = Source::Plugin { id: plugin.id.clone(), why: why.clone() };
+        let target = match job.kind {
+            "check" => Target::Nowhere,
+            _ => Target::Later { engine: host.engine(), input: plugin.name().into(), source, made: None },
+        };
+        let mut run = match Run::new(host, &plugin, target, wake) {
+            Ok(run) => run,
+            Err(stop) if job.kind == "check" => return stop.describe(plugin.name()).into_iter().for_each(|line| tell(host, &plugin, &why, line)),
+            Err(stop) => {
+                self.ended(job, began, false);
+                return unattended(host, &plugin, &why, &Err(stop), false).into_iter().for_each(|line| tell(host, &plugin, &why, line));
+            }
+        };
+        if job.kind == "check" {
+            return;
+        }
+        let result = run.event(job.kind, &job.name, vec![], host.limits()).map(drop);
+        self.ended(job, began, result.is_err() && run.used.offline);
+        let told = unattended(host, &plugin, &why, &result, run.used.offline);
+        // In the entry that it made itself every error is shown.
+        let line = result.err().and_then(|stop| stop.describe(plugin.name())).filter(|_| run.screen.made());
+        run.screen.finish(told.or(line));
+    }
+
+    fn ended(&self, job: &Job, began: i64, offline: bool) {
+        if job.kind != "timer" {
+            return;
+        }
+        let mut jobs = self.jobs.lock().unwrap();
+        if offline {
+            jobs.retry.insert(job.clone(), began + RETRY);
+        } else {
+            jobs.retry.remove(job);
+            self.host.db.ran(&job.plugin, &job.name, began);
+        }
+    }
+
+    /// Somebody saved something in these folders.
+    fn saved(&self, folders: &[PathBuf]) {
+        self.host.reload();
+        manage::refresh(&self.host);
+        for p in self.host.plugins().iter().filter(|p| folders.contains(&p.folder)) {
+            if p.choice().failures > 0 {
+                let _ = self.host.decide(p, |c| (c.failures, c.paused) = (0, false));
+            }
+            match p.status() {
+                Status::On => self.jobs.lock().unwrap().add(Job { plugin: p.id.clone(), kind: "check", name: String::new() }),
+                // Without a plugin.toml somebody is still copying it.
+                Status::Broken(e) if p.folder.join("plugin.toml").exists() => tell(&self.host, p, "it was saved", format!("{}: {e}", p.name())),
+                _ => {}
+            }
+        }
+    }
+}
+
+impl When {
+    /// The first time after `last`, in seconds since 1970.
+    fn next(self, last: i64) -> i64 {
+        match self {
+            When::Every(seconds) => last + seconds as i64,
+            When::At(minutes) => time::daily(last, minutes),
+        }
+    }
+}
+
+/// Keep count of a run that nobody watched. Returns what the user should read about it.
+pub fn unattended(host: &Host, plugin: &Plugin, why: &str, result: &Result<(), Stop>, offline: bool) -> Option<String> {
+    let line = match result {
+        Ok(()) => return host.count(plugin, None),
+        Err(stop) => stop.describe(plugin.name())?,
+    };
+    host.db.note(&plugin.id, &format!("{why}: {line}"));
+    // Without internet every plugin that needs it fails. That says nothing about the plugin.
+    if offline { None } else { host.count(plugin, Some(&line)) }
+}
+
+/// An entry in the log about something that went wrong.
+pub fn tell(host: &Host, plugin: &Plugin, why: &str, line: String) {
+    if let Some(engine) = host.engine().upgrade() {
+        let out = engine.entry(plugin.name(), Source::Plugin { id: plugin.id.clone(), why: why.into() });
+        engine.finish(&out, Err(line));
+    }
+}
+
+/// Follows the plugins' folders.
+struct Watch {
+    fd: OwnedFd,
+    folders: BTreeMap<PathBuf, c_int>,
+}
+
+impl Watch {
+    fn new() -> Result<Watch, String> {
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        if fd < 0 {
+            return Err(format!("the plugin folders can't be followed: {}", std::io::Error::last_os_error()));
+        }
+        Ok(Watch { fd: unsafe { OwnedFd::from_raw_fd(fd) }, folders: BTreeMap::new() })
+    }
+
+    /// The folders that are there now: the one with all the plugins, and each plugin's own.
+    fn follow(&mut self, host: &Host) {
+        let mut now: Vec<PathBuf> = host.plugins().iter().map(|p| p.folder.clone()).collect();
+        now.push(host.folder.clone());
+        let fd = self.fd.as_raw_fd();
+        self.folders.retain(|path, number| {
+            let stays = now.contains(path);
+            if !stays {
+                unsafe { libc::inotify_rm_watch(fd, *number) };
+            }
+            stays
+        });
+        for path in now {
+            let Ok(name) = CString::new(path.as_os_str().as_bytes()) else { continue };
+            let mask = libc::IN_CLOSE_WRITE | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO | libc::IN_ONLYDIR;
+            // Again for those we know: a folder that was deleted and made again needs a new one.
+            let number = unsafe { libc::inotify_add_watch(fd, name.as_ptr(), mask) };
+            if number >= 0 {
+                self.folders.insert(path, number);
+            }
+        }
+    }
+
+    /// Wait for the bell, the time or a change. Returns the folders with changes that matter.
+    fn wait(&mut self, wake: &Wake, ms: c_int) -> Vec<PathBuf> {
+        let mut polls = [wake.fd(), self.fd.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+        unsafe { libc::poll(polls.as_mut_ptr(), 2, ms) };
+        wake.calm();
+        let mut changed = self.read();
+        // Editors save in several steps, and somebody may be copying a whole folder.
+        while !changed.is_empty() && !wake.stopped() {
+            std::thread::sleep(Duration::from_millis(100));
+            let more = self.read();
+            if more.is_empty() {
+                break;
+            }
+            changed.extend(more);
+        }
+        changed
+    }
+
+    fn read(&self) -> Vec<PathBuf> {
+        let mut changed = vec![];
+        let mut buffer = [0u64; 1024]; // u64: the records need to be aligned.
+        loop {
+            let n = unsafe { libc::read(self.fd.as_raw_fd(), buffer.as_mut_ptr().cast(), size_of_val(&buffer)) };
+            if n <= 0 {
+                return changed;
+            }
+            let mut rest = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), n as usize) };
+            while rest.len() >= size_of::<libc::inotify_event>() {
+                let event = unsafe { rest.as_ptr().cast::<libc::inotify_event>().read_unaligned() };
+                let (record, more) = rest.split_at(size_of::<libc::inotify_event>() + event.len as usize);
+                rest = more;
+                let name = record[size_of::<libc::inotify_event>()..].split(|b| *b == 0).next().unwrap_or_default();
+                let name = Path::new(std::ffi::OsStr::from_bytes(name));
+                let ours = name.extension().is_some_and(|e| e == "lua" || e == "js" || e == "toml") || event.mask & libc::IN_ISDIR != 0;
+                let hidden = name.as_os_str().as_bytes().starts_with(b".");
+                if let Some((path, _)) = self.folders.iter().find(|(_, n)| **n == event.wd).filter(|_| ours && !hidden) {
+                    changed.push(path.clone());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daily_times() {
+        // 24 December 2026, 07:00 here.
+        let morning = time::from(&serde_json::json!({ "year": 2026, "month": 12, "day": 24, "hour": 7 }), None).unwrap() as i64;
+        let at = When::At(7 * 60 + 30);
+        assert_eq!(at.next(morning), morning + 1800);
+        // It ran on time, a second late, or was missed while the computer slept.
+        assert_eq!(at.next(morning + 1800), morning + 1800 + 86400);
+        assert_eq!(at.next(morning + 1801), morning + 1800 + 86400);
+        assert!(at.next(morning - 3 * 86400) < morning);
+        assert_eq!(When::Every(1800).next(morning), morning + 1800);
+    }
+}

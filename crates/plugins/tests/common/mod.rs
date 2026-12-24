@@ -32,11 +32,11 @@ pub fn folder() -> PathBuf {
 
 impl Launcher {
     pub fn new(dir: PathBuf, http: Http) -> Launcher {
-        Launcher::with_worker(dir, http, worker())
+        Launcher::with(dir, http, worker(), Duration::from_secs(5))
     }
-    pub fn with_worker(dir: PathBuf, http: Http, worker: PathBuf) -> Launcher {
+    /// `work`: how long a command may work.
+    pub fn with(dir: PathBuf, http: Http, worker: PathBuf, work: Duration) -> Launcher {
         let home = dir.join("launcher");
-        let work = Duration::from_millis(250);
         let options = Options { folder: home.join("plugins"), database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
         let plugins = Arc::new(Plugins::new(options).unwrap());
         let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![plugins]);

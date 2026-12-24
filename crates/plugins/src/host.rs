@@ -2,7 +2,7 @@
 use crate::db::{Choice, Db};
 use crate::http::Http;
 use crate::manifest::{self, Manifest};
-use crate::process::Spawner;
+use crate::process::{Spawner, Wake};
 use crate::run::{Limits, Run};
 use launcher_core::{Engine, Event};
 use std::collections::BTreeMap;
@@ -79,13 +79,18 @@ pub struct Host {
     plugins: RwLock<BTreeMap<String, Arc<Plugin>>>,
     /// Workers that have already read their plugin's main file and wait for a search.
     waiting: Mutex<Vec<Run>>,
+    /// Runs that are under way, by plugin.
+    active: Mutex<Vec<(String, Weak<Wake>)>>,
+    /// Wakes the thread behind timers and events: something changed.
+    pub bell: Arc<Wake>,
 }
 
 impl Host {
-    pub fn new(folder: PathBuf, own: Vec<PathBuf>, db: Db, http: Http, worker: &Path, work: Duration) -> Host {
-        Host {
+    pub fn new(folder: PathBuf, own: Vec<PathBuf>, db: Db, http: Http, worker: &Path, work: Duration) -> Result<Host, String> {
+        Ok(Host {
             folder, own, db, http, work, spawner: Spawner::new(worker), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(),
-        }
+            active: Mutex::default(), bell: Wake::new()?,
+        })
     }
 
     pub fn send(&self, event: Event) {
@@ -124,12 +129,24 @@ impl Host {
         folders.sort();
         folders.extend(self.db.linked().into_iter().map(|p| (p, true)));
         for (folder, linked) in folders {
-            let p = self.read(folder, linked);
+            let mut p = Arc::new(self.read(folder, linked));
+            // The same one goes on, with its runs. One that changed or is gone stops.
+            if let Some(old) = self.plugin(&p.id)
+                && (&old.folder, &old.manifest, &old.error) == (&p.folder, &p.manifest, &p.error)
+            {
+                p = old;
+            }
             // The first one wins: the installed ones come before those that are linked.
-            all.entry(p.id.clone()).or_insert_with(|| Arc::new(p));
+            all.entry(p.id.clone()).or_insert(p);
         }
-        *self.plugins.write().unwrap() = all;
+        let old = std::mem::replace(&mut *self.plugins.write().unwrap(), all);
+        for (id, p) in old {
+            if self.plugin(&id).is_none_or(|new| !Arc::ptr_eq(&new, &p)) {
+                self.stop(&id);
+            }
+        }
         self.drop_waiting(None);
+        self.bell.ring();
     }
 
     fn read(&self, folder: PathBuf, linked: bool) -> Plugin {
@@ -155,7 +172,11 @@ impl Host {
         self.db.choose(&plugin.id, &new)?;
         *choice = new;
         drop(choice);
+        if plugin.status() != Status::On {
+            self.stop(&plugin.id);
+        }
         self.drop_waiting(Some(&plugin.id));
+        self.bell.ring();
         Ok(())
     }
 
@@ -183,6 +204,19 @@ impl Host {
             TRIES => Some(format!("{error}\n{name} failed {TRIES} times in a row and is paused. Type “plugin enable {id}” to start it again")),
             _ => None,
         }
+    }
+
+    // ---------- runs ----------
+
+    pub fn watch(&self, plugin: &str, wake: &Arc<Wake>) {
+        let mut active = self.active.lock().unwrap();
+        active.retain(|(_, w)| w.strong_count() > 0);
+        active.push((plugin.into(), Arc::downgrade(wake)));
+    }
+    /// Stop everything that this plugin is doing.
+    pub fn stop(&self, plugin: &str) {
+        let active = self.active.lock().unwrap();
+        active.iter().filter(|(id, _)| id == plugin).filter_map(|(_, w)| w.upgrade()).for_each(|w| w.stop());
     }
 
     // ---------- workers that wait ----------

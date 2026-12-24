@@ -101,7 +101,8 @@ impl Run {
         let source = api::source(plugin, main).map_err(Stop::Error)?;
         let mut worker = host.spawner.spawn(lang).map_err(Stop::NoStart)?;
         worker.wait_ready(&wake).map_err(Stop::Worker)?;
-        let (screen, end) = (Screen::new(target), Instant::now());
+        host.watch(&plugin.id, &wake);
+        let (screen, end) = (Screen::new(target, wake.clone()), Instant::now());
         let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, worker, used: Used::default(), end };
         let limits = host.limits();
         let start = Start { file: main.into(), source, settings: host.settings(plugin), ms: limits.work.as_millis() as u64 };

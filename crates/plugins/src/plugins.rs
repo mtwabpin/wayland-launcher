@@ -1,4 +1,5 @@
 //! The plugins as one part of the launcher: their commands, search results and log entries.
+use crate::background::{Background, tell, unattended};
 use crate::db::Db;
 use crate::host::{Host, Plugin, Status};
 use crate::http::Http;
@@ -46,7 +47,14 @@ impl Default for Options {
 }
 
 pub struct Plugins {
-    pub(crate) host: Arc<Host>,
+    host: Arc<Host>,
+    background: Arc<Background>,
+}
+
+impl Drop for Plugins {
+    fn drop(&mut self) {
+        self.background.stop();
+    }
 }
 
 impl Plugins {
@@ -55,18 +63,15 @@ impl Plugins {
         let mut own = options.own;
         own.push(options.folder.clone());
         let db = Db::open(options.database.as_deref())?;
-        let host = Host::new(options.folder, own, db, options.http, &options.worker, options.work);
+        let host = Arc::new(Host::new(options.folder, own, db, options.http, &options.worker, options.work)?);
         host.reload();
-        Ok(Plugins { host: Arc::new(host) })
+        Ok(Plugins { background: Background::new(host.clone()), host })
     }
 
     /// Run a command of a plugin into an entry.
     fn command(&self, plugin: &Arc<Plugin>, name: &str, args: Vec<Value>, out: &Output) -> Result<(), String> {
         plugin.ready()?;
-        let wake = Wake::new()?;
-        let bell = wake.clone();
-        out.on_stop(move || bell.stop());
-        let result = Run::new(&self.host, plugin, Target::Entry(out.clone()), wake).and_then(|mut run| {
+        let result = Run::new(&self.host, plugin, Target::Entry(out.clone()), Wake::new()?).and_then(|mut run| {
             let value = run.event("command", name, args, self.host.limits())?;
             // A command can simply return its text.
             match value {
@@ -82,7 +87,8 @@ impl Plugins {
                     self.host.db.note(&plugin.id, &format!("command {name}: {line}"));
                     Err(line)
                 }
-                None => Ok(()),
+                None if out.stopped() => Ok(()),
+                None => Err(format!("{} was stopped, because it was switched off or changed", plugin.name())),
             },
             Ok(()) => Ok(()),
         }
@@ -115,7 +121,9 @@ fn search_one(host: &Arc<Host>, plugin: &Arc<Plugin>, text: &str, wake: &Arc<Wak
         values::items(&value?, &plugin.id, plugin.name()).map_err(Stop::Error)
     });
     prepare(host, plugin);
-    unattended(host, plugin, "search", "search", result.as_ref().map(drop).map_err(|e| e.clone()), offline);
+    if let Some(line) = unattended(host, plugin, "search", &result.as_ref().map(drop).map_err(Stop::clone), offline) {
+        tell(host, plugin, "search", line);
+    }
     result.unwrap_or_default()
 }
 
@@ -127,28 +135,6 @@ fn prepare(host: &Arc<Host>, plugin: &Arc<Plugin>) {
     }
 }
 
-/// Keep count of a run that nobody watched, and tell the user when something is wrong with the plugin.
-pub(crate) fn unattended(host: &Host, plugin: &Plugin, input: &str, why: &str, result: Result<(), Stop>, offline: bool) {
-    let line = match result {
-        Ok(()) => {
-            host.count(plugin, None);
-            return;
-        }
-        Err(stop) => match stop.describe(plugin.name()) {
-            Some(line) => line,
-            None => return,
-        },
-    };
-    host.db.note(&plugin.id, &format!("{why}: {line}"));
-    if offline {
-        return; // Without internet every plugin that needs it fails. That says nothing about the plugin.
-    }
-    if let (Some(text), Some(engine)) = (host.count(plugin, Some(&line)), host.engine().upgrade()) {
-        let out = engine.entry(input, Source::Plugin { id: plugin.id.clone(), why: why.into() });
-        engine.finish(&out, Err(text));
-    }
-}
-
 impl Provider for Plugins {
     fn id(&self) -> &str {
         crate::ID
@@ -156,6 +142,10 @@ impl Provider for Plugins {
 
     fn start(&self, engine: Weak<Engine>) {
         let _ = self.host.engine.set(engine);
+        self.background.event("start");
+        if let Err(e) = self.background.start() {
+            eprintln!("timers and events of plugins don't work: {e}");
+        }
     }
 
     fn slow(&self) -> bool {
@@ -253,13 +243,16 @@ impl Provider for Plugins {
     }
 
     fn opened(&self) {
+        self.background.event("opened");
         for p in self.host.plugins() {
             if p.ready().is_ok_and(|m| m.search.is_some()) {
                 prepare(&self.host, &p);
             }
         }
     }
+
     fn closed(&self) {
+        self.background.event("closed");
         self.host.drop_waiting(None);
     }
 }

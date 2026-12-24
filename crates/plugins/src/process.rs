@@ -3,7 +3,7 @@
 use crate::{proto, worker::sandbox};
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::io::Error;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::null;
@@ -53,7 +53,11 @@ impl Wake {
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
     }
-    fn calm(&self) {
+    /// Readable after a ring, until `calm`.
+    pub fn fd(&self) -> RawFd {
+        self.fd.as_raw_fd()
+    }
+    pub fn calm(&self) {
         let mut n = 0u64;
         unsafe { libc::read(self.fd.as_raw_fd(), (&raw mut n).cast(), 8) };
     }
