@@ -1,6 +1,6 @@
 //! One run of a plugin: its worker, the clock, the limits, and the answers to what it asks.
 use crate::api;
-use crate::host::{Host, Plugin};
+use crate::host::{Host, Plugin, stamp};
 use crate::places::Place;
 use crate::process::{End, MEMORY, Wake, Worker};
 use crate::screen::{Screen, Target};
@@ -109,6 +109,8 @@ pub struct Used {
 impl Run {
     /// Start a worker and let it read the plugin's main file.
     pub fn new(host: &Arc<Host>, plugin: &Arc<Plugin>, target: Target, wake: Arc<Wake>, place: Place) -> Result<Run, Stop> {
+        // First, so that nobody can switch it off unnoticed while its worker starts.
+        host.watch(&plugin.id, &wake);
         let main = plugin.manifest.as_ref().map_or("", |m| &m.main);
         let lang = if main.ends_with(".js") { "js" } else { "lua" };
         let source = api::source(plugin, main).map_err(Stop::Error)?;
@@ -117,7 +119,13 @@ impl Run {
         off()?;
         let mut worker = host.spawner.spawn(lang).map_err(Stop::NoStart)?;
         worker.wait_ready(&wake).map_err(Stop::Worker)?;
-        host.watch(&plugin.id, &wake);
+        if plugin.ready().is_err() {
+            return Err(Stop::Worker(End::Stopped));
+        }
+        // After its code was read: the list of plugins may not know yet that there is another folder.
+        if stamp(&plugin.folder) != plugin.stamp {
+            return Err(Stop::NoStart("its folder was exchanged. Try again".into()));
+        }
         off()?; // Switched off before this run was in the list of those to stop.
         let (screen, end) = (Screen::new(target, wake.clone()), Instant::now());
         let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, activation: Activation::default(), worker, _place: place, asked: false, used: Used::default(), end, total: Duration::ZERO };

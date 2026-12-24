@@ -130,10 +130,24 @@ fn feeds() {
     assert!(l.text("plugin").contains("plugin add feeds"));
 }
 
+#[test]
+fn a_plugin_is_found_by_its_name() {
+    let l = Launcher::new(folder(), Http::with_server(server().0));
+    let found = l.search("weather");
+    assert_eq!((found.len(), found[0].title.as_str()), (1, "Add Weather"));
+    l.activate(&found[0]);
+    let p = page(&l);
+    assert_eq!((p.by.as_str(), p.title.as_str()), ("Permissions", "Allow Weather?"));
+    l.engine.page_event(&p, PageEvent::Submit { card: "permissions".into(), values: [("internet".to_string(), json!(true)), ("notify".into(), json!(false))].into() });
+    assert_eq!(page(&l).title, "Weather"); // It asks for the city.
+    let list = l.text("plugin");
+    assert!(list.contains("plugin add todo") && !list.contains("plugin add weather"));
+}
+
 /// The same code, with the timers as commands, because no test can wait for them.
 #[test]
 fn reminders() {
-    let l = Launcher::new(folder(), Http::with_server(server().0));
+    let l = Launcher::bare(folder(), Http::with_server(server().0));
     for (id, main, timer) in [("weather", "main.lua", "rain"), ("todo", "main.js", "remind")] {
         let from = common::shipped().join(id);
         let code = std::fs::read_to_string(from.join(main)).unwrap().replace(&format!("timer(\"{timer}\""), &format!("command(\"{timer}\""));

@@ -235,7 +235,7 @@ fn mistakes() {
 
 #[test]
 fn the_question_for_permissions() {
-    let l = Launcher::new(folder(), Http::default());
+    let l = Launcher::bare(folder(), Http::default());
     let toml = "[[command]]\nname = 'go'\n[permissions.files]\nwhy = 'Keeps your notes'\n[permissions.copy]\nwhy = 'x'\n[permissions.exec]\nprograms = ['echo']\nwhy = 'Says it'\n";
     let lua = "command('go', function(a) return a[1] .. #files.list() .. (pcall(exec, 'echo') and 'exec' or 'no') .. (pcall(copy, 'x') and 'copy' or 'no') end)";
     l.install("notes", toml, &[("main.lua", lua)]);

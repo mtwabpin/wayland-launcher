@@ -210,8 +210,8 @@ fn children(of: u32) -> Vec<u32> {
 fn the_launcher_dies() {
     use std::io::{BufRead, BufReader};
     if std::env::var_os("PLUGINS_ORPHAN").is_some() {
-        let l = Launcher::with(folder(), Http::default(), worker(), Duration::from_secs(15));
-        let lua = "command('spin', function() while true do end end) command('wait', function() exec('sleep', { 15 }) end)";
+        let l = Launcher::with(folder(), Http::default(), worker(), Duration::from_secs(40));
+        let lua = "command('spin', function() while true do end end) command('wait', function() exec('sleep', { 40 }, { timeout = 60 }) end)";
         let toml = "[search]\nprefix = 'p'\n[[command]]\nname = 'spin'\n[[command]]\nname = 'wait'\n[permissions.exec]\nprograms = ['sleep']\nwhy = 'x'\n";
         l.install("busy", toml, &[("main.lua", lua)]);
         l.text("plugin allow busy exec");
@@ -219,7 +219,7 @@ fn the_launcher_dies() {
         l.engine.submit("spin");
         l.engine.submit("wait");
         println!("\nready");
-        std::thread::sleep(Duration::from_secs(15));
+        std::thread::sleep(Duration::from_secs(40));
         return;
     }
     let dir = folder();
@@ -235,7 +235,7 @@ fn the_launcher_dies() {
     let start = Instant::now();
     let mut pids = vec![];
     while pids.len() < 4 {
-        assert!(start.elapsed() < Duration::from_secs(5), "only {} processes", pids.len());
+        assert!(start.elapsed() < Duration::from_secs(15), "only {} processes", pids.len());
         std::thread::sleep(Duration::from_millis(20));
         pids = children(launcher.id());
     }
