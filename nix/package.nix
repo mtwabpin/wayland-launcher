@@ -1,56 +1,37 @@
-# The launcher, in two steps, because compiling GPUI takes about 20 minutes. The first step compiles only what others wrote, with
-# empty files in place of our code. It is built again when a Cargo.toml or Cargo.lock changes, not when our code does.
-{ lib, name, makeRustPlatform, newerRust, runtimeLibs, pkg-config, cmake, zstd, libxkbcommon, fontconfig, freetype, wayland, libglvnd }:
+# The launcher, in two steps, because compiling GPUI takes about 20 minutes. The first step compiles only GPUI and what it needs, a fixed
+# package without our code (nix/gpui). The second compiles everything else.
+{ lib, name, makeRustPlatform, newerRust, runtimeLibs, pkg-config, cmake, zstd, libxkbcommon, fontconfig, freetype, wayland }:
 let
-  # GPUI 0.3 needs Rust 1.100. Everything the programs link or load is from the system's nixpkgs.
-  rustPlatform = makeRustPlatform { inherit (newerRust) cargo rustc; };
-  root = ../.;
-  programs = [ name "${name}-ui" "${name}-wallpaper" ];
-
-  readDir = dir: if builtins.pathExists dir then builtins.readDir dir else { };
-  crates = lib.filter (c: builtins.pathExists (root + "/${c}/Cargo.toml"))
-    (map (c: "crates/${c}") (lib.attrNames (readDir (root + "/crates"))));
-  # Every file that makes Cargo see a library, a program or a build script.
-  roots = lib.concatMap (c: lib.filter (f: builtins.pathExists (root + "/${f}")) (
-    map (f: "${c}/${f}") [ "build.rs" "src/lib.rs" "src/main.rs" ]
-    ++ lib.concatMap (b: [ "${c}/src/bin/${b}/main.rs" ] ++ lib.optional (lib.hasSuffix ".rs" b) "${c}/src/bin/${b}")
-      (lib.attrNames (readDir (root + "/${c}/src/bin")))
-  )) crates;
-  own = map (c: (lib.importTOML (root + "/${c}/Cargo.toml")).package.name) crates;
-
-  source = files: lib.fileset.toSource {
-    inherit root;
-    fileset = lib.fileset.unions (map (f: root + "/${f}") ([ "Cargo.toml" "Cargo.lock" ] ++ files));
+  # Crate and program. They look for each other in one folder. Still to come: launcher-worker, linked statically, and launcher-wallpaper,
+  # which opens libEGL at run time and so needs the same libraries as the window program.
+  programs = {
+    launcher-cli = name;
+    launcher-ui = "${name}-ui";
   };
 
+  # GPUI 0.3 needs Rust 1.100. Everything the programs link or load is from the system's nixpkgs.
+  rustPlatform = makeRustPlatform { inherit (newerRust) cargo rustc; };
+
   common = {
-    inherit ((lib.importTOML ../Cargo.toml).workspace.package) version;
-    cargoLock.lockFile = ../Cargo.lock;
     nativeBuildInputs = [ pkg-config cmake zstd ];
-    buildInputs = [ libxkbcommon fontconfig freetype wayland libglvnd ];
+    buildInputs = [ libxkbcommon fontconfig freetype wayland ];
     dontUseCmakeConfigure = true;
     # Cargo runs a build script again when its files are newer than its last result, and Nix has just copied them.
     prePatch = ''find "$cargoDepsCopy" -exec touch -h -d @1 {} +'';
-    # The same command in both steps, or Cargo picks other features and compiles everything again.
-    buildPhase = ''
-      runHook preBuild
-      cargo build --release --frozen --workspace -j $NIX_BUILD_CORES
-      runHook postBuild
-    '';
-    # The tests run in the dev shell: `cargo test`.
-    doCheck = false;
+    dontCargoUseSystemLibs = true; # SQLite as its crate brings it, like in the dev shell
+    doCheck = false; # tests run in the dev shell: cargo test, tools/e2e
   };
 
-  dependencies = rustPlatform.buildRustPackage (common // {
-    pname = "${name}-dependencies";
-    src = source (map (c: "${c}/Cargo.toml") crates);
-    postPatch = ''
-      for f in ${toString roots}; do mkdir -p "$(dirname "$f")"; echo 'fn main() {}' > "$f"; done
-    '';
+  gpui = rustPlatform.buildRustPackage (common // {
+    pname = "gpui-step";
+    version = "0";
+    src = ./gpui;
+    cargoLock.lockFile = ./gpui/Cargo.lock;
+    buildPhase = "cargo build --release --frozen -j $NIX_BUILD_CORES";
     # Since 1.100 Cargo keeps everything it makes for a package in build/<package>.
     installPhase = ''
       cd target/release/build
-      rm -r ${toString own}
+      rm -r gpui-step
       tar -c . | zstd -T$NIX_BUILD_CORES > $out
     '';
     dontFixup = true;
@@ -58,14 +39,23 @@ let
 in
 rustPlatform.buildRustPackage (common // {
   pname = name;
-  src = source [ "crates" ];
-  preBuild = ''
+  inherit ((lib.importTOML ../Cargo.toml).workspace.package) version;
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [ ../Cargo.toml ../Cargo.lock ../crates ];
+  };
+  cargoLock.lockFile = ../Cargo.lock;
+  buildPhase = ''
+    runHook preBuild
     mkdir -p target/release/build
-    tar -xf ${dependencies} -C target/release/build
+    tar -xf ${gpui} -C target/release/build
+    cargo build --release --frozen ${toString (map (p: "-p ${p}") (lib.attrNames programs))} -j $NIX_BUILD_CORES
+    runHook postBuild
   '';
   installPhase = ''
     runHook preInstall
-    for p in ${toString programs}; do install -Dm755 -t $out/bin target/release/$p; done
+    for p in ${toString (lib.attrValues programs)}; do install -Dm755 -t $out/bin target/release/$p; done
+    install -Dm644 crates/ui/fonts/OFL.txt -t $out/share/licenses/${name}/fonts
     runHook postInstall
   '';
   # Libraries opened at run time are found through the program itself. A wrapper that sets LD_LIBRARY_PATH would hand it on
@@ -73,10 +63,10 @@ rustPlatform.buildRustPackage (common // {
   postFixup = ''
     patchelf --add-rpath ${lib.makeLibraryPath runtimeLibs} $out/bin/${name}-ui
   '';
-  passthru = { inherit dependencies; };
+  passthru = { inherit gpui; };
   meta = {
     description = "Keyboard-first launcher for Wayland: apps, commands and a lasting log";
-    license = lib.licenses.gpl3Plus;
+    license = with lib.licenses; [ gpl3Plus ofl ]; # ours, and the fonts in the window program
     platforms = [ "x86_64-linux" ];
     mainProgram = name;
   };

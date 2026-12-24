@@ -1,0 +1,28 @@
+# GPUI, and the crates it shares with our code, with the features our code asks of them. Without code: Nix compiles this once (about 20
+# minutes) and reuses it for every version of the launcher (nix/package.nix). It stays as it is while Cargo.toml and Cargo.lock at the
+# top change, until GPUI or a feature here must change. tools/gpui-step says when, and writes the Cargo.lock beside this.
+[package]
+name = "gpui-step"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
+async-channel = "=2.5.0"
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+libc = "=0.2.189"
+raw-window-handle = "=0.6.2"
+resvg = { version = "=0.49.0", default-features = false }
+rustix = { version = "=1.1.6", features = ["event", "fs", "net", "pipe", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wayland-client = "=0.31.15"
+wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }
+
+# The same as at the top.
+[profile.release]
+strip = true
+codegen-units = 16
