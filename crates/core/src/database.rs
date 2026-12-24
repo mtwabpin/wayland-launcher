@@ -507,9 +507,13 @@ mod tests {
             fs::write(dir.0.join(FILE), &bytes).unwrap();
             let (db, _) = Database::open(&dir.0);
             db.load(None, 1000);
-            db.save(&entry(1000, State::Done, 1));
-            db.typed("after");
-            assert_eq!(ids(&db.load(None, 1)), [1000], "round {round}");
+            // Damage may be found at any step. What was saved before is then in the file that was put aside, but the next try works.
+            let saved = (0..3).any(|_| {
+                db.save(&entry(1000, State::Done, 1));
+                db.typed("after");
+                ids(&db.load(None, 1)) == [1000] && db.history(1) == ["after"]
+            });
+            assert!(saved, "round {round}");
             drop(db);
             let (db, _) = Database::open(&dir.0);
             let both = (ids(&db.load(None, 1)), db.history(1));

@@ -1,24 +1,176 @@
 //! The launcher's own commands, and all command names as search results.
 use crate::provider::{Call, CommandInfo, Output, Provider, Query};
-use crate::{Action, Block, Engine, Icon, Item, Kind, parse};
-use std::sync::{Arc, OnceLock, Weak};
+use crate::settings::{self, Loaded, Settings};
+use crate::{Action, Block, Engine, Icon, Item, Kind, Line, Tone, config::Config, parse, paths, watch};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Scores in the groups the apps use. An app that starts with the text comes before a command that does.
 const EXACT: i32 = 1500;
 const START: i32 = 790;
 const ABOUT: i32 = 590;
 
-#[derive(Default)]
-pub struct Commands {
+#[derive(Clone)]
+pub struct Commands(Arc<Own>);
+
+struct Own {
     engine: OnceLock<Weak<Engine>>,
+    settings: Settings,
+    /// Held while new settings are applied, so that the newest win.
+    state: Mutex<State>,
+}
+
+struct State {
+    loaded: Loaded,
+    /// The mistakes the user knows about.
+    reported: Vec<String>,
+}
+
+impl Default for Commands {
+    fn default() -> Commands {
+        Commands::new(Settings::default())
+    }
 }
 
 impl Commands {
-    pub fn new() -> Commands {
-        Commands::default()
+    pub fn new(settings: Settings) -> Commands {
+        let state = Mutex::new(State { loaded: settings.read(), reported: vec![] });
+        Commands(Arc::new(Own { engine: OnceLock::new(), settings, state }))
     }
+    /// What to start the engine with.
+    pub fn config(&self) -> Config {
+        self.0.state.lock().unwrap().loaded.config.clone()
+    }
+}
+
+impl Own {
     fn engine(&self) -> Result<Arc<Engine>, String> {
         self.engine.get().and_then(Weak::upgrade).ok_or_else(|| "The launcher is about to end".into())
+    }
+
+    /// Read the settings and tell everyone if they are different, or in any case. Mistakes go into the log once.
+    fn apply(&self, engine: &Engine, in_any_case: bool) -> Vec<String> {
+        let mut state = self.state.lock().unwrap();
+        let loaded = self.settings.read();
+        if in_any_case || loaded.config != *engine.config() {
+            engine.set_config(loaded.config.clone());
+        }
+        let problems = loaded.problems.clone();
+        if problems != state.reported {
+            if !problems.is_empty() {
+                engine.notice("settings", problems.iter().map(|p| Line::toned(p, Tone::Warn)).collect());
+            }
+            state.reported = problems.clone();
+        }
+        state.loaded = loaded;
+        problems
+    }
+
+    fn themes(&self) -> Vec<String> {
+        self.state.lock().unwrap().loaded.themes.iter().map(|t| t.name.clone()).collect()
+    }
+
+    fn theme(&self, engine: &Engine, what: &str, out: &Output) -> Result<(), String> {
+        let Loaded { themes, theme: in_file, config, .. } = self.state.lock().unwrap().loaded.clone();
+        if what.is_empty() {
+            let items = themes.iter().map(|t| {
+                let note = if t.name == config.theme.name { "In use" } else if t.light { "Light" } else { "Dark" };
+                let run = Action::Run(format!("theme {}", t.name));
+                item(format!("theme:{}", t.name), t.name.clone(), note, Kind::Command, 0, run)
+            });
+            out.block(Block::List(items.collect()));
+            out.dim(&format!("Your own go into {}.", paths::short(&self.settings.folder().join("themes"))));
+            return Ok(());
+        }
+        let name = what.to_lowercase().split_whitespace().collect::<Vec<_>>().join("-");
+        if !themes.iter().any(|t| t.name == name) {
+            let names: Vec<_> = themes.iter().map(|t| t.name.as_str()).collect();
+            return Err(match parse::closest(&name, names.iter().copied()) {
+                Some(c) => format!("There is no theme “{name}”. Did you mean “{c}”?"),
+                None => format!("There is no theme “{name}”. There are: {}", names.join(", ")),
+            });
+        }
+        self.settings.choose_theme(Some(name.as_str()).filter(|n| *n != in_file), &in_file)?;
+        self.apply(engine, false);
+        out.text(&format!("Theme is now {name}."));
+        Ok(())
+    }
+
+    fn alias(&self, engine: &Engine, what: &str, out: &Output) -> Result<(), String> {
+        let (all, own) = {
+            let state = self.state.lock().unwrap();
+            (state.loaded.config.aliases.clone(), state.loaded.own_aliases.clone())
+        };
+        if what.is_empty() {
+            match all.is_empty() {
+                true => out.text("There are none yet. This makes one: alias gs = $ git status"),
+                false => drop(out.block(Block::Table {
+                    head: vec!["Alias".into(), "Stands for".into()],
+                    rows: all.into_iter().map(|(name, line)| vec![name, line]).collect(),
+                })),
+            }
+            return Ok(());
+        }
+        let Some((name, line)) = what.split_once('=') else {
+            let line = all
+                .get(what)
+                .ok_or_else(|| format!("There is no alias “{what}”. This makes one: alias {} = $ git status", parse::first_word(what).0))?;
+            out.text(&format!("{what} = {line}"));
+            return Ok(());
+        };
+        let (name, line) = (name.trim(), line.trim());
+        if line.is_empty() {
+            if !own.contains_key(name) {
+                return Err(match all.contains_key(name) {
+                    true => format!("“{name}” comes from {}, so it has to be removed there", settings::FILE),
+                    false => format!("There is no alias “{name}”"),
+                });
+            }
+            self.settings.choose_alias(name, None)?;
+            self.apply(engine, false);
+            out.text(&match engine.config().aliases.get(name) {
+                Some(line) => format!("{name} = {line}, as {} says.", settings::FILE),
+                None => format!("“{name}” is gone."),
+            });
+            return Ok(());
+        }
+        parse::alias(name, line)?;
+        self.settings.choose_alias(name, Some(line))?;
+        self.apply(engine, false);
+        out.text(&format!("{name} = {line}"));
+        if engine.commands().iter().any(|c| c.name == name) {
+            out.dim(&format!("It hides the command “{name}”. “alias {name} =” removes it."));
+        }
+        Ok(())
+    }
+
+    fn config(&self, engine: &Engine, what: &str, out: &Output) -> Result<(), String> {
+        let problems = match what {
+            "" => self.state.lock().unwrap().loaded.problems.clone(),
+            "reload" => self.apply(engine, true),
+            other => return Err(format!("“config” knows only “reload”, not “{other}”")),
+        };
+        let c = engine.config();
+        let file = self.settings.folder().join(settings::FILE);
+        out.text(&match file.exists() {
+            true => format!("Settings from {}", paths::short(&file)),
+            false => format!("There is no {} yet, so nothing is changed there.", paths::short(&file)),
+        });
+        let terminal = if c.terminal.is_empty() { "found by itself".into() } else { c.terminal.join(" ") };
+        let rows = [
+            ("theme", c.theme.name.clone()),
+            ("glass", c.glass.to_string()),
+            ("results", c.results.to_string()),
+            ("terminal", terminal),
+            ("aliases", c.aliases.len().to_string()),
+            ("wallpaper.max_fps", c.wallpaper.max_fps.to_string()),
+            ("wallpaper.battery", format!("{:?}", c.wallpaper.battery).to_lowercase()),
+            ("wallpaper.idle", c.wallpaper.idle.to_string()),
+        ];
+        out.block(Block::Table { head: vec!["Setting".into(), "Value".into()], rows: rows.map(|(k, v)| vec![k.into(), v]).into() });
+        if !problems.is_empty() {
+            out.block(Block::Text(problems.iter().map(|p| Line::toned(p, Tone::Warn)).collect()));
+        }
+        Ok(())
     }
 }
 
@@ -26,35 +178,67 @@ impl Provider for Commands {
     fn id(&self) -> &str {
         "core"
     }
+
     fn start(&self, engine: Weak<Engine>) {
-        let _ = self.engine.set(engine);
+        let _ = self.0.engine.set(engine.clone());
+        let Some(e) = engine.upgrade() else { return };
+        let own = self.0.clone();
+        e.on_reload(move || {
+            let problems = own.apply(&*own.engine()?, true);
+            if problems.is_empty() { Ok(()) } else { Err(format!("{}\nEverything else applies.", problems.join("\n"))) }
+        });
+        let (own, asked) = (self.0.clone(), self.0.clone());
+        let changed = move || own.engine().map(|e| own.apply(&e, false)).is_ok();
+        if let Err(e) = watch::folders("settings", move || asked.settings.watched(), changed) {
+            eprintln!("Changes of the settings can't be noticed: {e}");
+        }
     }
 
     fn commands(&self) -> Vec<CommandInfo> {
         [
             ("help", "[command]", "Everything you can type"),
+            ("theme", "[name]", "Change the colours"),
+            ("alias", "[name] [= line]", "Short names for longer lines"),
             ("history", "[text]", "Lines you typed before. “history clear” forgets them"),
             ("clear", "", "Empty the log"),
+            ("config", "[reload]", "The settings, and what is wrong with them"),
         ]
         .map(|(name, usage, about)| CommandInfo { name: name.into(), usage: usage.into(), about: about.into() })
         .into()
     }
 
     fn search(&self, query: &Query) -> Vec<Item> {
-        let Ok(engine) = self.engine() else { return vec![] };
-        search(&query.text, &engine)
+        let Ok(engine) = self.0.engine() else { return vec![] };
+        let mut out = search(&query.text, &engine);
+        // Names of themes to complete "theme ro".
+        let (word, start) = parse::first_word(&query.text);
+        if word == "theme" && !engine.config().aliases.contains_key(word) && query.text.trim_start().len() > word.len() {
+            let (themes, start) = (self.0.themes(), start.trim());
+            let known = start.is_empty() || themes.iter().any(|t| t == start);
+            for t in themes.iter().filter(|t| t.starts_with(start) && *t != start) {
+                let line = format!("theme {t}");
+                let score = if known { EXACT - 1 } else { EXACT + 1 };
+                let matched = (0..("theme ".len() + start.chars().count()) as u32).collect();
+                let item = item(format!("theme:{t}"), line.clone(), "Change the colours", Kind::Command, score, Action::Run(line));
+                out.push(Item { matched, ..item });
+            }
+        }
+        out
     }
 
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
-        let engine = self.engine()?;
+        let (engine, rest) = (self.0.engine()?, call.rest.trim());
         match call.name.as_str() {
-            "help" => help(&engine, call.rest.trim(), out),
-            "history" => history(&engine, call.rest.trim(), out),
+            "help" => help(&engine, rest, out),
+            "theme" => self.0.theme(&engine, rest, out),
+            "alias" => self.0.alias(&engine, rest, out),
+            "history" => history(&engine, rest, out),
             "clear" => {
                 out.forget();
                 engine.clear();
                 Ok(())
             }
+            "config" => self.0.config(&engine, rest, out),
             other => Err(format!("“{other}” isn't ready yet")),
         }
     }
@@ -173,7 +357,10 @@ fn history(engine: &Engine, what: &str, out: &Output) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Event, State, config::Config, store::Memory};
+    use crate::testing::Folder;
+    use crate::{EntryId, Event, State, store::Memory};
+    use std::fs;
+    use std::time::{Duration, Instant};
 
     struct Other;
     impl Provider for Other {
@@ -191,15 +378,34 @@ mod tests {
         }
     }
 
-    fn start() -> (Arc<Engine>, async_channel::Receiver<Event>) {
-        let aliases = [("w", "weather oslo"), ("help2", "help"), ("tick", "timer 1m")].map(|(a, b)| (a.to_string(), b.to_string())).into();
-        let config = Config { aliases, ..Config::default() };
-        Engine::new(config, Arc::new(Memory::default()), vec![Arc::new(Commands::new()), Arc::new(Other)])
+    /// A launcher with its settings in a folder of its own.
+    fn start() -> (Folder, Arc<Engine>, async_channel::Receiver<Event>, Commands) {
+        let dir = Folder::new();
+        fs::create_dir(dir.0.join("config")).unwrap();
+        write(&dir, "[aliases]\nw = 'weather oslo'\nhelp2 = 'help'\ntick = 'timer 1m'\n");
+        let commands = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
+        let (engine, events) = Engine::new(commands.config(), Arc::new(Memory::default()), vec![Arc::new(commands.clone()), Arc::new(Other)]);
+        (dir, engine, events, commands)
+    }
+    fn write(dir: &Folder, text: &str) {
+        fs::write(dir.0.join("config/config.toml"), text).unwrap();
+    }
+    fn run(engine: &Arc<Engine>, line: &str) -> (State, String) {
+        let out = engine.launch(line, crate::Source::User, Default::default()).unwrap();
+        let e = out.0.wait(Duration::from_secs(5)).unwrap();
+        (e.state.clone(), e.text())
+    }
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
     fn names_in_the_search() {
-        let (engine, _events) = start();
+        let (_dir, engine, _events, _) = start();
         let find = |text: &str| -> Vec<(String, i32, Action)> { search(text, &engine).into_iter().map(|i| (i.title, i.score, i.action)).collect() };
         let run = |s: &str| Action::Run(s.into());
         assert_eq!(find("hel"), [("help".into(), START, run("help")), ("help2".into(), START, run("help2"))]);
@@ -216,12 +422,8 @@ mod tests {
 
     #[test]
     fn commands_run() {
-        let (engine, _events) = start();
-        let run = |line: &str| {
-            let out = engine.launch(line, crate::Source::User, Default::default()).unwrap();
-            let e = out.0.wait(std::time::Duration::from_secs(5)).unwrap();
-            (e.state.clone(), e.text())
-        };
+        let (_dir, engine, _events, _) = start();
+        let run = |line: &str| run(&engine, line);
         let (state, text) = run("help");
         assert!(state == State::Done && text.contains("\ntimer <time> [name]\n") && text.contains("clear"), "{text}");
         assert_eq!(run("help timer").1, "timer <time> [name]\nA countdown\nAliases that use it: tick");
@@ -234,5 +436,88 @@ mod tests {
         assert_eq!(run("history").1.lines().next(), Some("clear"));
         run("history clear");
         assert_eq!((engine.history(9).len(), run("history").1.as_str()), (0, "Nothing yet."));
+    }
+
+    #[test]
+    fn themes_and_aliases() {
+        let (_dir, engine, _events, commands) = start();
+        let run = |line: &str| run(&engine, line);
+        let list = run("theme").1;
+        assert!(list.starts_with("gruvbox\ngruvbox-light\nnord\nrose-pine\n"), "{list}");
+        assert_eq!(run("theme Gruvbox Light").1, "Theme is now gruvbox-light.");
+        assert!(engine.config().theme.light);
+        assert!(run("theme nrod").1.contains("Did you mean “nord”?"));
+
+        // What an alias stands for is taken as it is written.
+        assert_eq!(run("alias both = help w && timer 1 | $ cat 'x").0, State::Done);
+        assert_eq!(engine.config().aliases["both"], "help w && timer 1 | $ cat 'x");
+        assert_eq!(run("alias t = timer 5m").1, "t = timer 5m");
+        assert_eq!(run("t tea").1, "timer 5m tea");
+        assert!(run("alias timer = timer 9m").1.contains("hides the command"));
+        assert_eq!(run("timer tea").1, "timer 9m tea");
+        assert_eq!(run("alias timer =").1, "“timer” is gone.");
+        assert_eq!(run("alias t").1, "t = timer 5m");
+        for (line, part) in [
+            ("alias w =", "config.toml"), ("alias q =", "no alias “q”"), ("alias q", "This makes one"), ("alias a b = c", "can't be the name"),
+            ("alias q = a |", "after the last"), ("alias q = q", "itself"), ("tmier 5m", "Did you mean “timer”?"), ("config x", "only “reload”"),
+        ] {
+            let (state, text) = run(line);
+            assert!(matches!(state, State::Failed(_)) && text.contains(part), "{line}: {text}");
+        }
+        assert!(run("alias").1.contains("w\tweather oslo"));
+        assert!(run("config").1.contains("theme\tgruvbox-light"));
+
+        let titles = |text: &str| -> Vec<String> {
+            let mut all = commands.search(&Query::new(text));
+            all.sort_by_key(|i| -i.score);
+            all.into_iter().map(|i| i.title).collect()
+        };
+        assert_eq!(titles("theme ro"), ["theme rose-pine", "theme ro"]);
+        assert_eq!(titles("theme gruvbox"), ["theme gruvbox", "theme gruvbox-light"]);
+    }
+
+    #[test]
+    fn settings_are_followed() {
+        let (dir, engine, events, _) = start();
+        let theme = |name: &'static str| {
+            let engine = engine.clone();
+            until(name, move || engine.config().theme.name == name)
+        };
+        write(&dir, "theme = 'nord'\nglas = 1");
+        theme("nord");
+        until("a notice", || engine.log(None, 9).iter().any(|e| e.text().contains("line 2: “glas” isn't a setting. Did you mean “glass”?")));
+        // As NixOS and most editors do it: another file takes the place, here a link.
+        let real = dir.0.join("elsewhere");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("a.toml"), "theme = 'rose-pine'").unwrap();
+        std::os::unix::fs::symlink(real.join("a.toml"), dir.0.join("config/new")).unwrap();
+        fs::rename(dir.0.join("config/new"), dir.0.join("config/config.toml")).unwrap();
+        theme("rose-pine");
+        // The file behind the link is edited.
+        fs::write(real.join("a.toml"), "theme = 'dusk'").unwrap();
+        theme("gruvbox");
+        // The missing theme appears, in a folder that wasn't there.
+        fs::create_dir(dir.0.join("config/themes")).unwrap();
+        fs::write(dir.0.join("config/themes/dusk.toml"), "base = 'nord'").unwrap();
+        theme("dusk");
+        // The whole folder goes and comes back.
+        fs::rename(dir.0.join("config"), dir.0.join("away")).unwrap();
+        theme("gruvbox");
+        fs::rename(dir.0.join("away"), dir.0.join("config")).unwrap();
+        theme("dusk");
+
+        // Reading them again on request tells everyone, and says what is wrong.
+        while events.try_recv().is_ok() {}
+        assert_eq!(engine.reload(), Ok(()));
+        assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::Config(_))));
+        fs::write(real.join("a.toml"), "theme = 'dusk'\nresults = 'x'").unwrap();
+        let said = engine.reload().unwrap_err();
+        assert!(said.contains("line 2") && said.ends_with("Everything else applies."), "{said}");
+        let notices = |e: &Engine| e.log(None, 99).iter().filter(|e| e.text().contains("“results”")).count();
+        engine.reload().unwrap_err();
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(notices(&engine), 1);
+        let ids: Vec<EntryId> = engine.log(None, 99).iter().map(|e| e.id).collect();
+        assert!(ids.is_sorted_by(|a, b| a > b));
     }
 }

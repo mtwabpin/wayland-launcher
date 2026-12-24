@@ -55,8 +55,11 @@ pub struct Engine {
     configuring: Mutex<()>,
     refreshing: Mutex<()>,
     page_events: Vec<Arc<Mutex<PageEvents>>>,
+    on_reload: Mutex<Option<Arc<Reload>>>,
     at_end: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
+
+type Reload = dyn Fn() -> Result<(), String> + Send + Sync;
 
 #[derive(Default)]
 struct Commands {
@@ -171,6 +174,7 @@ impl Engine {
             configuring: Mutex::default(),
             refreshing: Mutex::default(),
             page_events: providers.iter().map(|_| Arc::default()).collect(),
+            on_reload: Mutex::default(),
             at_end: Mutex::default(),
             providers,
         });
@@ -291,8 +295,8 @@ impl Engine {
     fn run_text(&self, text: &str, mut input: Option<String>, out: &Output, aliases: &Aliases, whole: &mut Whole) -> Result<(), String> {
         let word = parse::first_word(text).0;
         let known = aliases.contains_key(word) || self.commands.lock().unwrap().by_name.contains_key(word);
-        // Shell lines and sums belong to their provider as they are: a "|" in them isn't ours.
-        if text.starts_with('$') || (!known && self.providers.iter().any(|p| p.accepts(text))) {
+        // Shell lines and sums belong to their provider as they are: a "|" in them isn't ours. The same goes for what an alias stands for.
+        if is_raw(text) || (!known && self.providers.iter().any(|p| p.accepts(text))) {
             return self.run_command(text, input, out, whole);
         }
         for pipe in parse::pipes(text)? {
@@ -325,16 +329,20 @@ impl Engine {
         let activation = whole.activation.clone();
         let mut call = Call { line: text.into(), rest: rest.into(), input, activation, ..Call::default() };
         let provider = self.commands.lock().unwrap().by_name.get(word).copied();
-        // A shell line has its own rules for quotes.
         if let Some(i) = provider.filter(|_| !text.starts_with('$')) {
             call.name = word.into();
-            call.args = parse::words(rest)?;
+            call.args = if is_raw(text) { vec![] } else { parse::words(rest)? };
             return self.providers[i].run(&call, out);
         }
         match self.providers.iter().find(|p| p.accepts(text)) {
             Some(p) => p.run(&call, out),
             None if word.contains(['|', '&']) => Err(format!("“{word}” isn't a command or an app. “|” and “&&” need a space on both sides")),
-            None => Err(format!("“{word}” isn't a command or an app")),
+            None => {
+                let (commands, config) = (self.commands(), self.config());
+                let names = commands.iter().map(|c| &c.name).chain(config.aliases.keys()).map(String::as_str);
+                let hint = parse::closest(word, names).map(|c| format!(". Did you mean “{c}”?")).unwrap_or_default();
+                Err(format!("“{word}” isn't a command or an app{hint}"))
+            }
         }
     }
 
@@ -434,6 +442,15 @@ impl Engine {
         self.providers.iter().for_each(|p| p.configure(&config));
         self.shared.send(Event::Config(config));
     }
+    /// Read the settings again. The text says what is wrong with them; everything else applies.
+    pub fn reload(&self) -> Result<(), String> {
+        let reload = self.on_reload.lock().unwrap().clone().ok_or("there are no settings to read")?;
+        reload()
+    }
+    pub fn on_reload(&self, action: impl Fn() -> Result<(), String> + Send + Sync + 'static) {
+        *self.on_reload.lock().unwrap() = Some(Arc::new(action));
+    }
+
     /// The window is about to show.
     pub fn opened(&self) {
         self.visible.store(true, Ordering::Relaxed);
@@ -513,6 +530,11 @@ impl Engine {
         actions.into_iter().for_each(|a| a());
         self.shared.store.flush();
     }
+}
+
+/// The rest of the line has its own rules for quotes and signs.
+fn is_raw(text: &str) -> bool {
+    text.starts_with('$') || parse::first_word(text).0 == "alias"
 }
 
 /// What the commands of one line share.

@@ -238,7 +238,11 @@ fn answer(engine: &Arc<Engine>, request: Request, client: &mut Client) -> Respon
             client.after(move || engine.send(Event::Quit));
         }
         Request::Status => {}
-        Request::Reload => return error("there are no settings to load yet"),
+        Request::Reload => {
+            if let Err(e) = engine.reload() {
+                return error(e);
+            }
+        }
         Request::Run { line, wait, token } => {
             if wait && let Err(e) = client.wait() {
                 return e;

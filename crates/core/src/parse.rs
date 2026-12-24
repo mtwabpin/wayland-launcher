@@ -109,6 +109,47 @@ pub fn pipes(text: &str) -> Result<Vec<Vec<&str>>, String> {
     Ok(out)
 }
 
+/// Whether an alias can have this name and stand for this line.
+pub fn alias(name: &str, line: &str) -> Result<(), String> {
+    if name.is_empty() || name.starts_with('$') || name.contains(|c: char| c.is_whitespace() || "\"'\\|&=".contains(c)) {
+        return Err(format!("“{name}” can't be the name of an alias: use one word without $ = | & \\ and quotes"));
+    }
+    let line = line.trim();
+    if first_word(line).0 == name && first_word(line).1.is_empty() {
+        return Err(format!("the alias “{name}” stands for itself"));
+    }
+    pipes(line).map(drop).map_err(|e| format!("the line of “{name}” doesn't work: {e}"))
+}
+
+/// The name that was probably meant.
+pub fn closest<'a>(name: &str, known: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let allowed = match name.chars().count() {
+        0..=2 => 0,
+        3..=5 => 1,
+        _ => 2,
+    };
+    known.into_iter().map(|k| (distance(name, k), k)).filter(|(d, _)| (1..=allowed).contains(d)).min_by_key(|(d, _)| *d).map(|(_, k)| k)
+}
+
+/// How many letters to add, remove, change or swap to get from one to the other.
+fn distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().take(40).collect(), b.chars().take(40).collect());
+    let mut rows = vec![(0..=b.len()).collect::<Vec<_>>()];
+    for i in 1..=a.len() {
+        let mut row = vec![i];
+        for j in 1..=b.len() {
+            let change = rows[i - 1][j - 1] + (a[i - 1] != b[j - 1]) as usize;
+            let mut best = change.min(rows[i - 1][j] + 1).min(row[j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(rows[i - 2][j - 2] + 1);
+            }
+            row.push(best);
+        }
+        rows.push(row);
+    }
+    rows[a.len()][b.len()]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
