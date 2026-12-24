@@ -161,7 +161,7 @@ impl Background {
             Ok(run) => run,
             Err(stop) if job.kind == "check" => return stop.describe(plugin.name()).into_iter().for_each(|line| tell(host, &plugin, &why, line)),
             Err(stop) => {
-                self.ended(job, began, false);
+                self.ended(job, began, stop == Stop::Slow);
                 return unattended(host, &plugin, &why, &Err(stop), false, false).into_iter().for_each(|line| tell(host, &plugin, &why, line));
             }
         };
@@ -226,8 +226,8 @@ pub fn unattended(host: &Host, plugin: &Plugin, why: &str, result: &Result<(), S
     if !private {
         host.note(plugin, &format!("{why}: {line}"));
     }
-    // Without internet every plugin that needs it fails. That says nothing about the plugin.
-    if offline { None } else { host.count(plugin, Some(&line)) }
+    // Without internet every plugin that needs it fails, and on a stalled computer every one. That says nothing about the plugin.
+    if offline || *result == Err(Stop::Slow) { None } else { host.count(plugin, Some(&line)) }
 }
 
 /// An entry in the log about something that went wrong.

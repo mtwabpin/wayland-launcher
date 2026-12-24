@@ -44,6 +44,13 @@ impl Screen {
         Screen { target, wake, blocks: vec![], log: None, lines: 0, changed: BTreeMap::new(), shown: Instant::now(), page: None }
     }
 
+    /// The worker takes long to start.
+    pub fn slow(&self) {
+        if let Target::Entry(out) = &self.target {
+            out.dim("Still starting. The computer is very busy");
+        }
+    }
+
     fn output(&mut self) -> Option<&Output> {
         match &mut self.target {
             Target::Entry(out) => Some(out),

@@ -1,9 +1,9 @@
 //! Plugins that want to get out, hang the launcher or fill the machine. They use only files made here.
 mod common;
 use common::{Launcher, folder, worker};
-use launcher_core::State;
+use launcher_core::{Event, Provider, Query, State};
 use launcher_plugins::Http;
-use launcher_plugins::process::{End, Spawner, Test, Wake};
+use launcher_plugins::process::{End, Spawner, Test, Wake, Worker};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -155,16 +155,16 @@ fn refuses_without_a_full_sandbox() {
         cases.push(("system call", Test { filter: filter(call, missing()), ..Test::default() }));
     }
     for (name, test) in cases {
-        let result = spawner.spawn_wrongly("lua", test).map(|mut w| w.wait_ready(&Wake::new().unwrap()));
+        let result = spawner.spawn_wrongly("lua", test).map(|mut w| ready(&mut w));
         assert!(matches!(&result, Ok(Err(End::Refused(_)))), "{name}: {result:?}");
     }
     // It dies early, before the sandbox is closed. Also where the limit for core dumps is 0, which a crash handler ignores.
     for no_core in [false, true] {
         let early = Test { filter: filter(libc::SYS_close_range, seccompiler::SeccompAction::KillProcess), no_core, ..Test::default() };
         let mut w = spawner.spawn_wrongly("lua", early).unwrap();
-        assert_eq!(w.wait_ready(&Wake::new().unwrap()), Err(End::Signal(libc::SIGSYS)));
+        assert_eq!(ready(&mut w), Err(End::Signal(libc::SIGSYS)));
         let mut w = spawner.spawn_wrongly("js", Test { no_core, ..Test::default() }).unwrap();
-        assert_eq!(w.wait_ready(&Wake::new().unwrap()), Ok(()));
+        assert_eq!(ready(&mut w), Ok(()));
     }
 }
 
@@ -174,7 +174,7 @@ fn a_worker_owns_nothing() {
     let spawner = Spawner::new(&worker());
     for lang in ["lua", "js"] {
         let mut w = spawner.spawn(lang).unwrap();
-        w.wait_ready(&Wake::new().unwrap()).unwrap();
+        ready(&mut w).unwrap();
         let proc = PathBuf::from(format!("/proc/{}", w.pid));
         let status = std::fs::read_to_string(proc.join("status")).unwrap();
         let zero = "0000000000000000";
@@ -189,6 +189,10 @@ fn a_worker_owns_nothing() {
         let net = std::fs::read_to_string(proc.join("net/dev")).unwrap();
         assert!(net.lines().skip(2).all(|l| l.trim().starts_with("lo:")), "{net}");
     }
+}
+
+fn ready(w: &mut Worker) -> Result<(), End> {
+    w.wait_ready(Instant::now() + Duration::from_secs(60), &Wake::new().unwrap())
 }
 
 /// Processes that this one started, and those that they started.
@@ -272,4 +276,28 @@ fn the_launcher_dies() {
     }
     println!("all {} processes were gone after {:?}", pids.len(), start.elapsed());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A worker that never gets ready, as if the kernel held it up. The user reads why nothing happens, and only the command waits for it.
+#[test]
+fn a_start_that_hangs() {
+    let dir = folder();
+    let worker = dir.join("worker");
+    std::fs::write(&worker, "#!/bin/sh\nread x <&3\n").unwrap();
+    std::fs::set_permissions(&worker, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let l = Launcher::with(dir, Http::default(), worker, Duration::from_secs(5));
+    l.install("rain", "[search]\nprefix = 'r'\n[[command]]\nname = 'rain'\n", &[("main.lua", "")]);
+    l.text("plugin allow rain");
+    let id = l.engine.submit("rain").unwrap();
+    l.wait(|e| matches!(e, Event::Entry(e) if e.id == id && e.text().contains("Still starting")).then_some(()));
+
+    let start = Instant::now();
+    assert!(l.plugins.search(&Query::new("r xy")).is_empty());
+    let search = start.elapsed();
+    let start = Instant::now();
+    l.engine.stop(id);
+    let e = l.finished(id);
+    // Both far below the 30 seconds that a command gives it. The search did wait for its worker.
+    assert!((1..10).contains(&search.as_secs()) && start.elapsed() < Duration::from_secs(10), "{search:?} {:?}", start.elapsed());
+    assert!(!e.text().contains("crashed"), "{e:?}");
 }
