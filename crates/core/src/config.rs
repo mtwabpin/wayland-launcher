@@ -16,6 +16,8 @@ pub struct Config {
     pub results: usize,
     /// Where to search the web, with %s for the words. Empty: nowhere.
     pub web_search: String,
+    /// Keep a history of the clipboard, in memory only.
+    pub clipboard: bool,
     pub wallpaper: Power,
 }
 
@@ -49,7 +51,7 @@ impl Default for Config {
     fn default() -> Config {
         Config {
             theme: Theme::default(), glass: 0.14, aliases: BTreeMap::new(), terminal: vec![], results: 8,
-            web_search: "https://duckduckgo.com/?q=%s".into(), wallpaper: Power::default(),
+            web_search: "https://duckduckgo.com/?q=%s".into(), clipboard: false, wallpaper: Power::default(),
         }
     }
 }

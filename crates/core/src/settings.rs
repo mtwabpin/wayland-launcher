@@ -296,6 +296,10 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                     None => {}
                 }
             }
+            "clipboard" => match value.get_ref() {
+                DeValue::Boolean(b) => config.clipboard = *b,
+                _ => file.wrong(name, value, "true or false"),
+            },
             "aliases" => {
                 let Some(table) = file.table(name, value) else { continue };
                 for (key, value) in entries(table) {
@@ -324,7 +328,7 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                     }
                 }
             }
-            _ => file.unknown(key, "", &["theme", "glass", "results", "terminal", "web_search", "aliases", "wallpaper"]),
+            _ => file.unknown(key, "", &["theme", "glass", "results", "terminal", "web_search", "clipboard", "aliases", "wallpaper"]),
         }
     }
 }
@@ -454,6 +458,7 @@ mod tests {
         assert_eq!(format!("{:?}", c.aliases), r#"{"a": "x", "b": "z && y", "gs": "$ git status | cat 'x"}"#);
         assert_eq!((c.wallpaper.max_fps, c.wallpaper.battery, c.wallpaper.idle), (30, OnBattery::Slow, 0));
         assert_eq!(p.read("terminal = ['foot', '-e']").config.terminal, ["foot", "-e"]);
+        assert!(p.read("clipboard = true").config.clipboard && p.read("clipboard = 1").problems[0].contains("true or false, not 1"));
         for (address, fine) in [
             ("", true), ("https://a.example/find?q=%s&l=en", true), ("http://a.example/?q=%s", false), ("https://a.example/", false),
             ("https://a.example/?q=%s%s", false), ("https://a.example/?q=%s x", false), ("https://a.example/?q=%s\\u0007", false),
