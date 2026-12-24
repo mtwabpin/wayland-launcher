@@ -9,7 +9,7 @@ self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && 
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true
   # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
-  wtype -s 170000 & sleep 0.2
+  wtype -s 220000 & sleep 0.2
   swaybg -c '#5a7a6a' >/dev/null 2>&1 & sleep 0.3
 
   # Typing on must never say yes to a plugin.
