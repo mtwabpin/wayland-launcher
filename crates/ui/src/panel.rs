@@ -38,11 +38,11 @@ pub struct Panel {
     keys: Option<Keys>,
     finds: async_channel::Receiver<Found>,
     /// Keys from before the window was there.
-    early: Vec<Keystroke>,
+    pub early: Vec<Keystroke>,
     opening: bool,
     window: Option<Open>,
 
-    text: String,
+    pub text: String,
     /// The newest search, and the one the results belong to.
     search: u64,
     answered: u64,
@@ -782,7 +782,8 @@ impl Panel {
         if self.awake() {
             return self.page_key(key, window, cx);
         }
-        let input = open.input.read(cx);
+        let field = open.input.clone();
+        let input = field.read(cx);
         if input.is_composing() {
             return false;
         }
@@ -815,8 +816,7 @@ impl Panel {
         // The key that opens the launcher may still be held. We have no shortcuts with it, so a letter is a letter.
         let letter = (key.key.chars().count() == 1).then(|| if m.shift { key.key.to_uppercase() } else { key.key.clone() });
         if std::mem::take(&mut m.platform) && !m.control && let Some(typed) = key.key_char.clone().or(letter) {
-            let input = open.input.clone();
-            let text = input.update(cx, |input, cx| {
+            let text = field.update(cx, |input, cx| {
                 input.insert(typed, window, cx);
                 input.value().to_string()
             });
