@@ -1,0 +1,769 @@
+//! The panel: prompt, results, the log and key hints. One for the whole life of the program; its window comes and goes.
+use crate::icons::Icons;
+use crate::log::Log;
+use crate::look::{MONO, Look, SANS, icon};
+use crate::wayland::{Shape, Wayland};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions};
+use gpui_kit::{prelude::*, *};
+use launcher_core::{Action, Activation, Engine, Event, Icon, Item, Kind, NAME, Source};
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::Duration};
+
+const WIDTH: f32 = 840.;
+const HEIGHT: f32 = 620.;
+const RADIUS: f32 = 16.;
+/// Room around the panel for its shadow.
+const EDGE: f32 = 64.;
+/// The least distance to the edge of the screen.
+const MARGIN: f32 = 20.;
+const ROW: f32 = 46.;
+/// How many entries of the log are read at once.
+const PAGE: usize = 60;
+
+pub struct Panel {
+    pub engine: Arc<Engine>,
+    keyboard: KeyboardInteractivity,
+    wayland: Option<Arc<Wayland>>,
+    pub icons: Icons,
+    /// Whether the window should be there. It opens with a delay, and may be wanted no more by then.
+    wanted: bool,
+    opening: bool,
+    window: Option<Open>,
+
+    text: String,
+    /// The newest search, and the one the results belong to.
+    search: u64,
+    answered: u64,
+    items: Vec<Item>,
+    selected: usize,
+    /// Enter was pressed before the results for this text were there.
+    enter_waits: bool,
+    /// Most used apps, shown while the prompt is empty, and the one chosen with Tab.
+    pub pins: Vec<Item>,
+    pub pin: Option<usize>,
+    /// Typed lines, newest first, and the one the Up key has brought back.
+    history: Vec<String>,
+    recalled: Option<usize>,
+    pub log: Log,
+    loading: bool,
+}
+
+struct Open {
+    handle: AnyWindowHandle,
+    input: Entity<InputState>,
+    shape: Option<Rc<RefCell<Shape>>>,
+    results: UniformListScrollHandle,
+    size: Size<Pixels>,
+    had_focus: bool,
+    /// Where the pointer was last seen.
+    pointer: Option<Point<Pixels>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Everything the engine reports. With the window, when there is one.
+pub fn event(panel: &Entity<Panel>, event: Event, cx: &mut App) {
+    match event {
+        Event::Show { text, .. } => return show(panel, text, cx),
+        Event::Toggle { .. } if !panel.read(cx).wanted => return show(panel, None, cx),
+        Event::Notify { .. } | Event::Open { .. } => return launcher_app::outside(&event),
+        _ => {}
+    }
+    let handle = panel.read(cx).window.as_ref().map(|w| w.handle);
+    match handle {
+        Some(handle) => {
+            let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.event(event, Some(window), cx)));
+        }
+        None => panel.update(cx, |p, cx| p.event(event, None, cx)),
+    }
+}
+
+pub fn show(panel: &Entity<Panel>, text: Option<String>, cx: &mut App) {
+    let (opening, handle, keyboard) = panel.update(cx, |p, _| {
+        p.wanted = true;
+        let opening = p.opening || p.window.is_some();
+        p.opening = true;
+        (opening, p.window.as_ref().map(|w| w.handle), p.keyboard)
+    });
+    if opening {
+        panel.update(cx, |p, _| p.opening = p.window.is_none());
+        if let (Some(handle), Some(text)) = (handle, text) {
+            let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.fill(&text, window, cx)));
+        }
+        return;
+    }
+    // On the smallest monitor, because the compositor decides where the window goes.
+    let screens: Vec<Size<Pixels>> = cx.displays().iter().map(|d| d.bounds().size).filter(|s| s.height > px(0.)).collect();
+    let fit = |most: f32, side: fn(&Size<Pixels>) -> Pixels| {
+        let least = screens.iter().map(|s| f32::from(side(s)) - 2. * MARGIN).fold(most, f32::min);
+        px(least.max(200.).floor())
+    };
+    let panel_size = size(fit(WIDTH, |s| s.width), fit(HEIGHT, |s| s.height));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: point(px(0.), px(0.)),
+            size: size(panel_size.width + px(2. * EDGE), panel_size.height + px(2. * EDGE)),
+        })),
+        titlebar: None,
+        is_resizable: false,
+        inactive_frame_interval: None,
+        window_background: WindowBackgroundAppearance::Transparent,
+        // The window always has the largest size the panel may get, and no edge, so that the compositor centers it. The panel grows
+        // inside without a word to the compositor, and its top stays where it is.
+        kind: WindowKind::LayerShell(LayerShellOptions {
+            namespace: NAME.into(),
+            layer: Layer::Overlay,
+            exclusive_zone: Some(px(-1.)),
+            keyboard_interactivity: keyboard,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let view = panel.clone();
+    let task = cx.open_window(options, move |window, cx| {
+        view.update(cx, |p, cx| p.opened(panel_size, text, window, cx));
+        view
+    });
+    let panel = panel.clone();
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            let handle = panel.update(cx, |p, _| {
+                p.opening = false;
+                if let Err(e) = &result {
+                    eprintln!("{NAME}: can't open the window: {e:#}");
+                    p.window = None;
+                    p.wanted = false;
+                }
+                p.window.as_ref().map(|w| w.handle).filter(|_| !p.wanted)
+            });
+            if let Some(handle) = handle {
+                let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.hide(Some(window), cx)));
+            }
+        });
+    })
+    .detach();
+}
+
+impl Panel {
+    pub fn new(engine: Arc<Engine>, keyboard: KeyboardInteractivity, cx: &mut Context<Self>) -> Panel {
+        // Keys that belong to the list and the window, seen before the prompt sees them.
+        let me = cx.weak_entity();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            let taken = me.update(cx, |p, cx| p.key(&event.keystroke, window, cx)).unwrap_or(false);
+            if taken {
+                cx.stop_propagation();
+            }
+        })
+        .detach();
+        let mut panel = Panel {
+            engine,
+            keyboard,
+            wayland: None,
+            icons: Icons::default(),
+            wanted: false,
+            opening: false,
+            window: None,
+            text: String::new(),
+            search: 0,
+            answered: 0,
+            items: vec![],
+            selected: 0,
+            enter_waits: false,
+            pins: vec![],
+            pin: None,
+            history: vec![],
+            recalled: None,
+            log: Log::new(vec![], true),
+            loading: false,
+        };
+        panel.load_older(cx);
+        panel.load_history(cx);
+        panel.ask("");
+        panel
+    }
+
+    // ---------- the window ----------
+
+    fn opened(&mut self, size: Size<Pixels>, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.wayland.is_none() {
+            self.wayland = Wayland::new(window);
+        }
+        window.set_rem_size(px(16.));
+        let shape = self.wayland.as_ref().and_then(|w| Shape::new(w, window)).map(|s| Rc::new(RefCell::new(s)));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("App, command or sum"));
+        input.update(cx, |input, cx| input.focus(window, cx));
+        let subscriptions = vec![
+            cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
+                if let InputEvent::Change = event {
+                    this.recalled = None;
+                    let text = input.read(cx).value().to_string();
+                    this.changed(text, cx);
+                }
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                let active = window.is_window_active();
+                let Some(open) = &mut this.window else { return };
+                if active {
+                    open.had_focus = true;
+                } else if open.had_focus {
+                    this.hide(Some(window), cx);
+                }
+            }),
+        ];
+        self.window = Some(Open {
+            handle: window.window_handle(),
+            input,
+            shape,
+            results: UniformListScrollHandle::new(),
+            size,
+            had_focus: false,
+            pointer: None,
+            _subscriptions: subscriptions,
+        });
+        self.log.fresh();
+        self.watch_scrolling(cx);
+        self.engine.opened();
+        self.fill(&text.unwrap_or_default(), window, cx);
+    }
+
+    fn hide(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.wanted = false;
+        let Some(window) = window else { return };
+        if self.window.take().is_some() {
+            window.remove_window();
+            self.text.clear();
+            self.items.clear();
+            self.enter_waits = false;
+            self.engine.closed();
+            if let Some(w) = &self.wayland {
+                w.drain();
+            }
+            cx.notify();
+        }
+    }
+
+    fn event(&mut self, event: Event, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        match event {
+            Event::Results { search, items } => self.results(search, items, window, cx),
+            Event::Entry(entry) => self.log.entry(Arc::unwrap_or_clone(entry)),
+            Event::Lines { id, block, lines, dropped, replaced } => self.log.lines(id, block, lines, dropped, replaced),
+            Event::Removed(id) => self.log.remove(id),
+            Event::Cleared => self.log.clear(),
+            Event::Fill(text) => {
+                if let Some(window) = window {
+                    self.fill(&text, window, cx);
+                }
+            }
+            Event::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Event::Hide | Event::Toggle { .. } => self.hide(window, cx),
+            Event::Config(config) => crate::look::apply(&config, cx),
+            _ => return, // Pages come later. The others never get here.
+        }
+        cx.notify();
+    }
+
+    // ---------- the prompt ----------
+
+    fn ask(&mut self, text: &str) {
+        self.search = self.engine.search(text);
+    }
+
+    fn changed(&mut self, text: String, cx: &mut Context<Self>) {
+        if text == self.text && self.search > 0 && !text.is_empty() {
+            return;
+        }
+        self.ask(&text);
+        self.text = text;
+        self.selected = 0;
+        self.pin = None;
+        self.enter_waits = false;
+        if let Some(w) = &self.wayland {
+            w.drain();
+        }
+        cx.notify();
+    }
+
+    /// Puts text into the prompt, with the caret at its end.
+    pub fn fill(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.window else { return };
+        open.input.update(cx, |input, cx| {
+            input.set_value(text.to_string(), window, cx);
+            input.focus(window, cx);
+        });
+        self.changed(text.to_string(), cx);
+    }
+
+    fn results(&mut self, search: u64, items: Vec<Item>, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if search != self.search {
+            return;
+        }
+        if self.text.trim().is_empty() {
+            self.pins = items.into_iter().filter(|i| i.kind == Kind::App).take(8).collect();
+            self.answered = search;
+            return;
+        }
+        // More results for the same text: stay on the item that was chosen.
+        let chosen = (self.answered == search && self.selected > 0).then(|| self.items.get(self.selected).map(|i| i.id.clone())).flatten();
+        self.items = items;
+        self.selected = chosen.and_then(|id| self.items.iter().position(|i| i.id == id)).unwrap_or(0);
+        if self.answered != search && let Some(open) = &self.window {
+            open.results.scroll_to_item(0, ScrollStrategy::Top);
+        }
+        self.answered = search;
+        if self.enter_waits && let Some(window) = window {
+            self.enter(window, cx);
+        }
+    }
+
+    fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.enter_waits = false;
+        if self.text.trim().is_empty() {
+            if let Some(item) = self.pin.and_then(|i| self.pins.get(i)).cloned() {
+                self.activate(item, window, cx);
+            }
+            return;
+        }
+        if self.answered != self.search {
+            self.enter_waits = true;
+            return;
+        }
+        match self.items.get(self.selected).cloned() {
+            Some(item) if !self.text.trim_start().starts_with('$') => self.activate(item, window, cx),
+            _ => {
+                let (engine, line) = (self.engine.clone(), self.text.clone());
+                cx.background_executor().spawn({
+                    let line = line.clone();
+                    async move { engine.submit(&line) }
+                }).detach();
+                self.ran(line, window, cx);
+            }
+        }
+    }
+
+    /// A line was run: the prompt is empty again and the log shows what comes of it.
+    fn ran(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.history.retain(|l| *l != line);
+        self.history.insert(0, line);
+        self.recalled = None;
+        self.fill("", window, cx);
+    }
+
+    /// Enter or a click on an item.
+    pub fn activate(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+        let (engine, action) = (self.engine.clone(), item.action.clone());
+        let surface = self.window.as_ref().and_then(|w| w.shape.as_ref()).map(|s| s.borrow().surface.clone());
+        let source = self.wayland.clone().zip(surface).filter(|_| matches!(action, Action::Activate(_)));
+        let run = move || {
+            let token = source.and_then(|(wayland, surface)| wayland.token(&surface));
+            engine.activate(&item, 0, Activation { token });
+        };
+        cx.background_executor().spawn(async move { run() }).detach();
+        match action {
+            Action::Run(line) => self.ran(line, window, cx),
+            // The window usually hides now. If not, the prompt is ready for the next line.
+            Action::Activate(_) => {
+                let text = self.text.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(400)).await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if this.text == text && !text.is_empty() {
+                            this.fill("", window, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            Action::Fill(_) | Action::Copy(_) => {}
+        }
+    }
+
+    fn choose(&mut self, to: usize, cx: &mut Context<Self>) {
+        self.selected = to;
+        if let Some(open) = &self.window {
+            open.results.scroll_to_item(to, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    fn recall(&mut self, older: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let to = match (self.recalled, older) {
+            (None, true) => Some(0),
+            (None, false) | (Some(0), false) => None,
+            (Some(i), true) => Some(i + 1),
+            (Some(i), false) => Some(i - 1),
+        };
+        let to = to.map(|i| i.min(self.history.len().saturating_sub(1))).filter(|_| !self.history.is_empty());
+        let text = to.map(|i| self.history[i].clone()).unwrap_or_default();
+        self.fill(&text, window, cx);
+        self.recalled = to;
+    }
+
+    /// True when the key was ours.
+    fn key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(open) = &self.window else { return false };
+        let input = open.input.read(cx);
+        if open.handle != window.window_handle() || input.is_composing() {
+            return false;
+        }
+        let selection = !input.selected_value().is_empty();
+        let m = key.modifiers;
+        if m.alt || m.platform || m.function {
+            return false;
+        }
+        let list = !self.text.trim().is_empty() && self.recalled.is_none();
+        let last = self.items.len().saturating_sub(1);
+        match (m.control, m.shift, key.key.as_str()) {
+            (false, _, "enter") => self.enter(window, cx),
+            (false, false, "escape") if self.pin.is_some() => self.pin = None,
+            (false, false, "escape") if !self.text.is_empty() => {
+                self.recalled = None;
+                self.fill("", window, cx)
+            }
+            (false, false, "escape") => self.hide(Some(window), cx),
+            (false, false, "up") | (true, false, "p") if list => self.choose(self.selected.checked_sub(1).unwrap_or(last), cx),
+            (false, false, "down") | (true, false, "n") if list => self.choose(if self.selected >= last { 0 } else { self.selected + 1 }, cx),
+            (false, false, "up") | (true, false, "p") => self.recall(true, window, cx),
+            (false, false, "down") | (true, false, "n") => self.recall(false, window, cx),
+            (false, false, "pageup") if !self.text.is_empty() => self.choose(self.selected.saturating_sub(self.shown()), cx),
+            (false, false, "pagedown") if !self.text.is_empty() => self.choose((self.selected + self.shown()).min(last), cx),
+            (false, false, "pageup" | "pagedown") => {
+                let page = self.log.list.viewport_bounds().size.height * 0.85;
+                self.log.follow = None;
+                self.log.list.scroll_by(if key.key == "pageup" { -page } else { page });
+            }
+            (false, _, "tab") if self.text.trim().is_empty() => self.next_pin(!m.shift),
+            (false, false, "left" | "right") if self.pin.is_some() => self.next_pin(key.key == "right"),
+            (false, false, "tab") => {
+                if let Some(item) = self.items.get(self.selected).filter(|_| self.answered == self.search) {
+                    let text = match &item.action {
+                        Action::Run(line) | Action::Fill(line) => line.clone(),
+                        _ => item.title.clone(),
+                    };
+                    self.recalled = None;
+                    self.fill(&text, window, cx);
+                }
+            }
+            (true, false, "c") if !selection => {
+                if let Some(id) = self.log.running() {
+                    let engine = self.engine.clone();
+                    cx.background_executor().spawn(async move { engine.stop(id) }).detach();
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    fn next_pin(&mut self, right: bool) {
+        let n = self.pins.len();
+        self.pin = match self.pin {
+            _ if n == 0 => None,
+            None => Some(if right { 0 } else { n - 1 }),
+            Some(i) => Some((i + if right { 1 } else { n - 1 }) % n),
+        };
+    }
+
+    // ---------- the log ----------
+
+    fn load_history(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let lines = cx.background_executor().spawn(async move { engine.history(500) });
+        cx.spawn(async move |this, cx| {
+            let lines = lines.await;
+            let _ = this.update(cx, |this, _| {
+                // What was typed meanwhile is newer.
+                let older = lines.into_iter().filter(|l| !this.history.contains(l)).collect::<Vec<_>>();
+                this.history.extend(older);
+            });
+        })
+        .detach();
+    }
+
+    fn load_older(&mut self, cx: &mut Context<Self>) {
+        if self.loading || !self.log.more {
+            return;
+        }
+        self.loading = true;
+        let (engine, before) = (self.engine.clone(), self.log.entries.last().map(|e| e.id));
+        let older = cx.background_executor().spawn(async move { engine.log(before, PAGE) });
+        cx.spawn(async move |this, cx| {
+            let older = older.await;
+            let _ = this.update(cx, |this, cx| {
+                this.loading = false;
+                let more = older.len() == PAGE;
+                this.log.older(older, more);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn watch_scrolling(&mut self, cx: &mut Context<Self>) {
+        let me = cx.weak_entity();
+        self.log.list.set_scroll_handler(move |event, _, cx| {
+            let near_end = event.visible_range.end + 30 > event.count;
+            let _ = me.update(cx, |this, cx| {
+                this.log.follow = None;
+                if near_end {
+                    this.load_older(cx);
+                }
+            });
+        });
+    }
+
+    // ---------- drawing ----------
+
+    /// How many results fit.
+    fn shown(&self) -> usize {
+        let most = self.window.as_ref().map_or(HEIGHT, |w| f32::from(w.size.height));
+        let room = ((most - 65. - 38. - 28.) / ROW) as usize;
+        self.engine.config().results.clamp(1, room.max(1))
+    }
+
+    fn bar(&self, input: &Entity<InputState>, look: &Look) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(12.))
+            .px(px(18.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(look.line)
+            .font_family(MONO)
+            .child(div().text_size(px(24.)).font_weight(FontWeight::MEDIUM).text_color(look.accent).child("›"))
+            .child(div().flex_1().min_w_0().child(Input::new(input).appearance(false).px_0().h(px(48.)).text_size(px(21.))))
+    }
+
+    fn list(&self, scroll: &UniformListScrollHandle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let rows = cx.processor(|this: &mut Self, range: Range<usize>, window, cx| {
+            range.filter_map(|i| this.result(i, window, cx)).collect::<Vec<_>>()
+        });
+        let height = self.items.len().min(self.shown()) as f32 * ROW;
+        div()
+            .flex_none()
+            .px(px(8.))
+            .pt(px(10.))
+            .pb(px(18.))
+            .child(uniform_list("results", self.items.len(), rows).track_scroll(scroll).h(px(height)))
+    }
+
+    fn result(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let item = self.items.get(i)?.clone();
+        let look = Look::of(cx);
+        let chosen = i == self.selected;
+        let answer = item.kind == Kind::Answer;
+        let kind = match item.kind {
+            Kind::App => "App",
+            Kind::Command => "Command",
+            Kind::Answer => "Keep in log",
+            Kind::File => "File",
+            Kind::Window => "Window",
+            Kind::History => "History",
+            Kind::Plugin => "Plugin",
+        };
+        let title = div()
+            .min_w_0()
+            .truncate()
+            .font_weight(FontWeight::MEDIUM)
+            .when(answer, |t| t.font_family(MONO).font_weight(FontWeight::NORMAL).text_size(px(26.)).line_height(relative(1.2)))
+            .child(highlighted(&item, &look));
+        let row = div()
+            .id(i)
+            .h(px(ROW))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .px(px(10.))
+            .rounded(px(10.))
+            .cursor_pointer()
+            .when(chosen, |r| r.bg(look.surface))
+            .child(self.tile(&item, 32., 8., if chosen { look.bg } else { look.surface }, window, cx))
+            .child(
+                div().flex_1().min_w_0().flex().items_baseline().gap(px(10.)).child(title).child(
+                    div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(look.dim).child(item.subtitle.clone()),
+                ),
+            )
+            .child(div().flex_none().text_size(px(13.)).text_color(look.dim).child(kind))
+            // Only when the pointer really moves. One that rests where the window or the list appears also reports itself, and Enter would
+            // then open what happens to be there.
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let before = this.window.as_mut().and_then(|w| w.pointer.replace(event.position));
+                if before.is_some_and(|p| p != event.position) && this.selected != i {
+                    this.selected = i;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(item) = this.items.get(i).cloned() {
+                    this.activate(item, window, cx);
+                }
+            }));
+        Some(row.into_any_element())
+    }
+
+    /// The icon of an item on its rounded square. Icons from files bring their own shape.
+    pub fn tile(&self, item: &Item, side: f32, radius: f32, bg: Hsla, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let name = match &item.icon {
+            Icon::File(path) => {
+                if let Some(image) = self.icons.get(path, (side * window.scale_factor()).round() as u32, cx) {
+                    return img(image).size(px(side)).flex_none().into_any_element();
+                }
+                "app"
+            }
+            Icon::Builtin(name) => name.as_str(),
+            Icon::None => match item.kind {
+                Kind::App => "app",
+                Kind::Command => "command",
+                Kind::Answer => "sum",
+                Kind::File => "file",
+                Kind::Window => "window",
+                Kind::History => "history",
+                Kind::Plugin => "plugin",
+            },
+        };
+        let line = if side > 36. { 24. } else { 20. };
+        let fg = Look::of(cx).fg;
+        div()
+            .size(px(side))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(radius))
+            .bg(bg)
+            .child(svg().path(icon(name)).size(px(line)).text_color(fg))
+            .into_any_element()
+    }
+
+    fn foot(&self, look: &Look) -> impl IntoElement + use<> {
+        let hints: &[(&str, &str)] = match self.text.trim().is_empty() {
+            true => &[("↑", "last command"), ("help", "everything you can type"), ("Esc", "close")],
+            false => &[("↑ ↓", "choose"), ("Enter", "run"), ("Tab", "complete"), ("Esc", "clear")],
+        };
+        let fg = look.fg;
+        div()
+            .flex()
+            .flex_none()
+            .gap(px(18.))
+            .px(px(18.))
+            .py(px(8.))
+            .border_t_1()
+            .border_color(look.line)
+            .text_size(px(13.))
+            .text_color(look.dim)
+            .children(hints.iter().map(move |(key, text)| {
+                let key = div().font_family(MONO).font_weight(FontWeight::MEDIUM).text_color(fg).child(*key);
+                div().flex().items_baseline().gap(px(5.)).child(key).child(*text)
+            }))
+    }
+}
+
+fn highlighted(item: &Item, look: &Look) -> StyledText {
+    let style = HighlightStyle { color: Some(look.accent), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+    let mut ranges: Vec<Range<usize>> = vec![];
+    for (n, (at, c)) in item.title.char_indices().enumerate() {
+        if item.matched.contains(&(n as u32)) {
+            let end = at + c.len_utf8();
+            match ranges.last_mut().filter(|r| r.end == at) {
+                Some(last) => last.end = end,
+                None => ranges.push(at..end),
+            }
+        }
+    }
+    StyledText::new(item.title.clone()).with_highlights(ranges.into_iter().map(|r| (r, style)))
+}
+
+impl Render for Panel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(open) = &self.window else { return div() };
+        let (input, results, shape, most) = (open.input.clone(), open.results.clone(), open.shape.clone(), open.size);
+        let look = Look::of(cx);
+        let content = div()
+            .id("panel")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(RADIUS))
+            .border_1()
+            .border_color(look.border)
+            .bg(look.glass)
+            .child(self.bar(&input, &look));
+        let content = match self.text.trim().is_empty() {
+            true => content.child(self.home(cx)),
+            false => content.child(self.list(&results, cx)),
+        };
+        div().size_full().flex().flex_col().items_center().p(px(EDGE)).font_family(SANS).text_size(px(15.)).line_height(relative(1.45)).text_color(look.fg).child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .w(most.width)
+                .max_h(most.height)
+                .child(
+                    canvas(
+                        move |panel, _, _| {
+                            if let Some(shape) = &shape {
+                                shape.borrow_mut().set(panel, RADIUS);
+                            }
+                        },
+                        |panel, _, window, _| shadow(panel, window),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(content.child(self.foot(&look))),
+        )
+    }
+}
+
+/// The shadow, only around the panel. GPUI draws shadows below the whole box too, where they would darken the glass.
+fn shadow(panel: Bounds<Pixels>, window: &mut Window) {
+    let cast = [BoxShadow {
+        color: black().opacity(0.5),
+        offset: point(px(0.), px(16.)),
+        blur_radius: px(20.),
+        spread_radius: px(0.),
+        inset: false,
+    }];
+    let all = window.viewport_size();
+    let mut part = |left: Pixels, top: Pixels, right: Pixels, bottom: Pixels| {
+        let bounds = Bounds::from_corners(point(left, top), point(right, bottom));
+        window.with_content_mask(Some(ContentMask { bounds }), |w| w.paint_drop_shadows(panel, Corners::all(px(RADIUS)), &cast));
+    };
+    let (none, r) = (px(0.), px(RADIUS));
+    part(none, none, all.width, panel.top());
+    part(none, panel.bottom(), all.width, all.height);
+    part(none, panel.top() + r, panel.left(), panel.bottom() - r);
+    part(panel.right(), panel.top() + r, all.width, panel.bottom() - r);
+    // Beside the round corners, one line of pixels at a time.
+    let step = 1. / window.scale_factor();
+    let mut y = 0.;
+    while y < RADIUS {
+        let up = RADIUS - y - step / 2.;
+        let inset = px(RADIUS - (RADIUS * RADIUS - up * up).sqrt());
+        let mut line = |top: Pixels| {
+            let bounds = |left: Pixels, right: Pixels| Bounds::from_corners(point(left, top), point(right, top + px(step)));
+            for bounds in [bounds(none, panel.left() + inset), bounds(panel.right() - inset, all.width)] {
+                window.with_content_mask(Some(ContentMask { bounds }), |w| w.paint_drop_shadows(panel, Corners::all(px(RADIUS)), &cast));
+            }
+        };
+        line(panel.top() + px(y));
+        line(panel.bottom() - px(y + step));
+        y += step;
+    }
+}
+
+/// Whether an entry came from someone other than the user, and who.
+pub fn author(source: &Source) -> Option<String> {
+    match source {
+        Source::User => None,
+        Source::Timer => Some("timer".into()),
+        Source::Plugin { id, why } if why.is_empty() => Some(id.clone()),
+        Source::Plugin { id, why } => Some(format!("{id}, {why}")),
+    }
+}

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# One short run of the whole launcher in the nested compositor, with planted apps: open, search, start, run a command, hide, quit.
+#   tools/e2e [folder with launcher and launcher-ui]     pictures and what was written stay in $E2E_OUT, if set
+set -uo pipefail
+root=$(dirname "$(readlink -f "$0")")/..; bin=$(readlink -f "${1:-$root/target/debug}")
+ulimit -c 0
+if [[ -z ${E2E_DIR:-} ]]; then
+  export E2E_DIR; E2E_DIR=$(mktemp -d "${TMPDIR:-/tmp}/e2e.XXXXXX"); trap 'rm -rf "$E2E_DIR"' EXIT
+  mkdir -p "$E2E_DIR"/{data/applications,bin,out}
+  app() { printf '[Desktop Entry]\nType=Application\nName=%s\nGenericName=%s\nIcon=none\nExec=%s\n' "$2" "$3" "$4" > "$E2E_DIR/data/applications/$1.desktop"; }
+  app firefox Firefox "Web Browser" "planted --name firefox %U"; app files Files "File Manager" "planted files"; app broken Brokenapp "Broken" "sh -c nothing"
+  sed -i 's/^Exec=.*/Exec=not-installed-anywhere/' "$E2E_DIR/data/applications/broken.desktop"
+  printf '#!%s\nexport -p > %q\necho "$*" > %q\nexec foot --app-id=planted -T Planted sleep 3\n' "$(command -v bash)" "$E2E_DIR/env" "$E2E_DIR/args" > "$E2E_DIR/bin/planted"
+  chmod +x "$E2E_DIR/bin/planted"
+  "$root/tools/nested" -t 40 -- "$(readlink -f "$0")" "$bin"; code=$?
+  [[ -n ${E2E_OUT:-} ]] && mkdir -p "$E2E_OUT" && cp "$E2E_DIR"/out/* "$E2E_OUT"
+  exit $code
+fi
+
+# From here on inside the nested compositor.
+export PATH="$E2E_DIR/bin:$bin:$PATH" XDG_DATA_DIRS="$E2E_DIR/data" SHELL; SHELL=$(command -v bash)
+failed=0
+ok() { if eval "$2" > /dev/null 2>&1; then echo "ok    $1"; else echo "FAIL  $1"; failed=1; fi; }
+until_() { for _ in {1..60}; do eval "$1" > /dev/null 2>&1 && return; sleep 0.05; done; return 1; }
+shown() { launcher status | grep -q shown; }
+hidden() { launcher status | grep -q hidden; }
+picture() { sleep 0.4; grim "$E2E_DIR/out/$1.png"; }
+wlr-randr --output "$(wlr-randr | head -1 | cut -d' ' -f1)" --custom-mode 1920x1080 --scale 1.25
+wtype -s 39000 & # Holds a keyboard: without one the seat loses the focus after each wtype.
+wtype -k Escape; sleep 0.3 # Closes the compositor's own welcome.
+
+ok "toggle starts it" "launcher toggle && until_ shown"
+picture 1-empty
+wlrctl pointer move -9999 -9999; wlrctl pointer move 700 330; sleep 0.2 # Rests on the second row, which must not select it.
+wtype fire; picture 2-search
+wtype -k Return
+ok "Enter starts the app" "until_ '[[ -s $E2E_DIR/args ]]' && grep -qx -- '--name firefox' $E2E_DIR/args"
+ok "the window hides" "until_ hidden"
+ok "the app gets a token" "grep -q 'XDG_ACTIVATION_TOKEN=\"[^\"]' $E2E_DIR/env"
+ok "the app gets the focus" "until_ 'umbriel windows | grep -q \"^\*planted\"'"
+ok "toggle shows it again" "launcher toggle && until_ shown"
+sleep 0.5 # Until it has the keyboard: what is typed earlier goes to the window below.
+wtype '$ echo one | tee "$E2E_DIR/command"; echo two >&2; exit 3'; sleep 0.3; wtype -k Return; picture 3-command
+ok "a command runs" "grep -qx one $E2E_DIR/command"
+ok "it stays open for a command" shown
+wtype broken; sleep 0.3; wtype -k Return; picture 4-missing-program
+wtype '18*1.21'; picture 5-sum
+ok "a sum has an answer" "[[ \$(launcher run --wait '18*1.21') == 21.78 ]]"
+wtype -k Escape; sleep 0.2; ok "Esc clears first" shown
+wtype -k Escape; ok "Esc then hides" "until_ hidden"
+ok "run answers" "[[ \$(launcher run --wait '\$ echo hello') == hello ]]"
+ok "it can quit" "launcher quit && ! launcher status"
+ok "it says nothing bad" "[[ ! -s \$XDG_STATE_HOME/launcher/output.log ]]"; cat "$XDG_STATE_HOME/launcher/output.log" 2> /dev/null
+exit $failed

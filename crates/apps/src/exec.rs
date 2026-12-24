@@ -1,0 +1,215 @@
+//! The Exec line of a desktop entry: words, quotes and field codes. Nothing here goes through a shell.
+use std::ffi::CString;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+/// One word of the line: text, and field codes to replace. A code inside quotes counts too, as GLib does it.
+#[derive(Debug, PartialEq)]
+enum Part {
+    Text(String),
+    Code(char),
+}
+
+/// Splits the line, after the escapes of the desktop file itself are gone. What the specification leaves open is read the way GLib reads it, because
+/// that is what the files are tested with: quotes may start inside a word, single quotes count, and a backslash protects the next character.
+fn words(line: &str) -> Result<Vec<Vec<Part>>, String> {
+    let mut words = vec![];
+    let mut word: Option<Vec<Part>> = None;
+    let mut quote = None;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\0' {
+            return Err("a zero byte in the Exec line".into());
+        }
+        if quote.is_none() && matches!(c, ' ' | '\t' | '\n' | '\r') {
+            words.extend(word.take());
+            continue;
+        }
+        let word = word.get_or_insert_default();
+        let mut push = |c| match word.last_mut() {
+            Some(Part::Text(t)) => t.push(c),
+            _ => word.push(Part::Text(String::from(c))),
+        };
+        match c {
+            '"' | '\'' if quote == Some(c) => quote = None,
+            '"' | '\'' if quote.is_none() => quote = Some(c),
+            '\\' if quote == Some('"') => match chars.next_if(|n| matches!(n, '"' | '`' | '$' | '\\')) {
+                Some(n) => push(n),
+                None => push('\\'),
+            },
+            '\\' if quote.is_none() => push(chars.next().ok_or("the Exec line ends with a backslash")?),
+            '%' => match chars.next() {
+                Some('%') => push('%'),
+                Some(code @ ('f' | 'F' | 'u' | 'U' | 'i' | 'c' | 'k' | 'd' | 'D' | 'n' | 'N' | 'v' | 'm')) => word.push(Part::Code(code)),
+                other => return Err(format!("the Exec line has %{}, which has no meaning", other.unwrap_or(' ')).trim().into()),
+            },
+            _ => push(c),
+        }
+    }
+    if quote.is_some() {
+        return Err("a quote in the Exec line isn't closed".into());
+    }
+    words.extend(word);
+    Ok(words)
+}
+
+/// Checks a line and gives the program it starts.
+pub fn parse(line: &str) -> Result<String, String> {
+    let program = expand(line, &Fields::default())?.swap_remove(0);
+    // The specification: a full path or just a name. "../x" or "~/x" would depend on where the launcher runs.
+    if program.contains('/') && !program.starts_with('/') {
+        return Err(format!("the Exec line starts {program}, which is neither a name nor a full path"));
+    }
+    Ok(program)
+}
+
+/// What people call the program: "firefox" for `env MOZ=1 /opt/firefox/firefox %u`. For the search only.
+pub fn program_name(line: &str) -> String {
+    let words = expand(line, &Fields::default()).unwrap_or_default();
+    let mut words = words.iter().map(|w| w.as_str()).peekable();
+    let base = |w: &str| w.rsplit('/').next().unwrap_or_default().to_string();
+    if words.next_if(|w| base(w) == "env").is_some() {
+        while words.next_if(|w| w.contains('=') || w.starts_with('-')).is_some() {}
+    }
+    words.next().map(base).unwrap_or_default()
+}
+
+/// What the field codes stand for.
+#[derive(Default)]
+pub struct Fields<'a> {
+    pub icon: &'a str,
+    pub name: &'a str,
+    pub file: &'a str,
+    /// The address to open.
+    pub url: Option<&'a str>,
+}
+
+/// The program and its arguments, never empty. Without an address %f, %F, %u and %U go away.
+pub fn expand(line: &str, fields: &Fields) -> Result<Vec<String>, String> {
+    let mut out = vec![];
+    let mut url = fields.url;
+    for word in words(line)? {
+        // A word of only codes disappears with them. An empty one that was written as "" stays.
+        let codes = !word.is_empty() && word.iter().all(|p| matches!(p, Part::Code(_)));
+        let alone = word.len() == 1;
+        let mut text = String::new();
+        for part in word {
+            match part {
+                Part::Text(t) => text.push_str(&t),
+                Part::Code('c') => text.push_str(fields.name),
+                Part::Code('k') => text.push_str(fields.file),
+                Part::Code('i') if alone && !fields.icon.is_empty() => {
+                    out.push("--icon".into());
+                    text.push_str(fields.icon);
+                }
+                Part::Code('f' | 'F' | 'u' | 'U') => text.push_str(url.take().unwrap_or_default()), // Only one is allowed.
+                Part::Code(_) => {} // Codes that are no longer in use.
+            }
+        }
+        if !codes || !text.is_empty() {
+            out.push(text);
+        }
+    }
+    if out.first().is_none_or(String::is_empty) {
+        return Err("the Exec line names no program".into());
+    }
+    out.extend(url.map(String::from)); // It has no code for it. GLib adds it at the end too.
+    Ok(out)
+}
+
+/// The file of a program, given by name or full path.
+pub fn find(program: &str, path: &[PathBuf]) -> Result<PathBuf, Missing> {
+    let name = Path::new(program);
+    if name.is_absolute() {
+        return if runnable(name) { Ok(name.into()) } else { Err(if name.exists() { Missing::NotAProgram } else { Missing::NotThere }) };
+    }
+    if program.is_empty() || program.contains('/') {
+        return Err(Missing::NotThere);
+    }
+    path.iter().map(|dir| dir.join(name)).find(|p| runnable(p)).ok_or(Missing::NotThere)
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Missing {
+    NotThere,
+    NotAProgram,
+}
+
+fn runnable(file: &Path) -> bool {
+    let Ok(c) = CString::new(file.as_os_str().as_bytes()) else { return false };
+    // SAFETY: a valid C string that lives through the call.
+    file.is_file() && unsafe { libc::access(c.as_ptr(), libc::X_OK) } == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(line: &str) -> Vec<String> {
+        expand(line, &Fields { icon: "my icon", name: "Größe; $(x) \"y\"", file: "/a b/c.desktop", url: None }).unwrap()
+    }
+
+    #[test]
+    fn splits_by_the_specification() {
+        assert_eq!(run("firefox"), ["firefox"]);
+        assert_eq!(run("  a   b\tc "), ["a", "b", "c"]);
+        assert_eq!(run(r#""/opt/my app/run" "a b" "" x"#), ["/opt/my app/run", "a b", "", "x"]);
+        assert_eq!(run(r#"a "q\"q" "b\`b" "d\$d" "s\\s" "n\n""#), ["a", "q\"q", "b`b", "d$d", "s\\s", "n\\n"]);
+        // Shell syntax is just text.
+        assert_eq!(run("a ; rm $HOME `x` $(y) > z | w && ~ * #c"), ["a", ";", "rm", "$HOME", "`x`", "$(y)", ">", "z", "|", "w", "&&", "~", "*", "#c"]);
+    }
+
+    #[test]
+    fn reads_what_wine_and_others_write() {
+        assert_eq!(run(r#"env WINEPREFIX="/w p/.wine" wine C:\\windows\\start.exe /Unix"#),
+            ["env", "WINEPREFIX=/w p/.wine", "wine", r"C:\windows\start.exe", "/Unix"]);
+        assert_eq!(run(r#"sh -c 'echo "a b"; exec c'"#), ["sh", "-c", "echo \"a b\"; exec c"]);
+    }
+
+    #[test]
+    fn replaces_field_codes() {
+        assert_eq!(run("a %f %F %u %U b"), ["a", "b"]);
+        assert_eq!(run("a --open=%u 100%% %d%n %i%f"), ["a", "--open=", "100%"]);
+        assert_eq!(run("a %i --name %c %k"), ["a", "--icon", "my icon", "--name", "Größe; $(x) \"y\"", "/a b/c.desktop"]);
+        assert_eq!(run("a --file=%k"), ["a", "--file=/a b/c.desktop"]);
+        assert_eq!(expand("a %i %c %k", &Fields::default()).unwrap(), ["a"]);
+        assert_eq!(run("a %%f \"%%u\""), ["a", "%f", "%u"]);
+    }
+
+    #[test]
+    fn puts_the_address_in() {
+        let url = "https://example.org/?a=%u b;$(x)\"";
+        let with = |line: &str| expand(line, &Fields { url: Some(url), ..Fields::default() }).unwrap();
+        assert_eq!(with("a %u b"), ["a", url, "b"]);
+        assert_eq!(with("a --open=%U %u"), ["a", &format!("--open={url}")]);
+        assert_eq!(with("a b"), ["a", "b", url]);
+    }
+
+    #[test]
+    fn refuses_nonsense() {
+        for line in ["", "  ", "%f", "\"\"", "%u firefox\0", "a \"b", "a 'b", "a \\", "a %x", "a %", "a %1", "a\0b"] {
+            assert!(expand(line, &Fields::default()).is_err(), "{line:?}");
+        }
+        for line in ["./a", "../a b", "~/a", "a/b"] {
+            assert!(parse(line).is_err(), "{line:?}");
+        }
+        assert_eq!(parse("/bin/a b").unwrap(), "/bin/a");
+    }
+
+    #[test]
+    fn names_the_program() {
+        for (line, name) in [("/opt/a/x --y", "x"), ("\"/opt/a b/x y\" --z", "x y"), ("/bin/env -i A=/b/c prog", "prog"), ("env", ""), ("a \"", "")] {
+            assert_eq!(program_name(line), name, "{line}");
+        }
+    }
+
+    #[test]
+    fn finds_programs() {
+        let path = [PathBuf::from("/nowhere"), PathBuf::from("/bin")];
+        assert_eq!(find("sh", &path).unwrap(), Path::new("/bin/sh"));
+        assert_eq!(find("/etc/passwd", &path), Err(Missing::NotAProgram));
+        for name in ["", "..", "../bin/sh", "bin/sh", "not-there", "/bin", "/bin/not-there", "s\0h"] {
+            assert!(find(name, &path).is_err(), "{name:?}");
+        }
+    }
+}
