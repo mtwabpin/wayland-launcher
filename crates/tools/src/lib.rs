@@ -188,6 +188,7 @@ mod tests {
         for (line, state, block) in [
             ("100/8", State::Done, Block::Big("12.5".into())),
             ("calc 6*7 | calc", State::Done, Block::Big("42".into())),
+            ("timer", State::Done, Block::Text(vec![launcher_core::Line::plain("No timers and no reminders")])),
             ("calc pi", State::Done, Block::Big("3.1415926536".into())),
             ("convert 1 GB to MB", State::Done, Block::Big("1,000 MB".into())),
             ("date 24 dec 2026", State::Done, Block::Big("Thursday 24 December 2026".into())),
@@ -200,7 +201,7 @@ mod tests {
             let entry = engine.log(None, 1).remove(0);
             assert_eq!((entry.state, &entry.blocks[0]), (state, &block), "{line}");
         }
-        for (line, error) in [("1/0", "divided by 0"), ("5 km to kg", "one is length"), ("time nowhere", "No city"), ("convert x", "Write it like this"), ("calc", "Write a sum"), ("date x", "isn't a date")] {
+        for (line, error) in [("1/0", "divided by 0"), ("5 km to kg", "one is length"), ("time nowhere", "No city"), ("convert x", "Write it like this"), ("calc", "Write a sum"), ("date x", "isn't a date"), ("timer soon", "timer 10m tea"), ("remind x", "remind 15:30 call"), ("stopwatch stop", "Nothing to stop")] {
             let id = engine.submit(line).unwrap();
             while engine.running().contains(&id) {
                 std::thread::sleep(std::time::Duration::from_millis(5));

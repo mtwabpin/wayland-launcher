@@ -538,6 +538,25 @@ mod tests {
         assert_eq!([5, 65, 3725].map(digits), ["0:05", "1:05", "1:02:05"]);
     }
 
+    #[test]
+    fn random_lines() {
+        const PIECES: &[&str] = &["5", "10", ":", " ", " ", " ", "m", "h", "min", "month", "for", "in", "at", "to", "me", "tomorrow", "24 dec", "friday", "9:00", "99999999999", "-", ".", "é", "\"", "pm", "years"];
+        let (mut seed, now, mut found) = (5u64, dates::test_now(), 0);
+        for _ in 0..20_000 {
+            let mut next = |n: usize| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (seed >> 33) as usize % n
+            };
+            let line: String = (0..1 + next(10)).map(|_| PIECES[next(PIECES.len())]).collect();
+            if let Some((seconds, _)) = timer(&line) {
+                assert!((1..=366 * 86400).contains(&seconds), "{line}");
+                found += 1;
+            }
+            found += reminder(&line, &now).is_some() as usize;
+        }
+        assert!(found > 1000, "{found}");
+    }
+
     /// A timer of 10 minutes and a reminder in 10 minutes, and what happens to the clocks.
     #[test]
     fn clocks_that_jump() {
