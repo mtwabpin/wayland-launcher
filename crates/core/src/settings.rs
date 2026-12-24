@@ -2,7 +2,7 @@
 //! command is kept in the state folder.
 use crate::config::{Config, OnBattery};
 use crate::theme::Theme;
-use crate::{parse, paths};
+use crate::{EntryId, parse, paths};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -30,8 +30,8 @@ pub struct Loaded {
     pub problems: Vec<String>,
     /// The aliases that were set with the command.
     pub own_aliases: BTreeMap<String, String>,
-    /// The theme in the files.
-    pub theme: String,
+    /// The theme that the files name, if they name one.
+    pub theme: Option<String>,
 }
 
 /// What was chosen with a command.
@@ -40,13 +40,15 @@ pub struct Loaded {
 struct Chosen {
     theme: Option<ChosenTheme>,
     aliases: BTreeMap<String, String>,
+    /// The entry in the log that says what is wrong with the settings.
+    notice: Option<EntryId>,
 }
 
-/// It counts until the files name another theme than they did when it was chosen.
+/// It counts until the files name another theme than they did when it was chosen, or name one for the first time.
 #[derive(Serialize, Deserialize)]
 struct ChosenTheme {
     name: String,
-    instead_of: String,
+    instead_of: Option<String>,
 }
 
 impl Default for Settings {
@@ -80,7 +82,6 @@ impl Settings {
                 read_config(name, &text, &mut out);
             }
         }
-        out.theme = out.config.theme.name.clone();
         let chosen = self.chosen();
         if let Some(t) = chosen.theme.filter(|t| t.instead_of == out.theme)
             && let Some(t) = out.themes.iter().find(|o| o.name == t.name)
@@ -128,8 +129,8 @@ impl Settings {
     }
 
     /// None: the one in the files.
-    pub fn choose_theme(&self, name: Option<&str>, instead_of: &str) -> Result<(), String> {
-        self.choose(|c| c.theme = name.map(|n| ChosenTheme { name: n.into(), instead_of: instead_of.into() }))
+    pub fn choose_theme(&self, name: Option<&str>, instead_of: Option<&str>) -> Result<(), String> {
+        self.choose(|c| c.theme = name.map(|n| ChosenTheme { name: n.into(), instead_of: instead_of.map(String::from) }))
     }
 
     /// None: remove it.
@@ -138,6 +139,14 @@ impl Settings {
             Some(line) => drop(c.aliases.insert(name.into(), line.into())),
             None => drop(c.aliases.remove(name)),
         })
+    }
+
+    /// Kept, so that after a restart the same mistake replaces what the log says about it.
+    pub fn notice(&self) -> Option<EntryId> {
+        self.chosen().notice
+    }
+    pub fn set_notice(&self, id: Option<EntryId>) -> Result<(), String> {
+        self.choose(|c| c.notice = id)
     }
 }
 
@@ -244,7 +253,7 @@ fn entries<'v, 't>(table: &'v DeTable<'t>) -> Vec<(&'v Spanned<std::borrow::Cow<
 }
 
 fn read_config(name: String, text: &str, out: &mut Loaded) {
-    let Loaded { config, themes, problems, .. } = out;
+    let Loaded { config, themes, problems, theme: named, .. } = out;
     let (mut file, table) = File::parse(name, text, problems);
     for (key, value) in entries(&table) {
         let name: &str = key.get_ref();
@@ -252,7 +261,10 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
             "theme" => {
                 if let Some(t) = file.text(name, value, "the name of a theme") {
                     match themes.iter().find(|o| o.name == t) {
-                        Some(theme) => config.theme = theme.clone(),
+                        Some(theme) => {
+                            config.theme = theme.clone();
+                            *named = Some(t);
+                        }
                         None => {
                             let names: Vec<_> = themes.iter().map(|t| t.name.as_str()).collect();
                             file.problem(value.span(), format!("there is no theme “{}”. There are: {}", short(&t), names.join(", ")));
@@ -416,7 +428,7 @@ mod tests {
     #[test]
     fn everything_set() {
         let p = Place::new();
-        assert_eq!(p.settings().read(), Loaded { themes: Theme::built_in(), theme: "gruvbox".into(), ..Loaded::default() });
+        assert_eq!(p.settings().read(), Loaded { themes: Theme::built_in(), ..Loaded::default() });
         p.write("system/config.toml", "theme = 'nord'\nresults = 5\naliases.a = 'x'\naliases.b = 'y'");
         let l = p.read(
             "theme = \"mine\"\nglass = 1\nterminal = \"foot -e 'a b'\"\n[aliases]\ngs = \"$ git status | cat 'x\"\nb = 'z && y'\n\
@@ -499,12 +511,16 @@ mod tests {
         let p = Place::new();
         let s = p.settings();
         assert_eq!(p.read("theme = 'nord'\naliases.a = 'file'").config.theme.name, "nord");
-        s.choose_theme(Some("rose-pine"), "nord").unwrap();
+        s.choose_theme(Some("rose-pine"), Some("nord")).unwrap();
         s.choose_alias("a", Some("own")).unwrap();
         let l = s.read();
-        assert_eq!((l.config.theme.name.as_str(), l.theme.as_str(), l.config.aliases["a"].as_str()), ("rose-pine", "nord", "own"));
+        assert_eq!((l.config.theme.name.as_str(), l.theme.as_deref(), l.config.aliases["a"].as_str()), ("rose-pine", Some("nord"), "own"));
         // The user writes another theme into the file: that is newer than the choice.
         assert_eq!(p.read("theme = 'gruvbox-light'").config.theme.name, "gruvbox-light");
+        // The same when there was none, even if they write the one that is there without any settings.
+        s.choose_theme(Some("nord"), None).unwrap();
+        assert_eq!(p.read("").config.theme.name, "nord");
+        assert_eq!(p.read("theme = 'gruvbox'").config.theme.name, "gruvbox");
         s.choose_alias("a", None).unwrap();
         assert_eq!(s.read().config.aliases.len(), 0);
         fs::write(p.0.0.join("state/chosen.json"), "{").unwrap();

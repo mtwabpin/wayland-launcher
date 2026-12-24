@@ -1,5 +1,6 @@
 //! Everything the parts of the launcher share: the types they exchange, the engine that connects them, and the messages between processes.
 //! No GPUI, no Wayland. Interfaces here change only by agreement between all tracks.
+#![deny(clippy::print_stderr)] // Use `complain`.
 pub mod commands;
 pub mod config;
 pub mod database;
@@ -34,3 +35,9 @@ pub use store::Store;
 /// The working title. Config folder, socket, window namespace and texts all come from here, so that a new name is one change
 /// (and the binary names in crates/cli, crates/ui and crates/wallpaper).
 pub const NAME: &str = "launcher";
+
+/// Say something on stderr, in everything that stays running. `eprintln!` panics when it can't write, for example on a full disk.
+pub fn complain(what: impl std::fmt::Display) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{NAME}: {what}");
+}

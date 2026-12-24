@@ -395,7 +395,7 @@ impl Panel {
 
     fn event(&mut self, event: Event, window: Option<&mut Window>, cx: &mut Context<Self>) {
         match event {
-            Event::Results { search, items } => self.results(search, items, window, cx),
+            Event::Results { search, items, .. } => self.results(search, items, window, cx),
             Event::Entry(entry) => self.log.entry(Arc::unwrap_or_clone(entry)),
             Event::Lines { id, block, lines, dropped, replaced } => self.log.lines(id, block, lines, dropped, replaced),
             Event::Removed(id) => self.log.remove(id),
