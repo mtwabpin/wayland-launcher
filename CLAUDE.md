@@ -5,11 +5,12 @@ Read `docs/PLAN.md` first. It holds the decisions, the milestones and what "done
 - **NixOS host:** a command that isn't on PATH isn't missing. Use `nix shell nixpkgs#<pkg> -c <cmd>`, or this repo's `flake.nix` dev shell
   (Rust, pkg-config, Wayland, EGL and other libraries belong there). Never install globally, never change the system configuration, and
   never run `nix-collect-garbage`. Binaries need their libraries through the flake, not `/usr/lib`.
-- **Work in parallel where parts don't depend on each other.** Use up to six subagents at a time, when it really saves time or improves
-  the result, each in its own folder or git worktree, and give each a clear, separate task. Check their results yourself before you call
+- **Work in parallel where parts don't depend on each other.** Use as many subagents as you need when it gets the work done faster: you
+  decide the number. Give each its own folder or git worktree and a clear, separate task. Check their results yourself before you call
   something done.
 - **Share the machine:** 12 threads and 30 GB of memory, used by the owner and other agents. Cap each build with `CARGO_BUILD_JOBS=4`,
-  and don't run two GPUI builds at once.
+  and don't run two GPUI builds at once. Check the load before you start more, and run no more builds at once than the processor and
+  memory can take. Final measurements run alone.
 - **This is the owner's live desktop** (compositor Umbriel, shell Noctalia).
   - Test in a nested or headless compositor first. Use the real session only for short checks that need it.
   - Every test window and wallpaper closes itself after a few seconds, even if it hangs. Never take exclusive keyboard focus without that.

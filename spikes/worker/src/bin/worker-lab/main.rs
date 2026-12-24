@@ -36,6 +36,12 @@ fn main() {
     }
 }
 
+/// A plugin's text may hold terminal control sequences. Show them instead of obeying them.
+fn plain_text(s: &str) -> String {
+    let show = |c: char| c.is_control() && c != '\n' && c != '\t';
+    s.chars().map(|c| if show(c) { c.escape_default().to_string() } else { c.into() }).collect()
+}
+
 fn run(script: &str, folder: Option<&String>) {
     let lang = if script.ends_with(".js") { "js" } else { "lua" };
     let source = std::fs::read(script).expect("script");
@@ -43,9 +49,9 @@ fn run(script: &str, folder: Option<&String>) {
     let policy = Policy { folder, ..Policy::default() };
     let worker = Worker::spawn(&Launch::new(&sibling("worker"), lang), &policy).expect("worker");
     let r = worker.run(&source, &policy);
-    r.logs.iter().for_each(|l| println!("{l}"));
+    r.logs.iter().for_each(|l| println!("{}", plain_text(l)));
     let ms = |ns: u64| ns as f64 / 1e6;
-    println!("{:?}: {}", r.end, r.text);
+    println!("{:?}: {}", r.end, plain_text(&r.text));
     eprintln!(
         "ready after {:.2} ms, result after {:.2} ms, peak memory {} KiB, processor {:.2} ms",
         ms(r.times.ready.saturating_sub(r.times.spawn)),

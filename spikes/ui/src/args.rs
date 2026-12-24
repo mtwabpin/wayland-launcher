@@ -52,6 +52,7 @@ pub struct Args {
     pub glass: f32,
     pub keyboard: Keyboard,
     pub frame: Frame,
+    pub screen: Option<(f32, f32)>,
     pub log: usize,
     pub card: Option<(u32, u32)>,
     pub path: CardPath,
@@ -76,6 +77,7 @@ A GPUI Kit launcher panel in a layer-shell window (milestone 0 prototype).
   --no-blur            don't ask the compositor for blur
   --glass P            how opaque the panel is, in percent (default 86, as in the mockup)
   --frame MODE         plain | placed (default placed): correct for the shadow frame of the Kit
+  --screen WxH         logical size of the monitor, for standard GPUI, which gets it wrong at a scale like 1.25
   --log N              lines in the log (default 10000)
   --card WxH           show a live GLSL card of this many pixels
   --card-path MODE     image | dynamic | dmabuf (default: the best copying path of this backend)
@@ -99,6 +101,7 @@ impl Args {
             glass: 86.,
             keyboard: Keyboard::OnDemand,
             frame: Frame::Placed,
+            screen: None,
             log: 10_000,
             card: None,
             path: if cfg!(feature = "fast") { CardPath::Dynamic } else { CardPath::Image },
@@ -145,6 +148,11 @@ impl Args {
                         "placed" => Frame::Placed,
                         other => bail!("unknown frame mode {other}"),
                     }
+                }
+                "--screen" => {
+                    let v = value()?;
+                    let (w, h) = v.split_once('x').context("--screen wants WxH")?;
+                    a.screen = Some((w.parse()?, h.parse()?));
                 }
                 "--log" => a.log = value()?.parse()?,
                 "--card" => {

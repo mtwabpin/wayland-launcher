@@ -93,6 +93,12 @@ fn lua(mem: usize) -> mlua::Result<mlua::Lua> {
         lua.create_string(read_file(&p).map_err(Error::runtime)?)
     })?)?;
     g.set("now", lua.create_function(|_, ()| now().map_err(Error::runtime))?)?;
+    // The originals write to standard output, which is closed: seccomp would kill the worker for it.
+    g.set("print", lua.create_function(|_, values: mlua::Variadic<Value>| {
+        let parts = values.iter().map(Value::to_string).collect::<mlua::Result<Vec<_>>>()?;
+        proto::send(proto::LOG, &[parts.join("\t").as_bytes()]).map_err(Error::runtime)
+    })?)?;
+    g.set("warn", Value::Nil)?;
     // The base library opens files with these two, and `load` accepts bytecode, which can corrupt memory.
     g.set("dofile", Value::Nil)?;
     g.set("loadfile", Value::Nil)?;

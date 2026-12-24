@@ -5,6 +5,8 @@ mod args;
 mod card;
 #[cfg(feature = "fast")]
 mod dmabuf;
+// Only GPUI Fast can take a texture without a copy.
+#[cfg_attr(not(feature = "fast"), allow(dead_code))]
 mod gl;
 mod log_view;
 mod panel;
@@ -28,6 +30,12 @@ const BACKEND: &str = if GPUI_FAST { "fast" } else { "standard" };
 const KIT_SHADOW: f32 = 20.;
 
 static BIRTH: OnceLock<u64> = OnceLock::new();
+
+/// Ends the process at once. A plain `exit` runs Mesa's clean-up while its threads still draw, which now and then crashes.
+fn leave() -> ! {
+    // SAFETY: always sound. Standard output is line-buffered, so nothing is lost.
+    unsafe { libc::_exit(0) }
+}
 
 /// Milliseconds since the process was started, by the clock of whoever started it if they passed it on.
 fn age() -> f64 {
@@ -58,7 +66,7 @@ fn main() -> anyhow::Result<()> {
     std::thread::spawn(move || {
         std::thread::sleep(limit);
         println!("time is up after {limit:?}");
-        std::process::exit(0);
+        leave();
     });
 
     let steps: Steps = Rc::default();
@@ -89,7 +97,7 @@ fn look(args: &Args, cx: &mut App) {
     Theme::update(cx, |theme| {
         let bg: Hsla = rgb(0x1d2021).into();
         let (surface, fg, dim, accent): (Hsla, Hsla, Hsla, Hsla) =
-            (rgb(0x3c3836).into(), rgb(0xfbf1c7).into(), rgb(0xbdae93).into(), rgb(ACCENT_HEX).into());
+            (rgb(0x3c3836).into(), rgb(0xfbf1c7).into(), rgb(0xbdae93).into(), rgb(log_view::ACCENT).into());
         let line = fg.opacity(0.12);
         theme.colors.background = bg.opacity(args.glass / 100.);
         theme.colors.foreground = fg;
@@ -117,7 +125,6 @@ fn look(args: &Args, cx: &mut App) {
     #[cfg(feature = "fast")]
     base::set_popups_beyond_window(!args.popups_inside, cx);
 }
-const ACCENT_HEX: u32 = log_view::ACCENT;
 
 struct Opened {
     window: AnyWindowHandle,
@@ -131,7 +138,12 @@ async fn open(args: &Rc<Args>, entries: &Rc<Vec<log_view::Entry>>, steps: &Steps
     let task = cx.update(|cx| {
         mark(steps, "open_called");
         // Standard GPUI adds the Kit's shadow frame to the size it asked for, GPUI Fast doesn't.
-        let extra = if GPUI_FAST && args.frame == Frame::Placed { 2. * KIT_SHADOW } else { 0. };
+        let placed = args.frame == Frame::Placed;
+        let extra = if GPUI_FAST && placed { 2. * KIT_SHADOW } else { 0. };
+        // So standard GPUI ends up half a frame too far right and down, unless we do the centering ourselves.
+        let screen = args.screen.map(|(w, h)| size(px(w), px(h)));
+        let screen = screen.or_else(|| cx.displays().first().map(|display| display.bounds().size)).filter(|_| placed && !GPUI_FAST);
+        let margin = |whole: Pixels, panel: f32| (whole - px(panel)) / 2. - px(KIT_SHADOW);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: point(px(0.), px(0.)),
@@ -146,7 +158,8 @@ async fn open(args: &Rc<Args>, entries: &Rc<Vec<log_view::Entry>>, steps: &Steps
                 namespace: "launcher-spike".into(),
                 layer: Layer::Overlay,
                 // No edge at all: the compositor centers the window.
-                anchor: Edge::empty(),
+                anchor: if screen.is_some() { Edge::TOP | Edge::LEFT } else { Edge::empty() },
+                margin: screen.map(|screen| (margin(screen.height, HEIGHT), px(0.), px(0.), margin(screen.width, WIDTH))),
                 keyboard_interactivity: match args.keyboard {
                     Keyboard::None => KeyboardInteractivity::None,
                     Keyboard::OnDemand => KeyboardInteractivity::OnDemand,
@@ -225,12 +238,16 @@ async fn run(args: Rc<Args>, entries: Rc<Vec<log_view::Entry>>, steps: Steps, cx
         Bench::Startup => {
             let at = steps.borrow().last().map_or(f64::NAN, |(_, at)| *at);
             println!("first_frame_ms {at:.1}");
-            std::process::exit(0);
+            leave();
         }
         Bench::Reopen => {
             let mut times = Vec::new();
             let mut last = opened;
-            for _ in 0..args.runs {
+            let mut settled = stats::Memory::default();
+            for run in 0..args.runs {
+                if run == 5 {
+                    settled = stats::memory(pid);
+                }
                 last.window.update(cx, |_, window, _| window.remove_window())?;
                 drop(last.panel);
                 sleep(cx, Duration::from_millis(250)).await;
@@ -251,7 +268,13 @@ async fn run(args: Rc<Args>, entries: Rc<Vec<log_view::Entry>>, steps: Steps, cx
                 sleep(cx, Duration::from_millis(150)).await;
             }
             println!("reopen_ms {}", stats::summary(&times));
-            std::process::exit(0);
+            println!(
+                "reopen_own_mib {:.1} after 5, {:.1} after {}",
+                settled.own as f64 / 1024.,
+                stats::memory(pid).own as f64 / 1024.,
+                args.runs
+            );
+            leave();
         }
         Bench::Scroll | Bench::Wheel | Bench::Card => {
             let frames = opened.panel.read_with(cx, |panel, _| panel.frames.clone());
@@ -263,15 +286,20 @@ async fn run(args: Rc<Args>, entries: Rc<Vec<log_view::Entry>>, steps: Steps, cx
             *frames.borrow_mut() = Default::default();
             let skip = opened.panel.read_with(cx, |panel, cx| panel.card.as_ref().map_or(0, |card| card.read(cx).costs.at.len()));
             let (cpu, gpu, wall) = (stats::cpu_time(pid), stats::gpu(pid), stats::now_ns());
-            let (_, before) = stats::memory(pid);
+            let before = stats::memory(pid);
             let rest = (args.seconds as f64 - age() / 1e3 - 0.4).max(0.5);
             sleep(cx, Duration::from_secs_f64(rest)).await;
             let seconds = (stats::now_ns() - wall) as f64 / 1e9;
             let cpu = (stats::cpu_time(pid) - cpu).as_secs_f64();
             let gpu = (stats::gpu(pid).gfx - gpu.gfx).as_secs_f64();
-            let (_, after) = stats::memory(pid);
+            let after = stats::memory(pid);
             let frames = frames.borrow();
-            let refresh = opened.window.update(cx, |_, window, cx| window.refresh_interval(cx))?.unwrap_or(Duration::from_micros(16_667)).as_secs_f64() * 1e3;
+            let refresh = opened
+                .window
+                .update(cx, |_, window, cx| window.refresh_interval(cx))?
+                .unwrap_or(Duration::from_micros(16_667))
+                .as_secs_f64()
+                * 1e3;
             let card = opened.panel.read_with(cx, |panel, cx| {
                 panel.card.as_ref().map(|card| {
                     let card = card.read(cx);
@@ -285,19 +313,20 @@ async fn run(args: Rc<Args>, entries: Rc<Vec<log_view::Entry>>, steps: Steps, cx
             };
             let expected = if args.bench == Bench::Card { 1e3 / args.fps as f64 } else { refresh };
             // Pauses between separate wheel strokes aren't missed frames.
-            let gaps: Vec<f64> = at.windows(2).map(|w| (w[1] - w[0]) as f64 / 1e6).filter(|gap| args.bench != Bench::Wheel || *gap < 150.).collect();
+            let gaps: Vec<f64> =
+                at.windows(2).map(|w| (w[1] - w[0]) as f64 / 1e6).filter(|gap| args.bench != Bench::Wheel || *gap < 150.).collect();
             let missed: f64 = gaps.iter().map(|gap| (gap / expected).round().max(1.) - 1.).sum();
-            let n = frames.draw_ms.len().max(1) as f64;
+            let n = (at.len().max(1)) as f64;
             println!("seconds {seconds:.1} refresh_ms {refresh:.2} expected_ms {expected:.2}");
             println!("interval_ms {} missed={missed:.0}", stats::summary(&gaps));
-            println!("panel_draw_ms {}", stats::summary(&frames.draw_ms));
-            println!("cpu_percent {:.1} cpu_ms_per_draw {:.2}", cpu / seconds * 100., cpu * 1e3 / n);
-            println!("gpu_percent {:.1} gpu_ms_per_draw {:.2}", gpu / seconds * 100., gpu * 1e3 / n);
-            println!("pss_mib {:.0} -> {:.0}", before as f64 / 1024., after as f64 / 1024.);
+            println!("log_draw_ms {}", stats::summary(&frames.draw_ms));
+            println!("cpu_percent {:.1} cpu_ms_per_frame {:.2}", cpu / seconds * 100., cpu * 1e3 / n);
+            println!("gpu_percent {:.1} gpu_ms_per_frame {:.2}", gpu / seconds * 100., gpu * 1e3 / n);
+            println!("own_mib {:.0} -> {:.0}", before.own as f64 / 1024., after.own as f64 / 1024.);
             if let Some((report, _)) = card {
                 println!("{report}");
             }
-            std::process::exit(0);
+            leave();
         }
         Bench::None => {
             if args.hidden {

@@ -96,9 +96,8 @@ impl Renderer {
         egl.make_current(display, None, None, Some(context))?;
         // SAFETY: the context is current on this thread, here and in every call below through `current`.
         unsafe {
-            let gl = glow::Context::from_loader_function(|name| {
-                egl.get_proc_address(name).map_or(std::ptr::null(), |f| f as *const c_void)
-            });
+            let gl =
+                glow::Context::from_loader_function(|name| egl.get_proc_address(name).map_or(std::ptr::null(), |f| f as *const c_void));
             let program = link(&gl, source)?;
             let mut uniforms = Vec::new();
             for i in 0..gl.get_active_uniforms(program) {
@@ -303,7 +302,8 @@ impl Renderer {
                     0x3443, modifier as u32 as i32, 0x3444, (modifier >> 32) as i32, // plane 0: layout, low and high
                     egl::NONE,
                 ];
-                let image = create(self.display.as_ptr(), std::ptr::null_mut(), EGL_LINUX_DMA_BUF_EXT, std::ptr::null_mut(), attributes.as_ptr());
+                let image =
+                    create(self.display.as_ptr(), std::ptr::null_mut(), EGL_LINUX_DMA_BUF_EXT, std::ptr::null_mut(), attributes.as_ptr());
                 if image.is_null() {
                     bail!("eglCreateImageKHR failed: {:?}", self.egl.get_error());
                 }

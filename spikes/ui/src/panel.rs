@@ -27,32 +27,52 @@ pub const HEIGHT: f32 = 620.;
 
 actions!(launcher, [Dismiss]);
 
-/// Frame times, written by the frame clock and by a probe around the panel's own drawing.
+/// Frame times, written by the frame clock and by a probe around the drawing of the log.
 #[derive(Default)]
 pub struct Frames {
     /// When each frame started, on the compositor's clock.
     pub ticks: Vec<u64>,
     /// When each frame was drawn, for benches driven by outside events.
     pub draws: Vec<u64>,
-    /// Render, layout and paint of the whole panel, in milliseconds.
+    /// Render, layout and paint of the log, in milliseconds.
     pub draw_ms: Vec<f64>,
     started: Option<Instant>,
 }
 
 pub struct LogView {
     entries: Rc<Vec<Entry>>,
+    frames: Rc<RefCell<Frames>>,
     pub list: ListState,
 }
 
 impl Render for LogView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let entries = self.entries.clone();
+        let mut frames = self.frames.borrow_mut();
+        frames.started = Some(Instant::now());
+        frames.draws.push(stats::now_ns());
+        drop(frames);
+        let frames = self.frames.clone();
         div()
             .id("log")
             .size_full()
             .relative()
             .child(list(self.list.clone(), move |i, _, cx| entries[i].render(cx).into_any_element()).size_full())
             .vertical_scrollbar(&self.list)
+            // Painted last, so it closes the time that `render` opened.
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, _, _| {
+                        let mut frames = frames.borrow_mut();
+                        if let Some(started) = frames.started.take() {
+                            frames.draw_ms.push(started.elapsed().as_secs_f64() * 1e3);
+                        }
+                    },
+                )
+                .absolute()
+                .size_0(),
+            )
     }
 }
 
@@ -63,7 +83,8 @@ pub struct Panel {
     pub card: Option<Entity<Card>>,
     pub frames: Rc<RefCell<Frames>>,
     menu_bounds: Rc<RefCell<Bounds<Pixels>>>,
-    popup: Option<WindowHandle<Popup>>,
+    /// The native popup, and the hook that sends it the keys the panel gets.
+    popup: Option<(WindowHandle<Popup>, Subscription)>,
     typed: Vec<SharedString>,
     down: bool,
     last_tick: Option<Instant>,
@@ -90,14 +111,15 @@ impl Panel {
         });
         input.update(cx, |input, cx| input.focus(window, cx));
         let list = ListState::new(entries.len(), ListAlignment::Top, px(300.));
-        let log = cx.new(|_| LogView { entries, list });
+        let frames: Rc<RefCell<Frames>> = Rc::default();
+        let log = cx.new(|_| LogView { entries, frames: frames.clone(), list });
         let card = args.card.and_then(|_| Card::open(args, window, cx).map_err(|error| eprintln!("card: {error:#}")).ok());
         Self {
             args: args.clone(),
             input,
             log,
             card,
-            frames: Rc::default(),
+            frames,
             menu_bounds: Rc::default(),
             popup: None,
             typed: Vec::new(),
@@ -138,7 +160,7 @@ impl Panel {
     }
 
     fn open_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(popup) = self.popup.take() {
+        if let Some((popup, _)) = self.popup.take() {
             let closed = popup.update(cx, |_, window, _| window.remove_window()).is_ok();
             event(&self.args, &format!("native popup closed={closed}"));
             if closed {
@@ -154,7 +176,9 @@ impl Panel {
                 anchor_rect: *self.menu_bounds.borrow(),
                 anchor: PopupAnchor::BottomLeft,
                 gravity: PopupGravity::BottomRight,
-                constraint_adjustment: PopupConstraintAdjustment::FLIP_Y | PopupConstraintAdjustment::SLIDE_X | PopupConstraintAdjustment::SLIDE_Y,
+                constraint_adjustment: PopupConstraintAdjustment::FLIP_Y
+                    | PopupConstraintAdjustment::SLIDE_X
+                    | PopupConstraintAdjustment::SLIDE_Y,
                 offset: point(px(0.), px(6.)),
                 grab: true,
             }),
@@ -168,9 +192,16 @@ impl Panel {
         });
         cx.spawn(async move |this, cx| match opened.await {
             Ok(popup) => {
-                let _ = this.update(cx, |this, _| {
+                let _ = this.update(cx, |this, cx| {
                     event(&this.args, "native popup opened");
-                    this.popup = Some(popup);
+                    // The compositor leaves the keyboard with the panel, so the panel passes keys on.
+                    let keys = cx.intercept_keystrokes(move |key, _, cx| {
+                        // An error means the popup is gone, and the key is for the panel again.
+                        if popup.update(cx, |popup, window, cx| popup.key(&key.keystroke, window, cx)).is_ok() {
+                            cx.stop_propagation();
+                        }
+                    });
+                    this.popup = Some((popup, keys));
                 });
             }
             Err(error) => eprintln!("native popup: {error:#}"),
@@ -188,9 +219,11 @@ impl Panel {
             .items_center()
             .gap(px(12.))
             .child(
-                Button::new("menu").ghost().small().label("Menu").dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                    long_menu(menu, &menu_args)
-                }),
+                Button::new("menu")
+                    .ghost()
+                    .small()
+                    .label("Menu")
+                    .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| long_menu(menu, &menu_args)),
             )
             .child(
                 Popover::new("big")
@@ -199,9 +232,14 @@ impl Panel {
                     .on_open_change(move |open, _, _| event(&popover_args, &format!("popover open={open}")))
                     .content(|_, _, cx| {
                         // Taller and wider than the panel, on purpose.
-                        div().w(px(900.)).h(px(680.)).flex().flex_col().justify_between().child("Top of a popover of 900 x 680").child(
-                            div().text_color(cx.theme().muted_foreground).child("Bottom of the popover"),
-                        )
+                        div()
+                            .w(px(900.))
+                            .h(px(680.))
+                            .flex()
+                            .flex_col()
+                            .justify_between()
+                            .child("Top of a popover of 900 x 680")
+                            .child(div().text_color(cx.theme().muted_foreground).child("Bottom of the popover"))
                     }),
             )
             .child(
@@ -218,18 +256,14 @@ impl Panel {
 fn long_menu(mut menu: PopupMenu, args: &Rc<Args>) -> PopupMenu {
     for i in 1..=24 {
         let args = args.clone();
-        menu = menu.item(PopupMenuItem::new(format!("Menu item {i}")).on_click(move |_, _, _| event(&args, &format!("menu item {i} chosen"))));
+        menu =
+            menu.item(PopupMenuItem::new(format!("Menu item {i}")).on_click(move |_, _, _| event(&args, &format!("menu item {i} chosen"))));
     }
     menu
 }
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut frames = self.frames.borrow_mut();
-        frames.started = Some(Instant::now());
-        frames.draws.push(stats::now_ns());
-        drop(frames);
-        let frames = self.frames.clone();
         let args = self.args.clone();
         let context_args = self.args.clone();
         let (dim, border, mono) = (cx.theme().muted_foreground, cx.theme().border, cx.theme().mono_font_family.clone());
@@ -239,10 +273,11 @@ impl Render for Panel {
         div()
             .id("panel")
             .key_context("Launcher")
-            .on_action(cx.listener(move |this, _: &Dismiss, window, _| {
+            .on_action(cx.listener(move |this, _: &Dismiss, window, cx| {
                 event(&args, "escape");
                 if this.args.bench == Bench::None {
                     window.remove_window();
+                    cx.quit();
                 }
             }))
             .relative()
@@ -285,22 +320,15 @@ impl Render for Panel {
                     .border_color(border)
                     .text_size(px(13.))
                     .text_color(dim)
-                    .child(div().flex().gap(px(18.)).child(hint("↑", "last command")).child(hint("help", "everything you can type")).child(hint("Esc", "close")))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(18.))
+                            .child(hint("↑", "last command"))
+                            .child(hint("help", "everything you can type"))
+                            .child(hint("Esc", "close")),
+                    )
                     .child(self.buttons(window, cx)),
-            )
-            // Painted last, so it closes the time that `render` opened.
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |_, _, _, _| {
-                        let mut frames = frames.borrow_mut();
-                        if let Some(started) = frames.started.take() {
-                            frames.draw_ms.push(started.elapsed().as_secs_f64() * 1e3);
-                        }
-                    },
-                )
-                .absolute()
-                .size_0(),
             )
     }
 }
@@ -312,21 +340,28 @@ pub struct Popup {
     at: usize,
 }
 
+impl Popup {
+    fn key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        event(&self.args, &format!("native popup key {}", key.key));
+        match key.key.as_str() {
+            "escape" => window.remove_window(),
+            "enter" => {
+                event(&self.args, &format!("native popup item {} chosen", self.at));
+                window.remove_window();
+            }
+            "down" => self.at = (self.at + 1).min(15),
+            "up" => self.at = self.at.saturating_sub(1),
+            _ => {}
+        }
+        cx.notify();
+    }
+}
+
 impl Render for Popup {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("popup")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, key: &KeyDownEvent, window, cx| {
-                event(&this.args, &format!("native popup key {}", key.keystroke.key));
-                match key.keystroke.key.as_str() {
-                    "escape" => window.remove_window(),
-                    "down" => this.at = (this.at + 1).min(15),
-                    "up" => this.at = this.at.saturating_sub(1),
-                    _ => {}
-                }
-                cx.notify();
-            }))
             .size_full()
             .p(px(8.))
             .rounded(px(12.))
