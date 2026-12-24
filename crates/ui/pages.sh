@@ -28,8 +28,8 @@ inside() {
   shot closed; say "and the window stays" mapped
 
   # The same while the window opens: what is typed early waits for it.
-  wtype 'later page permissions'; sleep 0.2; wtype -k Return; until_yes 3 not mapped
-  for i in $(seq 25); do wtype -k Return -k Tab -k space; sleep 0.05; done; until_yes 3 mapped; sleep 0.3
+  wtype 'later page permissions'; sleep 0.2; wtype -k Return; await 3 not mapped
+  for i in $(seq 25); do wtype -k Return -k Tab -k space; sleep 0.05; done; await 3 mapped; sleep 0.3
   say "nor while the window opens with a question" test "$(grep -c '^page Submit' "$log")" = 1
   click 505 545; sleep 0.3; shot permissions-click
   say "a click on Allow agrees" test "$(grep -c '^page Submit' "$log")" = 2
@@ -47,7 +47,7 @@ inside() {
   wtype Bread; sleep 0.5; say "then the field is empty, with the focus" told 'value: String("Bread")'
   wtype -M ctrl -k Tab -m ctrl; sleep 0.3; say "Ctrl Tab" told 'Tab(1)'; shot todo-tab
   wtype -k Tab -k Tab -k Return; sleep 0.2; say "the button of the page" told 'Button("clear")'
-  say "it can hide the window" until_yes 2 not mapped; until_yes 3 mapped; sleep 0.4; shot todo-again
+  say "it can hide the window" until_yes 2 not mapped; await 3 mapped; sleep 0.4; shot todo-again
   wtype -M shift -k Tab -k Tab -m shift; wtype s; sleep 0.5; say "the page is still there, and so is what was typed" told 'String("Breads")'
   click 471 431; sleep 0.2; say "a click ticks a row" told 'Check { card: "tasks", row: "call", on: true }'
   click 906 374; sleep 0.2; say "a click on a button of a row" told 'Row { card: "tasks", row: "milk", button: Some("remove") }'
@@ -103,7 +103,7 @@ inside() {
 
   # Our own page about the wallpaper, in the real program.
   kill $pid; wait $pid 2>/dev/null || true; export XDG_DATA_DIRS="$shots/none"
-  "$bin/launcher-ui" --seconds 30 --show > "$shots/real.log" 2>&1 & pid=$!; until_yes 10 mapped; sleep 0.5
+  "$bin/launcher-ui" --seconds 30 --show > "$shots/real.log" 2>&1 & pid=$!; await 10 mapped; sleep 0.5
   wtype wallpaper; sleep 0.4; wtype -k Return; sleep 1; wheel 999; shot wallpaper-wheel; sleep 1.5; shot wallpaper-later
   wheel -999; sleep 1.5; shot wallpaper
   say "the wheel scrolls while the small pictures come" not bar wallpaper wallpaper-wheel
@@ -135,7 +135,7 @@ ours() {
 start() {
   if [[ -n ${pid:-} ]]; then kill "$pid"; wait "$pid" 2>/dev/null || true; fi
   log="$shots/$1.log"; "$bin/launcher-ui" --seconds 40 --show --sample "$shots/files" > "$log" 2>&1 & pid=$!
-  until_yes 10 mapped; sleep 0.5
+  await 10 mapped; sleep 0.5
 }
 page() { wtype "page $1"; sleep 0.2; wtype -k Return; sleep 0.7; }
 click() { wlrctl pointer move -9999 -9999; wlrctl pointer move $(($1 * 4 / 5)) $(($2 * 4 / 5)); wlrctl pointer click left; } # a pixel of the screenshot
@@ -145,7 +145,8 @@ edge() { magick "$shots/$1.png" -crop 8x600+1474+250 +repage rgb:-; }
 told() { local what; for what in "${@:-.}"; do grep -qE "^page .*$(sed 's/[(){}]/\\&/g' <<< "$what")" "$log" || return 1; done; }
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
 not() { ! "$@"; }
-until_yes() { local i; for ((i = 0; i < $1 * 20; i++)); do "${@:2}" && return; sleep 0.05; done; }
+until_yes() { local i; for ((i = 0; i < $1 * 20; i++)); do "${@:2}" && return; sleep 0.05; done; return 1; }
+await() { until_yes "$@" || echo "  FAIL  waited $1 s in vain for: ${*:2}"; } # When it is no point of its own.
 say() { local text=$1; shift; if "$@" >/dev/null 2>&1; then echo "  ok    $text"; else echo "  FAIL  $text"; fi; }
 shot() { grim "$shots/$1.png"; }
 cpu() { # milliseconds of processor time in so many seconds
