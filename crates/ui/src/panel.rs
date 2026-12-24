@@ -65,6 +65,8 @@ pub struct Panel {
     waiting: Vec<Keystroke>,
     /// Something was activated, and neither has the window hidden nor an answer come. A second Enter must not start it twice.
     pub sent: bool,
+    /// Empties the prompt after that, if the window is still there and nothing new is in it.
+    emptying: Option<Task<()>>,
     /// Most used apps, shown while the prompt is empty, and the one chosen with Tab.
     pub pins: Vec<Item>,
     pub pin: Option<usize>,
@@ -158,7 +160,7 @@ pub fn show(panel: &Entity<Panel>, text: Option<String>, cx: &mut App) {
     if opening {
         panel.update(cx, |p, _| p.opening = p.window.is_none());
         if let (Some(handle), Some(text)) = (handle, text) {
-            let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.fill(&text, window, cx)));
+            let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.refill(&text, window, cx)));
         }
         return;
     }
@@ -313,6 +315,7 @@ impl Panel {
             filled: None,
             waiting: vec![],
             sent: false,
+            emptying: None,
             pins: vec![],
             pin: None,
             history: vec![],
@@ -478,7 +481,7 @@ impl Panel {
             self.items.clear();
             self.waiting.clear();
             (self.pin, self.entry, self.example, self.copied, self.menu) = (None, None, None, None, None);
-            self.sent = false;
+            (self.emptying, self.sent) = (None, false);
             self.engine.closed();
             if let Some(w) = &self.wayland {
                 w.drain();
@@ -509,7 +512,7 @@ impl Panel {
             }
             Event::Fill(text) => {
                 if let Some(window) = window {
-                    self.fill(&text, window, cx);
+                    self.refill(&text, window, cx);
                     self.filled = Some(Instant::now());
                 }
             }
@@ -557,6 +560,12 @@ impl Panel {
     /// The most that the panel can fill.
     pub fn room(&self) -> Size<Pixels> {
         self.window.as_ref().map(|w| w.size).unwrap_or_default()
+    }
+
+    /// Text that isn't the user's own. What was to happen to the one before doesn't happen to it, also if it is the same.
+    fn refill(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        (self.emptying, self.sent) = (None, false);
+        self.fill(text, window, cx);
     }
 
     /// Puts text into the prompt, with the caret at its end.
@@ -700,7 +709,7 @@ impl Panel {
             // The window usually hides now. If not, the prompt is ready for the next line.
             Action::Activate(_) => {
                 let text = self.text.clone();
-                cx.spawn_in(window, async move |this, cx| {
+                self.emptying = Some(cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(400)).await;
                     let _ = this.update_in(cx, |this, window, cx| {
                         if this.text.is_empty() {
@@ -710,8 +719,7 @@ impl Panel {
                             this.fill("", window, cx);
                         }
                     });
-                })
-                .detach();
+                }));
             }
             Action::Fill(_) | Action::Copy(_) => {}
         }

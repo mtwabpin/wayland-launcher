@@ -157,7 +157,7 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
                 id: format!("t{i}"),
                 title: ["Aurora", "Rain on a window", "Dunes", "Sea"][i % 4].into(),
                 picture: (i != 5).then(|| picture(if i % 2 == 0 { "wide.png" } else { "tall.png" })),
-                note: if i == 2 { "In use".into() } else { String::new() },
+                note: ["", "", "In use", "", "", "Your own"].get(i).copied().unwrap_or_default().into(),
             };
             let mut all = page(
                 "Pictures",
