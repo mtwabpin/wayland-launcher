@@ -420,8 +420,11 @@ mod tests {
         let before = Instant::now();
         assert!(dir.ask(&Request::Status).ok);
         assert!(before.elapsed() < Duration::from_millis(500));
-        slow.extend([raw(b"x"), raw(b"x")]);
-        let r = dir.ask(&Request::Status);
+        // The answer above arrives a moment before its place is free again, so one more client may still be turned away.
+        let r = (0..200).map(|_| {
+            slow.push(raw(b"x"));
+            dir.ask(&Request::Status)
+        }).find(|r| !r.ok).expect("there is no limit");
         assert!(!r.ok && r.text.contains("too many"), "{r:?}");
         drop(slow);
         std::thread::sleep(Duration::from_millis(100));
