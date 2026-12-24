@@ -1,8 +1,8 @@
 //! Open windows in the search, and commands for windows and workspaces.
 use crate::compositor::{Compositor, Window, Workspace};
-use launcher_core::{Action, Activation, After, Block, Call, CommandInfo, Engine, Icon, Item, Kind, Output, Provider, Query};
+use launcher_core::{Action, Activation, After, Block, Call, CommandInfo, Engine, Event, Icon, Item, Kind, Output, Provider, Query};
 use serde_json::{Value, json};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::SystemTime;
 
 const ID: &str = "windows";
@@ -23,12 +23,13 @@ pub struct Windows {
     app_of: AppOf,
     /// Tells this run from earlier ones, whose windows may still be in the log.
     run: u64,
+    engine: OnceLock<Weak<Engine>>,
 }
 
 impl Windows {
     pub fn new(app_of: AppOf) -> Windows {
         let run = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
-        Windows { compositor: Arc::default(), app_of, run }
+        Windows { compositor: Arc::default(), app_of, run, engine: OnceLock::new() }
     }
 
     /// The windows that fit, best first. All of them for an empty text.
@@ -99,7 +100,15 @@ impl Windows {
         }
         let small = name.to_lowercase();
         let found = all.iter().find(|w| w.name == name).or_else(|| all.iter().find(|w| w.name.to_lowercase().starts_with(&small)));
-        self.compositor.switch(found.ok_or_else(|| format!("There is no workspace “{name}”. “workspace” lists them"))?.id)
+        self.compositor.switch(found.ok_or_else(|| format!("There is no workspace “{name}”. “workspace” lists them"))?.id)?;
+        self.hide_launcher();
+        Ok(())
+    }
+
+    fn hide_launcher(&self) {
+        if let Some(engine) = self.engine.get().and_then(Weak::upgrade) {
+            engine.send(Event::Hide);
+        }
     }
 }
 
@@ -147,7 +156,8 @@ impl Provider for Windows {
         ID
     }
 
-    fn start(&self, _engine: Weak<Engine>) {
+    fn start(&self, engine: Weak<Engine>) {
+        let _ = self.engine.set(engine);
         self.compositor.follow();
     }
 
@@ -191,7 +201,11 @@ impl Provider for Windows {
         let found = self.find(&text);
         let none = || format!("No open window fits “{text}”");
         match call.name.as_str() {
-            "focus" => self.compositor.focus(found.first().ok_or_else(none)?.2.id),
+            "focus" => {
+                self.compositor.focus(found.first().ok_or_else(none)?.2.id)?;
+                self.hide_launcher();
+                Ok(())
+            }
             "close" if found.len() > 1 => {
                 out.text(&format!("{} windows fit “{text}”. Which one should close?", found.len()));
                 self.list(&text, "close", out);
