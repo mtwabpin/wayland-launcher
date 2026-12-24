@@ -5,7 +5,7 @@ use crate::process::End;
 use crate::run::{Run, Stop};
 use crate::screen::Target;
 use crate::values::{any_text, cells, lines, list, object, plain, tone};
-use crate::{api, files};
+use crate::api;
 use launcher_core::entry::clean;
 use launcher_core::page::{Body, Button, Card, ChartKind, Field, Input, Page, PageEvent, Picture, Row, Series};
 use launcher_core::{Engine, Line, Source, Tone};
@@ -270,7 +270,7 @@ fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card]) -> Result<Card,
             Body::Progress { value: value.clamp(0.0, 1.0), label: clean(&c.label) }
         }
         "image" => {
-            let new = files::picture(&plugin.folder, c.image.as_deref().unwrap_or_default())?;
+            let new = plugin.held()?.picture(c.image.as_deref().unwrap_or_default())?;
             if weight(old).0 + new.len() > PICTURES {
                 return Err(format!("the pictures of a page can have {} MB together", PICTURES >> 20));
             }
@@ -312,7 +312,7 @@ fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card]) -> Result<Card,
         }
         _ => {
             let params = if c.params.is_null() || list(&c.params).is_some_and(<[Value]>::is_empty) { BTreeMap::new() } else { object(&c.params)? };
-            let (file, source) = (c.shader.as_deref().unwrap_or_default(), api::source(plugin, c.shader.as_deref().unwrap_or_default())?);
+            let (file, source) = (c.shader.as_deref().unwrap_or_default(), plugin.held()?.code(c.shader.as_deref().unwrap_or_default())?);
             // The window insists on it, and says so less clearly.
             if !source.contains("mainImage") {
                 return Err(format!("{file} has no “void mainImage(out vec4 color, in vec2 p)”"));
@@ -535,7 +535,7 @@ pub fn stay(mut run: Run) {
             // The worker is fine and the page too: say what went wrong on top.
             Err(stop @ Stop::Error(_)) => {
                 let line = stop.describe(plugin.name()).unwrap_or_default();
-                host.db.note(&plugin.id, &format!("page: {line}"));
+                host.note(&plugin, &format!("page: {line}"));
                 if let Some(p) = run.screen.page.as_mut() {
                     p.show(Some(&line));
                 }
@@ -546,7 +546,7 @@ pub fn stay(mut run: Run) {
     };
     close(&host, id);
     if let Some(line) = error {
-        host.db.note(&plugin.id, &format!("page: {line}"));
+        host.note(&plugin, &format!("page: {line}"));
         tell(&host, &plugin, "its page was open", line);
     }
 }

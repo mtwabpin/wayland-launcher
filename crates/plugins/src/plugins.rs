@@ -95,7 +95,7 @@ impl Plugins {
         match result {
             Err(stop) => match stop.describe(plugin.name()) {
                 Some(line) => {
-                    self.host.db.note(&plugin.id, &format!("command {name}: {line}"));
+                    self.host.note(plugin, &format!("command {name}: {line}"));
                     Err(line)
                 }
                 None if out.stopped() => Ok(()),
