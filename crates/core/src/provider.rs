@@ -64,6 +64,10 @@ pub trait Provider: Send + Sync + 'static {
 
     /// The user did something on a page of this provider.
     fn page_event(&self, _page: u64, _event: crate::PageEvent) {}
+    /// The same for those who open another page as the answer. The engine calls only this one.
+    fn page_event_with(&self, page: u64, event: crate::PageEvent, _activation: &Activation) {
+        self.page_event(page, event);
+    }
 }
 
 pub struct Query {
@@ -111,6 +115,8 @@ pub struct Call {
 pub struct Activation {
     /// An xdg-activation token, so that the compositor lets the new window have the focus.
     pub token: Option<String>,
+    /// Which Enter or click of the user this comes from, for `Page::press`. 0: none.
+    pub press: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

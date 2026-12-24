@@ -315,8 +315,8 @@ impl Provider for Plugins {
         self.enter(data, activation).map_err(sentence)
     }
 
-    fn page_event(&self, page: u64, event: PageEvent) {
-        self.host.page_event(page, event);
+    fn page_event_with(&self, page: u64, event: PageEvent, activation: &Activation) {
+        self.host.page_event(page, event, activation);
     }
 
     fn opened(&self) {
@@ -354,7 +354,7 @@ impl Plugins {
         let plugin = self.host.by_command(&call.name).ok_or_else(|| format!("no plugin has the command “{}” any more", call.name))?;
         if let Status::Asks(_) = plugin.status() {
             // With a pipe the text from before it would be lost, so then the user types it again.
-            ask::show(&self.host, &plugin, call.input.is_none().then(|| call.line.clone()));
+            ask::show(&self.host, &plugin, call.input.is_none().then(|| call.line.clone()), call.activation.press);
         }
         let more = json!({ "rest": call.rest, "input": call.input });
         self.command(&plugin, &call.name, vec![json!(call.args), more], &call.activation, out)

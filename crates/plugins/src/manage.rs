@@ -61,7 +61,7 @@ pub fn run(host: &Arc<Host>, call: &Call, out: &Output) -> Result<(), String> {
             Ok(())
         }
         "new" => new(host, rest, out),
-        "add" => add(host, rest, out),
+        "add" => add(host, rest, call.activation.press, out),
         "remove" => remove(host, &*find()?, more, out),
         "forget" => forget(host, rest, out),
         "reload" => {
@@ -353,7 +353,7 @@ fn new(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
 }
 
 /// Use a plugin that comes with the launcher, or one from where somebody is working on it.
-fn add(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
+fn add(host: &Host, args: &[&str], press: u64, out: &Output) -> Result<(), String> {
     let name = args.first().ok_or("which one? Type “plugin add todo” for one that comes with the launcher, or “plugin add ~/code/hello” for a folder")?;
     let (folder, link) = match host.official(name) {
         Some(folder) => (folder, PathBuf::from(name)),
@@ -368,7 +368,7 @@ fn add(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
     };
     let m = manifest::parse(&files::Held::open(&folder)?.manifest()?)?;
     if let Some(p) = host.plugin(&m.id).filter(|p| p.folder == folder && matches!(p.status(), Status::Asks(_))) {
-        ask::show(host, &p, None); // Copied into the launcher's folder, or “Not now” before.
+        ask::show(host, &p, None, press); // Copied into the launcher's folder, or “Not now” before.
         return Ok(());
     }
     if let Some(p) = host.plugin(&m.id) {
@@ -385,7 +385,7 @@ fn add(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
     if matches!(p.status(), Status::Asks(_)) {
         // Whoever adds “weather” wants to see the weather.
         let line = p.manifest.iter().flat_map(|m| &m.commands).find(|c| c.name == p.id && host.official(name).is_some());
-        ask::show(host, &p, line.map(|c| c.name.clone()));
+        ask::show(host, &p, line.map(|c| c.name.clone()), press);
     }
     Ok(())
 }

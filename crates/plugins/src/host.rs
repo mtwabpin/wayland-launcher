@@ -9,7 +9,7 @@ use crate::page::Message;
 use crate::places::{For, Place, Places};
 use crate::process::{Spawner, Wake};
 use crate::run::{Limits, Run, Stop};
-use launcher_core::{Engine, Entry, Event, Line, PageEvent, Source, Tone};
+use launcher_core::{Activation, Engine, Entry, Event, Line, PageEvent, Source, Tone};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -557,13 +557,13 @@ impl Host {
     pub fn forget_page(&self, id: u64) {
         self.pages.lock().unwrap().remove(&id);
     }
-    pub fn page_event(&self, id: u64, event: PageEvent) {
+    pub fn page_event(&self, id: u64, event: PageEvent, activation: &Activation) {
         let question = match self.pages.lock().unwrap().get(&id) {
-            Some(Page::Plugin(_, events)) => return drop(events.send(Message::Event(event))),
+            Some(Page::Plugin(_, events)) => return drop(events.send(Message::Event(event, activation.clone()))),
             Some(Page::Question(q)) => q.clone(),
             None => return,
         };
-        ask::event(self, id, &question, event);
+        ask::event(self, id, &question, event, activation);
     }
     /// The window is there again.
     pub fn shown(&self) {

@@ -5,7 +5,7 @@ use launcher_core::config::Config;
 use launcher_core::ipc::Wallpaper;
 use launcher_core::page::Card;
 use launcher_core::{
-    Action, Block, Call, CommandInfo, Engine, Event, Icon, Item, Kind, Output, PageEvent, Provider, Query, Tone, paths,
+    Action, Block, Call, CommandInfo, Engine, Event, Icon, Item, Kind, Output, Page, PageEvent, Provider, Query, Tone, paths,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -162,7 +162,7 @@ impl Provider for Shaders {
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
         let args: Vec<&str> = call.args.iter().map(String::as_str).collect();
         match (call.name.as_str(), args.as_slice()) {
-            ("wallpaper", []) => self.shared.open_page(),
+            ("wallpaper", []) => self.shared.open_page(call.activation.press),
             ("shader", [] | ["list"]) => self.shared.show_list(out),
             ("wallpaper", args) | ("shader", ["set", args @ ..]) => self.shared.set(args, out),
             ("shader", ["export", args @ ..]) => self.shared.export(args, out),
@@ -511,7 +511,7 @@ impl Shared {
         list
     }
 
-    fn open_page(self: &Arc<Shared>) -> Result<(), String> {
+    fn open_page(self: &Arc<Shared>, press: u64) -> Result<(), String> {
         let engine = self.engine().ok_or("The launcher is about to end")?;
         let config = engine.config();
         self.look(&config);
@@ -519,7 +519,7 @@ impl Shared {
         let (saved, monitors, values) = (self.saved(), names(&self.monitors.lock().unwrap()), self.values.lock().unwrap().clone());
         let mut state = page::State::new(self.shaders(&saved, &Look::from(&config.theme)), monitors, saved, values);
         let mut page = self.page.lock().unwrap();
-        engine.page(ID, state.page());
+        engine.page(ID, Page { press, ..state.page() });
         *page = Some(state);
         drop(page);
         self.clone().picture();

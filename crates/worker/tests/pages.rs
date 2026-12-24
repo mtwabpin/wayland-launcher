@@ -1,11 +1,11 @@
 //! Pages in both languages, and the question for permissions.
 mod common;
-use common::{Launcher, folder, write};
+use common::{Launcher, Web, folder, wait, write};
 use launcher_core::page::{Body, Card, ChartKind, Input};
-use launcher_core::{Event, Page, PageEvent, Source, State, Tone};
+use launcher_core::{Activation, Event, Page, PageEvent, Provider, Source, State, Tone};
 use launcher_plugins::Http;
 use serde_json::json;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering::SeqCst};
 use std::time::Duration;
 
 const LUA: &str = r#"
@@ -341,4 +341,81 @@ fn the_question_for_permissions() {
     let p = page(&l);
     l.engine.page_event(&p, values("", false));
     l.wait(|e| matches!(e, Event::Entry(e) if e.input == "go at once" && matches!(&e.state, State::Failed(t) if t.contains("“files” is switched off"))).then_some(()));
+}
+
+/// A plugin closes its page and opens another one from the same handler. The user can use that one too, unless they closed the first meanwhile.
+#[test]
+fn one_page_after_another() {
+    let toml = "[[command]]\nname = 'first'\n[permissions]\ninternet = { hosts = ['web.example.org'], why = 'x' }\n";
+    let lua = r#"
+local seen = ""
+local function note(what) seen = seen .. what .. "," end
+command("first", function()
+  page.open { title = "First", cards = { { text = "x" } }, on = { closed = function() log("first") end, key = function()
+    http.get("https://web.example.org/x")
+    page.close()
+    page.open { title = "Second", cards = { { id = "form", form = { { id = "what", text = "" } } } }, buttons = { { id = "b", label = "B" } }, on = {
+      button = function(id) note(id) end, change = function(_, v) note(v) end, key = function(k) note(k) end, closed = function() log(seen .. "closed") end,
+    } }
+  end } }
+end)"#;
+    let js = r#"
+let seen = "";
+const note = what => { seen += what + ","; };
+command("first", () => page.open({ title: "First", cards: [{ text: "x" }], on: { closed: () => log("first"), key: () => {
+  http.get("https://web.example.org/x");
+  page.close();
+  page.open({ title: "Second", cards: [{ id: "form", form: [{ id: "what", text: "" }] }], buttons: [{ id: "b", label: "B" }], on: {
+    button: id => note(id), change: (_, v) => note(v), key: k => note(k), closed: () => log(seen + "closed"),
+  } });
+} } }));"#;
+    let logged = |l: &Launcher| l.wait(|e| if let Event::Entry(e) = e && e.input == "Two" && e.state != State::Running { Some(e.text()) } else { None });
+    for (main, code) in [("main.lua", lua), ("main.js", js)] {
+        let (web, http) = Web::start("ok");
+        let l = Launcher::bare(folder(), http);
+        l.install("two", toml, &[(main, code)]);
+        l.text("plugin allow two");
+        // The window gives a page the keyboard for the press that it came from, so each of them has to know it.
+        let press = |press| Activation { press, ..Default::default() };
+        l.engine.submit_with("first", press(5));
+        let first = page(&l);
+        l.engine.page_event_with(&first, PageEvent::Key("x".into()), press(6));
+        assert_eq!(closed(&l), first.id);
+        let second = page(&l);
+        assert_eq!((second.title.as_str(), second.id == first.id, first.press, second.press), ("Second", false, 5, 6));
+        for event in [
+            PageEvent::Button("b".into()), PageEvent::Change { card: "form".into(), field: "what".into(), value: json!("Milk") }, PageEvent::Key("k".into()), PageEvent::Closed,
+        ] {
+            l.engine.page_event(&second, event);
+        }
+        assert_eq!(logged(&l), "b,Milk,k,closed");
+
+        web.hold.store(true, SeqCst);
+        let before = web.count("/x");
+        l.engine.submit("first");
+        let first = page(&l);
+        l.engine.page_event(&first, PageEvent::Key("x".into()));
+        wait("the handler doesn't run", || web.count("/x") > before);
+        l.plugins.page_event_with(first.id, PageEvent::Closed, &Default::default());
+        web.hold.store(false, SeqCst);
+        assert_eq!(closed(&l), first.id);
+        let second = page(&l);
+        assert_eq!(closed(&l), second.id);
+        assert_eq!(logged(&l), "closed");
+    }
+}
+
+/// A page that nobody asked for just now doesn't say so.
+#[test]
+fn a_tick_is_no_press() {
+    let lua = "command('two', function() page.open { title = 'First', every = 0.05, cards = { { text = 'x' } }, on = { tick = function()
+        page.close() page.open { title = 'Second', cards = { { text = 'y' } } } end } } end)";
+    let l = Launcher::bare(folder(), Http::default());
+    l.install("two", "[[command]]\nname = 'two'\n", &[("main.lua", lua)]);
+    l.text("plugin allow two");
+    l.engine.opened();
+    l.engine.submit_with("two", Activation { press: 5, ..Default::default() });
+    assert_eq!(page(&l).press, 5);
+    let second = page(&l);
+    assert_eq!((second.title.as_str(), second.press), ("Second", 0));
 }

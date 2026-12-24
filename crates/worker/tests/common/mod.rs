@@ -6,8 +6,8 @@ use launcher_plugins::{Http, Options, Plugins, User};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 pub struct Launcher {
@@ -16,7 +16,7 @@ pub struct Launcher {
     pub events: async_channel::Receiver<Event>,
     pub dir: PathBuf,
     /// Events that were not about the entry somebody waited for.
-    pub others: std::sync::Mutex<Vec<Event>>,
+    pub others: Mutex<Vec<Event>>,
     pub log: Arc<Memory>,
 }
 
@@ -157,6 +157,46 @@ pub fn write(folder: &Path, id: &str, manifest: &str, files: &[(&str, &str)]) {
     std::fs::write(folder.join("plugin.toml"), head + manifest).unwrap();
     for (name, text) in files {
         std::fs::write(folder.join(name), text).unwrap();
+    }
+}
+
+pub fn wait(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Every host name leads here too. It keeps every request from the beginning, gives them all the same answer, and none while it holds.
+pub struct Web {
+    asked: Mutex<Vec<String>>,
+    pub hold: AtomicBool,
+    pub answer: Mutex<&'static str>,
+}
+impl Web {
+    pub fn start(answer: &'static str) -> (Arc<Web>, Http) {
+        let (web, listener) = (Arc::new(Web { asked: Mutex::default(), hold: AtomicBool::new(false), answer: Mutex::new(answer) }), TcpListener::bind("127.0.0.1:0").unwrap());
+        let (me, at) = (web.clone(), listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let web = me.clone();
+                std::thread::spawn(move || {
+                    let Some((head, _)) = request(&mut BufReader::new(stream.try_clone().unwrap())) else { return };
+                    web.asked.lock().unwrap().push(head.split(' ').nth(1).unwrap_or_default().into());
+                    let start = Instant::now();
+                    while web.hold.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(5) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    let answer = *web.answer.lock().unwrap();
+                    let _ = write!(&stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
+                });
+            }
+        });
+        (web, Http::with_server(at))
+    }
+    pub fn count(&self, path: &str) -> usize {
+        self.asked.lock().unwrap().iter().filter(|p| *p == path).count()
     }
 }
 

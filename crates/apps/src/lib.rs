@@ -677,7 +677,7 @@ mod tests {
             }
         };
         assert!(!out.exists()); // Typing sent nothing.
-        engine.activate(items.last().unwrap(), 0, Activation { token: Some("tok".into()) });
+        engine.activate(items.last().unwrap(), 0, Activation { token: Some("tok".into()), ..Activation::default() });
         while !matches!(events.recv_blocking().unwrap(), launcher_core::Event::Hide) {}
         assert_eq!(opened(), "https://duckduckgo.com/?q=a%20%26%20%24%28b%29");
         // A line that nobody knows is never sent, however it gets here.
@@ -889,7 +889,7 @@ mod tests {
         // SAFETY: a plain change of a flag on our own descriptor.
         unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&leak), libc::F_SETFD, 0) };
         let Action::Activate(data) = &item.action else { panic!() };
-        assert_eq!(apps.activate(data, &Activation { token: Some("token-1".into()) }), Ok(After::Hide));
+        assert_eq!(apps.activate(data, &Activation { token: Some("token-1".into()), ..Activation::default() }), Ok(After::Hide));
         let said = wait(&out);
         assert_eq!(wait(&t.path("held")).trim(), std::env::current_exe().unwrap().to_str().unwrap());
         let lines = |prefix: &str| said.lines().filter_map(|l| l.strip_prefix(prefix)).collect::<Vec<_>>();
