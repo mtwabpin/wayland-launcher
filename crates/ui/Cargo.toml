@@ -18,7 +18,11 @@ image = { version = "=0.25.10", default-features = false, features = ["png"] }
 resvg = { version = "=0.49.0", default-features = false }
 # On GPUI's own Wayland connection: activation tokens and the blur region, which GPUI doesn't offer.
 wayland-client = "=0.31.15"
-wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }
+wayland-protocols = { version = "=0.32.13", features = ["client", "staging", "unstable"] }
+# The first keys, before the window is there.
+wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
+xkbcommon = { version = "=0.9.0", default-features = false }
+rustix.workspace = true
 raw-window-handle = "=0.6.2"
 libc.workspace = true
 

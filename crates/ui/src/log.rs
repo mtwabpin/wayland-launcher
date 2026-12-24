@@ -1,5 +1,5 @@
 //! The log below the prompt: newest entry first, as in the mockup. Every line of output is a row of its own, so that long output stays quick.
-use gpui_kit::{ListAlignment, ListOffset, ListState, px};
+use gpui_kit::{ListAlignment, ListOffset, ListState, Pixels, px};
 use launcher_core::{Block, Entry, EntryId, Line, Source, State};
 use std::ops::Range;
 
@@ -28,6 +28,8 @@ pub struct Log {
     pub list: ListState,
     /// Show the end of this entry while it grows. Off as soon as the user scrolls.
     pub follow: Option<EntryId>,
+    /// Where the list was when it last tried to follow, so that it doesn't try forever.
+    kept: Option<(usize, Pixels, Pixels)>,
     /// There may be older ones in the store.
     pub more: bool,
 }
@@ -37,7 +39,7 @@ const ABOVE: usize = 1;
 
 impl Log {
     pub fn new(entries: Vec<Entry>, more: bool) -> Log {
-        let mut log = Log { entries, starts: vec![], list: new_list(0), follow: None, more };
+        let mut log = Log { entries, starts: vec![], list: new_list(0), follow: None, kept: None, more };
         log.count();
         log.fresh();
         log
@@ -92,13 +94,25 @@ impl Log {
         } else {
             self.list.splice(old, new);
         }
-        self.keep_up();
     }
 
-    fn keep_up(&self) {
-        if let Some(Ok(entry)) = self.follow.map(|id| self.find(id)) {
-            self.list.scroll_to_reveal_item(self.starts[entry + 1] - 1);
+    /// After every layout: scrolls to the end of the entry that is followed. True when another frame is needed for it, because
+    /// rows have no height before they are drawn once.
+    pub fn keep_up(&mut self) -> bool {
+        let Some(Ok(entry)) = self.follow.map(|id| self.find(id)) else { return false };
+        let (last, view, top) = (self.starts[entry + 1] - 1, self.list.viewport_bounds(), self.list.logical_scroll_top());
+        let below = match self.list.bounds_for_item(last) {
+            Some(row) => row.bottom() - view.bottom(),
+            None if last >= top.item_ix => view.size.height,
+            None => px(0.),
+        };
+        let at = (top.item_ix, top.offset_in_item, below);
+        if below <= px(0.5) || self.kept == Some(at) {
+            return false;
         }
+        self.kept = Some(at);
+        self.list.scroll_by(below);
+        true
     }
 
     pub fn entry(&mut self, entry: Entry) {
@@ -137,7 +151,6 @@ impl Log {
         self.list.splice(start + kept..start + old, grown - kept);
         self.list.splice(start..start + dropped, 0);
         self.count();
-        self.keep_up();
     }
 
     pub fn remove(&mut self, id: EntryId) {

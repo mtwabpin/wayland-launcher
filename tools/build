@@ -18,5 +18,7 @@ echo "$here" > "$target/.checkout"
 if (($#)); then cargo "$@" 9>&-; exit; fi
 
 cargo build -p launcher-cli -p launcher-ui 9>&-
+# In a call of its own, or its libraries would change those under GPUI, and GPUI would be compiled again.
+cargo build -p launcher-worker 9>&-
 mkdir -p drops/build
-for p in launcher launcher-ui; do cp "$target/debug/$p" "drops/build/$p.new"; mv "drops/build/$p.new" "drops/build/$p"; done
+for p in launcher launcher-ui launcher-worker; do cp "$target/debug/$p" "drops/build/$p.new"; mv "drops/build/$p.new" "drops/build/$p"; done

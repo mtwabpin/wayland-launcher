@@ -21,6 +21,19 @@ inside() {
   say "hidden, it still runs" kill -0 $pid
   say "hidden, it needs no processor time: $(cpu 2) ms in 2 s" test "$(cpu 2)" -lt 5
 
+  # The log, with every kind of block, a long one, and stopping.
+  kill $pid; wait $pid 2>/dev/null || true; start "$shots/log-sample" --show --sample "$shots/icons"
+  line '$ everything'; sleep 0.5; shot everything
+  line '$ many'; sleep 1.5; shot many
+  wtype -k Next; sleep 0.3; shot many-down
+  wtype -k Up; sleep 0.2; wtype -k Up; sleep 0.3; shot recalled; wtype -k Escape
+  line '$ wait'; sleep 0.4; shot running; wtype -M ctrl c -m ctrl; sleep 0.3
+  say "Ctrl+C stops the running command" grep -q '^stopped true' "$shots/log-sample"
+  line '12 * 7.5'; sleep 0.4; shot answer
+  wtype o; sleep 0.3; wtype -k Down; sleep 0.2; shot down1; wtype -k Down; sleep 0.2; shot many-results; wtype -k Escape; sleep 0.2
+  wtype -k Tab -k Tab; sleep 0.2; shot pin; wtype -k Return
+  say "Tab chooses a pinned app and Enter opens it" until_yes 3 grep -q '^activated Terminal' "$shots/log-sample"
+
   # The real program: apps from desktop entries, the socket and the command.
   kill $pid; wait $pid 2>/dev/null || true
   mkdir -p "$XDG_DATA_HOME/applications"
@@ -42,6 +55,8 @@ inside() {
   "$bin/launcher" quit; sleep 0.8; say "quit ends it" not kill -0 $pid
 }
 
+start() { local log=$1; shift; "$bin/launcher-ui" --seconds 40 "$@" > "$log" 2>&1 & pid=$!; until_yes 10 mapped; sleep 0.5; }
+line() { wtype "$1"; sleep 0.2; wtype -k Return; }
 mapped() { umbriel layers 2>/dev/null | grep -q launcher; }
 not() { ! "$@"; }
 until_yes() { local i; for ((i = 0; i < $1 * 20; i++)); do "${@:2}" && return; sleep 0.05; done; }

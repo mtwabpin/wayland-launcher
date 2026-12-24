@@ -1,5 +1,6 @@
 //! The panel: prompt, results, the log and key hints. One for the whole life of the program; its window comes and goes.
 use crate::icons::Icons;
+use crate::keys::{Found, Keys};
 use crate::log::Log;
 use crate::look::{MONO, Look, SANS, icon};
 use crate::wayland::{Shape, Wayland};
@@ -7,6 +8,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::{prelude::*, *};
 use launcher_core::{Action, Activation, Engine, Event, Icon, Item, Kind, NAME, Source};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::Duration};
 
 const WIDTH: f32 = 840.;
@@ -26,7 +28,11 @@ pub struct Panel {
     wayland: Option<Arc<Wayland>>,
     pub icons: Icons,
     /// Whether the window should be there. It opens with a delay, and may be wanted no more by then.
-    wanted: bool,
+    wanted: Arc<AtomicBool>,
+    keys: Option<Keys>,
+    finds: async_channel::Receiver<Found>,
+    /// Keys from before the window was there.
+    early: Vec<Keystroke>,
     opening: bool,
     window: Option<Open>,
 
@@ -36,8 +42,8 @@ pub struct Panel {
     answered: u64,
     items: Vec<Item>,
     selected: usize,
-    /// Enter was pressed before the results for this text were there.
-    enter_waits: bool,
+    /// Enter, or another key that needs the results, was pressed before they were there. It waits, and so does what was typed after it.
+    waiting: Vec<Keystroke>,
     /// Most used apps, shown while the prompt is empty, and the one chosen with Tab.
     pub pins: Vec<Item>,
     pub pin: Option<usize>,
@@ -55,6 +61,8 @@ struct Open {
     results: UniformListScrollHandle,
     size: Size<Pixels>,
     had_focus: bool,
+    /// The window has the keyboard, and all keys from before.
+    settled: bool,
     /// Where the pointer was last seen.
     pointer: Option<Point<Pixels>>,
     _subscriptions: Vec<Subscription>,
@@ -64,7 +72,6 @@ struct Open {
 pub fn event(panel: &Entity<Panel>, event: Event, cx: &mut App) {
     match event {
         Event::Show { text, .. } => return show(panel, text, cx),
-        Event::Toggle { .. } if !panel.read(cx).wanted => return show(panel, None, cx),
         Event::Notify { .. } | Event::Open { .. } => return launcher_app::outside(&event),
         _ => {}
     }
@@ -77,9 +84,30 @@ pub fn event(panel: &Entity<Panel>, event: Event, cx: &mut App) {
     }
 }
 
+/// A key from the time before the window had the keyboard, or a click beside it.
+pub fn found(panel: &Entity<Panel>, found: Found, cx: &mut App) {
+    if let Found::StillThere = found {
+        return panel.read(cx).keys.iter().for_each(Keys::answer);
+    }
+    let handle = panel.read(cx).window.as_ref().map(|w| w.handle);
+    match (handle, found) {
+        (_, Found::StillThere) => {}
+        (None, Found::Key(key)) => panel.update(cx, |p, _| p.early.push(key)),
+        (None, Found::Outside) => panel.update(cx, |p, cx| p.hide(None, cx)),
+        (Some(handle), found) => {
+            let _ = handle.update(cx, |_, window, cx| {
+                panel.update(cx, |p, cx| match found {
+                    Found::Key(key) => p.caught(&key, window, cx),
+                    Found::Outside => p.hide(Some(window), cx),
+                    Found::StillThere => {}
+                })
+            });
+        }
+    }
+}
+
 pub fn show(panel: &Entity<Panel>, text: Option<String>, cx: &mut App) {
     let (opening, handle, keyboard) = panel.update(cx, |p, _| {
-        p.wanted = true;
         let opening = p.opening || p.window.is_some();
         p.opening = true;
         (opening, p.window.as_ref().map(|w| w.handle), p.keyboard)
@@ -92,7 +120,11 @@ pub fn show(panel: &Entity<Panel>, text: Option<String>, cx: &mut App) {
         return;
     }
     // On the smallest monitor, because the compositor decides where the window goes.
-    let screens: Vec<Size<Pixels>> = cx.displays().iter().map(|d| d.bounds().size).filter(|s| s.height > px(0.)).collect();
+    let mut screens: Vec<_> = panel.read(cx).keys.iter().flat_map(|k| k.screens()).map(|(w, h)| size(px(w as f32), px(h as f32))).collect();
+    if screens.is_empty() {
+        // Too small when the scale isn't a whole number, because GPUI rounds it up.
+        screens = cx.displays().iter().map(|d| d.bounds().size).filter(|s| s.height > px(0.)).collect();
+    }
     let fit = |most: f32, side: fn(&Size<Pixels>) -> Pixels| {
         let least = screens.iter().map(|s| f32::from(side(s)) - 2. * MARGIN).fold(most, f32::min);
         px(least.max(200.).floor())
@@ -119,6 +151,7 @@ pub fn show(panel: &Entity<Panel>, text: Option<String>, cx: &mut App) {
         ..Default::default()
     };
     let view = panel.clone();
+    crate::trace("opening");
     let task = cx.open_window(options, move |window, cx| {
         view.update(cx, |p, cx| p.opened(panel_size, text, window, cx));
         view
@@ -132,9 +165,9 @@ pub fn show(panel: &Entity<Panel>, text: Option<String>, cx: &mut App) {
                 if let Err(e) = &result {
                     eprintln!("{NAME}: can't open the window: {e:#}");
                     p.window = None;
-                    p.wanted = false;
+                    p.unwanted();
                 }
-                p.window.as_ref().map(|w| w.handle).filter(|_| !p.wanted)
+                p.window.as_ref().map(|w| w.handle).filter(|_| !p.wanted.load(Relaxed))
             });
             if let Some(handle) = handle {
                 let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.hide(Some(window), cx)));
@@ -144,8 +177,50 @@ pub fn show(panel: &Entity<Panel>, text: Option<String>, cx: &mut App) {
     .detach();
 }
 
+/// The first window of a program loads the graphics driver, the fonts and the shaders, which can take seconds. So this one, a pixel
+/// without color below everything else, comes and goes at the start, and the first real one is as quick as the others.
+pub fn warm_up(cx: &mut App) {
+    struct Warm;
+    impl Render for Warm {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = |font, weight| div().font_family(font).font_weight(weight).child("App ›");
+            let weights = [FontWeight::NORMAL, FontWeight::MEDIUM, FontWeight::SEMIBOLD];
+            div().size_full().opacity(0.).children(weights.map(|w| text(SANS, w))).children(weights.map(|w| text(MONO, w)))
+        }
+    }
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: size(px(1.), px(1.)) })),
+        titlebar: None,
+        focus: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        kind: WindowKind::LayerShell(LayerShellOptions {
+            namespace: format!("{NAME}-start"),
+            layer: Layer::Background,
+            keyboard_interactivity: KeyboardInteractivity::None,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    crate::trace("warming up");
+    cx.open_window(options, |window, cx| {
+        window.on_next_frame(|window, _| {
+            crate::trace("warm");
+            window.remove_window();
+        });
+        cx.new(|_| Warm)
+    })
+    .detach();
+}
+
 impl Panel {
-    pub fn new(engine: Arc<Engine>, keyboard: KeyboardInteractivity, cx: &mut Context<Self>) -> Panel {
+    pub fn new(
+        engine: Arc<Engine>,
+        keyboard: KeyboardInteractivity,
+        keys: Option<Keys>,
+        finds: async_channel::Receiver<Found>,
+        wanted: Arc<AtomicBool>,
+        cx: &mut Context<Self>,
+    ) -> Panel {
         // Keys that belong to the list and the window, seen before the prompt sees them.
         let me = cx.weak_entity();
         cx.intercept_keystrokes(move |event, window, cx| {
@@ -160,7 +235,10 @@ impl Panel {
             keyboard,
             wayland: None,
             icons: Icons::default(),
-            wanted: false,
+            wanted,
+            keys,
+            finds,
+            early: vec![],
             opening: false,
             window: None,
             text: String::new(),
@@ -168,7 +246,7 @@ impl Panel {
             answered: 0,
             items: vec![],
             selected: 0,
-            enter_waits: false,
+            waiting: vec![],
             pins: vec![],
             pin: None,
             history: vec![],
@@ -185,6 +263,7 @@ impl Panel {
     // ---------- the window ----------
 
     fn opened(&mut self, size: Size<Pixels>, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        crate::trace("opened");
         if self.wayland.is_none() {
             self.wayland = Wayland::new(window);
         }
@@ -204,7 +283,9 @@ impl Panel {
                 let active = window.is_window_active();
                 let Some(open) = &mut this.window else { return };
                 if active {
+                    crate::trace("active");
                     open.had_focus = true;
+                    this.settle(window, cx);
                 } else if open.had_focus {
                     this.hide(Some(window), cx);
                 }
@@ -217,6 +298,7 @@ impl Panel {
             results: UniformListScrollHandle::new(),
             size,
             had_focus: false,
+            settled: false,
             pointer: None,
             _subscriptions: subscriptions,
         });
@@ -224,16 +306,85 @@ impl Panel {
         self.watch_scrolling(cx);
         self.engine.opened();
         self.fill(&text.unwrap_or_default(), window, cx);
+        for key in std::mem::take(&mut self.early) {
+            self.caught(&key, window, cx);
+        }
+        self.take_found(window, cx);
+        if let (Some(wayland), Some(open)) = (&self.wayland, &self.window) && let Some(shape) = &open.shape {
+            wayland.tell_when_shown(&shape.borrow().surface);
+        }
+        self.settle_when_shown(window, cx);
+    }
+
+    /// Only a window that is on the screen can take the keyboard. Letting go of it earlier would give it to the program below. Compositors
+    /// that move it to the newest window by themselves are quicker, and then we notice at `had_focus`.
+    fn settle_when_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window.as_ref().is_none_or(|w| w.settled) {
+            return;
+        }
+        if self.wayland.as_ref().is_none_or(|w| w.shown()) {
+            crate::trace("on screen");
+            return self.settle(window, cx);
+        }
+        let me = cx.weak_entity();
+        window.on_next_frame(move |window, cx| drop(me.update(cx, |this, cx| this.settle_when_shown(window, cx))));
+    }
+
+    /// Lets go of the keyboard for the window, after taking what was typed before.
+    fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.window else { return };
+        if let Some(keys) = &self.keys && !std::mem::replace(&mut open.settled, true) {
+            keys.settle();
+            crate::trace("settled");
+            self.take_found(window, cx);
+        }
+    }
+
+    fn take_found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while let Ok(found) = self.finds.try_recv() {
+            match found {
+                Found::Key(key) => self.caught(&key, window, cx),
+                Found::Outside => return self.hide(Some(window), cx),
+                Found::StillThere => self.keys.iter().for_each(Keys::answer),
+            }
+        }
+    }
+
+    /// A key that didn't come through the window.
+    fn caught(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window.is_none() || self.key(key, window, cx) {
+            return;
+        }
+        let mut text = self.text.clone();
+        match &key.key_char {
+            _ if key.key == "backspace" => drop(text.pop()),
+            Some(typed) if !key.modifiers.control && !key.modifiers.alt => text.push_str(typed),
+            _ => return,
+        }
+        self.recalled = None;
+        self.fill(&text, window, cx);
+    }
+
+    fn unwanted(&mut self) {
+        self.wanted.store(false, Relaxed);
+        if let Some(keys) = &self.keys {
+            keys.release();
+        }
     }
 
     fn hide(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        self.wanted = false;
+        self.unwanted();
+        self.close(window, cx);
+    }
+
+    fn close(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.early.clear();
         let Some(window) = window else { return };
         if self.window.take().is_some() {
             window.remove_window();
             self.text.clear();
             self.items.clear();
-            self.enter_waits = false;
+            self.waiting.clear();
             self.engine.closed();
             if let Some(w) = &self.wayland {
                 w.drain();
@@ -255,7 +406,8 @@ impl Panel {
                 }
             }
             Event::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
-            Event::Hide | Event::Toggle { .. } => self.hide(window, cx),
+            // Not `hide`: it may be wanted again since then.
+            Event::Hide => self.close(window, cx),
             Event::Config(config) => crate::look::apply(&config, cx),
             _ => return, // Pages come later. The others never get here.
         }
@@ -276,7 +428,6 @@ impl Panel {
         self.text = text;
         self.selected = 0;
         self.pin = None;
-        self.enter_waits = false;
         if let Some(w) = &self.wayland {
             w.drain();
         }
@@ -310,31 +461,27 @@ impl Panel {
             open.results.scroll_to_item(0, ScrollStrategy::Top);
         }
         self.answered = search;
-        if self.enter_waits && let Some(window) = window {
-            self.enter(window, cx);
+        if let Some(window) = window {
+            for key in std::mem::take(&mut self.waiting) {
+                self.caught(&key, window, cx);
+            }
         }
     }
 
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.enter_waits = false;
         if self.text.trim().is_empty() {
             if let Some(item) = self.pin.and_then(|i| self.pins.get(i)).cloned() {
                 self.activate(item, window, cx);
             }
             return;
         }
-        if self.answered != self.search {
-            self.enter_waits = true;
-            return;
-        }
         match self.items.get(self.selected).cloned() {
             Some(item) if !self.text.trim_start().starts_with('$') => self.activate(item, window, cx),
             _ => {
-                let (engine, line) = (self.engine.clone(), self.text.clone());
-                cx.background_executor().spawn({
-                    let line = line.clone();
-                    async move { engine.submit(&line) }
-                }).detach();
+                let (engine, line, token) = (self.engine.clone(), self.text.clone(), self.token());
+                let own = line.clone();
+                let run = move || drop(engine.submit_with(&own, Activation { token: token.and_then(|t| t()) }));
+                cx.background_executor().spawn(async move { run() }).detach();
                 self.ran(line, window, cx);
             }
         }
@@ -348,15 +495,19 @@ impl Panel {
         self.fill("", window, cx);
     }
 
+    /// Asks the compositor for a token with which a program may take the focus from us. To be called off the window's thread.
+    fn token(&self) -> Option<impl FnOnce() -> Option<String> + Send + use<>> {
+        let surface = self.window.as_ref()?.shape.as_ref()?.borrow().surface.clone();
+        let wayland = self.wayland.clone()?;
+        Some(move || wayland.token(&surface))
+    }
+
     /// Enter or a click on an item.
     pub fn activate(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
         let (engine, action) = (self.engine.clone(), item.action.clone());
-        let surface = self.window.as_ref().and_then(|w| w.shape.as_ref()).map(|s| s.borrow().surface.clone());
-        let source = self.wayland.clone().zip(surface).filter(|_| matches!(action, Action::Activate(_)));
-        let run = move || {
-            let token = source.and_then(|(wayland, surface)| wayland.token(&surface));
-            engine.activate(&item, 0, Activation { token });
-        };
+        // Only what may open a window needs a token.
+        let token = self.token().filter(|_| !matches!(action, Action::Fill(_) | Action::Copy(_)));
+        let run = move || engine.activate(&item, 0, Activation { token: token.and_then(|t| t()) });
         cx.background_executor().spawn(async move { run() }).detach();
         match action {
             Action::Run(line) => self.ran(line, window, cx),
@@ -406,9 +557,29 @@ impl Panel {
             return false;
         }
         let selection = !input.selected_value().is_empty();
-        let m = key.modifiers;
-        if m.alt || m.platform || m.function {
+        let mut m = key.modifiers;
+        if m.alt || m.function {
             return false;
+        }
+        let needs_results = matches!(key.key.as_str(), "enter" | "up" | "down" | "tab" | "pageup" | "pagedown") || (m.control && matches!(key.key.as_str(), "n" | "p"));
+        let run = key.key == "enter" && self.text.trim_start().starts_with('$');
+        let early = self.answered != self.search && !self.text.trim().is_empty() && needs_results && !run;
+        if (early || !self.waiting.is_empty()) && key.key != "escape" {
+            self.waiting.push(key.clone());
+            return true;
+        }
+        self.waiting.clear();
+        // The key that opens the launcher may still be held. We have no shortcuts with it, so a letter is a letter.
+        if std::mem::take(&mut m.platform) && !m.control && key.key.chars().count() == 1 {
+            let typed = key.key_char.clone().unwrap_or_else(|| if m.shift { key.key.to_uppercase() } else { key.key.clone() });
+            let input = open.input.clone();
+            let text = input.update(cx, |input, cx| {
+                input.insert(typed, window, cx);
+                input.value().to_string()
+            });
+            self.recalled = None;
+            self.changed(text, cx);
+            return true;
         }
         let list = !self.text.trim().is_empty() && self.recalled.is_none();
         let last = self.items.len().saturating_sub(1);
@@ -513,6 +684,10 @@ impl Panel {
     }
 
     // ---------- drawing ----------
+
+    pub fn width(&self) -> Pixels {
+        self.window.as_ref().map_or(px(WIDTH), |w| w.size.width)
+    }
 
     /// How many results fit.
     fn shown(&self) -> usize {
@@ -679,6 +854,7 @@ fn highlighted(item: &Item, look: &Look) -> StyledText {
 impl Render for Panel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(open) = &self.window else { return div() };
+        crate::trace("draw");
         let (input, results, shape, most) = (open.input.clone(), open.results.clone(), open.shape.clone(), open.size);
         let look = Look::of(cx);
         let content = div()
@@ -723,6 +899,7 @@ impl Render for Panel {
 
 /// The shadow, only around the panel. GPUI draws shadows below the whole box too, where they would darken the glass.
 fn shadow(panel: Bounds<Pixels>, window: &mut Window) {
+    let size = window.viewport_size();
     let cast = [BoxShadow {
         color: black().opacity(0.5),
         offset: point(px(0.), px(16.)),
@@ -730,31 +907,30 @@ fn shadow(panel: Bounds<Pixels>, window: &mut Window) {
         spread_radius: px(0.),
         inset: false,
     }];
-    let all = window.viewport_size();
-    let mut part = |left: Pixels, top: Pixels, right: Pixels, bottom: Pixels| {
-        let bounds = Bounds::from_corners(point(left, top), point(right, bottom));
+    // In whole pixels of the screen, so that no pixel is left out or painted twice.
+    let scale = window.scale_factor();
+    let whole = |v: Pixels| (f32::from(v) * scale).round();
+    let mut part = |left: f32, top: f32, right: f32, bottom: f32| {
+        let at = |v: f32| px(v / scale);
+        let bounds = Bounds::from_corners(point(at(left + 0.1), at(top + 0.1)), point(at(right - 0.1), at(bottom - 0.1)));
         window.with_content_mask(Some(ContentMask { bounds }), |w| w.paint_drop_shadows(panel, Corners::all(px(RADIUS)), &cast));
     };
-    let (none, r) = (px(0.), px(RADIUS));
-    part(none, none, all.width, panel.top());
-    part(none, panel.bottom(), all.width, all.height);
-    part(none, panel.top() + r, panel.left(), panel.bottom() - r);
-    part(panel.right(), panel.top() + r, all.width, panel.bottom() - r);
+    let (width, height) = (whole(size.width), whole(size.height));
+    let (left, top, right, bottom) = (whole(panel.left()), whole(panel.top()), whole(panel.right()), whole(panel.bottom()));
+    let radius = (RADIUS * scale).ceil();
+    part(0., 0., width, top);
+    part(0., bottom, width, height);
+    part(0., top + radius, left, bottom - radius);
+    part(right, top + radius, width, bottom - radius);
     // Beside the round corners, one line of pixels at a time.
-    let step = 1. / window.scale_factor();
-    let mut y = 0.;
-    while y < RADIUS {
-        let up = RADIUS - y - step / 2.;
-        let inset = px(RADIUS - (RADIUS * RADIUS - up * up).sqrt());
-        let mut line = |top: Pixels| {
-            let bounds = |left: Pixels, right: Pixels| Bounds::from_corners(point(left, top), point(right, top + px(step)));
-            for bounds in [bounds(none, panel.left() + inset), bounds(panel.right() - inset, all.width)] {
-                window.with_content_mask(Some(ContentMask { bounds }), |w| w.paint_drop_shadows(panel, Corners::all(px(RADIUS)), &cast));
-            }
-        };
-        line(panel.top() + px(y));
-        line(panel.bottom() - px(y + step));
-        y += step;
+    for y in 0..radius as i32 {
+        let y = y as f32;
+        let up = radius - y - 0.5;
+        let inset = (radius - (radius * radius - up * up).sqrt()).round();
+        for line in [top + y, bottom - y - 1.] {
+            part(0., line, left + inset, line + 1.);
+            part(right - inset, line, width, line + 1.);
+        }
     }
 }
 
