@@ -72,10 +72,15 @@ impl Panel {
         let (w, h) = (side - 10., ((side - 10.) * 0.625).round());
         let all = tiles.iter().enumerate().map(|(i, tile)| {
             let on = selected == Some(i);
-            let image = open.pictures.get(&picture::tile(card, &tile.id)).and_then(|p| p.image.clone());
-            let image = image.map(|p| img(p).w(px(w)).h(px(h)).rounded(px(7.)));
+            let picture = open.pictures.get(&picture::tile(card, &tile.id));
+            let image = picture.and_then(|p| p.image.clone()).map(|p| img(p).w(px(w)).h(px(h)).rounded(px(7.)));
             let title = div().px(px(2.)).flex().gap(px(6.)).child(div().flex_1().min_w_0().truncate().child(tile.title.clone()));
             let note = (!tile.note.is_empty()).then(|| div().flex_none().text_size(px(13.)).text_color(look.accent).child(tile.note.clone()));
+            // One without a picture is a frame around its note. A grey area is a picture that is on its way.
+            let empty = tile.picture.is_none() || picture.is_some_and(|p| p.broken);
+            let frame = div().w(px(w)).h(px(h)).mb(px(5.)).rounded(px(7.)).overflow_hidden().flex().items_center().justify_center();
+            let frame = if empty { frame.border_1().border_color(soft(look)) } else { frame.bg(soft(look)) };
+            let (inside, beside) = if empty { (note, None) } else { (None, note) };
             let edge = match (on, focused) {
                 (true, true) => look.accent,
                 (true, false) => look.accent.opacity(0.5),
@@ -91,8 +96,8 @@ impl Panel {
                 .border_color(edge)
                 .text_size(px(14.))
                 .cursor_pointer()
-                .child(div().w(px(w)).h(px(h)).mb(px(5.)).rounded(px(7.)).bg(soft(look)).children(image))
-                .child(title.children(note))
+                .child(frame.children(image).children(inside))
+                .child(title.children(beside))
                 .children((on && focused).then(|| reveal(open)))
                 // The first click chooses, and one on what is chosen is Enter.
                 .on_click(cx.listener(move |this, _, window, cx| {
