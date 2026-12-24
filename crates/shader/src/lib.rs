@@ -9,6 +9,7 @@ pub mod guard;
 pub mod header;
 mod page;
 pub mod photo;
+mod preprocess;
 pub mod preview;
 pub mod provider;
 pub mod renderer;

@@ -1,234 +1,656 @@
-//! Loops that end. Nothing can stop a shader once the graphics card runs it: one endless loop freezes the whole desktop until the
-//! driver gives up after ten seconds and resets the card. GLSL has no recursion, so counting the turns of every loop is enough.
-use crate::tokens::{Token, is_name, tokens, value};
-use std::collections::HashMap;
+//! Shaders that end, and soon. Nothing can stop one once the graphics card runs it: an endless loop freezes the whole desktop until the
+//! driver gives up after ten seconds and resets the card. So each pixel has a budget. How much a piece of code does is counted here, in
+//! steps: about one for each name and sign. Short loops with fixed bounds count as often as they turn. Every other loop pays for each
+//! turn while it runs, for all it does in that turn, and when the budget is spent all loops of that pixel end.
+use crate::preprocess::{Joined, Word, write};
+use crate::tokens::{is_name, value};
+use std::collections::{HashMap, HashSet};
 
-/// Turns of all loops together, for one pixel. A long ray march takes a few thousand.
-const TURNS: u32 = 100_000;
-/// A loop with fixed bounds may stay as it is up to this many turns, so that the driver can still unroll it.
-const SHORT: f64 = 1024.0;
-/// And up to this many together with the loops around it.
-const SHORT_NESTED: f64 = 65536.0;
+/// Steps of one pixel. A heavy ray march takes about 100,000.
+pub const BUDGET: u32 = 1 << 18;
+/// A loop with fixed bounds may do this much without paying, so that the driver can still unroll it.
+const SMALL: f64 = 16384.0;
+/// Words of the whole shader when each call is replaced by what it calls, as drivers do. More would need gigabytes to compile.
+const SIZE: f64 = 200_000.0;
+/// Numbers in one variable. One in a `const` table costs nothing until it is read.
+const NUMBERS: f64 = 4096.0;
+const TABLE: f64 = 65536.0;
+/// Loops and calls inside each other.
+const DEEP: usize = 100;
 
-/// Declares the counter. Goes before the shader's own code.
-pub fn prelude() -> String {
-    format!("highp int _left={TURNS};bool _go(){{return --_left>0;}}")
+pub struct Guarded {
+    pub text: String,
+    /// The most steps one pixel can take.
+    pub most: f64,
 }
 
-/// The source with a counter in every loop that isn't plainly short. Lines stay where they are.
-pub fn guard(source: &str) -> Result<String, String> {
-    let all = tokens(source);
-    let constants = constants(&all);
-    let mut inserts: Vec<(usize, &str)> = vec![];
-    // Short loops around the current place: where they end, and their turns multiplied.
-    let mut around: Vec<(usize, f64)> = vec![];
-    for (i, t) in all.iter().enumerate() {
-        around.retain(|a| a.0 > i);
-        if t.text != "for" && t.text != "while" {
-            continue;
-        }
-        let odd = || format!("line {}: this “{}” loop can't be checked. Write it out in full, without a macro for a part of it", line(source, t.at), t.text);
-        let open = i + 1;
-        let close = matching(&all, open).ok_or_else(odd)?;
-        let (from, to) = if t.text == "while" {
-            (open, close)
-        } else {
-            let mut depth = 0;
-            let mut semicolons = (open..close).filter(|&k| {
-                match all[k].text {
-                    "(" | "[" => depth += 1,
-                    ")" | "]" => depth -= 1,
-                    _ => {}
+/// Declares the budget. Goes before the shader's own code.
+pub fn prelude() -> String {
+    format!("highp int _left={BUDGET};bool _go(highp int n){{_left=max(_left-n,0);return _left>0;}}")
+}
+
+/// The source without macros and with the budget in its loops. Lines stay where they are.
+pub fn guard(source: &str) -> Result<Guarded, String> {
+    guard_with(source, SMALL)
+}
+
+pub fn guard_with(source: &str, small: f64) -> Result<Guarded, String> {
+    let joined = Joined::new(source);
+    let words = joined.words()?;
+    if let Some(w) = words.iter().find(|w| matches!(w.text, "_left" | "_go")) {
+        return Err(format!("line {}: the name {} is taken", w.line, w.text));
+    }
+    let code = Code::read(&words)?;
+    let (mut extra, mut all) = code.check(small)?;
+    if all.steps > BUDGET as f64 {
+        (extra, all) = code.check(0.0)?;
+    }
+    if all.steps > BUDGET as f64 || all.size > SIZE {
+        return Err("there is too much code in it for one pixel".into());
+    }
+    let budget = if extra.is_empty() { 0.0 } else { BUDGET as f64 };
+    extra.sort_by_key(|e| e.0);
+    Ok(Guarded { text: write(&words, &extra), most: all.steps + budget })
+}
+
+/// How much a piece of code does, and how much of it there is.
+#[derive(Clone, Copy, Default)]
+struct Work {
+    steps: f64,
+    size: f64,
+}
+
+impl std::ops::AddAssign for Work {
+    fn add_assign(&mut self, other: Work) {
+        (self.steps, self.size) = (self.steps + other.steps, self.size + other.size);
+    }
+}
+
+struct Function<'w> {
+    name: &'w str,
+    from: usize,
+    end: usize,
+}
+
+/// A shader taken apart. Places are numbers of words.
+struct Code<'w> {
+    words: &'w [Word<'w>],
+    /// The other end of each bracket, and the bracket around each word.
+    pair: Vec<usize>,
+    around: Vec<usize>,
+    functions: Vec<Function<'w>>,
+    named: HashMap<&'w str, Vec<usize>>,
+    /// Functions that can be called before they are written.
+    promised: HashSet<&'w str>,
+    /// Functions that change what they are given.
+    changing: HashSet<&'w str>,
+    /// Numbers in one element and in all of a variable, for those that have more than four.
+    sizes: HashMap<&'w str, (f64, f64)>,
+    constants: HashMap<&'w str, f64>,
+}
+
+const NONE: usize = usize::MAX;
+
+impl<'w> Code<'w> {
+    fn read(words: &'w [Word<'w>]) -> Result<Code<'w>, String> {
+        let (mut pair, mut around, mut open) = (vec![NONE; words.len()], vec![NONE; words.len()], vec![]);
+        for (i, w) in words.iter().enumerate() {
+            around[i] = open.last().copied().unwrap_or(NONE);
+            match w.text {
+                "(" | "[" | "{" => open.push(i),
+                ")" | "]" | "}" => {
+                    let start = open.pop().filter(|&o| matches!((words[o].text, w.text), ("(", ")") | ("[", "]") | ("{", "}")));
+                    let start = start.ok_or_else(|| format!("line {}: this “{}” closes nothing", w.line, w.text))?;
+                    (pair[start], pair[i], around[i]) = (i, start, around[start]);
                 }
-                all[k].text == ";" && depth == 1
-            });
-            let (Some(a), Some(b)) = (semicolons.next(), semicolons.next()) else { return Err(odd()) };
-            let turns = turns(&all[open + 1..a], &all[a + 1..b], &all[b + 1..close], &constants);
-            let nested = turns.map(|n| n * around.last().map_or(1.0, |a| a.1));
-            let end = body_end(&all, close + 1);
-            if let Some(n) = nested
-                && turns.is_some_and(|n| n <= SHORT)
-                && n <= SHORT_NESTED
-                && !changes(&all[close + 1..end], counter(&all[open + 1..a]))
-            {
-                around.push((end, n));
+                _ => {}
+            }
+        }
+        if let Some(&i) = open.last() {
+            return Err(format!("line {}: this “{}” isn't closed", words[i].line, words[i].text));
+        }
+        let mut code = Code {
+            words, pair, around, functions: vec![], named: HashMap::new(), promised: HashSet::new(), changing: HashSet::from(["modf"]),
+            sizes: HashMap::new(), constants: HashMap::new(),
+        };
+        code.find_functions();
+        code.find_constants();
+        code.find_sizes()?;
+        Ok(code)
+    }
+
+    fn text(&self, i: usize) -> &'w str {
+        self.words.get(i).map_or("", |w| w.text)
+    }
+
+    fn before(&self, i: usize) -> &'w str {
+        i.checked_sub(1).map_or("", |i| self.text(i))
+    }
+
+    /// The next word, or what comes after a pair of brackets.
+    fn after(&self, i: usize) -> usize {
+        if matches!(self.text(i), "(" | "[" | "{") { self.pair[i] + 1 } else { i + 1 }
+    }
+
+    fn odd(&self, i: usize, why: &str) -> String {
+        format!("line {}: {why}", self.words.get(i).or(self.words.last()).map_or(1, |w| w.line))
+    }
+
+    fn find_functions(&mut self) {
+        let mut i = 0;
+        while i < self.words.len() {
+            let name = self.before(i);
+            if self.text(i) == "(" && is_name(name) {
+                let end = self.pair[i];
+                if (i..end).any(|k| matches!(self.text(k), "out" | "inout")) {
+                    self.changing.insert(name);
+                }
+                if self.text(end + 1) == "{" {
+                    self.named.entry(name).or_default().push(self.functions.len());
+                    self.functions.push(Function { name, from: i - 1, end: self.pair[end + 1] + 1 });
+                    i = end + 1;
+                } else {
+                    self.promised.insert(name);
+                }
+            }
+            i = self.after(i);
+        }
+    }
+
+    /// `const int STEPS = 64;`, if no other variable has that name.
+    fn find_constants(&mut self) {
+        let mut found = HashMap::new();
+        for i in 0..self.words.len() {
+            if self.text(i) == "const" {
+                let name = i + if matches!(self.text(i + 1), "highp" | "mediump" | "lowp") { 3 } else { 2 };
+                if let ("=", Some(v), ";") = (self.text(name + 1), value(self.text(name + 2)), self.text(name + 3)) {
+                    // The second one with a name spoils it, like any other below.
+                    found.entry(self.text(name)).or_insert((name, v));
+                }
+            }
+        }
+        for i in 0..self.words.len() {
+            if found.get(self.text(i)).is_some_and(|f| f.0 != i) {
+                let before = self.before(i);
+                let declared = is_name(before) && !matches!(before, "return" | "else" | "do" | "case" | "in");
+                let in_list = before == "," && (self.around[i] == NONE || self.text(self.around[i]) != "(");
+                if declared || in_list || self.changes(i) {
+                    found.remove(self.text(i));
+                }
+            }
+        }
+        self.constants = found.into_iter().map(|(name, (_, v))| (name, v)).collect();
+    }
+
+    /// Whether the variable at `i` can have another value afterwards.
+    fn changes(&self, i: usize) -> bool {
+        let (before, after) = (self.before(i), self.text(i + 1));
+        if matches!(before, "++" | "--") || matches!(after, "++" | "--") {
+            return true;
+        }
+        if after.ends_with('=') && !matches!(after, "==" | "!=" | "<=" | ">=") {
+            return true;
+        }
+        // Given to a function as it is, or in brackets of its own: `(i) = 0`.
+        let given = matches!(before, "(" | ",") && matches!(after, ")" | ",") && self.text(self.around[i]) == "(";
+        given && {
+            let function = self.before(self.around[i]);
+            !is_name(function) || self.changing.contains(function)
+        }
+    }
+
+    /// Arrays, matrices and structures: a single `a = b` can do as much as thousands of additions.
+    fn find_sizes(&mut self) -> Result<(), String> {
+        let mut types: HashMap<&str, f64> = HashMap::new();
+        let mut sizes: HashMap<&str, (f64, f64)> = HashMap::new();
+        // Structures that are still open: name, end, and the numbers in them.
+        let mut structures: Vec<(&str, usize, f64)> = vec![];
+        for i in 0..self.words.len() {
+            if structures.last().is_some_and(|s| s.1 == i) {
+                let (name, _, size) = structures.pop().unwrap();
+                types.insert(name, size.max(types.get(name).copied().unwrap_or(1.0)));
+            }
+            let t = self.text(i);
+            if t == "struct" {
+                let open = i + if self.text(i + 1) == "{" { 1 } else { 2 };
+                if self.text(open) == "{" {
+                    structures.push((self.text(open - 1), self.pair[open], 0.0));
+                }
                 continue;
             }
-            (a, b)
+            // `struct S {...} name;` declares a variable as well.
+            let t = if t == "}" { self.before(self.pair[i]) } else { t };
+            let Some(one) = numbers(t).or(types.get(t).copied()) else { continue };
+            let constant = self.before(i) == "const" || (matches!(self.before(i), "highp" | "mediump" | "lowp") && self.before(i - 1) == "const");
+            let most = if constant { TABLE } else { NUMBERS };
+            let (mut k, mut each) = (i + 1, one);
+            let brackets = |k: &mut usize, each: &mut f64| -> Result<bool, String> {
+                let mut any = false;
+                while self.text(*k) == "[" {
+                    *each *= self.length(*k)?;
+                    (any, *k) = (true, self.pair[*k] + 1);
+                }
+                Ok(any)
+            };
+            let array = brackets(&mut k, &mut each)?;
+            while is_name(self.text(k)) && self.text(k + 1) != "(" {
+                let (name, mut all) = (self.text(k), each);
+                k += 1;
+                let array = brackets(&mut k, &mut all)? || array;
+                if all > most {
+                    return Err(self.odd(k - 1, &format!("{name} is too big, with {all} numbers")));
+                }
+                if let Some(s) = structures.last_mut() {
+                    s.2 += all;
+                }
+                if all > 4.0 {
+                    let old = sizes.entry(name).or_default();
+                    // One element of an array of plain numbers is little.
+                    *old = (old.0.max(if array && one <= 4.0 { 0.0 } else { one }), old.1.max(all));
+                }
+                // Over its value to the next name of `float a[2], b;`. In the brackets of a function each has a type of its own.
+                while !matches!(self.text(k), "," | ";" | ")" | "}" | "") {
+                    k = self.after(k);
+                }
+                if self.text(k) == "," {
+                    k += 1;
+                    let next = self.text(k);
+                    if numbers(next).is_some() || types.contains_key(next) || matches!(next, "in" | "out" | "inout" | "const" | "highp" | "mediump" | "lowp") {
+                        break;
+                    }
+                }
+            }
+        }
+        self.sizes = sizes;
+        Ok(())
+    }
+
+    /// The number in the `[8]` that opens at `i`, or something not below it.
+    fn length(&self, i: usize) -> Result<f64, String> {
+        let inside = i + 1..self.pair[i];
+        if inside.is_empty() {
+            // As many as the values in the next round brackets.
+            let open = (i..self.words.len()).find(|&k| matches!(self.text(k), "(" | ";")).filter(|&k| self.text(k) == "(");
+            let open = open.ok_or_else(|| self.odd(i, "this array has no length"))?;
+            return Ok((open..self.pair[open]).filter(|&k| self.text(k) == "," && self.around[k] == open).count() as f64 + 1.0);
+        }
+        let number = |k| value(self.text(k)).or_else(|| self.constants.get(self.text(k)).copied());
+        if inside.len() == 1 {
+            return number(i + 1).ok_or_else(|| self.odd(i, "the length of this array can't be read. Write a number"));
+        }
+        let mut most = 1.0;
+        for k in inside {
+            match number(k) {
+                Some(n) => most *= n.abs() + 1.0,
+                None if matches!(self.text(k), "+" | "-" | "*" | "/" | "(" | ")") => {}
+                None => return Err(self.odd(i, "the length of this array can't be read. Write a number")),
+            }
+        }
+        Ok(most)
+    }
+
+    /// The end of the statement that begins at `i`.
+    fn end(&self, mut i: usize, deep: usize) -> Result<usize, String> {
+        if deep > DEEP {
+            return Err(self.odd(i, "too much inside each other"));
+        }
+        loop {
+            match self.text(i) {
+                "{" => return Ok(self.pair[i] + 1),
+                "for" | "while" | "switch" => i = self.head(i)?.1 + 1,
+                "if" => {
+                    i = self.end(self.head(i)?.1 + 1, deep + 1)?;
+                    if self.text(i) != "else" {
+                        return Ok(i);
+                    }
+                    i += 1;
+                }
+                "do" => {
+                    let end = self.end(i + 1, deep + 1)?;
+                    return Ok(self.head(end)?.1 + 2);
+                }
+                _ => {
+                    while !matches!(self.text(i), ";" | "}" | "") {
+                        i = self.after(i);
+                    }
+                    return Ok((i + 1).min(self.words.len()));
+                }
+            }
+        }
+    }
+
+    /// The brackets after the `for`, `while` or `if` at `i`.
+    fn head(&self, i: usize) -> Result<(usize, usize), String> {
+        if self.text(i + 1) == "(" { Ok((i + 1, self.pair[i + 1])) } else { Err(self.odd(i, "this loop has no condition in brackets")) }
+    }
+
+    /// How often `for (int i = 0; i < 64; i++)` turns at most, when its three parts are as plain as that and nothing else touches `i`.
+    fn turns(&self, open: usize, a: usize, b: usize, close: usize, end: usize) -> Option<f64> {
+        let number = |from: usize, to: usize| {
+            let (minus, from) = if self.text(from) == "-" { (-1.0, from + 1) } else { (1.0, from) };
+            let v = value(self.text(from)).or_else(|| self.constants.get(self.text(from)).copied());
+            v.filter(|_| from + 1 == to).map(|v| v * minus)
         };
-        let condition = &all[from + 1..to];
-        if condition.len() > 2 && is_name(condition[0].text) && is_name(condition[1].text) {
-            return Err(format!("line {}: a loop can't declare a variable in its condition here", line(source, t.at)));
+        let kind = open + if matches!(self.text(open + 1), "highp" | "mediump" | "lowp") { 2 } else { 1 };
+        let name = self.text(kind + 1);
+        // A `uint` never gets below 0.
+        if !matches!(self.text(kind), "int" | "float") || self.text(kind + 2) != "=" || self.text(a + 1) != name {
+            return None;
         }
-        let start = all[from].at + 1;
-        if condition.is_empty() {
-            inserts.push((start, "_go()"));
-        } else {
-            inserts.push((start, "_go()&&("));
-            inserts.push((all[to].at, ")"));
-        }
-    }
-    inserts.sort_by_key(|i| i.0);
-    let (mut out, mut at) = (String::with_capacity(source.len() + inserts.len() * 8), 0);
-    for (place, text) in inserts {
-        out += &source[at..place];
-        out += text;
-        at = place;
-    }
-    Ok(out + &source[at..])
-}
-
-pub fn line(source: &str, at: usize) -> usize {
-    source[..at].matches('\n').count() + 1
-}
-
-/// The `)` or `}` that closes the bracket at `open`, in the same preprocessor line or in the same ordinary code.
-fn matching(all: &[Token], open: usize) -> Option<usize> {
-    let (o, c) = match all.get(open)?.text {
-        "(" => ("(", ")"),
-        "{" => ("{", "}"),
-        _ => return None,
-    };
-    let mut depth = 0;
-    for (i, t) in all.iter().enumerate().skip(open) {
-        if t.directive != all[open].directive {
-            if all[open].directive > 0 {
-                return None;
-            }
-            continue;
-        }
-        if t.text == o {
-            depth += 1;
-        } else if t.text == c {
-            depth -= 1;
-            if depth == 0 {
-                return Some(i);
-            }
-        }
-    }
-    None
-}
-
-fn body_end(all: &[Token], start: usize) -> usize {
-    if all.get(start).is_some_and(|t| t.text == "{") {
-        return matching(all, start).unwrap_or(all.len());
-    }
-    let mut i = start;
-    while i < all.len() && all[i].text != ";" {
-        // The brackets of a loop or call inside, whose semicolons don't end this one. A block ends it.
-        i = if matches!(all[i].text, "(" | "{") {
-            let end = matching(all, i).unwrap_or(all.len());
-            if all[i].text == "{" {
-                return end;
-            }
-            end
-        } else {
-            i + 1
+        let (start, stop) = (number(kind + 3, a)?, number(a + 3, b)?);
+        let by = match (self.text(b + 1), self.text(b + 2), close - b) {
+            (n, "++", 3) | ("++", n, 3) if n == name => 1.0,
+            (n, "--", 3) | ("--", n, 3) if n == name => -1.0,
+            (n, "+=", _) if n == name => number(b + 3, close)?,
+            (n, "-=", _) if n == name => -number(b + 3, close)?,
+            _ => return None,
         };
-    }
-    i
-}
-
-/// `#define STEPS 64` and `const int STEPS = 64;`
-fn constants<'a>(all: &[Token<'a>]) -> HashMap<&'a str, f64> {
-    let mut out = HashMap::new();
-    for (i, w) in all.windows(4).enumerate() {
-        if w[0].text == "define" && w[0].directive > 0 && w[3].directive != w[0].directive && let Some(v) = value(w[2].text) {
-            out.insert(w[1].text, v);
+        let forward = match self.text(a + 2) {
+            "<" | "<=" => true,
+            ">" | ">=" => false,
+            _ => return None,
+        };
+        // So small a step that adding it changes nothing, or so big a number that it starts again from below.
+        let far = start.abs().max(stop.abs());
+        if by == 0.0 || forward != (by > 0.0) || far > 10_000.0 || by.abs() < far / 512.0 {
+            return None;
         }
-        if w[0].text == "=" && w[2].text == ";" && i >= 3 && all[i - 3..i].iter().any(|t| t.text == "const") && let Some(v) = value(w[1].text) {
-            out.insert(all[i - 1].text, v);
+        let touched = (close + 1..end).any(|i| self.text(i) == name && self.changes(i));
+        (!touched).then_some((((stop - start) / by).ceil() + 1.0).max(1.0))
+    }
+
+    /// Where the budget has to be asked, and what one pixel does besides.
+    fn check(&self, small: f64) -> Result<(Vec<(usize, String)>, Work), String> {
+        let mut c = Check { code: self, small, done: vec![None; self.functions.len()], extra: vec![], deep: 0 };
+        // What is outside of functions, apart from constants. The driver sees to it that nothing there calls a function.
+        let (mut all, mut i) = (Work::default(), 0);
+        let none = Function { name: "", from: self.words.len(), end: 0 };
+        for next in self.functions.iter().chain([&none]) {
+            while i < next.from {
+                let mut end = i;
+                while end < next.from && self.text(end) != ";" {
+                    end = self.after(end);
+                }
+                if !(i..end).any(|k| self.text(k) == "const") {
+                    all += c.work(i, end, NONE)?;
+                }
+                i = end + 1;
+            }
+            i = next.end;
+        }
+        let mut most = Work::default();
+        for f in 0..self.functions.len() {
+            let w = c.function(f)?;
+            if matches!(self.functions[f].name, "main" | "mainImage") {
+                most = Work { steps: most.steps.max(w.steps), size: most.size.max(w.size) };
+            }
+        }
+        all += most;
+        Ok((c.extra, all))
+    }
+}
+
+struct Check<'c, 'w> {
+    code: &'c Code<'w>,
+    small: f64,
+    /// For each function what it does, or that it is being looked at.
+    done: Vec<Option<Option<Work>>>,
+    extra: Vec<(usize, String)>,
+    deep: usize,
+}
+
+impl Check<'_, '_> {
+    fn function(&mut self, f: usize) -> Result<Work, String> {
+        let Function { from, end, .. } = self.code.functions[f];
+        match self.done[f] {
+            Some(Some(w)) => return Ok(w),
+            Some(None) => return Err(self.code.odd(from, "these functions seem to call each other in a circle")),
+            None => self.done[f] = Some(None),
+        }
+        let w = self.work(from, end, f)?;
+        self.done[f] = Some(Some(w));
+        Ok(w)
+    }
+
+    /// The heaviest function that a call of `name` in function `by` can mean: without a promise only one that is written before.
+    fn call(&mut self, name: &str, by: usize) -> Result<Work, String> {
+        let mut most = Work::default();
+        let Some(all) = self.code.named.get(name) else { return Ok(most) };
+        for &f in all.iter().filter(|&&f| f < by || (f != by && self.code.promised.contains(name))) {
+            let w = self.function(f)?;
+            most = Work { steps: most.steps.max(w.steps), size: most.size.max(w.size) };
+        }
+        Ok(most)
+    }
+
+    /// Everything from one word up to another, in function `by`.
+    fn work(&mut self, from: usize, to: usize, by: usize) -> Result<Work, String> {
+        self.deep += 1;
+        if self.deep > DEEP {
+            return Err(self.code.odd(from, "too much inside each other"));
+        }
+        let (code, mut all, mut i) = (self.code, Work::default(), from);
+        while i < to {
+            let mut turn = Work::default();
+            match code.text(i) {
+                "for" => {
+                    let (open, close) = code.head(i)?;
+                    let mut parts = (open + 1..close).filter(|&k| code.text(k) == ";" && code.around[k] == open);
+                    let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next()) else { return Err(code.odd(i, "this loop doesn't have three parts")) };
+                    let end = code.end(close + 1, 0)?;
+                    all += self.work(open + 1, a, by)?;
+                    turn += self.work(a + 1, close, by)?;
+                    turn += self.work(close + 1, end, by)?;
+                    let turns = code.turns(open, a, b, close, end).map(|n| n * turn.steps.max(1.0)).filter(|n| *n <= self.small);
+                    all.steps += match turns {
+                        Some(steps) => steps,
+                        None => self.pay(a + 1, b, turn)?,
+                    };
+                    i = end;
+                }
+                "while" => {
+                    let (open, close) = code.head(i)?;
+                    let end = code.end(close + 1, 0)?;
+                    turn += self.work(open + 1, end, by)?;
+                    all.steps += self.pay(open + 1, close, turn)?;
+                    i = end;
+                }
+                "do" => {
+                    let end = code.end(i + 1, 0)?;
+                    let (open, close) = code.head(end)?;
+                    if code.text(end) != "while" {
+                        return Err(code.odd(i, "this “do” has no “while”"));
+                    }
+                    turn += self.work(i + 1, end, by)?;
+                    turn += self.work(open + 1, close, by)?;
+                    // The first turn comes before the question.
+                    all.steps += turn.steps + self.pay(open + 1, close, turn)?;
+                    i = close + 1;
+                }
+                _ => {
+                    all += self.word(i, by)?;
+                    i += 1;
+                }
+            }
+            all.size += turn.size;
+        }
+        self.deep -= 1;
+        Ok(all)
+    }
+
+    /// Puts the budget into a condition. Gives back what asking once more costs, when it is spent.
+    fn pay(&mut self, from: usize, to: usize, turn: Work) -> Result<f64, String> {
+        if from + 1 < to && is_name(self.code.text(from)) && is_name(self.code.text(from + 1)) {
+            return Err(self.code.odd(from, "a loop can't declare a variable in its condition here"));
+        }
+        let ask = format!("_go({})", turn.steps.clamp(4.0, BUDGET as f64).ceil());
+        if from == to {
+            self.extra.push((from, ask));
+        } else {
+            self.extra.push((from, ask + "&&("));
+            self.extra.push((to, ")".into()));
+        }
+        Ok(4.0)
+    }
+
+    fn word(&mut self, i: usize, by: usize) -> Result<Work, String> {
+        let (text, next) = (self.code.text(i), self.code.text(i + 1));
+        if matches!(text, "(" | ")" | "[" | "]" | "{" | "}" | "," | ";" | "." | ":") || self.code.words[i].is_directive() {
+            return Ok(Work::default());
+        }
+        let mut w = Work { steps: 1.0, size: 1.0 };
+        if !is_name(text) {
+            return Ok(w);
+        }
+        if let Some((one, all)) = self.code.sizes.get(text) {
+            w.steps += if next == "[" { one / 2.0 } else { all / 2.0 };
+        }
+        if next == "(" && self.code.functions.get(by).is_none_or(|f| f.from != i) {
+            w.steps += match text {
+                _ if text.starts_with("texture") || text.starts_with("texel") => 24.0,
+                "inverse" | "determinant" => 100.0,
+                _ => numbers(text).unwrap_or(3.0),
+            };
+            w += self.call(text, by)?;
+        }
+        Ok(w)
+    }
+}
+
+/// How many numbers a type of GLSL has. None if it isn't one.
+fn numbers(name: &str) -> Option<f64> {
+    let digit = |i: usize| name.as_bytes().get(i).map(|c| c.wrapping_sub(b'0')).filter(|n| (2..=4).contains(n)).map(f64::from);
+    match name {
+        "float" | "int" | "uint" | "bool" => Some(1.0),
+        "vec2" | "vec3" | "vec4" => digit(3),
+        "ivec2" | "ivec3" | "ivec4" | "uvec2" | "uvec3" | "uvec4" | "bvec2" | "bvec3" | "bvec4" => digit(4),
+        _ => {
+            let size = name.strip_prefix("mat")?;
+            match size.len() {
+                1 => digit(3).map(|n| n * n),
+                3 if &size[1..2] == "x" => Some(digit(3)? * digit(5)?),
+                _ => None,
+            }
         }
     }
-    // Defined twice, with `#if` around it perhaps: no longer a constant to rely on.
-    let define = |n: &str| all.windows(2).filter(|w| w[0].text == "define" && w[1].text == n).count();
-    out.retain(|n, _| define(n) <= 1);
-    out
-}
-
-fn counter<'a>(init: &[Token<'a>]) -> &'a str {
-    init.iter().position(|t| t.text == "=").and_then(|i| init.get(i.checked_sub(1)?)).map_or("", |t| t.text)
-}
-
-/// How often `for (int i = 0; i < 64; i++)` turns, when its three parts are as plain as that.
-fn turns(init: &[Token], condition: &[Token], step: &[Token], constants: &HashMap<&str, f64>) -> Option<f64> {
-    let number = |t: &[Token]| match t {
-        [n] => value(n.text).or_else(|| constants.get(n.text).copied()),
-        [sign, n] if sign.text == "-" => value(n.text).or_else(|| constants.get(n.text).copied()).map(|v| -v),
-        _ => None,
-    };
-    let name = counter(init);
-    let equals = init.iter().position(|t| t.text == "=")?;
-    let start = number(&init[equals + 1..])?;
-    let [left, compare, end @ ..] = condition else { return None };
-    let end = number(end)?;
-    let by = match step {
-        [a, b] if a.text == name && b.text == "++" || a.text == "++" && b.text == name => 1.0,
-        [a, b] if a.text == name && b.text == "--" || a.text == "--" && b.text == name => -1.0,
-        [a, op, n @ ..] if a.text == name && op.text == "+=" => number(n)?,
-        [a, op, n @ ..] if a.text == name && op.text == "-=" => -number(n)?,
-        _ => return None,
-    };
-    let forward = match compare.text {
-        "<" | "<=" => true,
-        ">" | ">=" => false,
-        _ => return None,
-    };
-    let turns = ((end - start) / by).ceil() + 1.0;
-    (left.text == name && by != 0.0 && forward == (by > 0.0) && turns.is_finite()).then_some(turns.max(1.0))
-}
-
-/// Whether the body assigns to its own counter.
-fn changes(body: &[Token], name: &str) -> bool {
-    body.iter().enumerate().any(|(i, t)| {
-        let next = body.get(i + 1).map_or("", |t| t.text);
-        let before = i.checked_sub(1).map_or("", |b| body[b].text);
-        t.text == name && (matches!(next, "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "++" | "--") || matches!(before, "++" | "--"))
-    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::guard;
+    use super::*;
+
+    /// How often the budget is asked, and the most steps besides it.
+    fn asks(source: &str) -> Result<(usize, f64), String> {
+        let g = guard(source)?;
+        let asks = g.text.matches("_go(").count();
+        Ok((asks, g.most - if asks > 0 { BUDGET as f64 } else { 0.0 }))
+    }
+
+    fn body(code: &str) -> String {
+        format!("void mainImage(out vec4 c, in vec2 p) {{ {code} }}")
+    }
 
     #[test]
     fn short_loops_stay_as_they_are() {
         for s in [
             "for (int i = 0; i < 64; i++) { a += b[i]; }",
-            "const int STEPS = 90;\n#define N 5\nfor (int i = 0; i < STEPS; ++i) for (float j = 1.; j <= 2.5; j += .5) { x(); } for(int k=N;k>-N;k-=1);",
-            "// while(true)\n/* for(;;) */ int format = 1;",
+            "const int STEPS = 90; for (int i = 0; i < STEPS; ++i) for (float j = 1.; j <= 2.5; j += .5) { x(float(j)); } for (highp int k = 5; k > -5; k -= 1);",
+            "int format = 1; for (int i = 0; i < 9; i++) { a[i] = min(float(i), 1.); }",
         ] {
-            assert_eq!(guard(s).unwrap(), s);
+            assert_eq!(guard(&body(s)).unwrap().text, body(s));
         }
     }
 
     #[test]
-    fn everything_else_gets_a_counter() {
+    fn everything_else_pays() {
         for (s, want) in [
-            ("while(true){}", "while(_go()&&(true)){}"),
-            ("for(;;){}", "for(;_go();){}"),
-            ("do { x++; } while (x < f(1, 2));", "do { x++; } while (_go()&&(x < f(1, 2)));"),
-            ("for(int i=0;i<n;i++) x();", "for(int i=0;_go()&&(i<n);i++) x();"),
-            ("for(int i=0;i<9;i++){ i=0; }", "for(int i=0;_go()&&(i<9);i++){ i=0; }"),
-            ("for(int i=0;i<9;i++) i--;", "for(int i=0;_go()&&(i<9);i++) i--;"),
-            ("for(int i=0;i<9;i--){}", "for(int i=0;_go()&&(i<9);i--){}"),
-            ("for(int i=0;i<9;i+=0){}", "for(int i=0;_go()&&(i<9);i+=0){}"),
-            ("for(int i=0;i<5000;i++){}", "for(int i=0;_go()&&(i<5000);i++){}"),
-            ("#define LOOP(n) for(int i=0;i<n;i++)\nLOOP(9){}", "#define LOOP(n) for(int i=0;_go()&&(i<n);i++)\nLOOP(9){}"),
-            ("#if A\n#define N 4\n#else\n#define N 9999\n#endif\nfor(int i=0;i<N;i++){}", "#if A\n#define N 4\n#else\n#define N 9999\n#endif\nfor(int i=0;_go()&&(i<N);i++){}"),
+            ("while (true) {}", "while ( _go(4)&&( true ) ) {}"),
+            ("for (;;) {}", "for (; _go(4) ;) {}"),
+            ("do { x++; } while (x < f(1, 2));", "do { x++; } while ( _go(9)&&( x < f(1, 2) ) );"),
+            ("for (int i = 0; i < n; i++) x();", "for (int i = 0; _go(9)&&( i < n ) ; i++) x();"),
         ] {
-            assert_eq!(guard(s).unwrap(), want);
+            let words = |s: &str| s.split_whitespace().collect::<String>();
+            assert_eq!(words(&guard(&body(s)).unwrap().text), words(&body(want)), "{s}");
         }
-        // Three short loops inside each other are a long one: the innermost gets the counter.
-        let nested = guard("for(int i=0;i<1000;i++)for(int j=0;j<1000;j++)for(int k=0;k<1000;k++){}").unwrap();
-        assert_eq!(nested.matches("_go()").count(), 2, "{nested}");
+        for s in [
+            "for (int i = 0; i < 9; i++) { i = 0; }",
+            "for (int i = 0; i < 9; i++) i--;",
+            "for (int i = 0; i < 9; i++) (i) = 0;",
+            "for (int i = 0; i < 9; i++) i &= 1;",
+            "for (int i = 0; i < 9; i++) i <<= 1;",
+            "for (int i = 0; i < 9; i--) {}",
+            "for (int i = 0; i < 9; i += 0) {}",
+            "for (int i = 0; i < 99999; i++) {}",
+            "for (int i = 2147483640; i <= 2147483647; i++) {}",
+            "for (float f = 16777216.; f < 16777220.; f += .5) {}",
+            "for (uint i = 3u; i >= 0u; i--) {}",
+            "int i; for (i = 0; i < 9; i++) {}",
+            "const int N = 4; { int N = 2000000000; for (int i = 0; i < N; i++) x++; }",
+            "const int N = 4; { int a, N; for (int i = 0; i < N; i++) x++; }",
+            "for (int i = 0; i < 256; i++) for (int j = 0; j < 256; j++) x++;",
+        ] {
+            assert_eq!(asks(&body(s)).unwrap().0, 1, "{s}");
+        }
+        // Another function changes the counter.
+        assert_eq!(asks(&("void z(inout int a) { a = 0; }".to_string() + &body("for (int i = 0; i < 9; i++) z(i);"))).unwrap().0, 1);
+        assert_eq!(asks(&("void z(int a) { a = 0; }".to_string() + &body("for (int i = 0; i < 9; i++) z(i);"))).unwrap().0, 0);
+        // The loop comes from a macro, whole or in parts, or its word is cut in two.
+        for s in ["#define W while\nX W(true) {}", "#define LOOP(n) for (int i = 0; i < n; i++)\nX LOOP(k) {}", "#define L while(\nX L true) {}", "X whi\\\nle(true) {}"] {
+            let (lines, code) = s.split_once('X').unwrap();
+            assert_eq!(asks(&(lines.to_string() + &body(code))).unwrap().0, 1, "{s}");
+        }
     }
 
     #[test]
-    fn what_it_cannot_read_is_refused() {
-        for s in ["#define LOOP while(\nLOOP true){}", "for(int i=0)", "while true {}", "for(int i=0;bool b=true;){}", "x\nfor"] {
+    fn adds_up_what_functions_do() {
+        let add = |s: &str| asks(s).unwrap();
+        let nest = "for (int i = 0; i < 40; i++) for (int j = 0; j < 40; j++)";
+        // 1,600 turns alone are little, 1,600 times 1,600 are not: the outer loops pay for each turn.
+        let a = format!("float a(float x) {{ {nest} x += 1.; return x; }}\n");
+        let (asks_a, steps) = add(&(a.clone() + &body("c.x = a(p.x);")));
+        assert!(asks_a == 0 && (6400.0..16384.0).contains(&steps), "{steps}");
+        assert_eq!(add(&(a.clone() + &body(&format!("{nest} c.x = a(p.x);")))).0, 2);
+        // Many calls one after the other: with every loop paying they fit again.
+        assert!(add(&(a.clone() + &body(&"c.x += a(p.x);".repeat(60)))).0 > 0);
+        // The same functions, the other one written later: only a promise makes it possible to call it.
+        let promise = "float a(float x);\n".to_string() + &body("for (int i = 0; i < 9; i++) c.x = a(p.x);") + &a;
+        assert_eq!(add(&promise).0, 1);
+        // An overload that calls another one.
+        assert!(add(&("float h(float x) { return x; } float h(vec2 x) { return h(x.x); } float h(vec3 x) { return h(x.xy); }".to_string() + &body("c.x = h(p);"))).0 == 0);
+        // Heavy turns cost more.
+        let cost = |s: &str| guard(&body(s)).unwrap().text.split_once("_go(").unwrap().1.split_once(')').unwrap().0.parse::<f64>().unwrap();
+        assert!(cost("while (true) { c += textureLod(photo, p, 0.); }") > 25.0);
+        assert!(cost("mat4 m; while (true) m = m * m;") > 20.0);
+        assert!(cost("float a[4000], b[4000]; while (true) a = b;") > 3000.0);
+        assert!(cost("struct S { float a[1000]; }; S s, t[3]; while (true) s = t[1];") > 900.0);
+        assert!(cost("struct { float a[1000]; } s, t; while (true) s.a = t.a;") > 900.0);
+    }
+
+    #[test]
+    fn what_is_too_much_or_cannot_be_read_is_refused() {
+        let refused = |s: &str, why: &str| {
+            let e = guard(s).err().unwrap_or_else(|| panic!("{s:.80}"));
+            assert!(e.contains(why), "{s:.80}: {e}");
+        };
+        let mut tree = String::from("float f0(float x) { return fract(x); }\n");
+        (1..=30).for_each(|i| tree += &format!("float f{i}(float x) {{ return f{0}(x) + f{0}(x + 1.); }}\n", i - 1));
+        refused(&(tree.clone() + &body("c.x = f30(p.x);")), "too much code");
+        // The loops pay for the steps, but the compiler would still write them all out.
+        refused(&(tree.replace("return fract(x)", "while (x > 1.) x = fract(x); return x") + &body("c.x = f16(p.x);")), "too much code");
+        assert!(guard(&(tree + &body("c.x = f9(p.x);"))).is_ok());
+        refused("void a(); void b() { a(); } void a() { b(); }", "circle");
+        refused("float a[5000];", "too big");
+        refused("struct S { vec4 a[100]; }; S s[100];", "too big");
+        refused("float a[1 << 20];", "length");
+        assert!(guard("const float a[5000];").is_ok());
+        for s in ["for (int i = 0)", "while true {}", "for (int i = 0; bool b = true;) {}", "do {} if (true);", "for (int i = 0; i < 9) {}"] {
+            assert!(guard(&body(s)).is_err(), "{s}");
+        }
+        for s in ["}", "(", "( ]", "void mainImage() { _left = 9; }", "#define A _go\nA"] {
             assert!(guard(s).is_err(), "{s}");
         }
-        assert!(guard("x;\ny;\nfor").unwrap_err().starts_with("line 3:"));
+        assert!(guard("x;\ny;\n)").err().unwrap().starts_with("line 3:"));
+        refused(&body(&"for(;;)".repeat(100_000)), "inside each other");
+        refused(&body(&"if(a)".repeat(100_000)), "");
     }
 }

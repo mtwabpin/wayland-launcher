@@ -1,4 +1,4 @@
-//! Just enough GLSL to find loops and names: words and signs with their place in the text.
+//! Just enough GLSL to find loops and names: words and signs with their place in the text. Lines that end in a backslash are joined before.
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -17,14 +17,11 @@ pub fn tokens(source: &str) -> Vec<Token<'_>> {
         let rest = &b[i..];
         let end = match rest[0] {
             b'\n' => {
-                // A backslash at the end of the line goes on with the next one.
-                if !source[..i].trim_end_matches('\r').ends_with('\\') {
-                    (directive, line_start) = (0, true);
-                }
+                (directive, line_start) = (0, true);
                 i += 1;
                 continue;
             }
-            c if c.is_ascii_whitespace() || c == b'\\' => {
+            c if c.is_ascii_whitespace() => {
                 i += 1;
                 continue;
             }
@@ -43,8 +40,10 @@ pub fn tokens(source: &str) -> Vec<Token<'_>> {
             }
             c if c.is_ascii_alphabetic() || c == b'_' => word(rest),
             c if c.is_ascii_digit() || (c == b'.' && rest.get(1).is_some_and(u8::is_ascii_digit)) => number(rest),
-            _ if TWO.iter().any(|t| rest.starts_with(t.as_bytes())) => 2,
-            _ => source[i..].chars().next().map_or(1, char::len_utf8),
+            _ => match SIGNS.iter().find(|s| rest.starts_with(s.as_bytes())) {
+                Some(sign) => sign.len(),
+                None => source[i..].chars().next().map_or(1, char::len_utf8),
+            },
         };
         line_start = false;
         out.push(Token { text: &source[i..i + end], at: i, directive });
@@ -53,7 +52,9 @@ pub fn tokens(source: &str) -> Vec<Token<'_>> {
     out
 }
 
-const TWO: [&str; 14] = ["++", "--", "+=", "-=", "*=", "/=", "%=", "==", "!=", "<=", ">=", "&&", "||", "##"];
+const SIGNS: [&str; 22] = [
+    "<<=", ">>=", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "==", "!=", "<=", ">=", "&&", "||", "^^", "<<", ">>", "##",
+];
 
 fn word(b: &[u8]) -> usize {
     b.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap_or(b.len())
@@ -126,7 +127,7 @@ mod tests {
         assert_eq!(texts("a+=1.5e-3/*x*/;// for(\ni++ >= .5"), ["a", "+=", "1.5e-3", ";", "i", "++", ">=", ".5"]);
         assert_eq!(texts("/* never closed for("), [""; 0]);
         assert_eq!(texts("é for"), ["é", "for"]);
-        let t = tokens("#define A \\\n  b\nc");
+        let t = tokens("#define A b\nc");
         assert_eq!(t.iter().map(|t| (t.text, t.directive)).collect::<Vec<_>>(), [("#", 1), ("define", 1), ("A", 1), ("b", 1), ("c", 0)]);
     }
 
