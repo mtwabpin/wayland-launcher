@@ -1,0 +1,265 @@
+//! The plugins as one part of the launcher: their commands, search results and log entries.
+use crate::db::Db;
+use crate::host::{Host, Plugin, Status};
+use crate::http::Http;
+use crate::process::{End, Wake};
+use crate::run::{Limits, Run, Stop};
+use crate::screen::Target;
+use crate::{api, manage, values};
+use launcher_core::{Activation, After, Call, CommandInfo, Engine, Item, NAME, Output, Provider, Query, Source, paths};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Weak, mpsc};
+use std::time::{Duration, Instant};
+
+pub struct Options {
+    /// Where installed plugins live, one folder each.
+    pub folder: PathBuf,
+    /// None: remember nothing.
+    pub database: Option<PathBuf>,
+    /// Folders with the launcher's own files. No plugin gets one, or a folder around one.
+    pub own: Vec<PathBuf>,
+    /// The program that runs plugins.
+    pub worker: PathBuf,
+    pub http: Http,
+    /// How long a command may work.
+    pub work: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        let data = paths::data();
+        let own = [paths::config(), data.clone(), paths::state(), paths::cache()].into_iter();
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute());
+        // The worker lies beside the launcher itself.
+        let here = std::env::current_exe().and_then(|p| p.canonicalize()).unwrap_or_default();
+        Options {
+            folder: data.join("plugins"),
+            database: Some(data.join("plugins.sqlite")),
+            own: own.chain(runtime).collect(),
+            worker: here.with_file_name(format!("{NAME}-worker")),
+            http: Http::default(),
+            work: Duration::from_secs(5),
+        }
+    }
+}
+
+pub struct Plugins {
+    pub(crate) host: Arc<Host>,
+}
+
+impl Plugins {
+    pub fn new(options: Options) -> Result<Plugins, String> {
+        crate::files::private_folder(&options.folder)?;
+        let mut own = options.own;
+        own.push(options.folder.clone());
+        let db = Db::open(options.database.as_deref())?;
+        let host = Host::new(options.folder, own, db, options.http, &options.worker, options.work);
+        host.reload();
+        Ok(Plugins { host: Arc::new(host) })
+    }
+
+    /// Run a command of a plugin into an entry.
+    fn command(&self, plugin: &Arc<Plugin>, name: &str, args: Vec<Value>, out: &Output) -> Result<(), String> {
+        plugin.ready()?;
+        let wake = Wake::new()?;
+        let bell = wake.clone();
+        out.on_stop(move || bell.stop());
+        let result = Run::new(&self.host, plugin, Target::Entry(out.clone()), wake).and_then(|mut run| {
+            let value = run.event("command", name, args, self.host.limits())?;
+            // A command can simply return its text.
+            match value {
+                Value::String(text) => out.text(&text),
+                Value::Number(n) => out.text(&n.to_string()),
+                _ => {}
+            }
+            Ok(())
+        });
+        match result {
+            Err(stop) => match stop.describe(plugin.name()) {
+                Some(line) => {
+                    self.host.db.note(&plugin.id, &format!("command {name}: {line}"));
+                    Err(line)
+                }
+                None => Ok(()),
+            },
+            Ok(()) => Ok(()),
+        }
+    }
+
+    /// The part of the line that this plugin wants to search for.
+    fn wanted<'a>(plugin: &Plugin, text: &'a str) -> Option<&'a str> {
+        let search = plugin.ready().ok()?.search.as_ref()?;
+        let text = text.trim();
+        let rest = if search.prefix.is_empty() {
+            // A shell command may hold a password, and isn't a search.
+            plugin.choice().allowed.contains("search").then_some(text).filter(|t| !t.starts_with('$'))?
+        } else {
+            text.strip_prefix(&search.prefix)?.strip_prefix(' ')?.trim_start()
+        };
+        (rest.chars().count() >= search.min).then_some(rest)
+    }
+}
+
+/// One search in one plugin.
+fn search_one(host: &Arc<Host>, plugin: &Arc<Plugin>, text: &str, wake: &Arc<Wake>) -> Vec<Item> {
+    let mut offline = false;
+    let result = host.take_waiting(&plugin.id).map_or_else(|| Run::new(host, plugin, Target::Nowhere, wake.clone()), |mut run| {
+        run.wake = wake.clone();
+        Ok(run)
+    });
+    let result = result.and_then(|mut run| {
+        let value = run.event("event", "search", vec![text.into()], Limits::SEARCH);
+        offline = run.used.offline;
+        values::items(&value?, &plugin.id, plugin.name()).map_err(Stop::Error)
+    });
+    prepare(host, plugin);
+    unattended(host, plugin, "search", "search", result.as_ref().map(drop).map_err(|e| e.clone()), offline);
+    result.unwrap_or_default()
+}
+
+/// Have a worker ready for the next key.
+fn prepare(host: &Arc<Host>, plugin: &Arc<Plugin>) {
+    let open = host.engine().upgrade().is_some_and(|e| e.visible());
+    if open && let Ok(wake) = Wake::new() && let Ok(run) = Run::new(host, plugin, Target::Nowhere, wake) {
+        host.park(run);
+    }
+}
+
+/// Keep count of a run that nobody watched, and tell the user when something is wrong with the plugin.
+pub(crate) fn unattended(host: &Host, plugin: &Plugin, input: &str, why: &str, result: Result<(), Stop>, offline: bool) {
+    let line = match result {
+        Ok(()) => {
+            host.count(plugin, None);
+            return;
+        }
+        Err(stop) => match stop.describe(plugin.name()) {
+            Some(line) => line,
+            None => return,
+        },
+    };
+    host.db.note(&plugin.id, &format!("{why}: {line}"));
+    if offline {
+        return; // Without internet every plugin that needs it fails. That says nothing about the plugin.
+    }
+    if let (Some(text), Some(engine)) = (host.count(plugin, Some(&line)), host.engine().upgrade()) {
+        let out = engine.entry(input, Source::Plugin { id: plugin.id.clone(), why: why.into() });
+        engine.finish(&out, Err(text));
+    }
+}
+
+impl Provider for Plugins {
+    fn id(&self) -> &str {
+        crate::ID
+    }
+
+    fn start(&self, engine: Weak<Engine>) {
+        let _ = self.host.engine.set(engine);
+    }
+
+    fn slow(&self) -> bool {
+        true
+    }
+
+    fn search(&self, query: &Query) -> Vec<Item> {
+        let (tx, rx) = mpsc::channel();
+        let mut wakes = vec![];
+        for plugin in self.host.plugins() {
+            let Some(text) = Plugins::wanted(&plugin, &query.text).map(String::from) else { continue };
+            let Ok(wake) = Wake::new() else { continue };
+            wakes.push(wake.clone());
+            let (host, tx) = (self.host.clone(), tx.clone());
+            std::thread::spawn(move || tx.send(search_one(&host, &plugin, &text, &wake)));
+        }
+        drop(tx);
+        let (mut items, end) = (vec![], Instant::now() + Limits::SEARCH.total);
+        loop {
+            match rx.recv_timeout(Duration::from_millis(5)) {
+                Ok(more) => items.extend(more),
+                Err(RecvTimeoutError::Disconnected) => return items,
+                Err(RecvTimeoutError::Timeout) if query.cancelled() || Instant::now() > end => {
+                    wakes.iter().for_each(|w| w.stop());
+                    return if query.cancelled() { vec![] } else { items };
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
+    fn commands(&self) -> Vec<CommandInfo> {
+        let mut all = vec![manage::info()];
+        for p in self.host.plugins() {
+            if matches!(p.status(), Status::Off | Status::Broken(_)) {
+                continue;
+            }
+            for c in p.manifest.iter().flat_map(|m| &m.commands) {
+                let about = if c.about.is_empty() { p.name().to_string() } else { format!("{} · {}", c.about, p.name()) };
+                all.push(CommandInfo { name: c.name.clone(), usage: c.usage.clone(), about });
+            }
+        }
+        all
+    }
+
+    fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
+        if call.name == manage::COMMAND {
+            return manage::run(&self.host, call, out);
+        }
+        let plugin = self.host.by_command(&call.name).ok_or_else(|| format!("no plugin has the command “{}” any more", call.name))?;
+        let more = json!({ "rest": call.rest, "input": call.input });
+        self.command(&plugin, &call.name, vec![json!(call.args), more], out)
+    }
+
+    /// Enter on a result or a row that a plugin made.
+    fn activate(&self, data: &Value, _: &Activation) -> Result<After, String> {
+        let Some(id) = data["plugin"].as_str() else { return Ok(After::Stay) }; // It does nothing.
+        let plugin = self.host.plugin(id).ok_or_else(|| format!("the plugin “{id}” isn't there any more"))?;
+        plugin.ready()?;
+        let todo = &data["do"];
+        if let Some(words) = todo["run"].as_array() {
+            let words: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
+            let Some((name, args)) = words.split_first() else { return Ok(After::Stay) };
+            if self.host.by_command(name).is_none_or(|p| p.id != plugin.id) {
+                return Err(format!("{} has no command “{name}”", plugin.name()));
+            }
+            let engine = self.host.engine().upgrade().ok_or("the launcher is ending")?;
+            let out = engine.entry(&words.join(" "), Source::User);
+            let result = self.command(&plugin, name, vec![json!(args), json!({ "rest": args.join(" ") })], &out);
+            engine.finish(&out, result);
+            return Ok(After::Stay);
+        }
+        let choice = plugin.choice();
+        let permissions = &plugin.manifest.as_ref().expect("it is ready").permissions;
+        if let Some(text) = todo["copy"].as_str() {
+            permissions.check(&choice, "copy")?;
+            self.host.send(launcher_core::Event::Copy(api::copyable(text)));
+            return Ok(After::Hide);
+        }
+        if let Some(link) = todo["open"].as_str() {
+            permissions.check(&choice, "open")?;
+            self.host.send(launcher_core::Event::Open(crate::http::check_link(link)?));
+            return Ok(After::Hide);
+        }
+        let target = Target::Later { engine: self.host.engine(), input: plugin.name().into(), source: Source::User, made: None };
+        let result = Run::new(&self.host, &plugin, target, Wake::new()?).and_then(|mut run| {
+            let result = run.event("event", "activate", vec![todo["data"].clone()], self.host.limits());
+            run.screen.finish(None);
+            result
+        });
+        match result {
+            Ok(_) | Err(Stop::Worker(End::Stopped)) => Ok(After::Stay),
+            Err(stop) => Err(stop.describe(plugin.name()).unwrap_or_default()),
+        }
+    }
+
+    fn opened(&self) {
+        for p in self.host.plugins() {
+            if p.ready().is_ok_and(|m| m.search.is_some()) {
+                prepare(&self.host, &p);
+            }
+        }
+    }
+    fn closed(&self) {
+        self.host.drop_waiting(None);
+    }
+}
