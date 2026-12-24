@@ -3,18 +3,31 @@ use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, mpsc};
 use std::time::{Duration, Instant};
 use ureq_proto::client::{Call, RecvResponseResult, SendRequestResult};
 use ureq_proto::http::{HeaderMap, Request};
 
+/// The longest headers, and the most that may wait without making sense.
 const HEAD: usize = 64 << 10;
+const LOOKUPS: usize = 32;
 
 /// The addresses of a name. The system's own lookup can't be stopped, so it gets a thread and we stop waiting.
 pub fn look_up(host: &str, port: u16, end: Instant) -> Result<Vec<SocketAddr>> {
+    // Those that nobody waits for any more count too.
+    static RUNNING: AtomicUsize = AtomicUsize::new(0);
+    if RUNNING.fetch_add(1, Ordering::Relaxed) >= LOOKUPS {
+        RUNNING.fetch_sub(1, Ordering::Relaxed);
+        return Err(ErrorKind::TimedOut.into());
+    }
     let (tx, rx) = mpsc::channel();
     let name = host.to_string();
-    std::thread::spawn(move || tx.send((name.as_str(), port).to_socket_addrs().map(|a| a.take(16).collect())));
+    std::thread::spawn(move || {
+        let found = (name.as_str(), port).to_socket_addrs().map(|a| a.take(16).collect());
+        RUNNING.fetch_sub(1, Ordering::Relaxed);
+        tx.send(found)
+    });
     rx.recv_timeout(left(end)?).map_err(|_| Error::from(ErrorKind::TimedOut))?
 }
 
@@ -149,6 +162,9 @@ pub fn ask(addresses: &[SocketAddr], secure: Option<&str>, request: Request<()>,
             return Ok(answer);
         }
         if used == 0 && n == 0 {
+            if data.len() > HEAD {
+                return Err(Error::other("the answer makes no sense")); // Such as the size of a chunk that never ends.
+            }
             let open = match more(&mut data) {
                 // Many servers close without saying goodbye first.
                 Err(e) if e.kind() == ErrorKind::UnexpectedEof => false,

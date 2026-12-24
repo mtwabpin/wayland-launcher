@@ -5,6 +5,8 @@ mod lua;
 mod names;
 mod sandbox;
 
+pub use names::ALL as FUNCTIONS;
+
 use launcher_wire::{self as wire, Event, Start};
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};

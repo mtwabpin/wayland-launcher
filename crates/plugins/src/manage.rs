@@ -1,6 +1,6 @@
 //! The command `plugin`: see what is installed, agree to permissions, switch on and off, make a new one.
 use crate::host::{Host, Plugin, Status};
-use crate::{files, manifest, templates};
+use crate::{ask, files, manifest, templates};
 use launcher_core::entry::clean;
 use launcher_core::{Block, Call, CommandInfo, Line, Output, Span, Tone};
 use serde_json::Value;
@@ -164,8 +164,7 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
     let ids: Vec<&str> = match which {
         [] => wants.iter().map(|w| w.id).filter(|id| *id != "exec").collect(),
         ["files", path] => {
-            let taken: Vec<PathBuf> = host.own.iter().cloned().chain(host.plugins().iter().map(|p| p.folder.clone())).collect();
-            folder = Some(files::check_choice(&home(path), &taken)?);
+            folder = Some(files::check_choice(&home(path), &host.taken())?);
             vec!["files"]
         }
         ["files"] if p.choice().folders.is_empty() => {
@@ -248,7 +247,7 @@ fn set(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), Strin
     Ok(())
 }
 
-fn home(path: &str) -> PathBuf {
+pub fn home(path: &str) -> PathBuf {
     match (path.strip_prefix("~/").or((path == "~").then_some("")), std::env::var_os("HOME")) {
         (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
         _ => PathBuf::from(path),
@@ -311,7 +310,11 @@ fn add(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
     host.reload();
     refresh(host);
     let p = host.plugin(&m.id).ok_or("the plugin can't be read")?;
-    show(host, &p, out)
+    show(host, &p, out)?;
+    if matches!(p.status(), Status::Asks(_)) {
+        ask::show(host, &p, None);
+    }
+    Ok(())
 }
 
 fn remove(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), String> {

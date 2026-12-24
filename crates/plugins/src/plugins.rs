@@ -6,8 +6,8 @@ use crate::http::Http;
 use crate::process::{End, Wake};
 use crate::run::{Limits, Run, Stop};
 use crate::screen::Target;
-use crate::{api, manage, values};
-use launcher_core::{Activation, After, Call, CommandInfo, Engine, Item, NAME, Output, Provider, Query, Source, paths};
+use crate::{api, ask, manage, page, values};
+use launcher_core::{Activation, After, Call, CommandInfo, Engine, Item, NAME, Output, PageEvent, Provider, Query, Source, paths};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::mpsc::RecvTimeoutError;
@@ -72,14 +72,15 @@ impl Plugins {
     fn command(&self, plugin: &Arc<Plugin>, name: &str, args: Vec<Value>, activation: &Activation, out: &Output) -> Result<(), String> {
         plugin.ready()?;
         let result = Run::new(&self.host, plugin, Target::Entry(out.clone()), Wake::new()?).and_then(|mut run| {
-            run.activation = activation.clone();
-            let value = run.event("command", name, args, self.host.limits())?;
+            (run.activation, run.asked) = (activation.clone(), true);
+            let value = run.event("command", name, args, self.host.limits()).inspect_err(|_| leave(&run))?;
             // A command can simply return its text.
             match value {
                 Value::String(text) => out.text(&text),
                 Value::Number(n) => out.text(&n.to_string()),
                 _ => {}
             }
+            stay(run);
             Ok(())
         });
         match result {
@@ -106,6 +107,18 @@ impl Plugins {
             text.strip_prefix(&search.prefix)?.strip_prefix(' ')?.trim_start()
         };
         (rest.chars().count() >= search.min).then_some(rest)
+    }
+}
+
+/// The page of a run that ended well stays open, and its worker with it.
+fn stay(run: Run) {
+    if run.screen.page.is_some() {
+        std::thread::spawn(move || page::stay(run));
+    }
+}
+fn leave(run: &Run) {
+    if let Some(p) = &run.screen.page {
+        page::close(&run.host, p.id);
     }
 }
 
@@ -145,7 +158,9 @@ impl Provider for Plugins {
         let _ = self.host.engine.set(engine);
         self.background.event("start");
         if let Err(e) = self.background.start() {
-            eprintln!("timers and events of plugins don't work: {e}");
+            use std::io::Write;
+            // eprintln! would panic when the log's disk is full.
+            let _ = writeln!(std::io::stderr(), "timers and events of plugins don't work: {e}");
         }
     }
 
@@ -197,6 +212,10 @@ impl Provider for Plugins {
             return manage::run(&self.host, call, out);
         }
         let plugin = self.host.by_command(&call.name).ok_or_else(|| format!("no plugin has the command “{}” any more", call.name))?;
+        if let Status::Asks(_) = plugin.status() {
+            // With a pipe the text from before it would be lost, so then the user types it again.
+            ask::show(&self.host, &plugin, call.input.is_none().then(|| call.line.clone()));
+        }
         let more = json!({ "rest": call.rest, "input": call.input });
         self.command(&plugin, &call.name, vec![json!(call.args), more], &call.activation, out)
     }
@@ -233,9 +252,13 @@ impl Provider for Plugins {
         }
         let target = Target::Later { engine: self.host.engine(), input: plugin.name().into(), source: Source::User, made: None };
         let result = Run::new(&self.host, &plugin, target, Wake::new()?).and_then(|mut run| {
-            run.activation = activation.clone();
+            (run.activation, run.asked) = (activation.clone(), true);
             let result = run.event("event", "activate", vec![todo["data"].clone()], self.host.limits());
             run.screen.finish(None);
+            match &result {
+                Ok(_) => stay(run),
+                Err(_) => leave(&run),
+            }
             result
         });
         match result {
@@ -244,7 +267,12 @@ impl Provider for Plugins {
         }
     }
 
+    fn page_event(&self, page: u64, event: PageEvent) {
+        self.host.page_event(page, event);
+    }
+
     fn opened(&self) {
+        self.host.shown();
         self.background.event("opened");
         for p in self.host.plugins() {
             if p.ready().is_ok_and(|m| m.search.is_some()) {

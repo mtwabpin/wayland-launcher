@@ -125,6 +125,20 @@ pub fn write(folders: &[PathBuf], path: &str, text: &str) -> Result<(), String> 
     result.map_err(|e| format!("{path}: {e}"))
 }
 
+/// The path of a picture in a plugin's own folder, for the window to load.
+pub fn picture(folder: &Path, name: &str) -> Result<PathBuf, String> {
+    let ending = Path::new(name).extension().and_then(OsStr::to_str).unwrap_or_default().to_ascii_lowercase();
+    if !["png", "jpg", "jpeg", "webp", "gif"].contains(&ending.as_str()) {
+        return Err(format!("{name}: a picture is a png, jpg, webp or gif file"));
+    }
+    let (base, rest) = place(&[folder.into()], name)?;
+    let meta = open_beneath(&base, rest, libc::O_RDONLY, 0)?.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > LIMIT as u64 {
+        return Err(format!("{name}: a picture is a file of {} MB at most", LIMIT >> 20));
+    }
+    Ok(folder.join(rest))
+}
+
 /// Can the user give this folder to a plugin? Not one that holds the launcher's own files or lies in them: with those a plugin could
 /// give itself more rights. That rules out the whole home folder too.
 pub fn check_choice(folder: &Path, own: &[PathBuf]) -> Result<PathBuf, String> {

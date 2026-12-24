@@ -2,7 +2,7 @@
 use crate::host::Plugin;
 use crate::run::{Run, Stop};
 use crate::values::{Args, any_text, block, list, object, tone};
-use crate::{exec, files, http, manifest, time};
+use crate::{exec, files, http, manifest, page, time};
 use launcher_core::entry::clean;
 use launcher_core::Event;
 use serde::Deserialize;
@@ -40,6 +40,7 @@ fn call(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
         "exec" => return program(run, a),
         "files.read" | "files.list" | "files.write" => return file(run, a),
         name if name.starts_with("out.") => output(run, a),
+        name if name.starts_with("page.") => page::call(run, name, a.list),
         name if name.starts_with("store.") => store(run, a),
         name if name.starts_with("time.") => clock(a),
         _ => simple(run, a),
