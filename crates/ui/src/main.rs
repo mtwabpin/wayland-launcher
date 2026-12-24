@@ -30,6 +30,9 @@ struct Args {
     /// For tests: the window's thread hangs after so many seconds.
     #[cfg(debug_assertions)]
     hang: Option<f32>,
+    /// For tests: the connection to the compositor ends after so many seconds.
+    #[cfg(debug_assertions)]
+    lose: Option<f32>,
 }
 
 fn args() -> Result<Args, String> {
@@ -41,6 +44,8 @@ fn args() -> Result<Args, String> {
         sample: None,
         #[cfg(debug_assertions)]
         hang: None,
+        #[cfg(debug_assertions)]
+        lose: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -59,6 +64,8 @@ fn args() -> Result<Args, String> {
             #[cfg(debug_assertions)]
             "--hang" => out.hang = Some(value()?.parse().map_err(|_| "--hang needs a number")?),
             #[cfg(debug_assertions)]
+            "--lose" => out.lose = Some(value()?.parse().map_err(|_| "--lose needs a number")?),
+            #[cfg(debug_assertions)]
             "--sample" => out.sample = Some(value()?.into()),
             other => return Err(format!("unknown flag {other}. There are --show, --seconds N and --keyboard exclusive|on-demand|none")),
         }
@@ -70,6 +77,18 @@ fn args() -> Result<Args, String> {
 pub fn leave(code: i32) -> ! {
     // SAFETY: always sound.
     unsafe { libc::_exit(code) }
+}
+
+/// Ends with an error, so that whoever started us can do it again.
+fn lost(panel: &Panel) {
+    let why = panel.wayland.as_ref().and_then(|w| w.complaint()).map(|w| format!(": {w}")).unwrap_or_default();
+    launcher_core::complain(format!("the connection to the compositor has ended{why}"));
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(10));
+        leave(1)
+    });
+    panel.engine.end();
+    leave(1)
 }
 
 type Started = (Arc<Engine>, async_channel::Receiver<Event>);
@@ -141,6 +160,23 @@ fn main() {
             })
             .detach();
         }
+        #[cfg(debug_assertions)]
+        if let Some(seconds) = args.lose {
+            let panel = panel.clone();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_secs_f32(seconds)).await;
+                cx.update(|cx| panel.read(cx).wayland.iter().for_each(|w| w.lose()));
+            })
+            .detach();
+        }
+        // Every other end goes through `leave`. Here GPUI has stopped by itself, because the compositor is gone or has closed our connection.
+        // What GPUI cleans up next would still use it, and crash.
+        let last = panel.clone();
+        cx.on_app_quit(move |cx| {
+            lost(last.read(cx));
+            async {}
+        })
+        .detach();
         let typing = panel.clone();
         cx.spawn(async move |cx| {
             while let Ok(found) = finds.recv().await {

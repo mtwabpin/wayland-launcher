@@ -75,52 +75,34 @@ inside() {
 
   held
 
-  # A window that hangs must not keep the keyboard.
+  # The same with its window on the screen.
   "$bin/launcher-ui" --seconds 60 --show --hang 8 2> "$out/hang" &
   say "a window that will hang is shown" until_yes 8 there launcher
   say "it is gone after a few seconds" until_yes 25 gone
   say "because the program ended itself" grep -q hangs "$out/hang"
 }
 
-# The launcher key is Super+D here, and Super with any other letter leaves a file: a letter that the compositor took.
-taken() { [[ -n $(ls "$out/taken") ]]; }
-fresh() { "$bin/launcher" hide; until_yes 3 gone; sleep 0.2; rm -f "$out"/taken/*; }
+# The launcher key is Super+D here, and Super+F leaves a file. Letters typed while Super is still down go to the compositor's shortcuts, as with any
+# program: docs/DECISIONS.md says why.
+fresh() { "$bin/launcher" hide; until_yes 3 gone; sleep 0.2; }
 held() {
-  "$bin/launcher-ui" --seconds $((90 + rounds * 5)) 2>/dev/null & local pid=$! i from got lost whole=0 early=0 wrong=0 all=abcefghijklmn
-  sleep 2; "$bin/launcher" show; until_yes 8 there launcher
-  # Letters with Super still down. As above, only the first ones may come too early. The compositor gets its shortcuts back 0.6 s after the launcher has
-  # the keyboard, so a round that took longer says nothing. The line for the shell is added once Super is up.
-  for ((i = 0; i < rounds; i++)); do
-    fresh; : > "$out/same"; from=${EPOCHREALTIME/./}
-    wtype -M logo -k d -s 200 -d 2 $all -m logo; from=$((${EPOCHREALTIME/./} - from))
-    if ((from > 600000)); then echo "  round $i with Super: too slow to say anything"; continue; fi
-    until_yes 3 there launcher; sleep 0.3; wtype -k Home '$ echo ' -k End " >> $out/same" -k Return
-    until_yes 2 test -s "$out/same" || true; sleep 0.1
-    got=$(cat "$out/same"); lost=$(cd "$out/taken"; printf %s *); [[ $lost != '*' ]] || lost=
-    if [[ $got == "$all" && -z $lost ]]; then whole=$((whole + 1)); elif [[ $lost$got == "$all" ]]; then early=$((early + 1))
-    else wrong=$((wrong + 1)); echo "  round $i with Super: the compositor took '$lost', prompt '$got'"; fi
-  done
-  say "typed with Super still down: $whole whole, the first letters too early in $early, others lost in $wrong" test "$wrong" = 0
+  "$bin/launcher-ui" --seconds 60 2>/dev/null & local pid=$!
+  sleep 2; "$bin/launcher" show; until_yes 8 there launcher || true
+  wtype -M logo -k f -m logo
+  say "with Super down the compositor's own shortcuts work" until_yes 3 test -e "$out/taken"
   fresh; wtype -M logo -k d -s 900 -k d -m logo
-  say "a moment later the launcher key closes it, with Super still down" until_yes 3 gone
+  say "the launcher key pressed again closes it, with Super still down" until_yes 3 gone
   fresh; wtype -M logo -k d -m logo -s 300 -M logo -k d -m logo
-  say "and at once when Super was up in between" until_yes 3 gone
-  fresh; wtype -M logo -k d -s 1500 -k g -m logo
-  say "with Super held down the compositor gets its shortcuts back" until_yes 1 taken
-  fresh; wtype -M logo -k d -s 560 -k f -m logo & until_yes 1 there launcher || true; kill -9 $pid; wait $!
-  say "at once when the launcher ends" until_yes 1 taken
-  "$bin/launcher-ui" --seconds 60 --hang 3 2> "$out/hidden" & pid=$!; sleep 6; rm -f "$out"/taken/*
-  wtype -M logo -k d -s 1500 -k f -m logo
-  say "and also when it hangs" until_yes 1 taken
-  say "which leaves nothing on the screen" until_yes 17 gone
-  say "and the program ends, so that the next start is a fresh one" until_yes 17 ended $pid
-  LAUNCHER_HANG=1 "$bin/launcher-ui" --seconds 60 2>/dev/null & pid=$!; sleep 4; rm -f "$out"/taken/*
-  wtype -M logo -k d -s 1500 -k f -m logo
-  say "the same when it hangs with its window open" until_yes 1 taken
-  say "that program ends too" until_yes 17 ended $pid
+  say "and with Super up in between" until_yes 3 gone
+  "$bin/launcher" quit; until_yes 10 ended $pid || true
+
+  # A window that hangs must not keep the keyboard, nor keep the next launcher from starting.
+  "$bin/launcher-ui" --seconds 60 --hang 3 2>/dev/null & pid=$!; sleep 6; wtype -M logo -k d -m logo; sleep 0.5
+  say "a launcher that hangs is asked to show itself, and leaves nothing on the screen" until_yes 17 gone
+  say "it ends, so that the next start is a fresh one" until_yes 17 ended $pid
   # Hidden again before anybody noticed that it hangs.
   "$bin/launcher-ui" --seconds 60 --hang 3 2>/dev/null & pid=$!; sleep 6; "$bin/launcher" show; "$bin/launcher" hide
-  say "and one that was hidden at once" until_yes 17 ended $pid
+  say "also when it was hidden at once" until_yes 17 ended $pid
   "$bin/launcher-ui" --seconds 60 --hang 3 2>/dev/null & pid=$!; sleep 6; "$bin/launcher" quit 2>/dev/null || true
   say "quit ends one that hangs" until_yes 12 ended $pid
 }
@@ -145,11 +127,11 @@ if [[ ${1:-} == inside ]]; then
   [[ ${XDG_RUNTIME_DIR:-} == */nested.*/run ]] || { echo "only inside tools/nested" >&2; exit 2; }
   inside; echo "the end"; exit
 fi
-export rounds=${1:-50} GAPS=${GAPS:-} out; out=$(mktemp -d "$TMPDIR/keys.XXXXXX"); mkdir "$out/taken"
+export rounds=${1:-50} GAPS=${GAPS:-} out; out=$(mktemp -d "$TMPDIR/keys.XXXXXX")
 printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n[keybinds]\n' > "$out/nested.toml"
 echo "\"Mod+D\" = { action = \"spawn $bin/launcher toggle\", repeat = false }" >> "$out/nested.toml"
-for key in {A..C} {E..Z}; do echo "\"Mod+$key\" = { action = \"spawn touch $out/taken/${key,}\", repeat = false }"; done >> "$out/nested.toml"
-"$root/tools/nested" -t $((320 + rounds * 22)) -o "${OUTPUTS:-1}" -c "$out/nested.toml" -- bash "$self" inside > "$out/said" 2>&1 || true
+echo "\"Mod+F\" = { action = \"spawn touch $out/taken\", repeat = false }" >> "$out/nested.toml"
+"$root/tools/nested" -t $((300 + rounds * 16)) -o "${OUTPUTS:-1}" -c "$out/nested.toml" -- bash "$self" inside > "$out/said" 2>&1 || true
 grep -E '^  (ok|FAIL|round)' "$out/said" || true
 grep -q '^the end$' "$out/said" || { echo "  FAIL  it stopped before the end: $out/said"; exit 1; }
 ! grep -q FAIL "$out/said"

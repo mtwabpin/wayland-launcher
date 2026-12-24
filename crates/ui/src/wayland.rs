@@ -5,13 +5,10 @@ use gpui_kit::{Bounds, Pixels, Window};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use std::sync::{Arc, Mutex};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
     backend::{Backend, ObjectId},
     globals::{GlobalListContents, registry_queue_init},
     protocol::{wl_callback::{self, WlCallback}, wl_compositor::WlCompositor, wl_keyboard, wl_region::WlRegion, wl_registry, wl_seat, wl_surface::WlSurface},
-};
-use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
-    zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1, zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
 };
 use wayland_protocols::{
     ext::background_effect::v1::client::{
@@ -23,6 +20,7 @@ use wayland_protocols::{
         xdg_activation_v1::XdgActivationV1,
     },
 };
+use xkbcommon::xkb;
 
 pub struct Wayland {
     connection: Connection,
@@ -32,17 +30,6 @@ pub struct Wayland {
     seat: Option<wl_seat::WlSeat>,
     activation: Option<XdgActivationV1>,
     effects: Option<ExtBackgroundEffectManagerV1>,
-    inhibit: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
-}
-
-/// While it exists, the compositor's own shortcuts are off in our window.
-pub struct ShortcutsOff(ZwpKeyboardShortcutsInhibitorV1, Connection);
-
-impl Drop for ShortcutsOff {
-    fn drop(&mut self) {
-        self.0.destroy();
-        let _ = self.1.flush();
-    }
 }
 
 #[derive(Default)]
@@ -52,13 +39,17 @@ struct State {
     serial: Option<u32>,
     token: Option<String>,
     shown: bool,
+    /// The keys that are Enter, as the compositor numbers them. None when it didn't tell.
+    enter_keys: Option<Vec<u32>>,
+    /// How often one of them was pressed, less those that were asked for.
+    enters: u32,
 }
 
 impl Wayland {
     /// None on anything but Wayland, or when the compositor lacks the basics.
     pub fn new(window: &Window) -> Option<Arc<Wayland>> {
         let RawDisplayHandle::Wayland(display) = window.display_handle().ok()?.as_raw() else { return None };
-        // SAFETY: GPUI keeps this connection open until the process ends.
+        // SAFETY: GPUI keeps this connection open until the process ends, because main.rs ends it before GPUI cleans up.
         let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
         let connection = Connection::from_backend(backend);
         let (globals, mut queue) = registry_queue_init::<State>(&connection).ok()?;
@@ -70,13 +61,26 @@ impl Wayland {
             compositor: globals.bind(&handle, 1..=5, ()).ok()?,
             activation: globals.bind(&handle, 1..=1, ()).ok(),
             effects: globals.bind(&handle, 1..=1, ()).ok(),
-            inhibit: globals.bind(&handle, 1..=1, ()).ok(),
             seat,
             connection,
             queue: Mutex::new((queue, state)),
             handle,
         };
         Some(Arc::new(wayland))
+    }
+
+    /// What the compositor has closed the connection for, if it said so.
+    pub fn complaint(&self) -> Option<String> {
+        let _ = self.connection.flush(); // Finds out.
+        self.connection.protocol_error().map(|e| format!("error {} of {}", e.code, e.object_interface))
+    }
+
+    /// For tests: as if the compositor were gone.
+    #[cfg(debug_assertions)]
+    pub fn lose(&self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the file is open as long as the connection is there.
+        unsafe { libc::shutdown(self.connection.backend().poll_fd().as_raw_fd(), libc::SHUT_RDWR) };
     }
 
     /// Handles what has arrived. Without it, events would pile up while the user types.
@@ -87,15 +91,25 @@ impl Wayland {
         }
     }
 
-    pub fn shortcuts_off(&self, surface: &WlSurface) -> Option<ShortcutsOff> {
-        let inhibitor = self.inhibit.as_ref()?.inhibit_shortcuts(surface, self.seat.as_ref()?, &self.handle, ());
-        Some(ShortcutsOff(inhibitor, self.connection.clone()))
-    }
-
     /// From now until `shown`: whether the picture that is drawn next has been on the screen.
     pub fn tell_when_shown(&self, surface: &WlSurface) {
         self.queue.lock().unwrap().1.shown = false;
         surface.frame(&self.handle, ());
+    }
+
+    /// Whether an Enter that GPUI reports comes from a finger. While the key is held down, GPUI makes up more of them.
+    pub fn entered(&self) -> bool {
+        self.drain();
+        let state = &mut self.queue.lock().unwrap().1;
+        let real = state.enters > 0 || state.enter_keys.is_none();
+        state.enters = state.enters.saturating_sub(1);
+        real
+    }
+
+    /// A new window: what was pressed before is of no interest.
+    pub fn forget_enters(&self) {
+        self.drain();
+        self.queue.lock().unwrap().1.enters = 0;
     }
 
     pub fn shown(&self) -> bool {
@@ -178,6 +192,26 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
         if let wl_keyboard::Event::Enter { serial, .. } | wl_keyboard::Event::Key { serial, .. } = event {
             state.serial = Some(serial);
         }
+        match event {
+            wl_keyboard::Event::Key { key, state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } => {
+                state.enters += state.enter_keys.as_ref().is_some_and(|keys| keys.contains(&key)) as u32;
+            }
+            // Not the usual numbers: a key may be made an Enter, and a program that types makes up its own.
+            wl_keyboard::Event::Keymap { format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1), fd, size } => {
+                let context = xkb::Context::new(xkb::CONTEXT_NO_DEFAULT_INCLUDES);
+                state.enter_keys = crate::keys::keymap(&context, fd, size).map(|map| {
+                    let mut keys = vec![];
+                    map.key_for_each(|map, key| {
+                        let is_enter = |layout| map.key_get_syms_by_level(key, layout, 0).iter().any(|s| [xkb::keysyms::KEY_Return, xkb::keysyms::KEY_KP_Enter].contains(&s.raw()));
+                        if (0..map.num_layouts_for_key(key)).any(is_enter) {
+                            keys.push(key.raw().saturating_sub(8));
+                        }
+                    });
+                    keys
+                });
+            }
+            _ => {}
+        }
     }
 }
 
@@ -212,8 +246,6 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(_: &mut State, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<State>) {}
 }
 
-delegate_noop!(State: ZwpKeyboardShortcutsInhibitManagerV1);
-delegate_noop!(State: ignore ZwpKeyboardShortcutsInhibitorV1);
 delegate_noop!(State: WlCompositor);
 delegate_noop!(State: WlRegion);
 delegate_noop!(State: XdgActivationV1);

@@ -2,7 +2,7 @@
 mod pages;
 
 use launcher_core::{
-    Action, Activation, After, Block, Call, Engine, Event, Icon, Item, Kind, Line, Output, PageEvent, Provider, Query, Span, Tone, config::Config, store::Memory, theme::Theme,
+    Action, Activation, Choice, After, Block, Call, Engine, Event, Icon, Item, Kind, Line, Output, PageEvent, Provider, Query, Span, Tone, config::Config, store::Memory, theme::Theme,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock, Weak};
@@ -11,7 +11,20 @@ use std::{path::PathBuf, time::Duration};
 pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
     let wanted = std::env::var("SAMPLE_THEME").unwrap_or_default();
     let theme = Theme::built_in().into_iter().find(|t| t.name == wanted).unwrap_or_default();
-    Engine::new(Config { theme, ..Config::default() }, Arc::new(Memory::default()), vec![Arc::new(Sample(icons, OnceLock::new()))])
+    let key = icons.join("toggle");
+    let started = Engine::new(Config { theme, ..Config::default() }, Arc::new(Memory::default()), vec![Arc::new(Sample(icons, OnceLock::new()))]);
+    // There is no socket. Whoever makes this file presses the launcher's key.
+    let engine = Arc::downgrade(&started.0);
+    std::thread::spawn(move || {
+        while let Some(engine) = engine.upgrade() {
+            if std::fs::remove_file(&key).is_ok() {
+                engine.send(Event::Toggle { token: None });
+            }
+            drop(engine);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    });
+    started
 }
 
 struct Sample(PathBuf, OnceLock<Weak<Engine>>);
@@ -94,13 +107,19 @@ impl Provider for Sample {
         if text == "12 * 7.5" {
             out.push(own("90", "Sum", Kind::Answer, "sum", 2000));
         }
+        if text == "off now" {
+            out.push(Item { choice: Choice::Careful, ..own("Switch it off now?", "Not really", Kind::Command, "command", 2000) });
+        }
+        if text == "hand" {
+            out.push(Item { choice: Choice::ByHand, ..self.app("By hand", "Fits only somehow", vec![], 100) });
+        }
         if let Some(line) = text.strip_prefix('$') {
             out.push(own(line.trim(), "Output goes in the log", Kind::Command, "terminal", 2000));
         }
         out
     }
     fn accepts(&self, line: &str) -> bool {
-        line.starts_with('$') || ["page ", "later "].iter().any(|p| line.starts_with(p)) || line == "12 * 7.5"
+        line.starts_with('$') || ["page ", "later "].iter().any(|p| line.starts_with(p)) || ["12 * 7.5", "off", "off now"].contains(&line)
     }
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
         println!("ran {}", call.line);
@@ -126,6 +145,8 @@ impl Provider for Sample {
         }
         match call.line.as_str() {
             "12 * 7.5" => out.big("90"),
+            // Asks first, by putting the answer into the prompt.
+            "off" => self.1.get().and_then(Weak::upgrade).ok_or("too late")?.send(Event::Fill("off now".into())),
             "$ many" => {
                 let b = out.block(Block::Output(vec![]));
                 for i in 0..400 {

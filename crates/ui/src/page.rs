@@ -8,7 +8,8 @@ mod shader;
 mod state;
 mod view;
 
-use crate::panel::{self, Panel};
+use crate::panel::Panel;
+use ashpd::desktop::file_chooser::{FileChooserProxy, SelectedFiles};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{prelude::*, *};
 use launcher_core::Event;
@@ -303,35 +304,61 @@ impl Panel {
         }
     }
 
-    /// Ask for a file or folder. The dialog takes the keyboard, so the launcher hides, and comes back when there is an answer.
+    /// Ask for a file or folder. The launcher lies above every window and holds the keyboard, so it hides until there is an answer.
     fn page_pick(&mut self, card: usize, field: usize, cx: &mut Context<Self>) {
         let Some(open) = &self.page else { return };
         let Some(name) = open.state.name(Stop::Field(card, field)) else { return };
         let folder = open.state.field(card, field).is_some_and(|f| matches!(f.input, Input::Folder(_)));
-        let options = PathPromptOptions { files: !folder, directories: folder, multiple: false, prompt: None };
         let id = (open.state.page.provider.clone(), open.state.page.id);
-        let answer = cx.prompt_for_paths(options);
+        let engine = self.engine.clone();
+        let answer = cx.background_executor().spawn(async move { choose(folder, || engine.send(Event::Hide)).await });
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
-            let Some(this) = this.upgrade() else { return };
-            this.update(cx, |this, cx| {
+            let _ = this.update(cx, |this, cx| {
                 let Some(open) = this.page.as_mut().filter(|o| o.is(&id.0, id.1)) else { return };
                 let Some(stop) = open.state.find(&name) else { return };
                 match answer {
-                    Ok(Ok(Some(paths))) => {
-                        let path = paths.first().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                    Ok(Some(path)) => {
                         this.page_typed(&name, &path, cx);
                         this.page_text_done(&name);
                     }
-                    Ok(Err(e)) => open.state.warn(stop, &format!("Type the path here. There is no window to choose one with: {e}")),
-                    _ => {}
+                    Ok(None) => {}
+                    Err(e) => {
+                        launcher_core::complain(format!("no dialog for files: {e}"));
+                        open.state.warn(stop, "Type the path here. No program that shows files has answered.");
+                        open.reveal.set(true);
+                    }
                 }
+                this.engine.send(Event::Show { token: None, text: None });
                 cx.notify();
             });
-            cx.update(|cx| panel::show(&this, None, cx));
         })
         .detach();
     }
+}
+
+/// GPUI's own way makes our window the parent of the dialog. Only a normal window may be one, and for ours the compositor ends the connection.
+async fn choose(folder: bool, hide: impl FnOnce()) -> Result<Option<String>, ashpd::Error> {
+    // Without a program that shows dialogs, this is what fails.
+    FileChooserProxy::new().await?.get_property::<u32>("version").await?;
+    hide();
+    let title = if folder { "Choose a folder" } else { "Choose a file" };
+    let request = SelectedFiles::open_file().title(title).directory(folder).multiple(false).send().await?;
+    Ok(request.response().ok().and_then(|files| path(files.uris().first()?.as_str())))
+}
+
+/// The path in the address of a file.
+fn path(uri: &str) -> Option<String> {
+    let rest = uri.strip_prefix("file://")?;
+    let mut bytes = rest[rest.find('/')?..].bytes();
+    let mut out = vec![];
+    while let Some(byte) = bytes.next() {
+        out.push(match byte {
+            b'%' => u8::from_str_radix(str::from_utf8(&[bytes.next()?, bytes.next()?]).ok()?, 16).ok()?,
+            other => other,
+        });
+    }
+    String::from_utf8(out).ok()
 }
 
 fn make(name: Name, text: String, hint: String, many: bool, window: &mut Window, cx: &mut Context<Panel>) -> Text {
@@ -365,5 +392,19 @@ fn make(name: Name, text: String, hint: String, many: bool, window: &mut Window,
             heard(this, &name, event, text, cx);
         });
         Text { input: Field::One(input), _events: events }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path;
+
+    #[test]
+    fn addresses_of_files() {
+        assert_eq!(path("file:///home/a%20b/%C3%A4.png").as_deref(), Some("/home/a b/ä.png"));
+        assert_eq!(path("file://host/tmp/x").as_deref(), Some("/tmp/x"));
+        for bad in ["https://example.org/x", "file://", "file:///x%2", "file:///x%zz", "file:///%ff"] {
+            assert_eq!(path(bad), None, "{bad}");
+        }
     }
 }

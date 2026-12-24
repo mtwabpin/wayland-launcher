@@ -1,14 +1,14 @@
 //! The panel: prompt, results, the log and key hints. One for the whole life of the program; its window comes and goes.
 use crate::icons::{Icons, Room};
-use crate::keys::{Found, HELD, Keys};
+use crate::keys::{Found, Keys};
 use crate::log::{Log, items};
 use crate::look::{MONO, Look, SANS, icon};
 use crate::menu::Menu;
-use crate::wayland::{Shape, ShortcutsOff, Wayland};
+use crate::wayland::{Shape, Wayland};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::{prelude::*, *};
-use launcher_core::{Action, Activation, Engine, EntryId, Event, Icon, Item, Kind, NAME, Source, State};
+use launcher_core::{Action, Activation, Choice, Engine, EntryId, Event, Icon, Item, Kind, NAME, Source, State};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::{Duration, Instant}};
 
@@ -30,7 +30,7 @@ const PAGE: usize = 60;
 pub struct Panel {
     pub engine: Arc<Engine>,
     keyboard: KeyboardInteractivity,
-    wayland: Option<Arc<Wayland>>,
+    pub wayland: Option<Arc<Wayland>>,
     pub icons: Icons,
     /// Whether the window should be there. It opens with a delay, and may be wanted no more by then.
     wanted: Arc<AtomicBool>,
@@ -54,8 +54,10 @@ pub struct Panel {
     picked: bool,
     /// The key at hand was typed before its results could be seen.
     blind: bool,
-    /// Since when the row that searches the web has been on the screen: for which search, in which place, and the time.
-    web_row: Option<(u64, usize, Instant)>,
+    /// Since when the rows that ask for care have been on the screen, by their places in the results of this search.
+    drawn: (u64, Vec<(usize, Instant)>),
+    /// Since when a text that the launcher itself put into the prompt is there.
+    filled: Option<Instant>,
     /// Enter, or another key that needs the results, was pressed before they were there. It waits, and so does what was typed after it.
     waiting: Vec<Keystroke>,
     /// Something was activated, and neither has the window hidden nor an answer come. A second Enter must not start it twice.
@@ -278,7 +280,8 @@ impl Panel {
             selected: None,
             picked: false,
             blind: false,
-            web_row: None,
+            drawn: (0, vec![]),
+            filled: None,
             waiting: vec![],
             sent: false,
             pins: vec![],
@@ -352,38 +355,9 @@ impl Panel {
         if let (Some(wayland), Some(open)) = (&self.wayland, &self.window) && let Some(shape) = &open.shape {
             let surface = &shape.borrow().surface;
             wayland.tell_when_shown(surface);
-            if self.keys.as_ref().is_some_and(Keys::held) && let Some(off) = wayland.shortcuts_off(surface) {
-                self.until_released(off, window, cx);
-            }
+            wayland.forget_enters();
         }
         self.settle_when_shown(window, cx);
-    }
-
-    /// The window goes on with what keys.rs has begun: the compositor's shortcuts are off while Super is still down.
-    fn until_released(&self, off: ShortcutsOff, window: &mut Window, cx: &mut Context<Self>) {
-        // They come back on time even if this thread hangs.
-        let (released, wait) = std::sync::mpsc::channel::<()>();
-        std::thread::spawn(move || {
-            let _ = wait.recv_timeout(HELD);
-            drop(off);
-        });
-        let still = |this: &mut Self, window: &mut Window, _: &mut Context<Self>| {
-            this.window.is_some() && this.keys.as_ref().is_some_and(Keys::held) && (!window.is_window_active() || window.modifiers().platform)
-        };
-        cx.spawn_in(window, async move |this, cx| {
-            // Twice, because a window may learn that it has the keyboard before it learns which keys are down.
-            let mut up = 0;
-            while up < 2 {
-                up = if this.update_in(cx, still).unwrap_or(false) { 0 } else { up + 1 };
-                cx.background_executor().timer(Duration::from_millis(20)).await;
-            }
-            drop(released);
-        })
-        .detach();
-        #[cfg(debug_assertions)]
-        if std::env::var_os(format!("{}_HANG", NAME.to_uppercase())).is_some() {
-            std::thread::sleep(Duration::from_secs(3600)); // For keys.sh.
-        }
     }
 
     /// Only a window that is on the screen can take the keyboard. Letting go of it earlier would give it to the program below. Compositors
@@ -431,7 +405,9 @@ impl Panel {
         if self.page.is_some() {
             // As if it had been typed into the window, once this one is drawn and can take it.
             let key = key.clone();
-            return window.defer(cx, move |window, cx| drop(window.dispatch_keystroke(key, cx)));
+            return window.defer(cx, move |window, cx| {
+                window.dispatch_keystroke(key, cx);
+            });
         }
         if self.window.is_none() || self.key(key, window, cx) {
             return;
@@ -499,6 +475,7 @@ impl Panel {
             Event::Fill(text) => {
                 if let Some(window) = window {
                     self.fill(&text, window, cx);
+                    self.filled = Some(Instant::now());
                 }
             }
             Event::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
@@ -530,6 +507,7 @@ impl Panel {
         self.entry = None;
         self.copied = None;
         self.menu = None;
+        self.filled = None;
         self.sent = false;
         if let Some(w) = &self.wayland {
             w.drain();
@@ -565,6 +543,8 @@ impl Panel {
         }
         // More results for the same text: stay on the item that was chosen.
         let chosen = self.selected.filter(|_| self.answered == search && self.picked).and_then(|i| self.items.get(i)).map(|i| i.id.clone());
+        let same = |i: &usize| self.items.get(*i).map(|o| &o.id) == items.get(*i).map(|n| &n.id);
+        self.drawn.1.retain(|(i, _)| same(i));
         self.items = items;
         let kept = chosen.and_then(|id| self.items.iter().position(|i| i.id == id));
         self.picked = kept.is_some();
@@ -612,11 +592,18 @@ impl Panel {
             }
             return;
         }
+        // The launcher has put this text here, perhaps a question. Without its results nobody knows what it would do.
+        if self.filled.is_some() && self.answered != self.search {
+            return;
+        }
+        if let Some(row) = self.selected.filter(|_| self.answered == self.search) && self.items.get(row).is_some_and(careful) && !self.read(row) {
+            return;
+        }
         // Results of another text say nothing about this one. And a line that is run as it stands keeps the space it may start with, which
         // leaves it out of the history.
         let itself = |item: &Item| matches!(&item.action, Action::Run(line) if line.trim() == self.text.trim());
-        // What was typed is sent to a search engine only by those who have seen that row, and chosen it.
-        let meant = |item: &Item| item.kind != Kind::Web || self.picked && !self.blind;
+        // What was typed is sent to a search engine only by those who have chosen that row.
+        let meant = |item: &Item| item.kind != Kind::Web || self.picked;
         let chosen = self.selected.and_then(|i| self.items.get(i));
         match chosen.filter(|item| self.answered == self.search && meant(item) && !itself(item)).cloned() {
             Some(item) if !self.text.trim_start().starts_with('$') => self.activate(item, 0, window, cx),
@@ -657,13 +644,16 @@ impl Panel {
         if self.sent {
             return;
         }
-        self.sent = matches!(action, Action::Activate(_));
+        // An answer to a question may come too early for the one who asked. Then the question stays.
+        let answer = item.choice == Choice::Careful;
+        self.sent = matches!(action, Action::Activate(_)) && !answer;
         // Only what may open a window needs a token.
         let token = self.token().filter(|_| !matches!(action, Action::Fill(_) | Action::Copy(_)));
         let run = move || engine.activate(&item, which, Activation { token: token.and_then(|t| t()) });
         cx.background_executor().spawn(async move { run() }).detach();
         match action {
             Action::Run(line) => self.ran(line, window, cx),
+            Action::Activate(_) if answer => {}
             // The window usually hides now. If not, the prompt is ready for the next line.
             Action::Activate(_) => {
                 let text = self.text.clone();
@@ -684,27 +674,31 @@ impl Panel {
         }
     }
 
-    /// The result to begin with.
+    /// The result to begin with. None when the best one waits to be chosen by hand: Enter then runs the line, and nothing further down.
     fn first(&self) -> Option<usize> {
-        self.items.iter().position(|i| i.kind != Kind::Web)
+        self.items.first().filter(|i| i.kind != Kind::Web && i.choice != Choice::ByHand).map(|_| 0)
     }
 
-    /// Whether the user can have read the row that searches the web. Until then it is as if it weren't there.
-    fn web_read(&self) -> bool {
-        !self.blind && self.web_row.is_some_and(|(search, _, since)| search == self.search && since.elapsed() >= READ)
+    /// Since when this row has been on the screen.
+    fn drawn(&self, row: usize) -> Option<Instant> {
+        self.drawn.1.iter().find(|d| self.drawn.0 == self.search && d.0 == row).map(|d| d.1)
+    }
+
+    /// Whether the user can have read this row.
+    fn read(&self, row: usize) -> bool {
+        !self.blind && self.drawn(row).is_some_and(|since| since.elapsed() >= READ)
     }
 
     /// The next or the previous result, around the end. `arrow`: only the arrow keys get to the search of the web.
     fn step(&mut self, down: bool, arrow: bool, cx: &mut Context<Self>) {
-        let web = arrow && self.web_read();
+        let row = self.items.iter().position(|i| i.kind == Kind::Web);
+        // Until it can have been read, it is as if it weren't there.
+        let web = arrow && row.is_some_and(|row| self.read(row));
         let open: Vec<usize> = (0..self.items.len()).filter(|i| web || self.items[*i].kind != Kind::Web).collect();
         let at = open.iter().position(|i| Some(*i) == self.selected);
         // It may also lie below what is shown. Then this key shows it, and the next one can choose it.
         let edge = if down { at.is_none_or(|at| at + 1 == open.len()) } else { at.is_none_or(|at| at == 0) };
-        if arrow && edge && self.web_row.is_none_or(|(search, ..)| search != self.search)
-            && let Some(row) = self.items.iter().position(|i| i.kind == Kind::Web)
-            && let Some(open) = &self.window
-        {
+        if arrow && edge && let Some(row) = row && self.drawn(row).is_none() && let Some(open) = &self.window {
             open.results.scroll_to_item(row, ScrollStrategy::Nearest);
             return cx.notify();
         }
@@ -749,6 +743,13 @@ impl Panel {
     /// True when the key was ours.
     fn key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(open) = self.window.as_ref().filter(|w| w.handle == window.window_handle()) else { return false };
+        // An Enter held down counts once, and none counts for a text that nobody can have read yet.
+        if key.key == "enter" && !self.blind {
+            let held = self.wayland.as_ref().is_some_and(|w| !w.entered());
+            if held || self.filled.is_some_and(|at| at.elapsed() < READ) {
+                return true;
+            }
+        }
         if self.page.is_some() {
             return self.page_key(key, window, cx);
         }
@@ -1011,8 +1012,11 @@ impl Panel {
         let look = Look::of(cx);
         let chosen = self.selected == Some(i);
         let web = item.kind == Kind::Web;
-        if web && self.answered == self.search && self.web_row.is_none_or(|(search, at, _)| (search, at) != (self.search, i)) {
-            self.web_row = Some((self.search, i, Instant::now()));
+        if careful(&item) && self.answered == self.search && self.drawn(i).is_none() {
+            if self.drawn.0 != self.search {
+                self.drawn = (self.search, vec![]);
+            }
+            self.drawn.1.push((i, Instant::now()));
         }
         let answer = item.kind == Kind::Answer;
         let kind = match item.kind {
@@ -1074,7 +1078,7 @@ impl Panel {
                 }
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(item) = this.items.get(i).filter(|item| item.kind != Kind::Web || this.web_read()).cloned() {
+                if let Some(item) = this.items.get(i).filter(|item| !careful(item) || this.read(i)).cloned() {
                     this.activate(item, 0, window, cx);
                 }
             }));
@@ -1166,6 +1170,11 @@ impl Panel {
             false => hints(&[("↑ ↓", "choose"), ("Enter", enter), ("Tab", "complete"), ("Esc", "clear")], look),
         }
     }
+}
+
+/// Counts only when it can have been read: it sends something away, or does what can't be undone.
+fn careful(item: &Item) -> bool {
+    item.kind == Kind::Web || item.choice == Choice::Careful
 }
 
 /// The last line of the panel: keys, and what they do.

@@ -9,7 +9,7 @@ self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && 
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true
   # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
-  wtype -s 90000 & sleep 0.2
+  wtype -s 270000 & sleep 0.2
   swaybg -i "$shots/wallpaper.png" >/dev/null 2>&1 & sleep 0.5
   "$bin/launcher-ui" --seconds 40 --show --sample "$shots/icons" > "$shots/log" 2>&1 & pid=$!
   until_yes 10 mapped; sleep 0.6; shot home
@@ -36,6 +36,18 @@ inside() {
   wtype o; sleep 0.3; wtype -k Down; sleep 0.2; shot down1; wtype -k Down; sleep 0.2; shot many-results; wtype -k Escape; sleep 0.2
   wtype -k Tab -k Tab; sleep 0.2; shot pin; wtype -k Return
   say "Tab chooses a pinned app and Enter opens it" until_yes 3 grep -q '^activated Terminal' "$shots/log-sample"
+
+  # A question before something that can't be undone, which the sample puts into the prompt after "off". And a result that isn't chosen by itself.
+  kill $pid; wait $pid 2>/dev/null || true; start "$shots/log-careful" --show --sample "$shots/icons"
+  wtype off -k Return -k Return; sleep 1; shot question
+  say "two quick Enters ask, but don't answer" asked; wtype -k Escape; sleep 0.2
+  wtype off -P Return -s 1500 -p Return; sleep 0.2
+  say "nor does one that is held down" asked; wtype -k Return
+  say "one after reading does" until_yes 3 grep -qx 'ran off now' "$shots/log-careful"; sleep 0.3
+  wtype hand; sleep 0.4; shot by-hand; wtype -k Return; sleep 0.4
+  say "a result that fits only somehow isn't chosen by itself" not grep -q '^activated By hand' "$shots/log-careful"
+  wtype hand; sleep 0.4; wtype -k Down; sleep 0.1; wtype -k Return
+  say "but the arrow key can choose it" until_yes 3 grep -q '^activated By hand' "$shots/log-careful"
 
   # The real program: apps from desktop entries, the socket and the command.
   kill $pid; wait $pid 2>/dev/null || true
@@ -128,19 +140,28 @@ inside() {
   # Settings, while it runs.
   mkdir -p "$XDG_CONFIG_HOME/launcher"; printf 'theme = "gruvbox-light"\nglass = 0.3\nresults = 3\n' > "$XDG_CONFIG_HOME/launcher/config.toml"
   sleep 1; "$bin/launcher" toggle; until_yes 3 mapped; sleep 0.4; shot light; wtype e; sleep 0.4; shot light-results
+  say "a light theme, set while it runs, and it still takes keys" mapped
   "$bin/launcher" hide
   "$bin/launcher" quit; sleep 0.8; say "quit ends it" not kill -0 $pid
 
   # Started by the command from a shell that holds a lock and ignores its children.
   (trap '' CHLD; exec 9> "$shots/lock"; flock 9; "$bin/launcher" toggle); until_yes 5 mapped
   say "the launcher doesn't keep the lock of the shell that started it" flock -n "$shots/lock" true
-  "$bin/launcher" quit
+  "$bin/launcher" quit; sleep 0.8
+
+  # When the compositor is gone, that is an error for whoever started us, and not a crash. Everything is saved and cleaned up before.
+  "$bin/launcher-ui" --seconds 20 --show --lose 4 2> "$shots/lost" & pid=$!; until_yes 3 mapped; sleep 0.3
+  wtype 'echo kept' -k Return; sleep 0.3
+  code=0; wait $pid || code=$?; say "an end of the connection ends it with an error" test $code = 1
+  say "and says so" grep -q 'connection to the compositor has ended' "$shots/lost"
+  say "and the log is kept" grep -rq 'echo kept' "$XDG_STATE_HOME"
 }
 
 start() { local log=$1; shift; "$bin/launcher-ui" --seconds 40 "$@" > "$log" 2>&1 & pid=$!; until_yes 10 mapped; sleep 0.5; }
 line() { wtype "$1"; sleep 0.2; wtype -k Return; }
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
 not() { ! "$@"; }
+asked() { grep -qx 'ran off' "$shots/log-careful" && ! grep -qx 'ran off now' "$shots/log-careful"; }
 ended() { local p; p=$(cat "$1") && [[ $p =~ ^[0-9]+$ ]] && ! kill -0 "$p"; }
 # Types it with the keys after it in one go. The row counts from 250 ms after it was drawn, so a round that took longer says nothing.
 quick() {
@@ -173,7 +194,7 @@ magick -size 1920x1080 gradient:'#3a6ea5-#d9a441' \( -size 24x24 xc:black -fill 
 magick -size 256x256 radial-gradient:orange-red "$shots/icons/Firefox.png"
 echo '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="12" width="56" height="42" rx="6" fill="#2563a8"/><path d="M4 24h56" stroke="#fff" stroke-width="3"/></svg>' > "$shots/icons/Files.svg"
 printf '[general]\nxwayland = false\nautostart = []\n[appearance.blur]\nenabled = true\nclient_requests = true\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$shots/nested.toml"
-"$root/tools/nested" -t 240 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
+"$root/tools/nested" -t 270 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
 grep -v '^the end$' "$shots/said" || true
 grep -q '^the end$' "$shots/said" || { echo "  FAIL  it stopped before the end"; exit 1; }
 echo "screenshots: $shots"

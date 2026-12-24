@@ -3262,6 +3262,7 @@ dependencies = [
 name = "launcher-ui"
 version = "0.1.0"
 dependencies = [
+ "ashpd",
  "async-channel",
  "gpui-kit",
  "image",
