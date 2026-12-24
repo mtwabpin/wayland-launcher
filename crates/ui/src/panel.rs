@@ -19,6 +19,8 @@ const EDGE: f32 = 64.;
 /// The least distance to the edge of the screen.
 const MARGIN: f32 = 20.;
 const ROW: f32 = 46.;
+/// A key that is about the results waits for them this long.
+const LONGEST: Duration = Duration::from_millis(500);
 /// How many entries of the log are read at once.
 const PAGE: usize = 60;
 
@@ -40,6 +42,8 @@ pub struct Panel {
     /// The newest search, and the one the results belong to.
     search: u64,
     answered: u64,
+    /// All quick providers have answered, or have had their time. Until then the first result may still change.
+    whole: bool,
     items: Vec<Item>,
     selected: usize,
     /// Enter, or another key that needs the results, was pressed before they were there. It waits, and so does what was typed after it.
@@ -167,7 +171,7 @@ pub fn show(panel: &Entity<Panel>, text: Option<String>, cx: &mut App) {
             let handle = panel.update(cx, |p, _| {
                 p.opening = false;
                 if let Err(e) = &result {
-                    crate::complain(&format!("can't open the window: {e:#}"));
+                    launcher_core::complain(format!("can't open the window: {e:#}"));
                     p.window = None;
                     p.unwanted();
                 }
@@ -248,6 +252,7 @@ impl Panel {
             text: String::new(),
             search: 0,
             answered: 0,
+            whole: false,
             items: vec![],
             selected: 0,
             waiting: vec![],
@@ -408,7 +413,7 @@ impl Panel {
 
     fn event(&mut self, event: Event, window: Option<&mut Window>, cx: &mut Context<Self>) {
         match event {
-            Event::Results { search, items } => self.results(search, items, window, cx),
+            Event::Results { search, items, whole } => self.results(search, items, whole, window, cx),
             Event::Entry(entry) => {
                 self.sent = false;
                 self.log.entry(Arc::unwrap_or_clone(entry))
@@ -435,6 +440,7 @@ impl Panel {
 
     fn ask(&mut self, text: &str) {
         self.search = self.engine.search(text);
+        self.whole = false;
     }
 
     fn changed(&mut self, text: String, cx: &mut Context<Self>) {
@@ -464,7 +470,7 @@ impl Panel {
         self.changed(text.to_string(), cx);
     }
 
-    fn results(&mut self, search: u64, items: Vec<Item>, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    fn results(&mut self, search: u64, items: Vec<Item>, whole: bool, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if search != self.search {
             return;
         }
@@ -481,11 +487,36 @@ impl Panel {
             open.results.scroll_to_item(0, ScrollStrategy::Top);
         }
         self.answered = search;
+        self.whole |= whole;
         if let Some(window) = window {
-            for key in std::mem::take(&mut self.waiting) {
-                self.caught(&key, window, cx);
-            }
+            self.go_on(window, cx);
         }
+    }
+
+    /// The keys that waited for results.
+    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for key in std::mem::take(&mut self.waiting) {
+            self.caught(&key, window, cx);
+        }
+    }
+
+    /// Keeps a key until the results it is about have come, but not for ever.
+    fn wait(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        self.waiting.push(key.clone());
+        if self.waiting.len() > 1 {
+            return;
+        }
+        let search = self.search;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(LONGEST).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.search == search && !this.whole {
+                    this.whole = true;
+                    this.go_on(window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -495,7 +526,10 @@ impl Panel {
             }
             return;
         }
-        match self.items.get(self.selected).cloned() {
+        // Results of another text say nothing about this one. And a line that is run as it stands keeps the space it may start with, which
+        // leaves it out of the history.
+        let itself = |item: &Item| matches!(&item.action, Action::Run(line) if line.trim() == self.text.trim());
+        match self.items.get(self.selected).filter(|item| self.answered == self.search && !itself(item)).cloned() {
             Some(item) if !self.text.trim_start().starts_with('$') => self.activate(item, window, cx),
             _ => {
                 let (engine, line, token) = (self.engine.clone(), self.text.clone(), self.token());
@@ -511,8 +545,10 @@ impl Panel {
 
     /// A line was run: the prompt is empty again and the log shows what comes of it.
     fn ran(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.history.retain(|l| *l != line);
-        self.history.insert(0, line);
+        if !line.starts_with(char::is_whitespace) {
+            self.history.retain(|l| *l != line);
+            self.history.insert(0, line);
+        }
         self.recalled = None;
         self.fill("", window, cx);
     }
@@ -593,11 +629,20 @@ impl Panel {
         if m.alt || m.function {
             return false;
         }
-        let needs_results = matches!(key.key.as_str(), "enter" | "up" | "down" | "tab" | "pageup" | "pagedown") || (m.control && matches!(key.key.as_str(), "n" | "p"));
-        let run = key.key == "enter" && self.text.trim_start().starts_with('$');
-        let early = self.answered != self.search && !self.text.trim().is_empty() && needs_results && !run;
-        if (early || !self.waiting.is_empty()) && key.key != "escape" {
-            self.waiting.push(key.clone());
+        let text = self.text.trim();
+        let any = self.whole || self.answered == self.search;
+        let results = match key.key.as_str() {
+            // What was chosen with the arrows stays. The first one may still give way to a better one.
+            "enter" => text.starts_with('$') || self.whole || any && self.selected > 0,
+            "tab" => self.whole || any && self.selected > 0,
+            // Through the history they need no results.
+            "up" | "down" => any || self.recalled.is_some(),
+            "n" | "p" if m.control => any || self.recalled.is_some(),
+            "pageup" | "pagedown" => any,
+            _ => true,
+        };
+        if (!results && !text.is_empty() || !self.waiting.is_empty()) && key.key != "escape" {
+            self.wait(key, window, cx);
             return true;
         }
         self.waiting.clear();
@@ -849,7 +894,7 @@ impl Panel {
 
     /// The search is over and has found nothing.
     fn nothing(&self) -> bool {
-        self.items.is_empty() && self.answered == self.search
+        self.items.is_empty() && self.answered == self.search && self.whole
     }
 
     fn foot(&self, look: &Look) -> impl IntoElement + use<> {

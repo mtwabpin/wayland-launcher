@@ -50,6 +50,9 @@ inside() {
   : > "$shots/count"; sleep 0.5; "$bin/launcher" toggle; until_yes 3 mapped; wtype 'count t'; sleep 0.4
   wtype -d 30 -k Return -k Return -k Return; until_yes 3 not mapped; sleep 0.5
   say "three quick Enters start a program once" test "$(wc -l < "$shots/count")" = 1
+  : > "$shots/count"; "$bin/launcher" toggle; until_yes 3 mapped
+  wtype 'count t' -k Return; until_yes 3 not mapped; sleep 0.5
+  say "Enter right after the last letter starts what was typed" test "$(wc -l < "$shots/count")" = 1
   "$bin/launcher" toggle; until_yes 3 mapped; sleep 0.3
   wtype zebr; sleep 0.2; wtype -k Escape; sleep 0.3
   say "Esc with text keeps the window" mapped; shot cleared
