@@ -3,12 +3,11 @@
 A keyboard-first launcher for Wayland, in Rust: one prompt, a lasting log, sandboxed Lua and JavaScript plugins, and GLSL shader
 wallpapers. "Launcher" is a working title.
 
-**It is early**, but usable every day:
+**It is early**, but usable:
 - **Search** for apps (most used first), open windows and commands. `pin`, `hide` and `rename` change what an app is called and where it shows
 - **Type** a sum (`18 * 1.21`), a conversion (`5 ft 3 in to cm`), a date (`next friday`), or `$` and a shell command. Answers and output stay in the log
 - **Commands** for timers, reminders and a stopwatch, open windows, media players and volume, live wallpapers, themes, aliases. `help` lists them all
 - **Not finished:** plugins run, but their pages don't show yet, and the review of their sandbox isn't done: use only plugins you wrote or read
-
 
 - [docs/PLAN.md](docs/PLAN.md): what it will be, and the milestones
 - [docs/mockup/index.html](docs/mockup/index.html): the look, as an interactive page. Open it in a browser
@@ -60,6 +59,9 @@ Trusting a cache means running programs from whoever holds its key.
 [keybinds]
 "Mod+D" = { action = "spawn launcher toggle", repeat = false }
 ```
+You can type at once: the launcher takes the keyboard before its window is drawn. Only in the first moment, while the compositor starts the command,
+can a letter still reach the program below: usually about 13 ms, but 60 ms were seen on a very busy computer.
+
 The module starts the launcher with your session, as the user service `launcher`, so that the key only has to show the window. It restarts it after a
 crash. With `programs.launcher.autostart = false` there is no service, and the first press starts it. This needs a session that starts
 `graphical-session.target`, as Umbriel does. If yours doesn't, let the compositor run `launcher start`.
