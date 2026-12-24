@@ -16,9 +16,26 @@
         "type": "github"
       }
     },
+    "nixpkgs-rust": {
+      "locked": {
+        "lastModified": 1798122429,
+        "narHash": "sha256-9xuACRP7ScvkRB0bji1Y5egQVZ0fhtrYpnKnKHVKnPM=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "a9e9ea4fb7bfe099fbe8afef255d5b60ac9e2b59",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "a9e9ea4fb7bfe099fbe8afef255d5b60ac9e2b59",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "nixpkgs-rust": "nixpkgs-rust"
       }
     }
   },

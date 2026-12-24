@@ -1,12 +1,14 @@
-{ lib, pkgs, runCommand, patchelf, runtimeLibs, pkg-config, cmake, libxkbcommon, fontconfig, freetype, wayland }:
+{ lib, makeRustPlatform, newerRust, runCommand, patchelf, runtimeLibs, pkg-config, cmake, libxkbcommon, fontconfig, freetype, wayland }:
 let
-  # GPUI 0.3 needs Rust 1.100 (std::mem::DropGuard) and the flake's nixpkgs has 1.99.1. Only the compiler comes from
-  # this newer revision, everything the program links or loads is still the system's.
-  newer = import (builtins.fetchTarball {
-    url = "https://github.com/NixOS/nixpkgs/archive/a9e9ea4fb7bfe099fbe8afef255d5b60ac9e2b59.tar.gz";
-    sha256 = "sha256-9xuACRP7ScvkRB0bji1Y5egQVZ0fhtrYpnKnKHVKnPM=";
-  }) { inherit (pkgs.stdenv.hostPlatform) system; };
-  rustPlatform = pkgs.makeRustPlatform { inherit (newer) cargo rustc; };
+  # GPUI 0.3 needs Rust 1.100 (std::mem::DropGuard) and the flake's nixpkgs has 1.99.1. Only the compiler is newer,
+  # everything the program links or loads is still the system's.
+  rustPlatform = makeRustPlatform { inherit (newerRust) cargo rustc; };
+  meta = {
+    description = "A launcher panel on GPUI Kit, once on standard GPUI and once on GPUI Fast (milestone 0 prototype)";
+    # Ours, and two shaders converted from Kolahal's, which keep their own licence.
+    license = with lib.licenses; [ gpl3Plus mit ];
+    mainProgram = "ui-fast";
+  };
   programs = rustPlatform.buildRustPackage {
     pname = "ui-spike";
     version = "0.0.0";
@@ -38,12 +40,12 @@ let
     postFixup = ''
       patchelf --add-rpath ${lib.makeLibraryPath runtimeLibs} $out/bin/ui-standard $out/bin/ui-fast
     '';
-    meta.mainProgram = "ui-fast";
+    inherit meta;
   };
 in
 # The test tool opens libwayland at run time too. Patched in a step of its own, because any change to the step above
 # compiles GPUI again, which takes 20 minutes.
-runCommand "ui-spike" { nativeBuildInputs = [ patchelf ]; meta.mainProgram = "ui-fast"; } ''
+runCommand "ui-spike" { nativeBuildInputs = [ patchelf ]; inherit meta; } ''
   cp -r ${programs} $out
   chmod -R u+w $out
   patchelf --add-rpath ${lib.makeLibraryPath runtimeLibs} $out/bin/ui-testkit
