@@ -194,7 +194,7 @@ fn offer(p: Plugin) -> Item {
     let about = p.manifest.as_ref().map_or("", |m| &m.about);
     Item {
         title: format!("Add {}", p.name()),
-        subtitle: format!("{about}. This plugin comes with {NAME}"),
+        subtitle: format!("{about}. This plugin comes with the launcher"),
         icon: Icon::Builtin("plugin".into()),
         kind: Kind::Plugin,
         score: 900,
@@ -373,7 +373,7 @@ impl Plugins {
         let plugin = self.host.by_command(&call.name).ok_or_else(|| format!("no plugin has the command “{}” any more", call.name))?;
         if let Status::Asks(_) = plugin.status() {
             // With a pipe the text from before it would be lost, so then the user types it again.
-            ask::show(&self.host, &plugin, call.input.is_none().then(|| ask::again(&call.line, out)), call.activation.press);
+            ask::show(&self.host, &plugin, call.input.is_none().then_some(call.line.as_str()), call.activation.press, out);
         }
         let more = json!({ "rest": call.rest, "input": call.input });
         self.command(&plugin, &call.name, vec![json!(call.args), more], &call.activation, out)

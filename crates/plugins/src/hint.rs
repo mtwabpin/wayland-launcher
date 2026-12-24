@@ -2,7 +2,6 @@
 //! then nothing of one is read. A test compares it with the plugins.
 use crate::host::{Host, Plugin};
 use crate::plugins::{OFF, sentence};
-use launcher_core::NAME;
 use std::sync::Arc;
 
 /// Id and name, and its commands.
@@ -20,7 +19,7 @@ const SIGNS: &str = "$€£¥₹₩₺₴₽₪₫฿₱₿";
 
 /// While plugins are off.
 pub fn off(line: &str) -> Option<String> {
-    ours(line).map(|(_, name)| format!("{name} does this, a plugin that comes with {NAME}. {OFF}"))
+    ours(line).map(|(_, name)| format!("{name} does this, a plugin that comes with the launcher. {OFF}"))
 }
 
 /// While they are on: how to get the plugin for this line, or why it can't run.
@@ -31,7 +30,7 @@ pub fn on(host: &Host, line: &str) -> Option<String> {
     let Some(plugin) = host.plugins().into_iter().find(named).or_else(|| host.plugin(ours?.0)) else {
         let (id, name) = ours?;
         host.offer(id)?;
-        return Some(format!("{name} does this, a plugin that comes with {NAME}. Type “plugin add {id}” first"));
+        return Some(format!("{name} does this, a plugin that comes with the launcher. Type “plugin add {id}” first"));
     };
     match plugin.ready() {
         Err(why) => Some(sentence(why)),

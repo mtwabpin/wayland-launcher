@@ -6,7 +6,7 @@ use crate::manage;
 use crate::manifest::Permissions;
 use launcher_core::entry::clean;
 use launcher_core::page::{Body, Button, Card, Field, Input, Page};
-use launcher_core::{Activation, Line, Output, PageEvent, Tone};
+use launcher_core::{Activation, Line, Output, PageEvent, Source, Tone};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -22,6 +22,8 @@ pub struct Question {
     shown: Shown,
     /// The line to run once the user agreed.
     pub line: Option<String>,
+    /// It came from a line that must not reach the disk, so nothing that follows from it may.
+    private: bool,
 }
 
 /// What the page says. The user agrees to exactly this, and not to what is there by then.
@@ -38,19 +40,16 @@ fn shown(p: &Plugin) -> Option<Shown> {
     Some(Shown { folder: p.folder.clone(), stamp: p.stamp.clone(), permissions, leftover: p.leftover() })
 }
 
-/// `press`: of the user, see `Activation`.
-pub fn show(host: &Host, p: &Plugin, line: Option<String>, press: u64) {
-    show_with(host, p, line, press, None);
+/// `line`: runs once the user agreed. `press`: of the user, see `Activation`. `out`: of the line that asks.
+pub fn show(host: &Host, p: &Plugin, line: Option<&str>, press: u64, out: &Output) {
+    // The space in front says that it stays private, as it did the first time.
+    let line = line.map(|l| if out.private() { format!(" {l}") } else { l.into() });
+    show_with(host, p, line, press, out.private(), None);
 }
 
-/// The line that runs once the user agreed. The space in front says that it stays private, as it did the first time.
-pub fn again(line: &str, out: &Output) -> String {
-    if out.private() { format!(" {line}") } else { line.into() }
-}
-
-fn show_with(host: &Host, p: &Plugin, line: Option<String>, press: u64, problem: Option<&str>) {
+fn show_with(host: &Host, p: &Plugin, line: Option<String>, press: u64, private: bool, problem: Option<&str>) {
     if let Some(shown) = shown(p) {
-        let id = host.ask(Question { plugin: p.id.clone(), shown, line });
+        let id = host.ask(Question { plugin: p.id.clone(), shown, line, private });
         page(host, p, id, press, problem);
     } else if problem.is_some() {
         crate::background::tell(host, p, "it asked for permission", format!("{}: {}", p.name(), p.error));
@@ -118,13 +117,20 @@ pub fn event(host: &Host, id: u64, question: &Question, event: PageEvent, activa
             // `decide` makes sure that this is still the plugin when the answer counts.
             if shown(&p).as_ref() != Some(&question.shown) {
                 crate::page::close(host, id);
-                return show_with(host, &p, question.line.clone(), activation.press, Some("The plugin changed while you were reading. Please look again."));
+                return show_with(host, &p, question.line.clone(), activation.press, question.private, Some("The plugin changed while you were reading. Please look again."));
             }
             match agree(host, &p, &values) {
                 Err(problem) => page(host, &p, id, activation.press, Some(&problem)),
                 Ok(()) => {
                     crate::page::close(host, id);
-                    if let (Some(engine), Some(line)) = (host.engine().upgrade(), &question.line) {
+                    let Some(engine) = host.engine().upgrade() else { return };
+                    if let Some(p) = host.plugin(&p.id) {
+                        let source = Source::Plugin { id: p.id.clone(), why: "you agreed".into() };
+                        let out = if question.private { engine.private_entry(p.name(), source) } else { engine.entry(p.name(), source) };
+                        out.text(&manage::may(&p));
+                        engine.finish(&out, Ok(()));
+                    }
+                    if let Some(line) = &question.line {
                         engine.submit_with(line, activation.clone());
                     }
                 }
