@@ -131,6 +131,17 @@ impl Output {
     pub fn rewrite(&self, number: usize, last: usize, lines: Vec<Line>) {
         self.0.rewrite(number, last, lines);
     }
+    /// Leave no trace in the log, as `clear` does. What is written later goes nowhere.
+    pub fn forget(&self) {
+        self.0.hide();
+    }
+    /// For a command before a "|": only the next one sees what it writes, but it is stopped together with this one.
+    pub(crate) fn scratch(&self) -> Output {
+        let scratch = Output(self.0.scratch());
+        let running = scratch.0.clone();
+        self.on_stop(move || running.stop());
+        scratch
+    }
     /// The user asked to stop.
     pub fn stopped(&self) -> bool {
         self.0.stopped()

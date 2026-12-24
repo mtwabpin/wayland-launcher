@@ -9,13 +9,17 @@ pub trait Store: Send + Sync + 'static {
     fn load(&self, before: Option<EntryId>, limit: usize) -> Vec<Entry>;
     fn remove(&self, id: EntryId);
     fn clear(&self);
+    /// Remember a line the user ran, for `history`.
+    fn typed(&self, line: &str);
     /// Lines the user typed, newest first, without repeats.
     fn history(&self, limit: usize) -> Vec<String>;
+    /// Wait until everything is saved.
+    fn flush(&self) {}
 }
 
 /// Forgets everything at the end. For tests, and until the database is there.
 #[derive(Default)]
-pub struct Memory(Mutex<Vec<Entry>>);
+pub struct Memory(Mutex<Vec<Entry>>, Mutex<Vec<String>>);
 
 impl Store for Memory {
     fn save(&self, entry: &Entry) {
@@ -35,16 +39,12 @@ impl Store for Memory {
     fn clear(&self) {
         self.0.lock().unwrap().clear();
     }
+    fn typed(&self, line: &str) {
+        let mut lines = self.1.lock().unwrap();
+        lines.retain(|l| l != line);
+        lines.push(line.into());
+    }
     fn history(&self, limit: usize) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        for e in self.0.lock().unwrap().iter().rev() {
-            if out.len() == limit {
-                break;
-            }
-            if e.source == crate::Source::User && !out.contains(&e.input) {
-                out.push(e.input.clone());
-            }
-        }
-        out
+        self.1.lock().unwrap().iter().rev().take(limit).cloned().collect()
     }
 }

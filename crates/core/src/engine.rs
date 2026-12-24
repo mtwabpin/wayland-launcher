@@ -1,18 +1,18 @@
 //! Connects the window, the providers and the log. The window calls these functions and listens to `Event`s; nothing here blocks it.
-use crate::entry::{Block, Entry, EntryId, Line, Source, State, Tone};
+use crate::entry::{Entry, EntryId, Line, Source, State};
 use crate::page::{Card, Page, PageEvent};
 use crate::provider::{Activation, After, Call, CommandInfo, Output, Provider, Query};
 use crate::store::Store;
-use crate::{Action, Item};
-use std::collections::{BTreeMap, HashMap};
+use crate::{Action, Item, parse};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-/// The longest a Text or Output block may get. Older lines go first.
-pub const MAX_LINES: usize = 10_000;
-/// Output reaches the window at most this often.
-const BATCH: Duration = Duration::from_millis(16);
+pub use crate::running::{MAX_LINES, Running};
+
+/// Search results appear together, but after this time without the ones that aren't ready.
+const PATIENCE: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug)]
 pub enum Event {
@@ -45,37 +45,76 @@ pub enum Event {
 
 pub struct Engine {
     providers: Vec<Arc<dyn Provider>>,
-    commands: Mutex<HashMap<String, usize>>,
+    commands: Mutex<Commands>,
     visible: AtomicBool,
     boxes: Vec<Arc<Mailbox>>,
     latest: Arc<AtomicU64>,
     shared: Arc<Shared>,
+    /// Held while the providers are told about new settings or asked for their commands, so that the newest answer wins.
+    configuring: Mutex<()>,
+    refreshing: Mutex<()>,
+    page_events: Vec<Arc<Mutex<PageEvents>>>,
     at_end: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
 
-struct Shared {
-    events: async_channel::Sender<Event>,
-    store: Arc<dyn Store>,
+#[derive(Default)]
+struct Commands {
+    all: Vec<CommandInfo>,
+    /// Which provider runs it.
+    by_name: HashMap<String, usize>,
+}
+
+pub(crate) struct Shared {
+    pub events: async_channel::Sender<Event>,
+    pub store: Arc<dyn Store>,
     config: Mutex<Arc<crate::config::Config>>,
     results: Mutex<Results>,
+    /// A search has started, or the engine is gone.
+    searching: Condvar,
     running: Mutex<BTreeMap<EntryId, Arc<Running>>>,
     last_id: AtomicI64,
 }
 
 /// The newest query for one provider. An older one that wasn't started yet is simply replaced.
 #[derive(Default)]
-struct Mailbox(Mutex<Option<Query>>, Condvar);
+struct Mailbox(Mutex<Mail>, Condvar);
+
+#[derive(Default)]
+struct Mail {
+    query: Option<Query>,
+    closed: bool,
+}
 
 #[derive(Default)]
 struct Results {
     search: u64,
+    /// Fast providers that haven't answered yet.
     waiting: usize,
     by_provider: Vec<Vec<Item>>,
+    closed: bool,
+}
+
+/// Keys must arrive in the order they were pressed. A thread takes them out as long as there are any.
+#[derive(Default)]
+struct PageEvents {
+    queue: VecDeque<(u64, PageEvent)>,
+    busy: bool,
 }
 
 impl Shared {
-    fn send(&self, event: Event) {
+    pub fn send(&self, event: Event) {
         let _ = self.events.try_send(event); // Unbounded. It fails only when the window is gone.
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        for b in &self.boxes {
+            b.0.lock().unwrap().closed = true;
+            b.1.notify_one();
+        }
+        self.shared.results.lock().unwrap().closed = true;
+        self.shared.searching.notify_one();
     }
 }
 
@@ -93,33 +132,42 @@ impl Engine {
             store,
             config: Mutex::new(Arc::new(config)),
             results: Mutex::default(),
+            searching: Condvar::new(),
             running: Mutex::default(),
             last_id: AtomicI64::new(last),
         });
         let boxes: Vec<Arc<Mailbox>> = providers.iter().map(|_| Arc::default()).collect();
         for (i, (p, b)) in providers.iter().zip(&boxes).enumerate() {
-            let (p, b, shared, all) = (p.clone(), Arc::downgrade(b), shared.clone(), providers.len());
+            let (p, b, shared) = (p.clone(), b.clone(), shared.clone());
             let run = move || {
-                while let Some(mail) = b.upgrade() {
-                    let mut slot = mail.0.lock().unwrap();
-                    if slot.is_none() {
-                        // Wakes up now and then to notice that the engine is gone.
-                        slot = mail.1.wait_timeout(slot, Duration::from_secs(30)).unwrap().0;
+                loop {
+                    let mut mail = b.1.wait_while(b.0.lock().unwrap(), |m| m.query.is_none() && !m.closed).unwrap();
+                    if mail.closed {
+                        return;
                     }
-                    let Some(query) = slot.take() else { continue };
-                    drop(slot);
+                    let Some(query) = mail.query.take() else { continue };
+                    drop(mail);
                     let mut items = guard(|| Ok(p.search(&query))).unwrap_or_default();
                     items.iter_mut().for_each(|item| item.provider = p.id().into());
-                    shared.answer(i, all, p.slow(), &query, items);
+                    shared.answer(i, p.slow(), &query, items);
                 }
             };
             std::thread::Builder::new().name(format!("search-{}", i)).spawn(run).expect("a thread");
         }
-        let engine = Engine {
-            providers, commands: Mutex::default(), visible: AtomicBool::new(false), boxes, latest: Arc::default(), shared,
+        let s = shared.clone();
+        std::thread::Builder::new().name("patience".into()).spawn(move || s.patience()).expect("a thread");
+        let engine = Arc::new(Engine {
+            commands: Mutex::default(),
+            visible: AtomicBool::new(false),
+            boxes,
+            latest: Arc::default(),
+            shared,
+            configuring: Mutex::default(),
+            refreshing: Mutex::default(),
+            page_events: providers.iter().map(|_| Arc::default()).collect(),
             at_end: Mutex::default(),
-        };
-        let engine = Arc::new(engine);
+            providers,
+        });
         let config = engine.config();
         for p in &engine.providers {
             p.start(Arc::downgrade(&engine));
@@ -131,10 +179,14 @@ impl Engine {
 
     /// Ask all providers for their commands again.
     pub fn refresh_commands(&self) {
-        let mut commands = HashMap::new();
+        let _one = self.refreshing.lock().unwrap();
+        let mut commands = Commands::default();
         for (i, p) in self.providers.iter().enumerate() {
-            for c in p.commands() {
-                commands.entry(c.name).or_insert(i);
+            for c in guard(|| Ok(p.commands())).unwrap_or_default() {
+                if !commands.by_name.contains_key(&c.name) {
+                    commands.by_name.insert(c.name.clone(), i);
+                    commands.all.push(c);
+                }
             }
         }
         *self.commands.lock().unwrap() = commands;
@@ -144,16 +196,15 @@ impl Engine {
 
     /// Start a search and get its number. Results arrive as events.
     pub fn search(&self, text: &str) -> u64 {
+        let mut r = self.shared.results.lock().unwrap();
         let number = self.latest.fetch_add(1, Ordering::Relaxed) + 1;
-        {
-            let mut r = self.shared.results.lock().unwrap();
-            let fast = self.providers.iter().filter(|p| !p.slow()).count();
-            *r = Results { search: number, waiting: fast, by_provider: vec![vec![]; self.providers.len()] };
-        }
+        let fast = self.providers.iter().filter(|p| !p.slow()).count();
+        *r = Results { search: number, waiting: fast, by_provider: vec![vec![]; self.providers.len()], closed: false };
         for b in &self.boxes {
-            *b.0.lock().unwrap() = Some(Query { text: text.into(), number, latest: self.latest.clone() });
+            b.0.lock().unwrap().query = Some(Query { text: text.into(), number, latest: self.latest.clone() });
             b.1.notify_one();
         }
+        self.shared.searching.notify_one();
         number
     }
 
@@ -191,12 +242,15 @@ impl Engine {
 
     /// The same, for those who want to wait for the end: `Running::wait`.
     pub(crate) fn launch(self: &Arc<Self>, line: &str, source: Source) -> Option<Output> {
-        let line = line.trim();
+        let line: String = line.trim().chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
         if line.is_empty() {
             return None;
         }
-        let out = self.entry(line, source);
-        let (me, mine, line) = (self.clone(), out.clone(), line.to_string());
+        if source == Source::User {
+            self.shared.store.typed(&line);
+        }
+        let out = self.entry(&line, source);
+        let (me, mine) = (self.clone(), out.clone());
         std::thread::spawn(move || {
             let result = guard(|| me.run_line(&line, &mine));
             me.finish(&mine, result);
@@ -204,19 +258,57 @@ impl Engine {
         Some(out)
     }
 
-    /// The core track replaces this with the real parser: aliases, pipes, `&&`, quotes.
+    /// Aliases, pipes and `&&` are explained in parse.rs.
     fn run_line(&self, line: &str, out: &Output) -> Result<(), String> {
-        let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-        let rest = rest.trim_start();
-        let mut call = Call { line: line.into(), rest: rest.into(), ..Call::default() };
-        let provider = self.commands.lock().unwrap().get(word).copied();
+        let mut left = MAX_COMMANDS;
+        self.run_text(line, None, out, &self.config().aliases, &mut left)
+    }
+
+    /// Run all commands of a text. `aliases` are those that may still be used, so that none contains itself.
+    fn run_text(&self, text: &str, mut input: Option<String>, out: &Output, aliases: &Aliases, left: &mut usize) -> Result<(), String> {
+        let word = parse::first_word(text).0;
+        let known = aliases.contains_key(word) || self.commands.lock().unwrap().by_name.contains_key(word);
+        // Shell lines and sums belong to their provider as they are: a "|" in them isn't ours.
+        if text.starts_with('$') || (!known && self.providers.iter().any(|p| p.accepts(text))) {
+            return self.run_command(text, input, out, left);
+        }
+        for pipe in parse::pipes(text)? {
+            for (i, command) in pipe.iter().enumerate() {
+                let last = i + 1 == pipe.len();
+                let scratch = if last { out.clone() } else { out.scratch() };
+                let (word, rest) = parse::first_word(command);
+                match aliases.get(word) {
+                    Some(line) => {
+                        let mut others = aliases.clone();
+                        others.remove(word);
+                        self.run_text(format!("{line} {rest}").trim(), input.take(), &scratch, &others, left)?;
+                    }
+                    None => self.run_command(command, input.take(), &scratch, left)?,
+                }
+                if out.stopped() {
+                    return Ok(());
+                }
+                if !last {
+                    input = Some(scratch.0.entry().text());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn run_command(&self, text: &str, input: Option<String>, out: &Output, left: &mut usize) -> Result<(), String> {
+        *left = left.checked_sub(1).ok_or_else(|| format!("this line runs more than {MAX_COMMANDS} commands"))?;
+        let (word, rest) = parse::first_word(text);
+        let mut call = Call { line: text.into(), rest: rest.into(), input, ..Call::default() };
+        let provider = self.commands.lock().unwrap().by_name.get(word).copied();
         if let Some(i) = provider {
             call.name = word.into();
-            call.args = rest.split_whitespace().map(String::from).collect();
+            call.args = parse::words(rest)?;
             return self.providers[i].run(&call, out);
         }
-        match self.providers.iter().find(|p| p.accepts(line)) {
+        match self.providers.iter().find(|p| p.accepts(text)) {
             Some(p) => p.run(&call, out),
+            None if word.contains(['|', '&']) => Err(format!("“{word}” isn't a command or an app. “|” and “&&” need a space on both sides")),
             None => Err(format!("“{word}” isn't a command or an app")),
         }
     }
@@ -228,14 +320,7 @@ impl Engine {
         let entry = Entry { id, at: now, input: input.into(), source, state: State::Running, blocks: vec![] };
         self.shared.store.save(&entry);
         self.shared.send(Event::Entry(Arc::new(entry.clone())));
-        let running = Arc::new(Running {
-            id,
-            shared: self.shared.clone(),
-            entry: Mutex::new((entry, Pending::default())),
-            stop: AtomicBool::new(false),
-            on_stop: Mutex::default(),
-            ended: Condvar::new(),
-        });
+        let running = Running::new(self.shared.clone(), entry, false);
         self.shared.running.lock().unwrap().insert(id, running.clone());
         Output(running)
     }
@@ -253,12 +338,12 @@ impl Engine {
     // ---------- the log ----------
 
     pub fn stop(&self, id: EntryId) {
-        let running = self.shared.running.lock().unwrap().get(&id).cloned();
-        if let Some(r) = running {
-            r.stop.store(true, Ordering::Relaxed);
-            let actions = std::mem::take(&mut *r.on_stop.lock().unwrap());
-            actions.into_iter().for_each(|a| a());
+        if let Some(r) = self.find(id) {
+            r.stop();
         }
+    }
+    fn find(&self, id: EntryId) -> Option<Arc<Running>> {
+        self.shared.running.lock().unwrap().get(&id).cloned()
     }
     /// Running entries in the order they started. Ctrl+C in the prompt stops the last one.
     pub fn running(&self) -> Vec<EntryId> {
@@ -266,16 +351,33 @@ impl Engine {
     }
     /// Older entries for scrolling back, newest first.
     pub fn log(&self, before: Option<EntryId>, limit: usize) -> Vec<Entry> {
-        self.shared.store.load(before, limit)
+        let mut all = self.shared.store.load(before, limit);
+        // What is running has more to show than what was saved of it.
+        for e in all.iter_mut().filter(|e| e.state == State::Running) {
+            if let Some(r) = self.find(e.id) {
+                *e = r.entry();
+            }
+        }
+        all
     }
     pub fn remove(&self, id: EntryId) {
-        self.stop(id);
-        self.shared.store.remove(id);
-        self.shared.send(Event::Removed(id));
+        match self.find(id) {
+            Some(r) => {
+                r.hide();
+                r.stop();
+            }
+            None => {
+                self.shared.store.remove(id);
+                self.shared.send(Event::Removed(id));
+            }
+        }
     }
+    /// Empty the log. What is still running stays in it.
     pub fn clear(&self) {
         self.shared.store.clear();
         self.shared.send(Event::Cleared);
+        let running: Vec<_> = self.shared.running.lock().unwrap().values().cloned().collect();
+        running.iter().for_each(|r| r.again());
     }
     /// Typed lines, newest first.
     pub fn history(&self, limit: usize) -> Vec<String> {
@@ -285,12 +387,13 @@ impl Engine {
     // ---------- everything else ----------
 
     pub fn commands(&self) -> Vec<CommandInfo> {
-        self.providers.iter().flat_map(|p| p.commands()).collect()
+        self.commands.lock().unwrap().all.clone()
     }
     pub fn config(&self) -> Arc<crate::config::Config> {
         self.shared.config.lock().unwrap().clone()
     }
     pub fn set_config(&self, config: crate::config::Config) {
+        let _one = self.configuring.lock().unwrap();
         let config = Arc::new(config);
         *self.shared.config.lock().unwrap() = config.clone();
         self.providers.iter().for_each(|p| p.configure(&config));
@@ -315,9 +418,22 @@ impl Engine {
         self.send(Event::ClosePage { provider: provider.into(), page });
     }
     pub fn page_event(&self, page: &Page, event: PageEvent) {
-        if let Some(p) = self.providers.iter().find(|p| p.id() == page.provider).cloned() {
-            let id = page.id;
-            std::thread::spawn(move || p.page_event(id, event));
+        let Some(i) = self.providers.iter().position(|p| p.id() == page.provider) else { return };
+        let mut events = self.page_events[i].lock().unwrap();
+        events.queue.push_back((page.id, event));
+        if !std::mem::replace(&mut events.busy, true) {
+            let (p, events) = (self.providers[i].clone(), self.page_events[i].clone());
+            std::thread::spawn(move || {
+                loop {
+                    let mut e = events.lock().unwrap();
+                    let Some((page, event)) = e.queue.pop_front() else {
+                        e.busy = false;
+                        return;
+                    };
+                    drop(e);
+                    let _ = guard(|| Ok(p.page_event(page, event)));
+                }
+            });
         }
     }
     /// The window has hidden itself.
@@ -344,15 +460,21 @@ impl Engine {
     /// in a second at most.
     pub fn end(&self) {
         let running: Vec<_> = self.shared.running.lock().unwrap().values().cloned().collect();
-        running.iter().for_each(|r| self.stop(r.id));
+        running.iter().for_each(|r| r.stop());
         let until = Instant::now() + Duration::from_millis(500);
         for r in running {
             r.wait(until.saturating_duration_since(Instant::now()));
         }
         let actions = std::mem::take(&mut *self.at_end.lock().unwrap());
         actions.into_iter().for_each(|a| a());
+        self.shared.store.flush();
     }
 }
+
+type Aliases = BTreeMap<String, String>;
+
+/// How many commands one line may run, so that a few aliases can't add up to millions.
+const MAX_COMMANDS: usize = 100;
 
 /// A panic in one provider ends that call, not the launcher.
 fn guard<T>(call: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
@@ -361,19 +483,41 @@ fn guard<T>(call: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 }
 
 impl Shared {
-    fn answer(&self, i: usize, all: usize, slow: bool, query: &Query, items: Vec<Item>) {
+    fn answer(&self, i: usize, slow: bool, query: &Query, items: Vec<Item>) {
         let mut r = self.results.lock().unwrap();
-        if r.search != query.number || r.by_provider.len() != all {
+        if r.search != query.number {
             return;
         }
         r.by_provider[i] = items;
         if !slow {
-            r.waiting -= 1;
+            r.waiting = r.waiting.saturating_sub(1);
         }
         // The fast ones appear together, so that the list doesn't jump. Each slow one updates it.
-        if r.waiting > 0 {
-            return;
+        if r.waiting == 0 {
+            self.show(&r);
         }
+    }
+
+    /// Don't let a provider that is stuck hold back the results of the others.
+    fn patience(&self) {
+        let mut done = 0;
+        loop {
+            let r = self.searching.wait_while(self.results.lock().unwrap(), |r| r.search == done && !r.closed).unwrap();
+            if r.closed {
+                return;
+            }
+            done = r.search;
+            drop(r);
+            std::thread::sleep(PATIENCE);
+            let mut r = self.results.lock().unwrap();
+            if r.search == done && r.waiting > 0 {
+                r.waiting = 0;
+                self.show(&r);
+            }
+        }
+    }
+
+    fn show(&self, r: &Results) {
         let mut items: Vec<Item> = r.by_provider.iter().flatten().cloned().collect();
         items.sort_by_key(|item| -item.score); // Stable: equal scores keep the order of the providers.
         items.truncate(200);
@@ -381,139 +525,10 @@ impl Shared {
     }
 }
 
-/// A command at work. `Output` is its public face.
-pub struct Running {
-    id: EntryId,
-    shared: Arc<Shared>,
-    entry: Mutex<(Entry, Pending)>,
-    stop: AtomicBool,
-    on_stop: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
-    ended: Condvar,
-}
-
-/// Lines not sent to the window yet, all for one block.
-#[derive(Default)]
-struct Pending {
-    block: usize,
-    lines: Vec<Line>,
-    dropped: usize,
-    replaced: usize,
-    since: Option<Instant>,
-}
-
-impl Pending {
-    fn is_empty(&self) -> bool {
-        self.lines.is_empty() && self.replaced == 0
-    }
-}
-
-impl Running {
-    pub(crate) fn block(&self, block: Block) -> usize {
-        self.change(|e| {
-            e.blocks.push(block);
-            e.blocks.len() - 1
-        })
-    }
-    pub(crate) fn set(&self, number: usize, block: Block) {
-        self.change(|e| {
-            if let Some(b) = e.blocks.get_mut(number) {
-                *b = block;
-            }
-        });
-    }
-    fn change<T>(&self, change: impl FnOnce(&mut Entry) -> T) -> T {
-        let (entry, pending) = &mut *self.entry.lock().unwrap();
-        *pending = Pending::default(); // The whole entry goes out, with everything in it.
-        let out = change(entry);
-        self.shared.send(Event::Entry(Arc::new(entry.clone())));
-        out
-    }
-    pub(crate) fn rewrite(self: &Arc<Self>, number: usize, last: usize, lines: Vec<Line>) {
-        let mut state = self.entry.lock().unwrap();
-        let (entry, pending) = &mut *state;
-        let Some(Block::Text(all) | Block::Output(all)) = entry.blocks.get_mut(number) else { return };
-        let last = last.min(all.len());
-        all.truncate(all.len() - last);
-        all.extend(lines.iter().cloned());
-        let dropped = all.len().saturating_sub(MAX_LINES);
-        all.drain(..dropped);
-        if pending.block != number {
-            self.flush(pending);
-        }
-        pending.block = number;
-        // What the window hasn't seen yet can go quietly.
-        let unseen = last.min(pending.lines.len());
-        pending.lines.truncate(pending.lines.len() - unseen);
-        pending.replaced += last - unseen;
-        pending.lines.extend(lines);
-        pending.dropped += dropped;
-        // The first lines go out at once, later ones in batches. A helper sends the last batch.
-        match pending.since {
-            None => {
-                self.flush(pending);
-                pending.since = Some(Instant::now());
-                let me = self.clone();
-                std::thread::spawn(move || {
-                    loop {
-                        std::thread::sleep(BATCH);
-                        let pending = &mut me.entry.lock().unwrap().1;
-                        if pending.is_empty() {
-                            pending.since = None;
-                            return;
-                        }
-                        me.flush(pending);
-                    }
-                });
-            }
-            Some(_) if pending.lines.len() > MAX_LINES => self.flush(pending),
-            Some(_) => {}
-        }
-    }
-    fn flush(&self, pending: &mut Pending) {
-        if !pending.is_empty() {
-            let (lines, dropped) = (std::mem::take(&mut pending.lines), std::mem::take(&mut pending.dropped));
-            let replaced = std::mem::take(&mut pending.replaced);
-            self.shared.send(Event::Lines { id: self.id, block: pending.block, lines, dropped, replaced });
-        }
-    }
-    pub(crate) fn stopped(&self) -> bool {
-        self.stop.load(Ordering::Relaxed)
-    }
-    pub(crate) fn on_stop(&self, action: Box<dyn FnOnce() + Send>) {
-        let mut actions = self.on_stop.lock().unwrap();
-        if self.stopped() {
-            drop(actions);
-            action();
-        } else {
-            actions.push(action);
-        }
-    }
-    fn finish(&self, result: Result<(), String>) {
-        self.change(|e| {
-            e.state = match result {
-                _ if self.stopped() => State::Stopped,
-                Ok(()) => State::Done,
-                Err(error) => {
-                    e.blocks.push(Block::Text(error.lines().map(|l| Line::toned(l, Tone::Error)).collect()));
-                    State::Failed(error)
-                }
-            };
-        });
-        self.shared.store.save(&self.entry.lock().unwrap().0);
-        self.ended.notify_all();
-    }
-    /// The entry when it has finished, or None when it is still running after `limit`.
-    pub(crate) fn wait(&self, limit: Duration) -> Option<Entry> {
-        let running = |state: &mut (Entry, Pending)| state.0.state == State::Running;
-        let state = self.ended.wait_timeout_while(self.entry.lock().unwrap(), limit, running).unwrap().0;
-        (state.0.state != State::Running).then(|| state.0.clone())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Icon, Kind, store::Memory};
+    use crate::{Block, Icon, Kind, store::Memory};
 
     struct Echo;
     impl Provider for Echo {
@@ -603,6 +618,131 @@ mod tests {
             assert!(e.contains(part), "{e}");
         }
         assert_eq!(engine.history(3), ["nonsense x", "crash", "wait"]);
+    }
+
+    /// Commands for lines with pipes and aliases.
+    #[derive(Default)]
+    struct Words(Mutex<Vec<(u64, PageEvent)>>);
+    impl Provider for Words {
+        fn id(&self) -> &str {
+            "words"
+        }
+        fn commands(&self) -> Vec<CommandInfo> {
+            ["say", "up", "args", "fail", "wait", "forget"].map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() }).into()
+        }
+        fn accepts(&self, line: &str) -> bool {
+            line.starts_with('$') || line.starts_with(|c: char| c.is_ascii_digit())
+        }
+        fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
+            match call.name.as_str() {
+                "say" => out.text(&call.rest),
+                "up" => out.text(&call.input.as_ref().ok_or("no input")?.to_uppercase()),
+                "args" => out.text(&format!("{:?}", call.args)),
+                "wait" => {
+                    while !out.stopped() {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                "forget" => out.forget(),
+                "fail" => return Err("failed".into()),
+                _ => out.text(&format!("<{}{}>", call.line, call.input.as_ref().map(|i| format!(" with {i}")).unwrap_or_default())),
+            }
+            Ok(())
+        }
+        fn page_event(&self, page: u64, event: PageEvent) {
+            self.0.lock().unwrap().push((page, event));
+        }
+    }
+
+    #[test]
+    fn lines() {
+        let aliases = [
+            ("gs", "$ git status"), ("loud", "up"), ("both", "say x && up"), ("say", "say hello"), ("me", "me too"), ("a", "b b"), ("b", "a a"),
+            ("bomb", "bomb1 && bomb1 && bomb1"), ("bomb1", "bomb2 && bomb2 && bomb2"), ("bomb2", "bomb3 && bomb3 && bomb3"),
+            ("bomb3", "bomb4 && bomb4 && bomb4"), ("bomb4", "args 1 && args 2 && args 3"),
+        ];
+        let aliases = aliases.map(|(a, b)| (a.to_string(), b.to_string())).into();
+        let config = crate::config::Config { aliases, ..Default::default() };
+        let (engine, rx) = Engine::new(config, Arc::new(Memory::default()), vec![Arc::new(Words::default())]);
+        let run = |line: &str| {
+            let e = done(&rx, engine.submit(line).unwrap()).0;
+            (e.text(), e.state)
+        };
+        for (line, text) in [
+            (r#"args "a b"  c"#, r#"["a b", "c"]"#),
+            ("args 1 | up | up", r#"["1"]"#),
+            ("args 1 && args 2 | up && args 3", "[\"1\"]\n[\"2\"]\n[\"3\"]"),
+            ("$ ls | wc && x \"", "<$ ls | wc && x \">"),
+            ("1 + 1 | 2", "<1 + 1 | 2>"),
+            ("args | $ cat | wc", "<$ cat | wc with []>"),
+            // An alias takes what follows it, but not what comes after a sign.
+            ("gs -s | up", "<$ GIT STATUS -S>"),
+            ("say you | loud", "HELLO YOU"),
+            ("say z | both", "x"),
+        ] {
+            let (got, state) = run(line);
+            if line.ends_with("both") {
+                // The input goes to the first command of the alias, so the second one has none.
+                assert_eq!((got.as_str(), state), ("hello x\nno input", State::Failed("no input".into())));
+            } else {
+                assert_eq!((got.as_str(), state), (text, State::Done), "{line}");
+            }
+        }
+        for (line, part) in [
+            ("say a | fail | up", "failed"), ("fail && say a", "failed"), ("args \"a", "never closed"), ("args a |", "after the last"),
+            ("me", "“me”"), ("a 1", "“a”"), ("args|up", "space on both sides"), ("bomb", "more than 100"),
+        ] {
+            let State::Failed(e) = run(line).1 else { panic!("{line}") };
+            assert!(e.contains(part), "{line}: {e}");
+        }
+        // The first half of a pipe can be stopped too.
+        let id = engine.submit("wait | up").unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        engine.stop(id);
+        assert_eq!(done(&rx, id).0.state, State::Stopped);
+        let id = engine.submit("forget").unwrap();
+        while !matches!(rx.recv_blocking().unwrap(), Event::Removed(i) if i == id) {}
+        while !engine.running().is_empty() {
+            std::thread::yield_now();
+        }
+        assert!(engine.log(None, 1)[0].id < id);
+    }
+
+    #[test]
+    fn page_events_stay_in_order() {
+        let words = Arc::new(Words::default());
+        let (engine, _rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![words.clone()]);
+        let page = Page { provider: "words".into(), id: 7, ..Page::default() };
+        (0..500).for_each(|i| engine.page_event(&page, PageEvent::Tab(i)));
+        while words.0.lock().unwrap().len() < 500 {
+            std::thread::yield_now();
+        }
+        assert!(words.0.lock().unwrap().iter().enumerate().all(|(i, e)| *e == (7, PageEvent::Tab(i))));
+    }
+
+    #[test]
+    fn a_stuck_provider_holds_nothing_back() {
+        struct Stuck(Mutex<std::sync::mpsc::Receiver<()>>);
+        impl Provider for Stuck {
+            fn id(&self) -> &str {
+                "stuck"
+            }
+            fn search(&self, _: &Query) -> Vec<Item> {
+                let _ = self.0.lock().unwrap().recv_timeout(Duration::from_secs(10));
+                vec![]
+            }
+        }
+        let (go, wait) = std::sync::mpsc::channel();
+        let (engine, rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Stuck(Mutex::new(wait))), Arc::new(Echo)]);
+        for text in ["a", "b"] {
+            let (number, before) = (engine.search(text), Instant::now());
+            let Event::Results { search, items } = rx.recv_blocking().unwrap() else { panic!() };
+            assert_eq!((search, items[0].title.as_str()), (number, text));
+            assert!(before.elapsed() < Duration::from_secs(2));
+        }
+        go.send(()).unwrap();
+        drop(go);
+        assert!(matches!(rx.recv_blocking().unwrap(), Event::Results { search: 2, .. }));
     }
 
     #[test]
