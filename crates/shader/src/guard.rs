@@ -10,16 +10,15 @@ use std::collections::{HashMap, HashSet};
 pub const BUDGET: u32 = 1 << 18;
 /// A loop with fixed bounds may do this much without paying, so that the driver can still unroll it.
 pub const SMALL: f64 = 16384.0;
-/// Words of the whole shader when each call is replaced by what it calls and short loops by their turns, as drivers do. The compiler needs
-/// about 2.5 KB for each.
-const SIZE: f64 = 120_000.0;
-/// How much more of the compiler's memory a number of an array or a matrix takes than a word.
-const PARTS: f64 = 4.0;
+/// Words of the whole shader when each call is replaced by what it calls and short loops by their turns, as drivers do. For each the compiler
+/// of the driver takes 1.5 to 2.5 KB in our shaders, and up to 4 KB in the worst I could write: `tests/try.rs` in the wallpaper prints a
+/// table. Our largest is `earth` with 83,000, all others have less than 20,000.
+const SIZE: f64 = 100_000.0;
 /// Loops that a driver may write out: up to this many turns, when they are small altogether, or when they use an array.
 const SHORT: f64 = 65.0;
 const WRITTEN_OUT: f64 = 2000.0;
 /// Numbers in one variable. One in a `const` table costs nothing until it is read.
-const NUMBERS: f64 = 4096.0;
+const NUMBERS: f64 = 1500.0;
 const TABLE: f64 = 65536.0;
 /// Loops and calls inside each other.
 const DEEP: usize = 100;
@@ -111,6 +110,8 @@ struct Code<'w> {
     /// Numbers in one element and in all of a variable, for those that have more than four.
     sizes: HashMap<&'w str, (f64, f64)>,
     constants: HashMap<&'w str, f64>,
+    /// Where an array is declared: the words it is worth. The compiler looks at each of its numbers together with each other one.
+    arrays: HashMap<usize, f64>,
 }
 
 const NONE: usize = usize::MAX;
@@ -135,7 +136,7 @@ impl<'w> Code<'w> {
         }
         let mut code = Code {
             words, pair, around, functions: vec![], named: HashMap::new(), promised: HashSet::new(), changing: HashSet::from(["modf"]),
-            sizes: HashMap::new(), constants: HashMap::new(),
+            sizes: HashMap::new(), constants: HashMap::new(), arrays: HashMap::new(),
         };
         code.find_functions();
         code.find_constants();
@@ -226,7 +227,7 @@ impl<'w> Code<'w> {
     /// Arrays, matrices and structures: a single `a = b` can do as much as thousands of additions.
     fn find_sizes(&mut self) -> Result<(), String> {
         let mut types: HashMap<&str, f64> = HashMap::new();
-        let mut sizes: HashMap<&str, (f64, f64)> = HashMap::new();
+        let (mut sizes, mut arrays): (HashMap<&str, (f64, f64)>, _) = (HashMap::new(), HashMap::new());
         // Structures that are still open: name, end, and the numbers in them.
         let mut structures: Vec<(&str, usize, f64)> = vec![];
         for i in 0..self.words.len() {
@@ -258,7 +259,7 @@ impl<'w> Code<'w> {
             };
             let array = brackets(&mut k, &mut each)?;
             while is_name(self.text(k)) && self.text(k + 1) != "(" {
-                let (name, mut all) = (self.text(k), each);
+                let (name, name_at, mut all) = (self.text(k), k, each);
                 k += 1;
                 let array = brackets(&mut k, &mut all)? || array;
                 if all > most {
@@ -266,6 +267,8 @@ impl<'w> Code<'w> {
                 }
                 if let Some(s) = structures.last_mut() {
                     s.2 += all;
+                } else if !constant && all > 16.0 {
+                    arrays.insert(name_at, all * all / 60.0);
                 }
                 if all > 4.0 {
                     let old = sizes.entry(name).or_default();
@@ -285,7 +288,7 @@ impl<'w> Code<'w> {
                 }
             }
         }
-        self.sizes = sizes;
+        (self.sizes, self.arrays) = (sizes, arrays);
         Ok(())
     }
 
@@ -525,27 +528,27 @@ impl Check<'_, '_> {
         if matches!(text, "(" | ")" | "[" | "]" | "{" | "}" | "," | ";" | "." | ":") || self.code.words[i].is_directive() {
             return Ok(Work::default());
         }
-        // Of what is written out number by number: arrays and matrices.
-        let mut parts = 0.0;
+        let mut w = Work { steps: 1.0, size: 1.0 + self.code.arrays.get(&i).unwrap_or(&0.0), index: next == "[" };
+        // Whole matrices and arrays: each of their numbers is work, but only for those of a matrix the compiler writes much.
+        let mut parts = |n: f64| w += Work { steps: n, size: if n > 16.0 { n } else { 4.0 * n }, index: false };
         if let Some((one, all)) = self.code.sizes.get(text) {
-            parts += if next == "[" { one / 2.0 } else { all / 2.0 };
+            parts(if next == "[" { one / 2.0 } else { all / 2.0 });
         }
-        let mut w = Work { steps: 1.0, size: 1.0, index: next == "[" };
         if is_name(text) && next == "(" && self.code.functions.get(by).is_none_or(|f| f.from != i) {
             match text {
                 _ if text.starts_with("texture") || text.starts_with("texel") => (w.steps, w.size) = (25.0, 25.0),
-                "inverse" | "determinant" => parts += 100.0,
+                "inverse" | "determinant" => (w.steps, w.size) = (101.0, 401.0),
                 // Drivers without an instruction for these work them out.
-                "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "pow" | "exp" | "exp2"
+                "pow" => (w.steps, w.size) = (4.0, 60.0),
+                "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "exp" | "exp2"
                 | "log" | "log2" => (w.steps, w.size) = (4.0, 25.0),
                 _ => match numbers(text) {
-                    Some(n) => parts += n,
+                    Some(n) => parts(n),
                     None => w.steps += 3.0,
                 },
             }
             w += self.call(text, by)?;
         }
-        w += Work { steps: parts, size: PARTS * parts, index: false };
         Ok(w)
     }
 }
@@ -663,9 +666,9 @@ mod tests {
         let cost = |s: &str| guard(&body(s)).unwrap().text.split_once("_go(").unwrap().1.split_once(')').unwrap().0.parse::<f64>().unwrap();
         assert!(cost("while (true) { c += textureLod(photo, p, 0.); }") > 25.0);
         assert!(cost("mat4 m; while (true) m = m * m;") > 20.0);
-        assert!(cost("float a[4000], b[4000]; while (true) a = b;") > 3000.0);
-        assert!(cost("struct S { float a[1000]; }; S s, t[3]; while (true) s = t[1];") > 900.0);
-        assert!(cost("struct { float a[1000]; } s, t; while (true) s.a = t.a;") > 900.0);
+        assert!(cost("float a[400], b[400]; while (true) a = b;") > 300.0);
+        assert!(cost("struct S { float a[100]; }; S s, t[3]; while (true) s = t[1];") > 90.0);
+        assert!(cost("struct { float a[100]; } s, t; while (true) s.a = t.a;") > 90.0);
     }
 
     #[test]
@@ -686,6 +689,8 @@ mod tests {
         refused("float a[1 << 20];", "length");
         refused("const int nan = 9999; float a[nan];", "too big");
         assert!(guard("const float a[5000];").is_ok());
+        assert!(guard(&body("float a[1000]; a[int(p.x)] = 1.; c.x = a[int(p.y)];")).is_ok());
+        refused(&body("float a[1400], b[1400], c[1400], d[1400]; d = c = b = a;"), "too large");
         // Short loops with an array inside each other, which a driver writes out.
         let nest = |n: usize| "for (int i = 0; i < 32; i++) ".repeat(n);
         refused(&body(&format!("float a[32]; {} a[i] += a[i] * p.x;", nest(4))), "too large");

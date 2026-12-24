@@ -46,7 +46,7 @@ fn every_pixel_ends() {
     for code in [
         "while (true) {}", "for (;;) {}", "do {} while (p.x > -1.0);", "for (int i = 0; i < 10; i++) i--;", "for (float f = 0.0; f < 1e9; f += 1.0) {}",
         "whi\\\nle (true) {}", "\n#define W while\n (p.x < 0.0); W (true) {}", "const int N = 4; { int N = 2000000000; for (int i = 0; i < N; i++) c += c; }",
-        "float a[4000], b[4000]; while (true) a = b;",
+        "float a[400], b[400]; while (true) a = b;",
     ] {
         assert!(draw(body(code), START).unwrap(), "{code} draws what comes after the loop");
     }

@@ -49,7 +49,12 @@ fn code(kind: &str, n: u32) -> String {
         "pow" => vectors("c = pow(c, c.wzyx * #);"),
         "plain" => vectors("c = c.wzyx * c.x - normalize(c.yzwx + #);"),
         "arrays" => format!("void mainImage(out vec4 c, in vec2 p) {{ float a[400], b[400]; a[int(p.x)] = p.y; {} c = vec4(b[int(p.y)]); }}", many("b = a; a[int(p.y)] = #;")),
-        "big arrays" => format!("void mainImage(out vec4 c, in vec2 p) {{ float a[4000], b[4000]; a[int(p.x)] = p.y; {} c = vec4(b[int(p.y)]); }}", many("b = a; a[int(p.y)] = #;")),
+        "big arrays" => format!("void mainImage(out vec4 c, in vec2 p) {{ float a[1400], b[1400]; a[int(p.x)] = p.y; {} c = vec4(b[int(p.y)]); }}", many("b = a; a[int(p.y)] = #;")),
+        "elements" => format!("void mainImage(out vec4 c, in vec2 p) {{ float a[1400]; {} c = vec4(a[int(p.y)]); }}", many("a[int(p.x * #)] = a[int(p.y * #)];")),
+        "tables" => {
+            let numbers: Vec<String> = (0..n).map(|i| format!("{i}.5")).collect();
+            format!("const float t[{n}] = float[{n}]({});\nvoid mainImage(out vec4 c, in vec2 p) {{ c = vec4(t[int(p.x)]); }}", numbers.join(","))
+        }
         "nests" => format!(
             "void mainImage(out vec4 c, in vec2 p) {{ float a[32]; {} c = vec4(a[int(p.y)]); }}",
             many("for (int i = 0; i < 32; i++) for (int j = 0; j < 32; j++) a[i] += a[j] * #;")
@@ -97,7 +102,7 @@ fn table() {
     for (kind, times) in [
         ("tree", &[10, 12][..]), ("plain", &[500, 2000]), ("sines", &[300, 1000]), ("pow", &[300, 1000]), ("textures", &[300, 1000]), ("branches", &[1000, 4000]),
         ("short loops", &[50, 180]), ("counted", &[50, 100]), ("loops", &[50, 100]), ("matrices", &[200, 700]), ("inverse", &[20, 100]),
-        ("arrays", &[1, 4, 16]), ("big arrays", &[1, 2]), ("nests", &[1, 4]),
+        ("arrays", &[1, 4, 16]), ("big arrays", &[1, 4]), ("elements", &[1, 100]), ("tables", &[2000, 20000]), ("nests", &[1, 4]),
     ] {
         for &n in times {
             print(kind, n, &code(kind, n), empty as f64);
