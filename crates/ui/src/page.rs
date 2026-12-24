@@ -8,7 +8,7 @@ mod shader;
 mod state;
 mod view;
 
-use crate::panel::{self, Panel};
+use crate::panel::Panel;
 use ashpd::desktop::file_chooser::{FileChooserProxy, SelectedFiles};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{prelude::*, *};
