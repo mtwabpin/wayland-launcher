@@ -5,6 +5,7 @@ pub mod engine;
 pub mod entry;
 pub mod ipc;
 pub mod item;
+pub mod page;
 pub mod paths;
 pub mod provider;
 pub mod store;
@@ -13,6 +14,7 @@ pub mod theme;
 pub use engine::{Engine, Event};
 pub use entry::{Block, Entry, EntryId, Line, Source, Span, State, Tone};
 pub use item::{Action, Icon, Item, Kind};
+pub use page::{Page, PageEvent};
 pub use provider::{Activation, After, Call, CommandInfo, Output, Provider, Query};
 
 /// The working title. Config folder, socket, window namespace and texts all come from here, so that a new name is one change

@@ -1,5 +1,7 @@
 //! Messages to the running launcher: one JSON object per line over `paths::socket("")`, and one line back.
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "lowercase")]
@@ -32,8 +34,17 @@ pub enum Wallpaper {
     /// Several reasons can hold at once ("panel", "battery"). It moves again when none is left.
     Pause { why: String },
     Resume { why: String },
-    Set { #[serde(default)] output: Option<String>, shader: String, #[serde(default)] params: std::collections::BTreeMap<String, f32> },
-    MaxFps { fps: u32 },
+    /// `shader`: a name from the gallery, a path, "color:#1d2021", "photo:/path/to/picture.jpg" or "off". Without `output`: every monitor.
+    /// The same shader again only changes its parameters.
+    Set {
+        #[serde(default)] output: Option<String>,
+        shader: String,
+        #[serde(default)] params: BTreeMap<String, f32>,
+        #[serde(default)] photo: Option<PathBuf>,
+    },
+    Power { power: crate::config::Power },
+    /// Live numbers by name: "weather.rain" = 0.4. A parameter with `@follow weather.rain` takes them.
+    Values { values: BTreeMap<String, f32> },
     Theme { theme: crate::theme::Theme },
     Status,
     Quit,
