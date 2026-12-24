@@ -322,8 +322,7 @@ fn add(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
             (folder.clone(), folder)
         }
     };
-    let text = std::fs::read_to_string(folder.join("plugin.toml")).map_err(|e| format!("{}: {e}", folder.join("plugin.toml").display()))?;
-    let m = manifest::parse(&text)?;
+    let m = manifest::parse(&files::read_manifest(&folder)?)?;
     if let Some(p) = host.plugin(&m.id) {
         return Err(format!("there is a plugin “{}” already, in {}", m.id, p.folder.display()));
     }

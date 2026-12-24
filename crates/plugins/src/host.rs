@@ -1,6 +1,7 @@
 //! What all runs share: the plugins that are there, what the user decided about them, and the parts that do things for them.
 use crate::db::{Choice, Db};
 use crate::ask::{self, Question};
+use crate::files;
 use crate::http::Http;
 use crate::manifest::{self, Manifest};
 use crate::page::Message;
@@ -217,8 +218,7 @@ impl Host {
 
     fn read(&self, folder: PathBuf, linked: bool) -> Plugin {
         let base = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let file = folder.join("plugin.toml");
-        let read = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display())).and_then(|t| manifest::parse(&t));
+        let read = files::read_manifest(&folder).and_then(|t| manifest::parse(&t));
         let read = read.and_then(|m| {
             // Its data belongs to the id, so an installed folder can't take the place of another plugin.
             if !linked && m.id != base { Err(format!("its folder must have the name of its id, “{}”", m.id)) } else { Ok(m) }
