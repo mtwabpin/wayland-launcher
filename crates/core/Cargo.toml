@@ -8,5 +8,6 @@ publish.workspace = true
 
 [dependencies]
 async-channel.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true

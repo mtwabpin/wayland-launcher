@@ -7,6 +7,7 @@ pub mod ipc;
 pub mod item;
 pub mod paths;
 pub mod provider;
+pub mod server;
 pub mod store;
 pub mod theme;
 
