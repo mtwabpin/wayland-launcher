@@ -2,7 +2,7 @@
 //! for a kilobyte of text. `guard` refuses the ways to do that which we know. For the others the new process has a limit for its memory
 //! and its time. The limit isn't on the wallpaper itself: that one shows what the user has already chosen, and must not end because of
 //! something new.
-use crate::{Frame, Look, Pointer, START, Source, Studio, date};
+use crate::{Canvas, Frame, Look, Part, Pointer, START, Source, Studio, date};
 use launcher_core::{paths, theme::Theme};
 use rustix::process::{Resource, Rlimit, Signal, set_parent_process_death_signal, setrlimit};
 use std::collections::BTreeMap;
@@ -101,8 +101,13 @@ pub fn answer(memory: u64) -> String {
             width: 320, height: 200, time: START, date: date(None), scale: 1.0, look: &look, params: &none, values: &none, photo: Some(&photo),
             pointer: Pointer::default(),
         };
-        // The driver finishes the machine code only when something is drawn.
-        r.cost(&shader, &frame).map(|_| ())
+        // The driver finishes the machine code only when something is drawn. How long a whole picture takes isn't a question for here.
+        let canvas = Canvas::new(r, 1, 1)?;
+        canvas.bind(r);
+        r.begin(&shader, &frame, Part { x: 160, y: 100, width: 1, height: 1 }, false);
+        r.rows(Part { x: 160, y: 100, width: 1, height: 1 }, 0, 1);
+        r.finish(Duration::from_secs(SECONDS));
+        Ok(())
     })();
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let peak = status.split("VmHWM:").nth(1).and_then(|s| s.split_whitespace().next()).unwrap_or("0");
