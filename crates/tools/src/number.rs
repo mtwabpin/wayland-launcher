@@ -138,6 +138,18 @@ impl Number {
         let decimals = if magnitude < 0 { 9 - magnitude } else { (14 - magnitude).clamp(0, 10) };
         (trim(&format!("{f:.0$}", decimals as usize)).into(), true)
     }
+
+    /// Like `text`, for measurements: a long number is cut to 8 digits, but never before the point.
+    pub fn short(self) -> (String, bool) {
+        let (text, rounded) = self.text();
+        let digits = text.trim_start_matches(['-', '0', '.']).chars().filter(char::is_ascii_digit).count();
+        if text.contains('e') || !text.contains('.') || (digits <= 11 && !rounded) {
+            return (text, rounded);
+        }
+        let f = self.to_f64();
+        let decimals = (7 - f.abs().log10().floor() as i32).max(0);
+        (trim(&format!("{f:.0$}", decimals as usize)).into(), true)
+    }
 }
 
 fn trim(digits: &str) -> &str {
