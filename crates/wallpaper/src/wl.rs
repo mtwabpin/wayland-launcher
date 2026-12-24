@@ -4,10 +4,13 @@ use crate::pace::Ns;
 use wayland_client::globals::GlobalListContents;
 use wayland_client::protocol::{
     wl_callback, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_output, wl_output::WlOutput, wl_region::WlRegion, wl_registry, wl_registry::WlRegistry,
-    wl_seat::WlSeat, wl_surface::WlSurface,
+    wl_pointer, wl_pointer::WlPointer, wl_seat, wl_seat::WlSeat, wl_surface::WlSurface,
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::ext::idle_notify::v1::client::{ext_idle_notification_v1, ext_idle_notification_v1::ExtIdleNotificationV1, ext_idle_notifier_v1::ExtIdleNotifierV1};
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1}, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+};
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1, wp_fractional_scale_v1::WpFractionalScaleV1,
 };
@@ -135,8 +138,64 @@ impl Dispatch<ExtIdleNotificationV1, ()> for App {
     }
 }
 
+impl Dispatch<WlSeat, ()> for App {
+    fn event(app: &mut App, seat: &WlSeat, event: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<App>) {
+        let wl_seat::Event::Capabilities { capabilities: WEnum::Value(can) } = event else { return };
+        if !can.contains(wl_seat::Capability::Pointer) {
+            app.pointer_gone();
+            if let Some((pointer, shape)) = app.pointer.take() {
+                shape.destroy();
+                if pointer.version() >= 3 {
+                    pointer.release();
+                }
+            }
+        } else if let Some(cursors) = app.cursors.as_ref().filter(|_| app.pointer.is_none()) {
+            let pointer = seat.get_pointer(qh, ());
+            let shape = cursors.get_pointer(&pointer, qh, ());
+            app.pointer = Some((pointer, shape));
+        }
+    }
+}
+
+const LEFT: u32 = 0x110;
+
+impl Dispatch<WlPointer, ()> for App {
+    fn event(app: &mut App, _: &WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<App>) {
+        let at = match event {
+            wl_pointer::Event::Enter { serial, surface, surface_x, surface_y } => {
+                if let Some((_, shape)) = &app.pointer {
+                    shape.set_shape(serial, Shape::Default);
+                }
+                app.under_pointer = app.screens.iter().find(|s| s.view.as_ref().is_some_and(|v| v.surface == surface)).map(|s| s.global);
+                (surface_x, surface_y)
+            }
+            wl_pointer::Event::Motion { surface_x, surface_y, .. } => (surface_x, surface_y),
+            wl_pointer::Event::Leave { .. } => return app.pointer_gone(),
+            wl_pointer::Event::Button { button: LEFT, state: WEnum::Value(state), .. } => {
+                if let Some(v) = app.under_pointer.and_then(|g| app.view(g)) {
+                    v.pointer_pressed(state == wl_pointer::ButtonState::Pressed);
+                }
+                return;
+            }
+            _ => return,
+        };
+        if let Some(v) = app.under_pointer.and_then(|g| app.view(g)) {
+            v.pointer_at(at.0, at.1);
+        }
+    }
+}
+
+impl App {
+    fn pointer_gone(&mut self) {
+        if let Some(v) = self.under_pointer.take().and_then(|g| self.view(g)) {
+            v.pointer_pressed(false);
+        }
+    }
+}
+
 delegate_noop!(App: ignore WlSurface);
-delegate_noop!(App: ignore WlSeat);
+delegate_noop!(App: WpCursorShapeManagerV1);
+delegate_noop!(App: WpCursorShapeDeviceV1);
 delegate_noop!(App: WlCompositor);
 delegate_noop!(App: WlRegion);
 delegate_noop!(App: ZwlrLayerShellV1);

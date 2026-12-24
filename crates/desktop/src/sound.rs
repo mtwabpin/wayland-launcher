@@ -70,7 +70,9 @@ impl Sound {
         // What it is now, not what it should be.
         let now = if text.is_empty() { device } else { self.chosen(side)? };
         let label = if now.muted { format!("{}: muted, at {} %", now.name, now.volume) } else { format!("{}: {} %", now.name, now.volume) };
-        out.block(Block::Progress { value: now.volume.min(100) as f32 / 100.0, label });
+        // Nothing to hear, nothing in the bar.
+        let heard = if now.muted { 0 } else { now.volume.min(100) };
+        out.block(Block::Progress { value: heard as f32 / 100.0, label });
         Ok(())
     }
 

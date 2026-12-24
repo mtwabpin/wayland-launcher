@@ -1,5 +1,5 @@
 //! The commands that control the desktop, in groups. One provider for all: each provider costs a thread.
-use launcher_core::{Action, Call, CommandInfo, Engine, Icon, Item, Kind, Output, Provider};
+use launcher_core::{Action, Call, CommandInfo, Engine, Icon, Item, Kind, Output, Provider, Query};
 use std::sync::Weak;
 
 pub trait Group: Send + Sync + 'static {
@@ -8,6 +8,16 @@ pub trait Group: Send + Sync + 'static {
     fn keeps(&self, _line: &str) -> bool {
         true
     }
+    /// See `Provider::search`.
+    fn search(&self, _text: &str) -> Vec<Item> {
+        vec![]
+    }
+    /// See `Provider::accepts`.
+    fn accepts(&self, _line: &str) -> bool {
+        false
+    }
+    /// See `Provider::closed`.
+    fn closed(&self) {}
     /// Name, usage, and what it is for.
     fn commands(&self) -> &[(&str, &str, &str)];
     fn run(&self, call: &Call, out: &Output) -> Result<(), String>;
@@ -69,8 +79,18 @@ impl Provider for Controls {
         let info = |(name, usage, about): &(&str, &str, &str)| CommandInfo { name: (*name).into(), usage: (*usage).into(), about: (*about).into() };
         self.0.iter().flat_map(|g| g.commands().iter().map(info)).collect()
     }
+    fn search(&self, query: &Query) -> Vec<Item> {
+        self.0.iter().flat_map(|g| g.search(query.text.trim())).collect()
+    }
+    fn accepts(&self, line: &str) -> bool {
+        self.0.iter().any(|g| g.accepts(line))
+    }
+    fn closed(&self) {
+        self.0.iter().for_each(|g| g.closed());
+    }
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
-        let group = self.0.iter().find(|g| g.commands().iter().any(|c| c.0 == call.name));
+        let mine = |g: &&Box<dyn Group>| if call.name.is_empty() { g.accepts(&call.line) } else { g.commands().iter().any(|c| c.0 == call.name) };
+        let group = self.0.iter().find(mine);
         group.ok_or_else(|| format!("“{}” isn't a command for the desktop", call.name))?.run(call, out)
     }
 }

@@ -42,8 +42,15 @@ impl Launcher {
     }
     /// `work`: how long a command may work.
     pub fn with(dir: PathBuf, http: Http, worker: PathBuf, work: Duration) -> Launcher {
+        Launcher::beside(Some(shipped()), dir, http, worker, work)
+    }
+    /// Without the official plugins, so that a test can have one with such a name.
+    pub fn bare(dir: PathBuf, http: Http) -> Launcher {
+        Launcher::beside(None, dir, http, worker(), Duration::from_secs(5))
+    }
+    pub fn beside(shipped: Option<PathBuf>, dir: PathBuf, http: Http, worker: PathBuf, work: Duration) -> Launcher {
         let home = dir.join("launcher");
-        let options = Options { folder: home.join("plugins"), shipped: Some(shipped()), database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
+        let options = Options { folder: home.join("plugins"), shipped, database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
         let plugins = Arc::new(Plugins::new(options).unwrap());
         let config = Config { plugins: true, ..Config::default() }; // They are off by themselves.
         let (engine, events) = Engine::new(config, Arc::new(Memory::default()), vec![plugins]);
@@ -96,6 +103,10 @@ impl Launcher {
             State::Failed(e) => e,
             s => panic!("{line}: {s:?}"),
         }
+    }
+    /// Nobody agreed to this plugin, or not any more. Its commands don't exist.
+    pub fn asks(&self, id: &str) -> bool {
+        self.text(&format!("plugin info {id}")).contains(&format!("“plugin allow {id}” to agree"))
     }
     /// All results for this text.
     pub fn search(&self, text: &str) -> Vec<Item> {
@@ -186,6 +197,7 @@ fn answer(mut out: impl Write, head: &str, body: &[u8]) -> Option<()> {
             lines.sort_by_key(|l| l.to_lowercase());
             reply("200 OK", "", format!("{method}\n{}\n{}", lines.join("\n").to_lowercase(), String::from_utf8_lossy(body)).as_bytes())
         }
+        ("/objects", _) => reply("200 OK", "", format!("[{}0]", r#"{"a":0},"#.repeat(500_000)).as_bytes()),
         ("/big", _) => reply("200 OK", "", &vec![b'x'; 5 << 20]),
         ("/slow", _) => {
             std::thread::sleep(Duration::from_secs(3));

@@ -90,7 +90,7 @@ impl Claim {
         let new = self.socket.with_extension("new");
         let _ = fs::remove_file(&new);
         let listen = || {
-            let listener = UnixListener::bind(&new)?;
+            let listener = crate::ipc::near(&new, |p| UnixListener::bind(p))?;
             fs::set_permissions(&new, Permissions::from_mode(0o600))?;
             let about = fs::metadata(&new)?;
             fs::rename(&new, &self.socket)?;
@@ -311,6 +311,29 @@ mod tests {
         let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Echo)]);
         start(claim_at(dir.socket()).unwrap(), &engine).unwrap();
         (engine, events)
+    }
+
+    /// Around the limit of 107 bytes, and far beyond. The new socket has a shorter name than the final one, so there was one length at which the
+    /// launcher ran and nobody could reach it.
+    #[test]
+    fn long_paths() {
+        let dir = Folder::new();
+        let base = dir.socket().parent().unwrap().to_path_buf();
+        for length in (100..=112usize).chain([200]) {
+            let name = "launcher-wayland-0.sock";
+            // Not where the folder for temporary files is long itself.
+            let Some(fill @ 1..) = length.checked_sub(base.as_os_str().len() + name.len() + 2) else { continue };
+            let deep = base.join("x".repeat(fill));
+            fs::create_dir(&deep).unwrap();
+            fs::set_permissions(&deep, Permissions::from_mode(0o700)).unwrap();
+            let socket = deep.join(name);
+            assert_eq!(socket.as_os_str().len(), length);
+            let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Echo)]);
+            start(claim_at(socket.clone()).unwrap(), &engine).unwrap();
+            let status = Connection::open_at(&socket).and_then(|mut c| c.ask::<_, Response>(&Request::Status, Some(TIME)));
+            assert!(status.is_ok_and(|s| s.ok), "{length}");
+            assert!(matches!(claim_at(socket), Err(Error::Running)));
+        }
     }
 
     #[test]

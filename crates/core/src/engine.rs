@@ -832,7 +832,7 @@ mod tests {
             }
         }
         for (line, part) in [
-            ("say a | fail | up", "failed"), ("fail && say a", "failed"), ("args \"a", "never closed"), ("args a |", "after the last"),
+            ("say a | fail | up", "Failed"), ("fail && say a", "Failed"), ("args \"a", "never closed"), ("args a |", "after the last"),
             ("me", "“me”"), ("a 1", "“a”"), ("args|up", "space on both sides"), ("bomb", "more than 100"),
         ] {
             let State::Failed(e) = run(line).1 else { panic!("{line}") };

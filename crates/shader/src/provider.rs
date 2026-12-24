@@ -850,7 +850,7 @@ mod tests {
         assert!(run("shader set speed=1").contains("no wallpaper yet"));
         assert!(run("wallpaper off").contains("no wallpaper to turn off"));
         assert!(run("shader dance").contains("shader list"));
-        assert!(run("shader export").contains("which shader"));
+        assert!(run("shader export").contains("Which shader"));
         assert!(run("shader export koi --size 5").contains("3840x2160"));
         assert!(run("shader export koi --fast").contains("--transparent"));
         engine.end();

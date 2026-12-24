@@ -235,11 +235,14 @@ fn mistakes() {
 
 #[test]
 fn the_question_for_permissions() {
-    let l = Launcher::new(folder(), Http::default());
+    let l = Launcher::bare(folder(), Http::default());
     let toml = "[[command]]\nname = 'go'\n[permissions.files]\nwhy = 'Keeps your notes'\n[permissions.copy]\nwhy = 'x'\n[permissions.exec]\nprograms = ['echo']\nwhy = 'Says it'\n";
     let lua = "command('go', function(a) return a[1] .. #files.list() .. (pcall(exec, 'echo') and 'exec' or 'no') .. (pcall(copy, 'x') and 'copy' or 'no') end)";
     l.install("notes", toml, &[("main.lua", lua)]);
-    l.engine.submit("go there");
+    // Before that its command doesn't exist, which could be the name of an app.
+    assert!(l.error("go there").contains("isn't a command"));
+    let add = format!("plugin add {}", l.dir.join("launcher/plugins/notes").display());
+    l.engine.submit(&add);
     let p = page(&l);
     assert_eq!((p.by.as_str(), p.title.as_str()), ("Permissions", "Allow Notes?"));
     let Body::Form { fields, submit } = &p.cards[1].body else { panic!("{p:?}") };
@@ -259,14 +262,14 @@ fn the_question_for_permissions() {
     assert!(matches!(&page(&l).cards[0].body, Body::Text(t) if t[0].text().contains("Choose the folder")));
     l.engine.page_event(&p, values(l.dir.to_str().unwrap(), true));
     assert!(matches!(&page(&l).cards[0].body, Body::Text(t) if t[0].text().contains("itself")));
-    l.engine.submit("go again");
+    l.engine.submit(&add);
     let p = page(&l);
     std::fs::create_dir(l.dir.join("mine")).unwrap();
     std::fs::write(l.dir.join("mine/a"), "a").unwrap();
     l.engine.page_event(&p, values(l.dir.join("mine").to_str().unwrap(), true));
     assert_eq!(closed(&l), p.id);
-    // The command that asked runs now, with just what was switched on.
-    l.wait(|e| matches!(e, Event::Entry(e) if e.state == State::Done && e.text() == "again1nono").then_some(()));
+    // With just what was switched on.
+    assert_eq!(l.text("go again"), "again1nono");
 
     // An update wants more: only that is new, and what was off stays off.
     l.install("notes", &toml.replace("['echo']", "['echo', 'cat']").replace("[permissions.copy]", "[permissions.notify]\nwhy = 'x'\n[permissions.copy]"), &[("main.lua", lua)]);
@@ -285,4 +288,9 @@ fn the_question_for_permissions() {
     l.engine.page_event(&p, PageEvent::Button("later".into()));
     l.wait(|e| matches!(e, Event::ClosePage { page, .. } if *page == p.id).then_some(()));
     assert!(l.error("go").contains("needs your permission"));
+    // The command that asked runs as soon as the user agrees.
+    l.engine.submit("go at once");
+    let p = page(&l);
+    l.engine.page_event(&p, values("", false));
+    l.wait(|e| matches!(e, Event::Entry(e) if e.input == "go at once" && matches!(&e.state, State::Failed(t) if t.contains("“files” is switched off"))).then_some(()));
 }

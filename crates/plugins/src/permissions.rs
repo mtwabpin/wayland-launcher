@@ -16,6 +16,13 @@ pub struct Want {
     pub warning: Option<String>,
 }
 
+impl Want {
+    /// What it means, and why the plugin wants it.
+    pub fn text(&self) -> String {
+        if self.why.is_empty() { self.detail.clone() } else { format!("{}. Its reason: {}", self.detail, self.why) }
+    }
+}
+
 pub const IDS: [&str; 7] = ["internet", "search", "notify", "copy", "open", "files", "exec"];
 
 impl Permissions {
@@ -24,14 +31,18 @@ impl Permissions {
         let mut add = |id, title, detail: String, why: &str, warning| all.push(Want { id, title, detail, why: why.into(), warning });
         if let Some(p) = &self.internet {
             if p.hosts.iter().any(|h| h == "*") {
-                let warning = "It can send what it knows to any website. It can't reach computers in your own network.";
+                let warning = "It could also send what it knows to any website: what you type into it, and what it stores. It can't reach computers in your own network.";
                 add("internet", "Internet", "Any website".into(), &p.why, Some(warning.into()));
             } else {
                 add("internet", "Internet", format!("Only {}", p.hosts.join(", ")), &p.why, None);
             }
         }
         if let Some(p) = &self.search {
-            add("search", "Search", "Sees what you type in the prompt, except lines that start with $".into(), &p.why, None);
+            let detail = match p.prefix.as_str() {
+                "" => "Sees what you type in the prompt, except lines that start with $".into(),
+                word => format!("Sees what you type after “{word} ”"),
+            };
+            add("search", "Search", detail, &p.why, None);
         }
         if let Some(p) = &self.notify {
             add("notify", "Notifications", "Shows notifications".into(), &p.why, None);
@@ -68,7 +79,8 @@ impl Permissions {
             }
         };
         add("internet", self.internet.as_ref().is_some_and(|p| new(&p.hosts, old.internet.as_ref().map(|o| &o.hosts))));
-        add("search", self.search.is_some() && old.search.is_none());
+        // Another word is new, because it can be one that something else uses.
+        add("search", self.search.as_ref().is_some_and(|p| old.search.as_ref().is_none_or(|o| p.prefix != o.prefix && !o.prefix.is_empty())));
         add("notify", self.notify.is_some() && old.notify.is_none());
         add("copy", self.copy.is_some() && old.copy.is_none());
         add("open", self.open.is_some() && old.open.is_none());
@@ -77,8 +89,8 @@ impl Permissions {
         all
     }
 
-    /// Is this in plugin.toml, and is it switched on? The error is for the plugin's author or the user.
-    pub fn check(&self, choice: &Choice, id: &'static str) -> Result<(), String> {
+    /// Is this in plugin.toml? The error is for the plugin's author.
+    pub fn asked(&self, id: &str) -> Result<(), String> {
         let asked = match id {
             "internet" => self.internet.is_some(),
             "search" => self.search.is_some(),
@@ -89,9 +101,11 @@ impl Permissions {
             "exec" => self.exec.is_some(),
             _ => false,
         };
-        if !asked {
-            return Err(format!("not allowed: plugin.toml has no [permissions.{id}]"));
-        }
+        if asked { Ok(()) } else { Err(format!("not allowed: plugin.toml has no [permissions.{id}]")) }
+    }
+    /// And is it switched on, too?
+    pub fn check(&self, choice: &Choice, id: &'static str) -> Result<(), String> {
+        self.asked(id)?;
         if !choice.on || !choice.allowed.contains(id) || self.more_than(choice.agreed.as_ref().unwrap_or(&Permissions::default())).contains(&id) {
             return Err(format!("not allowed: the permission “{id}” is switched off"));
         }

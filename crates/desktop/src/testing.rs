@@ -2,7 +2,7 @@
 use crate::bus::Buses;
 use crate::controls::{Controls, Group};
 use launcher_core::config::Config;
-use launcher_core::{Call, Engine, Entry, Event, Source, State, store::Memory};
+use launcher_core::{Call, Engine, Entry, Event, Item, Source, State, store::Memory};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -106,6 +106,23 @@ impl Desk {
                 return entry;
             }
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    /// All results for a text.
+    pub fn search(&self, text: &str) -> Vec<Item> {
+        let number = self.0.search(text);
+        loop {
+            if let Event::Results { search, items, whole: true } = self.1.recv_blocking().unwrap() && search == number {
+                return items;
+            }
+        }
+    }
+    /// What comes for the same text later, without asking.
+    pub fn next_results(&self) -> Vec<Item> {
+        loop {
+            if let Event::Results { items, whole: true, .. } = self.1.recv_blocking().unwrap() {
+                return items;
+            }
         }
     }
     /// What was put into the prompt since the last time.

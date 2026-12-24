@@ -3,29 +3,42 @@ use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, mpsc};
+use std::collections::BTreeMap;
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use ureq_proto::client::{Call, RecvResponseResult, SendRequestResult};
 use ureq_proto::http::{HeaderMap, Request};
 
 /// The longest headers, and the most that may wait without making sense.
 const HEAD: usize = 64 << 10;
-const LOOKUPS: usize = 32;
+/// Names that are looked up for one plugin at the same time.
+const LOOKUPS: usize = 8;
 
 /// The addresses of a name. The system's own lookup can't be stopped, so it gets a thread and we stop waiting.
-pub fn look_up(host: &str, port: u16, end: Instant) -> Result<Vec<SocketAddr>> {
+pub fn look_up(host: &str, port: u16, plugin: &str, end: Instant) -> Result<Vec<SocketAddr>> {
+    let name = host.to_string();
+    limited(plugin, end, move || (name.as_str(), port).to_socket_addrs().map(|a| a.take(16).collect()))
+}
+fn limited<T: Send + 'static>(plugin: &str, end: Instant, work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     // Those that nobody waits for any more count too.
-    static RUNNING: AtomicUsize = AtomicUsize::new(0);
-    if RUNNING.fetch_add(1, Ordering::Relaxed) >= LOOKUPS {
-        RUNNING.fetch_sub(1, Ordering::Relaxed);
+    static RUNNING: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+    let plugin = plugin.to_string();
+    let mut running = RUNNING.lock().unwrap();
+    let mine = running.entry(plugin.clone()).or_default();
+    if *mine >= LOOKUPS {
         return Err(ErrorKind::TimedOut.into());
     }
+    *mine += 1;
+    drop(running);
     let (tx, rx) = mpsc::channel();
-    let name = host.to_string();
     std::thread::spawn(move || {
-        let found = (name.as_str(), port).to_socket_addrs().map(|a| a.take(16).collect());
-        RUNNING.fetch_sub(1, Ordering::Relaxed);
+        let found = work();
+        let mut running = RUNNING.lock().unwrap();
+        let mine = running.entry(plugin.clone()).or_default();
+        *mine -= 1;
+        if *mine == 0 {
+            running.remove(&plugin);
+        }
         tx.send(found)
     });
     rx.recv_timeout(left(end)?).map_err(|_| Error::from(ErrorKind::TimedOut))?
@@ -165,14 +178,34 @@ pub fn ask(addresses: &[SocketAddr], secure: Option<&str>, request: Request<()>,
             if data.len() > HEAD {
                 return Err(Error::other("the answer makes no sense")); // Such as the size of a chunk that never ends.
             }
+            // Without a length only the goodbye of TLS says that this is all. Somebody on the line could have cut it.
             let open = match more(&mut data) {
-                // Many servers close without saying goodbye first.
-                Err(e) if e.kind() == ErrorKind::UnexpectedEof => false,
-                open => open?,
+                Err(e) if e.kind() == ErrorKind::UnexpectedEof => None,
+                open => Some(open?),
             };
-            if !open {
-                return if call.can_proceed() { Ok(answer) } else { Err(Error::other("the connection closed in the middle of the answer")) };
+            if open == Some(false) && call.can_proceed() {
+                return Ok(answer);
+            }
+            if open != Some(true) {
+                return Err(Error::other("the connection closed in the middle of the answer"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_with_names_that_never_answer() {
+        let soon = || Instant::now() + Duration::from_millis(20);
+        let hangs = || std::thread::sleep(Duration::from_millis(300));
+        for _ in 0..40 {
+            assert!(limited("slow", soon(), move || Ok(hangs())).is_err());
+        }
+        assert_eq!(limited("other", soon(), || Ok(5)).unwrap(), 5);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(limited("slow", soon(), || Ok(5)).unwrap(), 5);
     }
 }
