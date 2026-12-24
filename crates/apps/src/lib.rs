@@ -1,11 +1,433 @@
 //! Apps: desktop entries, icons, search, and starting programs.
-use launcher_core::Provider;
+mod desktop;
+mod env;
+mod exec;
+mod icons;
+mod memory;
+mod search;
+mod start;
+#[cfg(test)]
+mod testing;
 
-#[derive(Default)]
-pub struct Apps;
+use desktop::{App, Found, Session};
+use env::Env;
+use launcher_core::config::Config;
+use launcher_core::{Action, Activation, After, Icon, Item, Kind, NAME, Provider, Query};
+use memory::Memory;
+use search::{Search, Texts};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+
+/// More than anybody looks at.
+const MAX_RESULTS: usize = 50;
+
+pub struct Apps(Arc<Inner>);
+
+struct Inner {
+    env: Env,
+    apps: RwLock<Arc<Vec<Ready>>>,
+    /// The files the list was made from. Held while loading, so that two loads don't cross.
+    found: Mutex<Vec<Found>>,
+    memory: Mutex<Memory>,
+    terminal: Mutex<Vec<String>>,
+}
+
+/// An app with everything a search needs, so that a search never touches the disk.
+struct Ready {
+    app: App,
+    icon: Icon,
+    texts: Texts,
+}
+
+impl Default for Apps {
+    fn default() -> Apps {
+        Apps::new()
+    }
+}
+
+impl Apps {
+    /// Reads nothing big: the apps are looked for on a thread of their own once the engine starts.
+    pub fn new() -> Apps {
+        Apps::with(Env(std::env::vars_os().collect()), launcher_core::paths::state().join("apps.json"))
+    }
+
+    fn with(env: Env, state: PathBuf) -> Apps {
+        Apps(Arc::new(Inner {
+            env,
+            apps: RwLock::default(),
+            found: Mutex::default(),
+            memory: Mutex::new(Memory::load(state)),
+            terminal: Mutex::default(),
+        }))
+    }
+}
+
+impl Inner {
+    /// Looks for apps, if anything changed since the last time. Takes a few milliseconds when nothing did.
+    fn refresh(&self) {
+        let mut found = self.found.lock().unwrap();
+        let data_dirs = desktop::data_dirs(&self.env);
+        let now = desktop::find(&data_dirs);
+        if *found == now {
+            return;
+        }
+        let mut apps = desktop::load(&now, &Session::new(&self.env));
+        apps.sort_by_cached_key(|a| (a.name.to_lowercase(), a.id.clone())); // What a search finds equally good stays in this order.
+        *found = now;
+        // The apps first, with the icons known so far. Looking for icons takes longer.
+        let known: HashMap<String, Icon> = self.apps().iter().map(|r| (r.app.icon.clone(), r.icon.clone())).collect();
+        let builtin = || Icon::Builtin("app".into());
+        self.publish(&apps, |name| known.get(name).cloned().unwrap_or_else(builtin));
+        let files = icons::resolve(apps.iter().map(|a| a.icon.as_str()), &icons::Places::new(&self.env, &data_dirs));
+        self.publish(&apps, |name| files.get(name).cloned().map_or_else(builtin, Icon::File));
+    }
+
+    fn publish(&self, apps: &[App], icon: impl Fn(&str) -> Icon) {
+        let ready = apps.iter().map(|app| Ready { icon: icon(&app.icon), texts: Texts::new(app), app: app.clone() }).collect();
+        *self.apps.write().unwrap() = Arc::new(ready);
+    }
+
+    fn apps(&self) -> Arc<Vec<Ready>> {
+        self.apps.read().unwrap().clone()
+    }
+
+    fn open(&self, app: &App, action: Option<&str>, activation: &Activation) -> Result<(), String> {
+        let (what, exec) = match action {
+            None => (app.name.clone(), &app.exec),
+            Some(id) => {
+                let action = app.actions.iter().find(|a| a.id == id).ok_or_else(|| format!("{} no longer offers this", app.name))?;
+                (format!("{}: {}", app.name, action.name), &action.exec)
+            }
+        };
+        self.start(app, exec, activation).map_err(|why| format!("{what} couldn't start: {why}"))
+    }
+
+    fn start(&self, app: &App, exec: &str, activation: &Activation) -> Result<(), String> {
+        let file = app.file.to_string_lossy();
+        let mut args = exec::expand(exec, &exec::Fields { icon: &app.icon, name: &app.name, file: &file })?;
+        let path = self.env.dirs("PATH", "");
+        let mut program = exec::find(&args[0], &path).map_err(|missing| match missing {
+            exec::Missing::NotThere => format!("the program {} isn't installed", args[0]),
+            exec::Missing::NotAProgram => format!("{} isn't a program", args[0]),
+        })?;
+        if app.terminal {
+            // The full path, so that a terminal can't take the program for one of its own options.
+            args[0] = program.to_string_lossy().into_owned();
+            let (terminal, before) = start::terminal(&self.terminal.lock().unwrap(), &path)?;
+            program = terminal;
+            args.splice(0..0, before);
+        }
+        let home = Some(self.env.home()).filter(|h| h.is_dir()).unwrap_or_else(|| "/".into());
+        let dir = if app.dir.is_empty() { home } else { home.join(&app.dir) };
+        let env = start::environment(&self.env, &dir, activation.token.as_deref());
+        start::detached(&start::Start { program: &program, args: &args, dir: &dir, env }).map(drop).map_err(|failed| explain(failed, &program, &dir))
+    }
+}
+
+fn explain(failed: start::Failed, program: &Path, dir: &Path) -> String {
+    let program = program.display();
+    match failed {
+        start::Failed::Folder(e) if e.kind() == ErrorKind::NotFound => format!("its folder {} doesn't exist", dir.display()),
+        start::Failed::Folder(e) => format!("its folder {} can't be used ({e})", dir.display()),
+        // The file was there a moment ago, so this is about what it needs to run.
+        start::Failed::Program(e) if e.kind() == ErrorKind::NotFound => format!("{program} needs a program loader or interpreter that isn't installed"),
+        start::Failed::Program(e) if e.raw_os_error() == Some(libc::ENOEXEC) => format!("{program} isn't made for this system"),
+        start::Failed::Program(e) => format!("{program}: {e}"),
+    }
+}
+
+impl Ready {
+    fn item(&self, score: i32, matched: Vec<u32>) -> Item {
+        let app = &self.app;
+        let open = |action: Option<&str>| Action::Activate(json!({ "app": app.id, "action": action }));
+        Item {
+            id: app.id.clone(),
+            title: app.name.clone(),
+            subtitle: if app.generic.is_empty() { app.comment.clone() } else { app.generic.clone() },
+            icon: self.icon.clone(),
+            kind: Kind::App,
+            matched,
+            score,
+            action: open(None),
+            more: app.actions.iter().map(|a| (a.name.clone(), open(Some(&a.id)))).collect(),
+            provider: String::new(),
+        }
+    }
+}
 
 impl Provider for Apps {
     fn id(&self) -> &str {
         "apps"
+    }
+
+    fn start(&self, _engine: std::sync::Weak<launcher_core::Engine>) {
+        let inner = self.0.clone();
+        std::thread::spawn(move || inner.refresh());
+    }
+
+    fn configure(&self, config: &Arc<Config>) {
+        *self.0.terminal.lock().unwrap() = config.terminal.clone();
+    }
+
+    fn opened(&self) {
+        self.0.refresh();
+    }
+
+    fn search(&self, query: &Query) -> Vec<Item> {
+        let apps = self.0.apps();
+        let mut search = Search::new(&query.text);
+        let empty = query.text.trim().is_empty();
+        let now = memory::now();
+        let mut hits = vec![];
+        {
+            let memory = self.0.memory.lock().unwrap();
+            for ready in apps.iter() {
+                let used = memory.use_of(&ready.app.id, now);
+                let much = used / (used + 4.0); // 0 to 1. The first openings count most.
+                if empty {
+                    let score = if used > 0.0 { 500 + (400.0 * much) as i32 } else { 100 };
+                    hits.push((score, used, ready, vec![]));
+                } else if let Some(hit) = search.hit(&ready.texts) {
+                    hits.push((hit.score + (80.0 * much) as i32, used, ready, hit.matched));
+                }
+            }
+        }
+        let length = |r: &Ready| if empty { 0 } else { r.app.name.len() };
+        hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)).then(length(a.2).cmp(&length(b.2))));
+        hits.truncate(MAX_RESULTS);
+        hits.into_iter().map(|(score, _, ready, matched)| ready.item(score, matched)).collect()
+    }
+
+    /// The data only names an app and one of its actions. What to run always comes from the desktop file.
+    fn activate(&self, data: &Value, activation: &Activation) -> Result<After, String> {
+        let id = data["app"].as_str().unwrap_or_default();
+        let apps = self.0.apps();
+        let ready = apps.iter().find(|r| r.app.id == id).ok_or("this app is no longer installed")?;
+        self.0.open(&ready.app, data["action"].as_str(), activation)?;
+        if let Err(e) = self.0.memory.lock().unwrap().opened(id, memory::now()) {
+            eprintln!("{NAME}: can't remember that an app was opened: {e}");
+        }
+        Ok(After::Hide)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+    use testing::Folder;
+
+    /// Its own home, data folders and PATH. Everything else of the environment stays out.
+    fn apps(t: &Folder) -> Apps {
+        let dir = |name: &str| t.path(name).into_os_string();
+        let env = [
+            ("HOME", dir("home")), ("XDG_DATA_HOME", dir("own")), ("XDG_DATA_DIRS", [dir("one"), dir("two"), dir("one")].join(":".as_ref())),
+            ("PATH", dir("bin")), ("XDG_CONFIG_HOME", dir("config")), ("XDG_CONFIG_DIRS", dir("none")), ("DESKTOP_STARTUP_ID", "old".into()),
+            ("XDG_CURRENT_DESKTOP", "umbriel".into()),
+        ];
+        std::fs::create_dir_all(t.path("home")).unwrap();
+        Apps::with(Env(env.map(|(n, v)| (n.into(), v)).into()), t.path("state/apps.json"))
+    }
+
+    fn entry(t: &Folder, path: &str, name: &str, rest: &str) {
+        t.file(path, &format!("[Desktop Entry]\nType=Application\nName={name}\n{rest}\n"));
+    }
+
+    fn titles(apps: &Apps, text: &str) -> Vec<String> {
+        apps.search(&Query::new(text)).into_iter().map(|i| i.title).collect()
+    }
+
+    /// A program that writes down how it was started: arguments, environment, state, open files.
+    fn witness(t: &Folder, name: &str) -> PathBuf {
+        let out = t.path(name).with_extension("out");
+        let sh = std::fs::canonicalize("/bin/sh").unwrap();
+        t.script(name, &format!(
+            "#!{}\nexec 9> '{out}.tmp'\nprintf 'arg:%s\\n' \"$0\" \"$@\" >&9\nwhile IFS= read -r l; do printf 'stat:%s\\n' \"$l\" >&9; done < /proc/$$/status\n\
+             read -r l < /proc/$$/stat; printf 'ids:%s\\n' \"$l\" >&9\nexport -p >&9\nprintf 'cwd:%s\\n' \"$(pwd -P)\" >&9\n\
+             {ls} -l /proc/$$/fd >&9\n{mv} '{out}.tmp' '{out}'\n",
+            sh.display(), out = out.display(), ls = tool("ls"), mv = tool("mv"),
+        ));
+        out
+    }
+
+    fn tool(name: &str) -> String {
+        exec::find(name, &Env(std::env::vars_os().collect()).dirs("PATH", "")).unwrap().display().to_string()
+    }
+
+    fn wait(file: &Path) -> String {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if let Ok(text) = std::fs::read_to_string(file) {
+                return text;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("{} was not written", file.display());
+    }
+
+    #[test]
+    fn the_first_folder_wins_and_changes_are_noticed() {
+        let t = Folder::new("folders");
+        entry(&t, "own/applications/a.desktop", "Own A", "Exec=a");
+        entry(&t, "one/applications/a.desktop", "Other A", "Exec=a");
+        entry(&t, "own/applications/hidden.desktop", "Hidden", "Exec=a\nHidden=true");
+        entry(&t, "two/applications/hidden.desktop", "Hidden", "Exec=a");
+        entry(&t, "own/applications/broken.desktop", "Broken", "Exec=a \"");
+        entry(&t, "two/applications/broken.desktop", "Repaired", "Exec=a");
+        entry(&t, "one/applications/kde/sub/b.desktop", "In a folder", "Exec=a");
+        entry(&t, "two/applications/kde-sub-b.desktop", "Same id", "Exec=a");
+        let link = |to: &Path, at: &str| std::os::unix::fs::symlink(to, t.path(at)).unwrap();
+        link(&t.path("one/applications"), "one/applications/loop");
+        link(Path::new("/nowhere"), "own/applications/nowhere.desktop");
+        link(Path::new("/dev/zero"), "own/applications/endless.desktop");
+        std::fs::create_dir(t.path("own/applications/folder.desktop")).unwrap();
+        let apps = apps(&t);
+        assert_eq!(titles(&apps, ""), Vec::<String>::new());
+        apps.opened();
+        let all = titles(&apps, "");
+        assert_eq!(all.iter().filter(|a| *a == "Own A").count(), 1);
+        let ids: Vec<_> = apps.search(&Query::new("folder")).into_iter().map(|i| i.id).collect();
+        assert!(ids.contains(&"kde-sub-b.desktop".to_string()), "{ids:?}");
+        assert!(all.contains(&"Repaired".into()) && !all.contains(&"Same id".into()) && !all.contains(&"Hidden".into()), "{all:?}");
+
+        entry(&t, "two/applications/new.desktop", "New one", "Exec=a\nIcon=new");
+        t.file("two/icons/hicolor/scalable/apps/new.svg", "x");
+        apps.opened();
+        assert_eq!(apps.search(&Query::new("new"))[0].icon, Icon::File(t.path("two/icons/hicolor/scalable/apps/new.svg")));
+        entry(&t, "two/applications/new.desktop", "Renamed", "Exec=a");
+        apps.opened();
+        assert_eq!((titles(&apps, "new").len(), titles(&apps, "renamed").len()), (0, 1));
+    }
+
+    #[test]
+    fn starts_a_program_on_its_own() {
+        let t = Folder::new("start");
+        let out = witness(&t, "bin/show");
+        entry(&t, "one/applications/show.desktop", "Show \"$HOME\"", "Icon=pic\nExec=show \"a  b\" ; $(x) %U %c %i 100%%\nActions=two;\n[Desktop Action two]\nName=Two\nExec=show two");
+        let apps = apps(&t);
+        apps.opened();
+        let item = apps.search(&Query::new("show")).remove(0);
+        // Something that would be inherited if nobody took care: an open file without close-on-exec, and an ignored signal.
+        let leak = std::fs::File::open("/dev/zero").unwrap();
+        // SAFETY: a plain change of a flag on our own descriptor.
+        unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&leak), libc::F_SETFD, 0) };
+        let Action::Activate(data) = &item.action else { panic!() };
+        assert_eq!(apps.activate(data, &Activation { token: Some("token-1".into()) }), Ok(After::Hide));
+        let said = wait(&out);
+        let lines = |prefix: &str| said.lines().filter_map(|l| l.strip_prefix(prefix)).collect::<Vec<_>>();
+
+        assert_eq!(lines("arg:")[1..], ["a  b", ";", "$(x)", "Show \"$HOME\"", "--icon", "pic", "100%"]);
+        assert_eq!(lines("cwd:"), [std::fs::canonicalize(t.path("home")).unwrap().to_str().unwrap()]);
+        assert!(said.contains("XDG_ACTIVATION_TOKEN=") && said.contains("token-1") && !said.contains("old"), "{said}");
+        let fds: Vec<_> = said.lines().filter(|l| l.contains(" -> ") && !l.contains("bin/show")).map(|l| l.rsplit(' ').next().unwrap()).collect();
+        assert_eq!(fds, ["/dev/null"; 3]);
+        let status = |name: &str| lines("stat:").iter().find_map(|l| l.strip_prefix(name)).unwrap().trim().to_string();
+        // The shell of the script ignores SIGQUIT (4) by itself.
+        assert_eq!((status("SigBlk:"), status("SigIgn:").trim_end_matches('4')), ("0".repeat(16), &*"0".repeat(15)));
+        // pid (name) state parent group session terminal: its own session, no terminal, and not our child.
+        let after = lines("ids:")[0].rsplit_once(") ").unwrap().1;
+        let numbers: Vec<i64> = after.split(' ').skip(1).take(4).map(|n| n.parse().unwrap()).collect();
+        let pid: i64 = lines("ids:")[0].split(' ').next().unwrap().parse().unwrap();
+        assert_eq!((numbers[1], numbers[2], numbers[3]), (pid, pid, 0));
+        assert_ne!(numbers[0], std::process::id() as i64);
+
+        std::fs::remove_file(&out).unwrap();
+        let Action::Activate(data) = &item.more[0].1 else { panic!() };
+        apps.activate(data, &Activation::default()).unwrap();
+        let said = wait(&out);
+        assert!(said.contains("arg:two") && !said.contains("TOKEN") && !said.contains("STARTUP_ID"), "{said}");
+
+        // Used twice now, so it comes first, also after a restart.
+        entry(&t, "one/applications/a.desktop", "A", "Exec=a");
+        for apps in [apps, self::apps(&t)] {
+            apps.opened();
+            assert_eq!(titles(&apps, ""), ["Show \"$HOME\"", "A"]);
+        }
+        // No child is left, finished or not.
+        // SAFETY: only asks. No test of this crate has children of its own.
+        assert_eq!(unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) }, -1);
+    }
+
+    #[test]
+    fn opens_a_terminal_and_uses_the_folder() {
+        let t = Folder::new("in-terminal");
+        let out = witness(&t, "bin/myterm");
+        t.script("bin/top", "");
+        std::fs::create_dir_all(t.path("work here")).unwrap();
+        entry(&t, "one/applications/top.desktop", "Top", &format!("Exec=top -x\nTerminal=true\nPath={}", t.path("work here").display()));
+        let apps = apps(&t);
+        apps.configure(&Arc::new(Config { terminal: vec!["myterm".into(), "--run".into()], ..Config::default() }));
+        apps.opened();
+        apps.activate(&json!({ "app": "top.desktop" }), &Activation::default()).unwrap();
+        let said = wait(&out);
+        let args: Vec<_> = said.lines().filter_map(|l| l.strip_prefix("arg:")).skip(1).collect();
+        assert_eq!(args, ["--run", t.path("bin/top").to_str().unwrap(), "-x"]);
+        assert!(said.contains("work here"));
+    }
+
+    #[test]
+    fn says_why_something_did_not_start() {
+        let t = Folder::new("errors");
+        t.file("bin/data", "x");
+        t.script("bin/noloader", "#!/nowhere/interpreter\n");
+        t.script("bin/garbage", "\u{1}\u{2}garbage");
+        for (name, rest) in [
+            ("missing", "Exec=not-there"), ("full", "Exec=/nowhere/x"), ("data", "Exec=/etc/passwd"), ("loader", "Exec=noloader"),
+            ("garbage", "Exec=garbage"), ("folder", "Exec=garbage\nPath=/nowhere/at all"), ("term", "Exec=garbage\nTerminal=true"),
+        ] {
+            entry(&t, &format!("one/applications/{name}.desktop"), name, rest);
+        }
+        let apps = apps(&t);
+        apps.opened();
+        for (id, said) in [
+            ("missing", "missing couldn't start: the program not-there isn't installed"),
+            ("full", "full couldn't start: the program /nowhere/x isn't installed"),
+            ("data", "data couldn't start: /etc/passwd isn't a program"),
+            ("loader", "interpreter that isn't installed"), ("garbage", "isn't made for this system"),
+            ("folder", "its folder /nowhere/at all doesn't exist"), ("term", "Set one with `terminal` in the settings"), ("../x", "no longer installed"),
+        ] {
+            let error = apps.activate(&json!({ "app": format!("{id}.desktop") }), &Activation::default()).unwrap_err();
+            assert!(error.ends_with(said), "{id}: {error}");
+        }
+        for data in [json!(null), json!(3), json!({ "app": ["missing.desktop"] }), json!({ "exec": "sh" }), json!({ "app": "missing.desktop", "action": "x" })] {
+            assert!(apps.activate(&data, &Activation::default()).is_err());
+        }
+        assert!(!t.path("state/apps.json").exists()); // What didn't start isn't counted.
+    }
+
+    /// Reads the real folders of this machine, changes nothing and starts nothing: `cargo test -p launcher-apps real -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_folders() {
+        let t = Folder::new("real");
+        let mut env = Env(std::env::vars_os().filter(|(n, _)| n != "XDG_CONFIG_HOME").collect());
+        env.0.push(("XDG_CONFIG_HOME".into(), t.path("config").into()));
+        let apps = Apps::with(env, t.path("apps.json"));
+        let time = |what: &str, f: &mut dyn FnMut()| {
+            let start = Instant::now();
+            f();
+            println!("{what}: {:.2} ms", start.elapsed().as_secs_f64() * 1000.0);
+        };
+        time("load", &mut || apps.opened());
+        time("look again", &mut || apps.opened());
+        let all = apps.0.apps();
+        println!("{} files, {} apps, {} with an icon", apps.0.found.lock().unwrap().len(), all.len(), all.iter().filter(|r| matches!(r.icon, Icon::File(_))).count());
+        for r in all.iter().filter(|r| !matches!(r.icon, Icon::File(_))) {
+            println!("  no icon file: {} wants {:?}", r.app.id, r.app.icon);
+        }
+        let path = apps.0.env.dirs("PATH", "");
+        for r in all.iter() {
+            let program = exec::parse(&r.app.exec).unwrap();
+            if exec::find(&program, &path).is_err() {
+                println!("  not installed: {} wants {program}", r.app.id);
+            }
+        }
+        for text in ["", "f", "fire", "ff", "vsc", "term", "files", "set", "code"] {
+            time(text, &mut || drop(apps.search(&Query::new(text))));
+            println!("  {:?}", apps.search(&Query::new(text)).iter().take(6).map(|i| format!("{} {}", i.score, i.title)).collect::<Vec<_>>());
+        }
     }
 }
