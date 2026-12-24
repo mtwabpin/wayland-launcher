@@ -32,6 +32,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1::ZwlrLa
 
 /// On battery with "slow": enough for clouds and water.
 const SLOW: f64 = 15.0;
+/// The reason for standing still that the user gives.
+pub const USER: &str = "user";
 /// How long a shader has to run before it counts as harmless.
 const PROVEN: Ns = 2000 * MS;
 
@@ -150,7 +152,7 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
         screens: vec![],
         look: Look::from(saved.theme.as_ref().unwrap_or(&Theme::default())),
         values: [("battery".into(), 100.0)].into(),
-        paused: BTreeSet::new(),
+        paused: saved.still.then(|| USER.to_string()).into_iter().collect(),
         battery: battery::read(&options.power_supply),
         idle: false,
         watcher: inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK).ok(),
@@ -426,6 +428,7 @@ impl App {
     fn answer(&mut self, ask: Ask) {
         let response = match ask.message {
             Wallpaper::Pause { why } => {
+                self.keep_still(&why, true);
                 // Reasons come from other programs of ours. A few are enough.
                 if self.paused.len() < 16 {
                     self.paused.insert(why);
@@ -433,6 +436,7 @@ impl App {
                 done("")
             }
             Wallpaper::Resume { why } => {
+                self.keep_still(&why, false);
                 self.paused.remove(&why);
                 done("")
             }
@@ -486,6 +490,14 @@ impl App {
             }
         };
         let _ = ask.reply.try_send(response);
+    }
+
+    /// What the user wants stays so after the next start, other reasons don't.
+    fn keep_still(&mut self, why: &str, still: bool) {
+        if why == USER && self.saved.still != still {
+            self.saved.still = still;
+            self.save();
+        }
     }
 
     /// Fades from the picture as it is to the one with whatever is changed next.

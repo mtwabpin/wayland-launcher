@@ -1,8 +1,12 @@
 //! The commands `wallpaper` and `shader`, wallpapers among the search results, and everything the wallpaper process has to be told.
+use crate::page::{self, Change};
 use crate::{Choice, Gallery, Look, Saved, client, gallery::Entry, settings, size, thumbs};
 use launcher_core::config::Config;
 use launcher_core::ipc::Wallpaper;
-use launcher_core::{Action, Block, Call, CommandInfo, Engine, Icon, Item, Kind, Output, Provider, Query, paths};
+use launcher_core::page::Card;
+use launcher_core::{
+    Action, Block, Call, CommandInfo, Engine, Event, Icon, Item, Kind, Output, PageEvent, Provider, Query, Tone, paths,
+};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -14,6 +18,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+const ID: &str = "shaders";
 /// Below apps that match as well, above commands that only have the word in their description.
 const NAMED: i32 = 595;
 /// The user has typed "wallpaper" or "shader set", so it is one of these.
@@ -45,6 +50,16 @@ struct Shared {
     starting: Mutex<()>,
     /// The shaders and theme whose small pictures were asked for last.
     pictured: Mutex<Vec<PathBuf>>,
+    page: Mutex<Option<page::State>>,
+    wishes: Mutex<Wishes>,
+}
+
+/// What the page wants to show next, by monitor.
+#[derive(Default)]
+struct Wishes {
+    next: BTreeMap<Option<String>, Choice>,
+    /// A thread is at work on them.
+    busy: bool,
 }
 
 type Stamp = Vec<(PathBuf, Option<std::time::SystemTime>)>;
@@ -81,7 +96,7 @@ impl Shaders {
 
 impl Provider for Shaders {
     fn id(&self) -> &str {
-        "shaders"
+        ID
     }
 
     fn start(&self, engine: Weak<Engine>) {
@@ -104,7 +119,7 @@ impl Provider for Shaders {
 
     fn commands(&self) -> Vec<CommandInfo> {
         [
-            ("wallpaper", "[<name>|<picture>|off] [on <monitor>]", "Shows a shader or a picture behind the windows, such as “wallpaper koi speed=0.5”"),
+            ("wallpaper", "[<name>|<picture>|off] [on <monitor>]", "Opens the gallery, or shows a shader or picture right away: “wallpaper koi speed=0.5”"),
             ("shader", "list | set <setting>=<value> | export <name>", "Shaders: all of them, settings of the wallpaper, and images made from them"),
         ]
         .map(|(name, usage, about)| CommandInfo { name: name.into(), usage: usage.into(), about: about.into() })
@@ -147,12 +162,17 @@ impl Provider for Shaders {
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
         let args: Vec<&str> = call.args.iter().map(String::as_str).collect();
         match (call.name.as_str(), args.as_slice()) {
-            ("wallpaper", []) | ("shader", [] | ["list"]) => self.shared.show_list(out),
+            ("wallpaper", []) => self.shared.open_page(),
+            ("shader", [] | ["list"]) => self.shared.show_list(out),
             ("wallpaper", args) | ("shader", ["set", args @ ..]) => self.shared.set(args, out),
             ("shader", ["export", args @ ..]) => self.shared.export(args, out),
             (_, [other, ..]) => Err(format!("“shader {other}” isn't a command. There are: shader list, shader set, shader export")),
             _ => Err("this can't be run".into()),
         }
+    }
+
+    fn page_event(&self, _page: u64, event: PageEvent) {
+        self.shared.page_event(event);
     }
 }
 
@@ -194,7 +214,7 @@ fn off() -> Item {
 }
 
 /// "~/x" as the shell has it, and anything else from the home folder, where a launcher has no better place to start.
-fn full(path: &str) -> PathBuf {
+pub(crate) fn full(path: &str) -> PathBuf {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     match path.strip_prefix('~') {
         Some("") => home,
@@ -341,16 +361,26 @@ impl Shared {
     }
 
     /// Reads the shaders, if there is something new.
-    fn look(&self, config: &Config) {
+    fn look(self: &Arc<Shared>, config: &Config) {
         let look = Look::from(&config.theme);
-        let seen = Some((self.gallery.stamp(), look.clone()));
-        if std::mem::replace(&mut *self.seen.lock().unwrap(), seen.clone()) == seen {
+        let now = Some((self.gallery.stamp(), look.clone()));
+        // Held to the end: whoever asks meanwhile wants the new list.
+        let mut seen = self.seen.lock().unwrap();
+        if *seen == now {
             return;
         }
+        *seen = now;
         let entries = self.gallery.list().into_iter();
         let list = entries.filter_map(|e| Some((e.clone(), thumbs::path(&self.gallery.find(&e.id).ok()?, &look)))).collect();
         *self.list.lock().unwrap() = Arc::new(list);
         self.search_again();
+        let mut page = self.page.lock().unwrap();
+        if let (Some(state), Some(engine)) = (page.as_mut(), self.engine()) {
+            state.new_list(self.shaders(&self.saved()));
+            engine.page(ID, state.page());
+            drop(page);
+            self.clone().picture();
+        }
     }
 
     /// There is something else to find now, or a picture for it.
@@ -370,7 +400,10 @@ impl Shared {
         let theme = engine.config().theme.clone();
         drop(engine);
         let _ = std::thread::Builder::new().name("pictures".into()).spawn(move || {
-            let _ = thumbs::request(&self.gallery, &theme, || self.search_again());
+            let _ = thumbs::request(&self.gallery, &theme, || {
+                self.search_again();
+                self.update(|p| if p.new_pictures() { vec![p.gallery()] } else { vec![] });
+            });
         });
     }
 
@@ -428,16 +461,227 @@ impl Shared {
             let params = settings(&crate::Header::parse(&self.gallery.find(&shader)?.text), &pairs)?;
             Wallpaper::Set { output, shader, params, photo }
         };
-        self.ensure(&engine.config())?;
-        let problems = client::ask(&message)?;
+        drop(engine);
+        let problems = self.show(&message)?;
         if !problems.is_empty() {
             out.text(&problems);
         }
+        let saved = self.saved();
+        self.update(|p| {
+            p.new_saved(saved);
+            vec![p.gallery()]
+        });
+        Ok(())
+    }
+
+    /// Has the wallpaper show something else, and says what is wrong with it.
+    fn show(&self, message: &Wallpaper) -> Result<String, String> {
+        let engine = self.engine().ok_or("the launcher is about to end")?;
+        self.ensure(&engine.config())?;
+        let problems = client::ask(message)?;
         if !self.saved().any() {
             client::quit(); // Nothing left to show.
         }
+        Ok(problems)
+    }
+
+    // ---------- the page ----------
+
+    /// All shaders, and those from elsewhere that are on now.
+    fn shaders(&self, saved: &Saved) -> Vec<(Entry, PathBuf)> {
+        let mut list = self.list.lock().unwrap().to_vec();
+        for c in saved.all.iter().chain(saved.monitors.values()).filter(|c| !c.off() && !c.shader.starts_with("photo:")) {
+            if !list.iter().any(|e| e.0.id == c.shader)
+                && let Ok(source) = self.gallery.find(&c.shader)
+            {
+                let entry = Entry { id: c.shader.clone(), title: name(&c.shader), header: crate::Header::parse(&source.text), path: source.path };
+                list.insert(0, (entry, PathBuf::new()));
+            }
+        }
+        list
+    }
+
+    fn open_page(self: &Arc<Shared>) -> Result<(), String> {
+        let engine = self.engine().ok_or("the launcher is about to end")?;
+        self.look(&engine.config());
+        let names = |monitors: &[Monitor]| monitors.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+        let (saved, monitors, values) = (self.saved(), names(&self.monitors.lock().unwrap()), self.values.lock().unwrap().clone());
+        let mut state = page::State::new(self.shaders(&saved), monitors, saved, values);
+        let mut page = self.page.lock().unwrap();
+        engine.page(ID, state.page());
+        *page = Some(state);
+        drop(page);
+        self.clone().picture();
+        let monitors = names(&self.look_at_monitors());
+        self.update(|p| if p.new_monitors(monitors) { vec![p.gallery(), p.settings()] } else { vec![] });
         Ok(())
     }
+
+    /// Changes the page, if it is open, and sends the cards that are different now.
+    fn update(&self, change: impl FnOnce(&mut page::State) -> Vec<Card>) {
+        let mut page = self.page.lock().unwrap();
+        if let (Some(state), Some(engine)) = (page.as_mut(), self.engine()) {
+            change(state).into_iter().for_each(|c| engine.card(ID, page::ID, c));
+        }
+    }
+
+    /// Runs on a thread of the engine, one event after the other.
+    fn page_event(self: &Arc<Shared>, event: PageEvent) {
+        let all = |p: &page::State| vec![p.about(), p.preview(), p.settings()];
+        match event {
+            PageEvent::Closed => *self.page.lock().unwrap() = None,
+            PageEvent::Select { index, .. } => self.update(|p| {
+                p.select(index);
+                all(p)
+            }),
+            PageEvent::Row { row, .. } => {
+                self.update(|p| {
+                    p.select_id(&row);
+                    all(p)
+                });
+                self.wish(true);
+            }
+            PageEvent::Change { field, value, .. } => {
+                let mut change = Change::Nothing;
+                self.update(|p| {
+                    change = p.change(&field, &value);
+                    if change == Change::Look { vec![p.preview()] } else { vec![] }
+                });
+                match change {
+                    Change::Look => self.wish(false),
+                    Change::Moves(true) => self.still(false),
+                    Change::Moves(false) => self.still(true),
+                    Change::Monitor | Change::Nothing => {}
+                }
+            }
+            PageEvent::Button(button) => match button.as_str() {
+                "use" => self.wish(true),
+                "off" => self.wish_off(),
+                "reset" => {
+                    self.update(|p| {
+                        p.reset();
+                        all(p)
+                    });
+                    self.wish(false);
+                }
+                "desktop" => drop(self.engine().map(|e| e.send(Event::Hide))),
+                "image" => self.image(),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn say_on_page(&self, text: &str, tone: Tone) {
+        self.update(|p| {
+            p.say(Some((text.into(), tone)));
+            vec![p.about()]
+        });
+    }
+
+    /// Shows what is chosen on the page. Without `new` only if it is the wallpaper already, and has other settings now.
+    fn wish(self: &Arc<Shared>, new: bool) {
+        let mut wish = None;
+        self.update(|p| {
+            if !new && !p.in_use() {
+                return vec![];
+            }
+            match p.wish() {
+                Ok(choice) => wish = Some((p.monitor(), choice)),
+                Err(e) => p.say(Some((e, Tone::Warn))),
+            }
+            match (&wish, new) {
+                (Some(_), false) => return vec![],
+                (Some(_), true) => p.say(Some(("One moment…".into(), Tone::Dim))),
+                (None, _) => {}
+            }
+            vec![p.about()]
+        });
+        if let Some((monitor, choice)) = wish {
+            self.put(monitor, choice);
+        }
+    }
+
+    fn wish_off(self: &Arc<Shared>) {
+        let mut monitor = None;
+        self.update(|p| {
+            monitor = p.anything_on().then(|| p.monitor());
+            vec![]
+        });
+        match monitor {
+            Some(monitor) => self.put(monitor, Choice { shader: "off".into(), ..Choice::default() }),
+            None => self.say_on_page("There is no wallpaper to turn off.", Tone::Dim),
+        }
+    }
+
+    /// A slider wants more than there is time for, so only the newest wish for a monitor counts.
+    fn put(self: &Arc<Shared>, monitor: Option<String>, choice: Choice) {
+        let mut wishes = self.wishes.lock().unwrap();
+        if monitor.is_none() {
+            wishes.next.clear();
+        }
+        wishes.next.insert(monitor, choice);
+        if std::mem::replace(&mut wishes.busy, true) {
+            return;
+        }
+        drop(wishes);
+        let shared = self.clone();
+        let work = move || {
+            loop {
+                let mut wishes = shared.wishes.lock().unwrap();
+                let Some((output, Choice { shader, params, photo })) = wishes.next.pop_first() else {
+                    wishes.busy = false;
+                    return;
+                };
+                drop(wishes);
+                let message = match shared.show(&Wallpaper::Set { output, shader, params, photo }) {
+                    Ok(problems) => (problems, Tone::Warn),
+                    Err(e) => (e, Tone::Error),
+                };
+                let saved = shared.saved();
+                shared.update(|p| {
+                    let switch = p.anything_on() != saved.any();
+                    p.new_saved(saved);
+                    p.say(Some(message));
+                    let mut cards = vec![p.gallery(), p.about()];
+                    cards.extend(switch.then(|| p.settings()));
+                    cards
+                });
+            }
+        };
+        if std::thread::Builder::new().name("wallpaper-page".into()).spawn(work).is_err() {
+            self.wishes.lock().unwrap().busy = false;
+        }
+    }
+
+    fn still(&self, still: bool) {
+        let why = "user".into();
+        self.say(&if still { Wallpaper::Pause { why } } else { Wallpaper::Resume { why } });
+        let saved = self.saved();
+        self.update(|p| {
+            p.new_saved(saved);
+            vec![]
+        });
+    }
+
+    /// The image comes into the log, so the page makes room for that.
+    fn image(&self) {
+        let mut wish = None;
+        self.update(|p| {
+            wish = p.wish().map_err(|e| p.say(Some((e, Tone::Warn)))).ok();
+            vec![p.about()]
+        });
+        let (Some(choice), Some(engine)) = (wish, self.engine()) else { return };
+        let quoted = |text: String| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
+        let mut line = format!("shader export {}", if choice.shader.contains(['/', ' ']) { quoted(choice.shader) } else { choice.shader });
+        choice.params.iter().for_each(|(k, v)| line += &format!(" {k}={v}"));
+        line.extend(choice.photo.map(|p| format!(" --photo {}", quoted(p.to_string_lossy().into_owned()))));
+        *self.page.lock().unwrap() = None;
+        engine.close_page(ID, page::ID);
+        engine.submit(&line);
+    }
+
+    // ---------- images ----------
 
     fn export(&self, args: &[&str], out: &Output) -> Result<(), String> {
         let engine = self.engine().ok_or("the launcher is about to end")?;

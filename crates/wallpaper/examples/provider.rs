@@ -1,10 +1,25 @@
 //! The launcher without its window, for tests/nested.sh: runs lines from standard input and prints what comes of them. Besides commands
 //! there are "?text" for a search, "search text" for one that says so when there are other results, "open" and "close" for the window,
-//! "theme light" and "wait 0.5". Ends with its input, or after a minute.
-use launcher_core::{Database, Engine, Event, Icon, Provider, Query, State, config::Config};
+//! "theme light" and "wait 0.5". On the page there are "select 3", "enter koi", "button use" and "change 0/koi/speed 0.5".
+//! Ends with its input, or after a minute.
+use launcher_core::page::{Body, Card, Page};
+use launcher_core::{Database, Engine, Event, Icon, PageEvent, Provider, Query, State, config::Config};
 use launcher_shader::Shaders;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+fn print(c: &Card) {
+    match &c.body {
+        Body::Text(lines) => println!("{}: {} | {}", c.id, c.title, lines.iter().map(|l| l.text()).collect::<Vec<_>>().join(" | ")),
+        Body::Gallery { tiles, selected } => {
+            let notes: Vec<_> = tiles.iter().filter(|t| !t.note.is_empty()).map(|t| format!("{} {}", t.id, t.note)).collect();
+            println!("{}: {} pictures of {}, at {selected:?}, {notes:?}", c.id, tiles.iter().filter(|t| t.picture.is_some()).count(), tiles.len());
+        }
+        Body::Shader { source, params } => println!("{}: {source} {params:?}", c.id),
+        Body::Form { fields, .. } => println!("{}: {:?}", c.id, fields.iter().map(|f| (&f.id, &f.input)).collect::<Vec<_>>()),
+        _ => println!("{}: something else", c.id),
+    }
+}
 
 fn main() {
     std::thread::spawn(|| {
@@ -14,13 +29,27 @@ fn main() {
     let (log, _) = Database::open(&launcher_core::paths::state());
     let shaders = Arc::new(Shaders::default());
     let (engine, events) = Engine::new(Config::default(), Arc::new(log), vec![shaders.clone()]);
+    let page = Arc::new(Mutex::new(Arc::new(Page::default())));
+    let shown = page.clone();
     std::thread::spawn(move || {
         while let Ok(event) = events.recv_blocking() {
-            if let Event::Results { items, .. } = event {
-                println!("{} results, {} with a picture", items.len(), items.iter().filter(|i| matches!(i.icon, Icon::File(_))).count());
+            match event {
+                Event::Results { items, .. } => {
+                    println!("{} results, {} with a picture", items.len(), items.iter().filter(|i| matches!(i.icon, Icon::File(_))).count());
+                }
+                Event::Page(p) => {
+                    println!("page {}", p.title);
+                    p.cards.iter().for_each(print);
+                    *shown.lock().unwrap() = p;
+                }
+                Event::Card { card, .. } => print(&card),
+                Event::ClosePage { .. } => println!("page closed"),
+                Event::Hide => println!("window hidden"),
+                _ => {}
             }
         }
     });
+    let on_page = |event| engine.page_event(&page.lock().unwrap().clone(), event);
     for line in std::io::stdin().lines().map_while(Result::ok) {
         if let Some(text) = line.strip_prefix('?') {
             for i in shaders.search(&Query::new(text)) {
@@ -30,6 +59,14 @@ fn main() {
             engine.search(text);
         } else if let Some(seconds) = line.strip_prefix("wait ") {
             std::thread::sleep(Duration::from_secs_f64(seconds.parse().expect("seconds")));
+        } else if let Some(n) = line.strip_prefix("select ") {
+            on_page(PageEvent::Select { card: "gallery".into(), index: n.parse().expect("a number") });
+        } else if let Some(row) = line.strip_prefix("enter ") {
+            on_page(PageEvent::Row { card: "gallery".into(), row: row.into(), button: None });
+        } else if let Some(button) = line.strip_prefix("button ") {
+            on_page(PageEvent::Button(button.into()));
+        } else if let Some((field, value)) = line.strip_prefix("change ").and_then(|c| c.split_once(' ')) {
+            on_page(PageEvent::Change { card: "settings".into(), field: field.into(), value: serde_json::from_str(value).expect("JSON") });
         } else if line == "open" {
             engine.opened();
         } else if line == "close" {
