@@ -3,7 +3,7 @@ use crate::icons::{Icons, Room};
 use crate::keys::{Found, Keys};
 use crate::log::Log;
 use crate::look::{MONO, Look, SANS, icon};
-use crate::wayland::{Shape, Wayland};
+use crate::wayland::{Shape, ShortcutsOff, Wayland};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::{prelude::*, *};
@@ -330,9 +330,27 @@ impl Panel {
         }
         self.take_found(window, cx);
         if let (Some(wayland), Some(open)) = (&self.wayland, &self.window) && let Some(shape) = &open.shape {
-            wayland.tell_when_shown(&shape.borrow().surface);
+            let surface = &shape.borrow().surface;
+            wayland.tell_when_shown(surface);
+            if self.keys.as_ref().is_some_and(Keys::held) && let Some(off) = wayland.shortcuts_off(surface) {
+                self.until_released(off, window, cx);
+            }
         }
         self.settle_when_shown(window, cx);
+    }
+
+    /// The window goes on with what keys.rs has begun: the compositor's shortcuts are off while Super is still down.
+    fn until_released(&self, off: ShortcutsOff, window: &mut Window, cx: &mut Context<Self>) {
+        let still = |this: &mut Self, window: &mut Window, _: &mut Context<Self>| {
+            this.window.is_some() && this.keys.as_ref().is_some_and(Keys::held) && (!window.is_window_active() || window.modifiers().platform)
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            while this.update_in(cx, still).unwrap_or(false) {
+                cx.background_executor().timer(Duration::from_millis(20)).await;
+            }
+            drop(off);
+        })
+        .detach();
     }
 
     /// Only a window that is on the screen can take the keyboard. Letting go of it earlier would give it to the program below. Compositors
