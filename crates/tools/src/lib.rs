@@ -18,6 +18,8 @@ struct Answer {
     copied: String,
     /// What kind of answer it is, in small type below it.
     about: String,
+    /// The small type also belongs into the log: a day, a place.
+    explain: bool,
     /// Other things to copy: what to call it, and the text.
     more: Vec<(String, String)>,
 }
@@ -61,11 +63,11 @@ fn asked(command: &str, text: &str) -> Option<Result<Answer, String>> {
 
 fn sum_answer(sum: calc::Sum) -> Answer {
     let (shown, copied) = sum.text();
-    Answer { shown, copied, about: if sum.rounded() { "Sum, rounded" } else { "Sum" }.into(), more: vec![] }
+    Answer { shown, copied, about: if sum.rounded() { "Sum, rounded" } else { "Sum" }.into(), explain: false, more: vec![] }
 }
 
 fn unit_answer(c: units::Converted) -> Answer {
-    Answer { shown: c.shown(), copied: c.with(&c.number), more: vec![(format!("Copy {}", c.number), c.number)], about: c.about }
+    Answer { shown: c.shown(), copied: c.with(&c.number), more: vec![(format!("Copy {}", c.number), c.number)], about: c.about, explain: false }
 }
 
 fn shell_command(line: &str) -> Option<&str> {
@@ -123,7 +125,9 @@ impl Provider for Tools {
         let found = if call.name.is_empty() { answer(&call.line, false) } else { asked(&call.name, &call.rest) };
         let found = found.ok_or_else(|| format!("“{}” can't be calculated", call.line))??;
         out.big(&found.shown);
-        out.dim(&found.about);
+        if found.explain {
+            out.dim(&found.about);
+        }
         Ok(())
     }
 }

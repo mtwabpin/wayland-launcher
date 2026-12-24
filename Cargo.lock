@@ -3197,6 +3197,7 @@ dependencies = [
  "libc",
  "raw-window-handle",
  "resvg",
+ "serde_json",
  "wayland-client",
  "wayland-protocols",
 ]

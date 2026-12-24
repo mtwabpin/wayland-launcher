@@ -55,6 +55,8 @@ struct Open {
     results: UniformListScrollHandle,
     size: Size<Pixels>,
     had_focus: bool,
+    /// Where the pointer was last seen.
+    pointer: Option<Point<Pixels>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -215,6 +217,7 @@ impl Panel {
             results: UniformListScrollHandle::new(),
             size,
             had_focus: false,
+            pointer: None,
             _subscriptions: subscriptions,
         });
         self.log.fresh();
@@ -584,9 +587,11 @@ impl Panel {
                 ),
             )
             .child(div().flex_none().text_size(px(13.)).text_color(look.dim).child(kind))
-            // When the pointer moves, not when the list moves below it.
-            .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                if this.selected != i {
+            // Only when the pointer really moves. One that rests where the window or the list appears also reports itself, and Enter would
+            // then open what happens to be there.
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let before = this.window.as_mut().and_then(|w| w.pointer.replace(event.position));
+                if before.is_some_and(|p| p != event.position) && this.selected != i {
                     this.selected = i;
                     cx.notify();
                 }

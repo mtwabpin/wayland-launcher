@@ -314,7 +314,7 @@ fn when(point: &Point, now: &ZonedDateTime) -> Answer {
             (m.strftime(&format!("%A %-d %B{year}, %H:%M")).to_string(), m.strftime("%Y-%m-%d %H:%M").to_string())
         }
     };
-    Answer { copied: shown.clone(), shown, about, more: vec![(format!("Copy {plain}"), plain)] }
+    Answer { copied: shown.clone(), shown, about, explain: true, more: vec![(format!("Copy {plain}"), plain)] }
 }
 
 /// The time between two points, in the unit that was asked for.
@@ -337,7 +337,7 @@ fn between(from: &Point, to: &Point, unit: &str, now: &ZonedDateTime, about: Str
         "years" => parts(Unit::Year)?,
         _ => count((to - from).get_days().into(), "day"),
     };
-    Some(Answer { copied: shown.clone(), shown, about, more: vec![] })
+    Some(Answer { copied: shown.clone(), shown, about, explain: true, more: vec![] })
 }
 
 /// "1 h 30 min", "2 min 5 s".

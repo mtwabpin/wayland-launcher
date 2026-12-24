@@ -159,7 +159,7 @@ fn shown(moment: &ZonedDateTime) -> String {
 fn now_in(place: &Place, now: &ZonedDateTime) -> Answer {
     let there = now.with_time_zone(place.zone.clone());
     let about = format!("{}, {}, {}", place.name, there.strftime("%A %-d %B"), difference(&there, now));
-    Answer { shown: shown(&there), copied: shown(&there), about, more: vec![] }
+    Answer { shown: shown(&there), copied: shown(&there), about, explain: true, more: vec![] }
 }
 
 /// "tokyo", "15:00 london in tokyo": after the word "time".
@@ -171,7 +171,7 @@ pub fn asked(text: &str, now: &ZonedDateTime) -> Option<Answer> {
 pub fn here(now: &ZonedDateTime) -> Answer {
     let zone = now.time_zone().iana_name().map(|z| z.rsplit('/').next().unwrap_or(z).replace('_', " "));
     let about = [Some(long_date(now.date())), zone].into_iter().flatten().collect::<Vec<_>>().join(", ");
-    Answer { shown: shown(now), copied: shown(now), about, more: vec![] }
+    Answer { shown: shown(now), copied: shown(now), about, explain: true, more: vec![] }
 }
 
 /// None when the line isn't about time in another place.
@@ -210,7 +210,7 @@ pub fn answer(line: &str, now: &ZonedDateTime) -> Option<Answer> {
         "tomorrow" => "the next day, ".into(),
         _ => "the day before, ".into(),
     };
-    Some(Answer { shown: shown(&there), copied: shown(&there), about: format!("{to}, {day}{}", difference(&there, &start)), more: vec![] })
+    Some(Answer { shown: shown(&there), copied: shown(&there), about: format!("{to}, {day}{}", difference(&there, &start)), explain: true, more: vec![] })
 }
 
 fn line_splits<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
