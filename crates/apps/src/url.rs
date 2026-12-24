@@ -6,8 +6,8 @@ use std::fs;
 use std::path::PathBuf;
 
 /// Opens an http or https address in the default browser. The error is a sentence for the user.
-pub fn open_url(url: &str) -> Result<(), String> {
-    open(&Env::current(), &[], None, url)
+pub fn open_url(url: &str, token: Option<&str>) -> Result<(), String> {
+    open(&Env::current(), &[], token, url)
 }
 
 pub fn open(env: &Env, terminal: &[String], token: Option<&str>, url: &str) -> Result<(), String> {
