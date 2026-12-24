@@ -44,6 +44,11 @@ pub trait Provider: Send + Sync + 'static {
 
     /// The window is about to show. A good moment to look for new apps or to start plugin workers.
     fn opened(&self) {}
+    /// The window has hidden itself. Runs beside `opened`, so ask `Engine::visible` what is true now.
+    fn closed(&self) {}
+
+    /// The user did something on a page of this provider.
+    fn page_event(&self, _page: u64, _event: crate::PageEvent) {}
 }
 
 pub struct Query {
@@ -120,7 +125,11 @@ impl Output {
     }
     /// Add lines to a Text or Output block. The engine keeps the last 10,000 lines and sends updates in batches, so call it freely.
     pub fn append(&self, number: usize, lines: Vec<Line>) {
-        self.0.append(number, lines);
+        self.0.rewrite(number, 0, lines);
+    }
+    /// Take the last `last` lines of a Text or Output block away, then add these. For a line that is still changing.
+    pub fn rewrite(&self, number: usize, last: usize, lines: Vec<Line>) {
+        self.0.rewrite(number, last, lines);
     }
     /// The user asked to stop.
     pub fn stopped(&self) -> bool {

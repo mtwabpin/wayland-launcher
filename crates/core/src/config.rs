@@ -1,5 +1,6 @@
 //! Settings. The core track turns this into the TOML file; everyone else reads the fields.
 use crate::theme::Theme;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -13,10 +14,39 @@ pub struct Config {
     pub terminal: Vec<String>,
     /// How many results to show.
     pub results: usize,
+    pub wallpaper: Power,
+}
+
+/// How much the wallpaper may cost.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Power {
+    /// Frames a second at most, for every shader.
+    pub max_fps: u32,
+    pub battery: OnBattery,
+    /// Stop after this many seconds without input. 0: never.
+    pub idle: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnBattery {
+    #[default]
+    Still,
+    Slow,
+    Full,
+}
+
+impl Default for Power {
+    fn default() -> Power {
+        Power { max_fps: 60, battery: OnBattery::Still, idle: 300 }
+    }
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { theme: Theme::default(), glass: 0.14, aliases: BTreeMap::new(), terminal: vec![], results: 8 }
+        Config {
+            theme: Theme::default(), glass: 0.14, aliases: BTreeMap::new(), terminal: vec![], results: 8, wallpaper: Power::default(),
+        }
     }
 }

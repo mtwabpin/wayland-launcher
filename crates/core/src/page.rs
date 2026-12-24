@@ -1,0 +1,128 @@
+//! Pages: what a plugin shows in place of the log. Made of cards, so that plugins never draw.
+use crate::{Line, Tone};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Page {
+    pub id: u64,
+    /// Who gets the events. Set by the engine.
+    pub provider: String,
+    /// "Lua plugin", "Permissions". Set by the launcher and never by a plugin, so that no plugin can pass itself off as the launcher.
+    pub by: String,
+    pub title: String,
+    pub tabs: Vec<String>,
+    pub tab: usize,
+    /// 1 or 2.
+    pub columns: u8,
+    pub cards: Vec<Card>,
+    pub buttons: Vec<Button>,
+    /// ("space", "Pause"): shown as hints, and sent to the plugin.
+    pub keys: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Card {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub column: u8,
+    pub body: Body,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Body {
+    Text(Vec<Line>),
+    Stat { value: String, label: String, tone: Tone },
+    Progress { value: f32, label: String },
+    Image(PathBuf),
+    Code { text: String, language: String },
+    List { rows: Vec<Row>, search: bool, empty: String },
+    Table { head: Vec<String>, rows: Vec<Vec<String>>, sort: bool },
+    Chart { kind: ChartKind, series: Vec<Series>, labels: Vec<String>, unit: String, selected: Option<usize> },
+    Form { fields: Vec<Field>, submit: String },
+    /// Characters in a fixed grid: games, clocks, big text.
+    Grid(Vec<Line>),
+    Shader { source: String, params: BTreeMap<String, f32> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChartKind {
+    Line,
+    Bars,
+    Dots,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Series {
+    pub name: String,
+    pub values: Vec<Option<f32>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Row {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    /// At the right side.
+    pub note: String,
+    pub check: Option<bool>,
+    pub buttons: Vec<Button>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Button {
+    pub id: String,
+    pub label: String,
+    /// Accent for the main button, Error for one that destroys something.
+    #[serde(default)]
+    pub tone: Tone,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Field {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub help: String,
+    #[serde(default)]
+    pub warn: String,
+    pub input: Input,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Input {
+    Text { value: String, hint: String, lines: u8 },
+    Choice { value: String, options: Vec<String> },
+    Switch(bool),
+    /// 2026-12-24
+    Date(String),
+    Slider { value: f32, min: f32, max: f32, step: f32 },
+    Folder(String),
+    File(String),
+}
+
+/// What the user does on a page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PageEvent {
+    Tab(usize),
+    Button(String),
+    /// `button` is None for Enter on the row.
+    Row { card: String, row: String, button: Option<String> },
+    Check { card: String, row: String, on: bool },
+    /// A bar or point of a chart.
+    Select { card: String, index: usize },
+    Change { card: String, field: String, value: Value },
+    Submit { card: String, values: BTreeMap<String, Value> },
+    Key(String),
+    Closed,
+}

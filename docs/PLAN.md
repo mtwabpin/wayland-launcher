@@ -199,7 +199,7 @@ opens as a normal window and wallpapers are exported images.
 ## 8. Milestones
 | # | Result | Done when |
 |---|---|---|
-| 0 | **Prove the risky parts** | On Umbriel: a GPUI Kit layer window opens over other apps, takes typing and an input method, and gets blur. It scrolls a 10,000-line log smoothly and shows a live GLSL card, with standard GPUI and GPUI Fast compared. Start-up time and memory are measured. A GLSL wallpaper runs on every monitor and pauses. A Lua and a JS worker cannot read the home folder or open a socket. All of it builds with `nix build` |
+| 0 | **Prove the risky parts** (done, see [MILESTONE-0.md](MILESTONE-0.md)) | On Umbriel: a GPUI Kit layer window opens over other apps, takes typing and an input method, and gets blur. It scrolls a 10,000-line log smoothly and shows a live GLSL card, with standard GPUI and GPUI Fast compared. Start-up time and memory are measured. A GLSL wallpaper runs on every monitor and pauses. A Lua and a JS worker cannot read the home folder or open a socket. All of it builds with `nix build` |
 | 1 | **A launcher you can use daily** | Apps, `$` commands, calculator, dates, log, aliases, themes, config, CLI, and a NixOS module (`programs.<name>.enable`). Opens within 100 ms of the key press and uses no CPU when idle |
 | 2 | **Plugins** | Commands, live search results, timers, events, storage, HTTP, permission screen, `plugin new`, reload on save. The same test set passes in Lua and JavaScript |
 | 3 | **Pages** | All cards except web. Official todo, notes, weather and feeds plugins use only the public API |
