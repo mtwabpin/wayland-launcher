@@ -328,8 +328,8 @@ mod tests {
         // The answer waits for the window, which has the keyboard after 50 ms here.
         let ready = events.try_recv();
         assert!(matches!(ready, Ok(Event::Ready(_))));
+        let start = std::time::Instant::now();
         std::thread::scope(|s| {
-            let start = std::time::Instant::now();
             let client = s.spawn(|| (dir.ask(&Request::Toggle { token: None }).ok, start.elapsed()));
             assert!(matches!(events.recv_blocking(), Ok(Event::Toggle { .. })));
             let Ok(Event::Ready(ready)) = events.recv_blocking() else { panic!("no question") };
