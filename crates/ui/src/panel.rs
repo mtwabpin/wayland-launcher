@@ -1247,6 +1247,20 @@ impl Panel {
         if self.example.is_some() {
             return hints(&[("↑ ↓", "choose"), ("Enter", "into the prompt"), ("Esc", "back")], look);
         }
+        if self.pin.is_some() {
+            return hints(&[("← →", "choose"), ("Enter", "open"), ("Esc", "back")], look);
+        }
+        if self.text.trim().is_empty() {
+            let last = (!self.history.is_empty()).then_some(("↑", "last command"));
+            let help = Some(("help", "everything you can type"));
+            let (down, help) = match self.log.entries.is_empty() {
+                false => (Some(("↓", "the log")), help),
+                true if !self.examples().is_empty() => (Some(("↓", "the examples")), None), // "help" is one of them.
+                true => (None, help),
+            };
+            let some: Vec<_> = [last, down, help, Some(("Esc", "close"))].into_iter().flatten().collect();
+            return hints(&some, look);
+        }
         let chosen = self.selected.and_then(|i| self.items.get(i));
         let enter = match chosen.map(|item| item.kind) {
             Some(Kind::Answer) => "keep in log",
@@ -1254,22 +1268,16 @@ impl Panel {
             Some(Kind::App | Kind::File | Kind::Window) => "open",
             _ => "run",
         };
-        match self.text.trim().is_empty() {
-            true if !self.log.entries.is_empty() => {
-                hints(&[("↑", "last command"), ("↓", "the log"), ("help", "everything you can type"), ("Esc", "close")], look)
-            }
-            true if !self.examples().is_empty() => hints(&[("↓", "the examples"), ("↑", "last command"), ("Esc", "close")], look),
-            true => hints(&[("↑", "last command"), ("help", "everything you can type"), ("Esc", "close")], look),
-            false if self.nothing() => hints(&[("Esc", "clear")], look),
-            false if self.items.iter().all(|i| i.kind == Kind::Web) => match self.selected {
-                Some(_) => hints(&[("Enter", "search the web"), ("Esc", "clear")], look),
-                None => hints(&[("↓ Enter", "search the web"), ("Esc", "clear")], look),
-            },
-            false if chosen.is_some_and(|i| !i.more.is_empty()) => {
-                hints(&[("↑ ↓", "choose"), ("Enter", enter), ("Tab", "complete"), ("→", "more"), ("Esc", "clear")], look)
-            }
-            false => hints(&[("↑ ↓", "choose"), ("Enter", enter), ("Tab", "complete"), ("Esc", "clear")], look),
+        if self.nothing() {
+            return hints(&[("Esc", "clear")], look);
         }
+        if self.items.iter().all(|i| i.kind == Kind::Web) {
+            let key = if self.selected.is_some() { "Enter" } else { "↓ Enter" };
+            return hints(&[(key, "search the web"), ("Esc", "clear")], look);
+        }
+        let more = chosen.is_some_and(|i| !i.more.is_empty()).then_some(("→", "more"));
+        let some = [Some(("↑ ↓", "choose")), Some(("Enter", enter)), Some(("Tab", "complete")), more, Some(("Esc", "clear"))];
+        hints(&some.into_iter().flatten().collect::<Vec<_>>(), look)
     }
 }
 
