@@ -1,0 +1,56 @@
+[package]
+name = "ui-spike"
+version = "0.0.0"
+edition = "2024"
+# GPUI 0.3 uses std::mem::DropGuard, stable since Rust 1.100.
+rust-version = "1.100"
+publish = false
+description = "Milestone 0: a GPUI Kit layer-shell window, built once on standard GPUI and once on GPUI Fast"
+
+# Not part of any workspace: each spike stands alone.
+[workspace]
+
+# One source tree, two binaries. Exactly one backend per build:
+#   cargo build --release --features standard --bin ui-standard
+#   cargo build --release --features fast --bin ui-fast
+[features]
+standard = ["dep:gpui-kit", "gpui-kit/gpui-pre"]
+# Only to measure what leaving X11 out saves.
+x11 = ["gpui-kit/x11"]
+fast = ["dep:gpui-kit", "gpui-kit/gpui-fast", "dep:gpui-fast-wgpu"]
+
+[[bin]]
+name = "ui-standard"
+path = "src/main.rs"
+required-features = ["standard"]
+
+[[bin]]
+name = "ui-fast"
+path = "src/main.rs"
+required-features = ["fast"]
+
+# Test tools: a tiny input method, a virtual wheel and pointer. No GPUI in here.
+[[bin]]
+name = "ui-testkit"
+path = "src/bin/testkit.rs"
+
+[dependencies]
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["component", "assets"], optional = true }
+# Only for the dmabuf path of the card, which draws on GPUI Fast's own GPU device.
+gpui-fast-wgpu = { version = "=0.1.24", optional = true }
+anyhow = "=1.0.103"
+glow = "=0.18.0"
+image = { version = "=0.25.10", default-features = false }
+khronos-egl = { version = "=6.0.0", features = ["dynamic"] }
+libc = "=0.2.189"
+libloading = "=0.8.9"
+wayland-client = "=0.31.15"
+wayland-protocols = { version = "=0.32.13", features = ["client", "unstable", "staging"] }
+wayland-protocols-misc = { version = "=0.3.12", features = ["client"] }
+wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
+
+[profile.release]
+debug = false
+strip = true
+lto = false
+codegen-units = 16
