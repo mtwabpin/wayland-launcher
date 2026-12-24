@@ -45,10 +45,9 @@ impl Session {
     /// comes first however the line got here: from the history, an alias, a plugin, or behind "&&".
     fn sure(&self, call: &Call, what: &str, out: &Output) -> Result<bool, String> {
         let engine = self.engine.get().and_then(Weak::upgrade).ok_or("The launcher is ending")?;
-        match call.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-            [] => {}
-            ["now"] => {
-                engine.forget(Some(&call.line));
+        match call.rest.trim() {
+            "" => {}
+            "now" => {
                 let asked = self.asked.lock().unwrap().take().filter(|(name, _)| *name == call.name);
                 let in_time = asked.is_some_and(|(_, at)| (TOO_SOON..VALID).contains(&at.elapsed()));
                 // Only when this is all that was typed.
@@ -236,6 +235,12 @@ impl Group for Session {
         let _ = self.engine.set(engine.clone());
     }
 
+    /// Up and Enter must not come near switching the computer off.
+    fn keeps(&self, line: &str) -> bool {
+        let mut words = line.split_whitespace();
+        !(matches!(words.next(), Some("poweroff" | "reboot" | "logout")) && words.next() == Some("now"))
+    }
+
     fn commands(&self) -> &[(&str, &str, &str)] {
         &[
             ("lock", "", "Lock the screen"),
@@ -387,8 +392,10 @@ mod tests {
             assert!(user(&next).starts_with("Press Enter again to "), "only once for each question");
         }
         assert!(asked().is_empty());
+        user("reboot  now");
         let kept = desk.0.history(100);
-        assert!(kept.contains(&"poweroff".into()) && !kept.iter().any(|l| ["poweroff now", "reboot now", "logout now"].contains(&l.as_str())), "{kept:?}");
+        let sure = |l: &String| l.ends_with("now") && !l.contains("&&");
+        assert!(kept.contains(&"poweroff".into()) && !kept.iter().any(sure), "{kept:?}");
     }
 
     #[test]

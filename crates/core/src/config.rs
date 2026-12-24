@@ -16,7 +16,8 @@ pub struct Config {
     pub results: usize,
     /// Where to search the web, with %s for the words. Empty: nowhere.
     pub web_search: String,
-    /// Keep a history of the clipboard, in memory only.
+    /// Keep a history of the clipboard, in memory only. Passwords stay out only when the program they come from marks them as secret: some
+    /// password managers don't.
     pub clipboard: bool,
     pub wallpaper: Power,
 }

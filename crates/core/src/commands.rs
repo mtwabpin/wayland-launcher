@@ -343,6 +343,9 @@ fn help(engine: &Engine, about: &str, out: &Output) -> Result<(), String> {
         if c.name == "history" {
             out.dim("A line that starts with a space runs, but isn't kept: not here, and not in the log once the launcher has restarted.");
         }
+        if c.name == "clipboard" {
+            out.dim("Passwords stay out only when the program they come from marks them as secret. Some password managers don't.");
+        }
         known = true;
     }
     if let Some(line) = config.aliases.get(about) {
