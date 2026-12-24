@@ -18,12 +18,12 @@ pub use url::open_url;
 
 use desktop::{App, Found, Session};
 use env::Env;
+use icons::Places;
 use launcher_core::config::Config;
 use launcher_core::matching::{Search, Texts};
 use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, Provider, Query};
 use memory::Memory;
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -40,8 +40,10 @@ struct Inner {
     apps: Mutex<Arc<Vec<Ready>>>,
     /// Apps that are never offered, but have windows like any other.
     helpers: Mutex<Arc<Vec<Ready>>>,
-    /// The files the list was made from. Held while loading, so that two loads don't cross.
-    found: Mutex<Vec<Found>>,
+    /// What the list was made from. Held while loading, so that two loads don't cross.
+    found: Mutex<Option<(Vec<Found>, Places)>>,
+    /// Where the icons were the last time.
+    icons: PathBuf,
     /// A copy of what is in `state`. Searches need it, so it is never held while the disk works.
     memory: Mutex<Memory>,
     state: PathBuf,
@@ -74,10 +76,10 @@ impl Default for Apps {
 impl Apps {
     /// Reads nothing big: the apps are looked for on a thread of their own once the engine starts.
     pub fn new() -> Apps {
-        Apps::with(Env::current(), launcher_core::paths::state().join("apps.json"))
+        Apps::with(Env::current(), launcher_core::paths::state().join("apps.json"), launcher_core::paths::cache().join("icons.json"))
     }
 
-    fn with(env: Env, state: PathBuf) -> Apps {
+    fn with(env: Env, state: PathBuf, icons: PathBuf) -> Apps {
         // An empty memory does no harm: it is never saved over a file that couldn't be read.
         let memory = Memory::read(&state).unwrap_or_else(|e| {
             note(&format!("{} can't be read: {e}", state.display()));
@@ -88,6 +90,7 @@ impl Apps {
             apps: Mutex::default(),
             helpers: Mutex::default(),
             found: Mutex::default(),
+            icons,
             memory: Mutex::new(memory),
             state,
             saving: Mutex::default(),
@@ -125,21 +128,36 @@ impl Inner {
     fn refresh(&self) {
         let mut found = lock(&self.found);
         let data_dirs = desktop::data_dirs(&self.env);
-        let now = desktop::find(&data_dirs);
-        if *found == now {
-            return;
+        let now = Some((desktop::find(&data_dirs), Places::new(&self.env, &data_dirs)));
+        let Some((files, places)) = now.as_ref().filter(|_| *found != now) else { return };
+        let apps = desktop::load(files, &Session::new(&self.env));
+        // The apps first, with the icons known so far: from this run, or else from the last one. Looking for icons takes much longer.
+        let names = || apps.iter().map(|a| a.icon.as_str()).filter(|i| !i.is_empty());
+        let old = icons::remembered(&self.icons, names());
+        let mut known = old.clone();
+        for r in self.apps().iter().chain(self.helpers().iter()) {
+            if let Icon::File(file) = &r.icon {
+                known.insert(r.app.icon.clone(), Some(file.clone()));
+            }
         }
-        let apps = desktop::load(&now, &Session::new(&self.env));
-        // The apps first, with the icons known so far. Looking for icons takes longer.
-        let known: HashMap<String, Icon> = self.apps().iter().map(|r| (r.app.icon.clone(), r.icon.clone())).collect();
-        let builtin = || Icon::Builtin("app".into());
-        self.publish(apps.iter().cloned(), |name| known.get(name).cloned().unwrap_or_else(builtin));
-        let files = icons::resolve(apps.iter().map(|a| a.icon.as_str()), &icons::Places::new(&self.env, &data_dirs));
-        self.publish(apps.iter().cloned(), |name| files.get(name).cloned().map_or_else(builtin, Icon::File));
+        self.publish(apps.iter().cloned(), &known);
+        let icons = icons::resolve(names(), places);
+        if names().any(|name| known.get(name) != icons.get(name)) {
+            self.publish(apps.iter().cloned(), &icons);
+        }
+        if old != icons && let Err(e) = icons::remember(&self.icons, &icons) {
+            note(&format!("can't save where the icons are in {}: {e}", self.icons.display()));
+        }
         *found = now; // Only now: if something goes wrong before, the next look tries again.
     }
 
-    fn publish(&self, apps: impl Iterator<Item = App>, icon: impl Fn(&str) -> Icon) {
+    /// Makes the list for searches, and tells the window that there is another one.
+    fn publish(&self, apps: impl Iterator<Item = App>, icons: &icons::Files) {
+        let icon = |name: &str| match icons.get(name) {
+            Some(Some(file)) => Icon::File(file.clone()),
+            None if !name.is_empty() => Icon::Builtin(String::new()), // Not looked for yet. The window leaves the place empty.
+            _ => Icon::Builtin("app".into()),
+        };
         let mut ready: Vec<Ready> = {
             let memory = lock(&self.memory);
             let make = |app: App| {
@@ -157,6 +175,9 @@ impl Inner {
         }
         *lock(&self.apps) = Arc::new(apps);
         *lock(&self.helpers) = Arc::new(helpers);
+        if let Some(engine) = self.engine.get().and_then(Weak::upgrade) {
+            engine.search_again(); // What is on the screen is from before.
+        }
     }
 
     /// Something the user wants to have different. Shown at once, and kept.
@@ -165,11 +186,13 @@ impl Inner {
         let saved = self.remember(change);
         let (apps, helpers) = (self.apps(), self.helpers());
         let all = || apps.iter().chain(helpers.iter());
-        let icons: HashMap<&str, &Icon> = all().map(|r| (r.app.icon.as_str(), &r.icon)).collect();
-        self.publish(all().map(|r| r.app.clone()), |name| icons[name].clone());
-        if let Some(engine) = self.engine.get().and_then(Weak::upgrade) {
-            engine.search_again(); // The list on the screen is from before.
-        }
+        let known = all().filter_map(|r| match &r.icon {
+            Icon::File(file) => Some((r.app.icon.clone(), Some(file.clone()))),
+            Icon::Builtin(name) if name.is_empty() => None,
+            _ => Some((r.app.icon.clone(), None)),
+        });
+        let known = known.collect();
+        self.publish(all().map(|r| r.app.clone()), &known);
         saved.map_err(|e| format!("this works until the launcher ends, but it couldn't be saved in {}: {e}", self.state.display()))
     }
 
@@ -398,7 +421,7 @@ mod tests {
             ("XDG_CURRENT_DESKTOP", "umbriel".into()),
         ];
         std::fs::create_dir_all(t.path("home")).unwrap();
-        Apps::with(Env(env.map(|(n, v)| (n.into(), v)).into()), t.path("state/apps.json"))
+        Apps::with(Env(env.map(|(n, v)| (n.into(), v)).into()), t.path("state/apps.json"), t.path("cache/icons.json"))
     }
 
     fn entry(t: &Folder, path: &str, name: &str, rest: &str) {
@@ -649,6 +672,67 @@ mod tests {
         assert!(apps.activate(&json!({ "web": "a" }), &Activation::default()).unwrap_err().contains("switched off"));
     }
 
+    /// The window must hear of it when icons are found, and a second start must know them at once.
+    #[test]
+    fn icons_are_there_from_the_start() {
+        let t = Folder::new("icons-kept");
+        entry(&t, "one/applications/a.desktop", "A", "Exec=a\nIcon=pic");
+        entry(&t, "one/applications/b.desktop", "B", "Exec=a\nIcon=nowhere");
+        entry(&t, "one/applications/c.desktop", "C", "Exec=a");
+        let theme = |name: &str| {
+            t.file(&format!("one/icons/{name}/index.theme"), "[Icon Theme]\nDirectories=64/apps\n[64/apps]\nSize=64\n");
+            Icon::File(t.file(&format!("one/icons/{name}/64/apps/pic.png"), name))
+        };
+        let (first, second) = (theme("First"), theme("Second"));
+        let choose = |name: &str| drop(t.file("config/gtk-3.0/settings.ini", &format!("[Settings]\ngtk-icon-theme-name={name}\n")));
+        choose("First");
+        // Every list the window gets, one after the other, without those that say the same again.
+        let start = |ready: &[Icon]| {
+            let apps = Arc::new(apps(&t));
+            let loading = lock(&apps.0.found);
+            let (engine, events) = Engine::new(Config::default(), Arc::new(launcher_core::store::Memory::default()), vec![apps.clone()]);
+            engine.search("");
+            drop(loading);
+            let mut lists: Vec<Vec<Icon>> = vec![];
+            while lists.last().is_none_or(|l| l != ready) {
+                let start = Instant::now();
+                match events.try_recv() {
+                    Ok(launcher_core::Event::Results { items, .. }) if !items.is_empty() => lists.push(items.into_iter().map(|i| i.icon).collect()),
+                    _ => std::thread::sleep(Duration::from_millis(1)),
+                }
+                assert!(start.elapsed() < Duration::from_secs(5) && lists.len() < 10, "{lists:?}");
+            }
+            drop(lock(&apps.0.found)); // Until it has written down what it found.
+            lists.dedup();
+            (apps, engine, events, lists)
+        };
+        let (plain, later) = (|| Icon::Builtin("app".into()), || Icon::Builtin(String::new()));
+        let full = |icon: &Icon| vec![icon.clone(), plain(), plain()];
+        let (.., lists) = start(&full(&first));
+        assert!(lists.iter().all(|l| *l == full(&first) || *l == [later(), later(), plain()]), "{lists:?}");
+        let (.., lists) = start(&full(&first));
+        assert_eq!(lists, [full(&first)], "known from the last time");
+        // Another theme while no launcher runs: the old picture first, if its file is still there, then the new one.
+        choose("Second");
+        let (apps, engine, events, lists) = start(&full(&second));
+        assert!(lists.iter().all(|l| *l == full(&first) || *l == full(&second)), "{lists:?}");
+        // And while it runs, noticed when the window opens.
+        while events.try_recv().is_ok() {}
+        choose("First");
+        engine.opened();
+        let wait = Instant::now();
+        while !matches!(events.try_recv(), Ok(launcher_core::Event::Results { items, .. }) if items[0].icon == first) {
+            assert!(wait.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(apps);
+        // A folder that can't be written costs only the memory for the next time.
+        std::fs::remove_dir_all(t.path("cache")).unwrap();
+        t.file("cache", "");
+        let (.., lists) = start(&full(&first));
+        assert_eq!(lists.last(), Some(&full(&first)));
+    }
+
     #[test]
     fn two_apps_with_one_name_can_be_told_apart() {
         let t = Folder::new("twins");
@@ -689,7 +773,7 @@ mod tests {
             assert_eq!(titles(&apps, ""), ["b", "Mine"]);
         }
         // A folder that can't be written: it works here, and says that it isn't kept.
-        let broken = Apps::with(apps(&t).0.env.clone(), t.path("one/applications/a.desktop/apps.json"));
+        let broken = Apps::with(apps(&t).0.env.clone(), t.path("one/applications/a.desktop/apps.json"), t.path("cache/icons.json"));
         broken.opened();
         assert!(broken.0.change(|m| m.pinned.push("b.desktop".into())).unwrap_err().contains("couldn't be saved"));
         assert_eq!(titles(&broken, "")[0], "b");
@@ -983,7 +1067,7 @@ mod tests {
         let t = Folder::new("real");
         let mut env = Env(std::env::vars_os().filter(|(n, _)| n != "XDG_CONFIG_HOME").collect());
         env.0.push(("XDG_CONFIG_HOME".into(), t.path("config").into()));
-        let apps = Apps::with(env, t.path("apps.json"));
+        let apps = Apps::with(env, t.path("apps.json"), t.path("cache/icons.json"));
         let time = |what: &str, f: &mut dyn FnMut()| {
             let start = Instant::now();
             f();
@@ -992,7 +1076,7 @@ mod tests {
         time("load", &mut || apps.opened());
         time("look again", &mut || apps.opened());
         let all = apps.0.apps();
-        println!("{} files, {} apps, {} with an icon", lock(&apps.0.found).len(), all.len(), all.iter().filter(|r| matches!(r.icon, Icon::File(_))).count());
+        println!("{} files, {} apps, {} with an icon", lock(&apps.0.found).as_ref().unwrap().0.len(), all.len(), all.iter().filter(|r| matches!(r.icon, Icon::File(_))).count());
         for r in all.iter().filter(|r| !matches!(r.icon, Icon::File(_))) {
             println!("  no icon file: {} wants {:?}", r.app.id, r.app.icon);
         }

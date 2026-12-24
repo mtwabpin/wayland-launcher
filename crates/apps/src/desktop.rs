@@ -100,12 +100,15 @@ pub fn data_dirs(env: &Env) -> Vec<PathBuf> {
     all
 }
 
-/// A desktop file, and what changes when somebody replaces or edits it. On NixOS all times are 1970, so the inode counts too.
+/// What changes when somebody replaces or edits a file. On NixOS all times are 1970, so the inode counts too.
+pub type Stamp = (u64, u64, i64, i64, u64);
+
+/// A desktop file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
     pub id: String,
     pub file: PathBuf,
-    stamp: (u64, u64, i64, i64, u64),
+    stamp: Stamp,
 }
 
 /// All desktop files, those of the most important folder first.
@@ -157,7 +160,7 @@ impl Walk<'_> {
     }
 }
 
-fn stamp(m: &Metadata) -> (u64, u64, i64, i64, u64) {
+pub fn stamp(m: &Metadata) -> Stamp {
     (m.dev(), m.ino(), m.mtime().wrapping_mul(1_000_000_000).wrapping_add(m.mtime_nsec()), m.ctime(), m.len())
 }
 

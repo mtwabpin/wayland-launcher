@@ -1,5 +1,5 @@
 //! The panel: prompt, results, the log and key hints. One for the whole life of the program; its window comes and goes.
-use crate::icons::{Icons, Room};
+use crate::icons::{APPS, Icons, Picture, Room};
 use crate::keys::{Found, Keys};
 use crate::log::Log;
 use crate::look::{MONO, Look, SANS, icon};
@@ -232,6 +232,7 @@ impl Panel {
         keys: Option<Keys>,
         finds: async_channel::Receiver<Found>,
         wanted: Arc<AtomicBool>,
+        icons: Icons,
         cx: &mut Context<Self>,
     ) -> Panel {
         // Keys that belong to the list and the window, seen before the prompt sees them.
@@ -247,7 +248,7 @@ impl Panel {
             engine,
             keyboard,
             wayland: None,
-            icons: Icons::default(),
+            icons,
             wanted,
             keys,
             finds,
@@ -322,6 +323,9 @@ impl Panel {
         });
         self.log.fresh();
         self.watch_scrolling(cx);
+        if let Some(apps) = self.icons.prepared(self.search) {
+            self.pins = apps; // The first window has them in its first picture.
+        }
         self.engine.opened();
         self.fill(&text.unwrap_or_default(), window, cx);
         self.page_focus(window, cx);
@@ -512,7 +516,7 @@ impl Panel {
             return;
         }
         if self.text.trim().is_empty() {
-            self.pins = items.into_iter().filter(|i| i.kind == Kind::App).take(8).collect();
+            self.pins = items.into_iter().filter(|i| i.kind == Kind::App).take(APPS).collect();
             self.answered = search;
             return;
         }
@@ -934,13 +938,16 @@ impl Panel {
 
     /// The icon of an item on its rounded square. Icons from files bring their own shape.
     pub fn tile(&self, item: &Item, side: f32, radius: f32, bg: Hsla, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let empty = || div().size(px(side)).flex_none().into_any_element();
         let name = match &item.icon {
-            Icon::File(path) => {
-                if let Some(image) = self.icons.get(path, Room::Square((side * window.scale_factor()).round() as u32), cx) {
-                    return img(image).size(px(side)).flex_none().into_any_element();
-                }
-                "app"
-            }
+            // A picture that is on its way comes into an empty place. Another one in between would only flash.
+            Icon::File(path) => match self.icons.get(path, Room::Square((side * window.scale_factor()).round() as u32)) {
+                Picture::Ready(image) => return img(image).size(px(side)).flex_none().into_any_element(),
+                Picture::Reading => return empty(),
+                Picture::None => "app",
+            },
+            // Not looked for yet.
+            Icon::Builtin(name) if name.is_empty() => return empty(),
             Icon::Builtin(name) => name.as_str(),
             Icon::None => match item.kind {
                 Kind::App => "app",
