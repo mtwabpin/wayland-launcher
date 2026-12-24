@@ -83,6 +83,11 @@ impl Search {
         Search { whole: words.join(&' '), words, matcher: Matcher::new(config) }
     }
 
+    /// Whether these are several words, and exactly this name.
+    pub fn names(&self, name: &str) -> bool {
+        self.words.len() > 1 && self.whole == fold(name)
+    }
+
     /// None when a word of the search fits nowhere. An empty search fits everything: what to show then is up to the caller.
     pub fn hit(&mut self, texts: &Texts) -> Option<Hit> {
         if texts.name.starts_with(&self.whole) {

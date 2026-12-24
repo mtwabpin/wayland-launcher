@@ -39,7 +39,7 @@ inside() {
   # Only made-up ones: a test must not start what is installed here.
   mkdir -p "$XDG_DATA_HOME/applications"; export XDG_DATA_DIRS="$shots/none"
   printf '[Desktop Entry]\nType=Application\nName=Zebra test\nExec=touch %s/started\n' "$shots" > "$XDG_DATA_HOME/applications/zebra.desktop"
-  "$bin/launcher-ui" --seconds 100 > "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
+  "$bin/launcher-ui" --seconds 150 > "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
   say "without --show it starts hidden" not mapped
   "$bin/launcher" toggle; say "toggle opens it" until_yes 3 mapped; sleep 0.4
   wtype zebr; sleep 0.3; shot real; wtype -k Return
@@ -69,6 +69,29 @@ inside() {
   wlrctl pointer move -9999 -9999; wlrctl pointer move 300 700; wlrctl pointer click left
   say "a click outside hides it" until_yes 3 not mapped
 
+  # Whatever is typed, perhaps a password, goes to a search engine only after choosing that row or with the command. The browser is made up.
+  printf '#!/bin/sh\necho "$*" >> %s/sent\n' "$shots" > "$shots/browser"; chmod +x "$shots/browser"
+  printf '[Desktop Entry]\nType=Application\nName=Made-up browser\nNoDisplay=true\nExec=%s/browser %%u\nMimeType=x-scheme-handler/https;\n' "$shots" > "$XDG_DATA_HOME/applications/browser.desktop"
+  rm -f "$shots/sent"; sleep 0.5; "$bin/launcher" toggle; until_yes 3 mapped; sleep 0.4
+  wtype 'qq secret1'; sleep 0.4; shot web; wtype -k Return; kept "Enter alone"
+  wtype 'qq secret2' -k Return; kept "Enter right after the last letter"
+  wtype 'qq secret3' -k Down -k Return; kept "an arrow key and Enter before the row was there"
+  wtype 'qq secret4'; sleep 0.4; wtype -k Tab; sleep 0.1; wtype -k Return; kept "Tab and Enter"
+  wtype 'qq secret5'; sleep 0.4; wlrctl pointer move -9999 -9999; wlrctl pointer move 768 220; wlrctl pointer move 5 3; sleep 0.2; shot web-pointer; wtype -k Return; kept "a pointer over the row and Enter"
+  wtype 'qq secret6'; sleep 0.4; wtype -k Down; sleep 0.1; wtype x; sleep 0.4; shot web-letter; wtype -k Return; kept "another letter after choosing the row"
+  wtype 'qq secret7'; sleep 0.4; wtype -k Next; sleep 0.1; wtype -M ctrl n -m ctrl; sleep 0.1; wtype -k Return; kept "other keys that move the choice"
+  "$bin/launcher" hide; until_yes 3 not mapped; "$bin/launcher" toggle & wtype 'qq secret8' -k Down -k Return; kept "all of that while the window opens"
+  "$bin/launcher" show; until_yes 3 mapped; sleep 0.3; wtype -k Escape; sleep 0.2; "$bin/launcher" show; until_yes 3 mapped; sleep 0.3
+  wtype 'zeb'; sleep 0.4; wtype -k Down; sleep 0.1; shot web-second; wtype -k Escape; sleep 0.2
+  wtype 'qq words1'; sleep 0.4; wtype -k Down; sleep 0.1; shot web-chosen; wtype -k Return
+  say "the arrow key and Enter search the web" until_yes 3 grep -q 'words1$' "$shots/sent"; until_yes 3 not mapped
+  "$bin/launcher" show; until_yes 3 mapped; sleep 0.3; wtype 'qq words2'; sleep 0.4
+  wlrctl pointer move -9999 -9999; wlrctl pointer move 768 220; wlrctl pointer click left
+  say "so does a click" until_yes 3 grep -q 'words2$' "$shots/sent"
+  "$bin/launcher" show; until_yes 3 mapped; sleep 0.3; wtype 'web words3' -k Return
+  say "and the command" until_yes 3 grep -q 'words3$' "$shots/sent"
+  "$bin/launcher" hide
+
   # A program that opens a window gets the focus, although another one is there.
   printf '[Desktop Entry]\nType=Application\nName=Quagga test\nExec=foot -c /dev/null --app-id quagga sleep 6\n' > "$XDG_DATA_HOME/applications/quagga.desktop"
   foot -c /dev/null --app-id other sleep 60 2>/dev/null & sleep 1
@@ -92,6 +115,7 @@ start() { local log=$1; shift; "$bin/launcher-ui" --seconds 40 "$@" > "$log" 2>&
 line() { wtype "$1"; sleep 0.2; wtype -k Return; }
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
 not() { ! "$@"; }
+kept() { sleep 0.6; say "nothing goes to the web: $1" test ! -e "$shots/sent"; rm -f "$shots/sent"; }
 window() { umbriel windows 2>/dev/null | grep -q "$1"; }
 until_yes() { local i; for ((i = 0; i < $1 * 20; i++)); do "${@:2}" && return; sleep 0.05; done; }
 say() { local text=$1; shift; if "$@" >/dev/null 2>&1; then echo "  ok    $text"; else echo "  FAIL  $text"; fi; }
@@ -101,7 +125,11 @@ cpu() { # milliseconds of processor time in so many seconds
   b=$(awk '{ s += $1 } END { print s }' /proc/$pid/task/*/schedstat); echo $(((b - a) / 1000000))
 }
 
-if [[ ${1:-} == inside ]]; then inside; echo "the end"; exit; fi
+if [[ ${1:-} == inside ]]; then
+  # It types and clicks, so never on a real screen.
+  [[ ${XDG_RUNTIME_DIR:-} == */nested.*/run ]] || { echo "only inside tools/nested" >&2; exit 2; }
+  inside; echo "the end"; exit
+fi
 
 export shots; shots=$(realpath -m "${1:-$TMPDIR/ui-check}"); mkdir -p "$shots/icons"; rm -f "$shots/started"
 magick -size 1920x1080 gradient:'#3a6ea5-#d9a441' \( -size 24x24 xc:black -fill white -draw 'rectangle 0,0 11,11 rectangle 12,12 23,23' -write mpr:t +delete -size 1920x1080 tile:mpr:t \) \
@@ -109,7 +137,7 @@ magick -size 1920x1080 gradient:'#3a6ea5-#d9a441' \( -size 24x24 xc:black -fill 
 magick -size 256x256 radial-gradient:orange-red "$shots/icons/Firefox.png"
 echo '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="12" width="56" height="42" rx="6" fill="#2563a8"/><path d="M4 24h56" stroke="#fff" stroke-width="3"/></svg>' > "$shots/icons/Files.svg"
 printf '[general]\nxwayland = false\nautostart = []\n[appearance.blur]\nenabled = true\nclient_requests = true\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$shots/nested.toml"
-"$root/tools/nested" -t 120 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
+"$root/tools/nested" -t 180 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
 grep -v '^the end$' "$shots/said" || true
 grep -q '^the end$' "$shots/said" || { echo "  FAIL  it stopped before the end"; exit 1; }
 echo "screenshots: $shots"

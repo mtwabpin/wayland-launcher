@@ -116,7 +116,13 @@ impl Preview {
         let size = (scene.width, scene.height);
         let source = match &scene.text {
             Some(text) => Source { name: scene.shader.clone(), text: text.clone(), path: None, builtin: false },
-            None => gallery.find(&scene.shader)?,
+            None => {
+                // A card of a page has only one text for both: "rain photo:/path/to/picture.jpg".
+                if let Some((shader, photo)) = scene.shader.split_once(" photo:") {
+                    (scene.photo, scene.shader) = (Some(photo.into()), shader.into());
+                }
+                gallery.find(&scene.shader)?
+            }
         };
         let photo_file = photo::chosen(&scene.shader, scene.photo.as_deref());
         if !self.compiled.as_ref().is_some_and(|c| c.source == source && c.photo_file == photo_file) {

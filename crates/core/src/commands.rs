@@ -1,7 +1,7 @@
 //! The launcher's own commands, and all command names as search results.
 use crate::provider::{Call, CommandInfo, Output, Provider, Query};
 use crate::settings::{self, Loaded, Settings};
-use crate::{Action, Block, Engine, Entry, Icon, Item, Kind, Line, NAME, Source, Tone, config::Config, parse, paths, watch};
+use crate::{Action, Block, Choice, Engine, Entry, Icon, Item, Kind, Line, NAME, Source, Tone, config::Config, parse, paths, watch};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Scores in the groups the apps use. An app that starts with the text comes before a command that does.
@@ -180,6 +180,7 @@ impl Own {
             ("results", c.results.to_string()),
             ("terminal", terminal),
             ("aliases", c.aliases.len().to_string()),
+            ("plugins", if c.plugins { "on, experimental" } else { "off" }.into()),
             ("wallpaper.max_fps", c.wallpaper.max_fps.to_string()),
             ("wallpaper.battery", format!("{:?}", c.wallpaper.battery).to_lowercase()),
             ("wallpaper.idle", c.wallpaper.idle.to_string()),
@@ -264,7 +265,7 @@ impl Provider for Commands {
 
 fn item(id: String, title: String, subtitle: &str, kind: Kind, score: i32, action: Action) -> Item {
     let icon = Icon::Builtin(if kind == Kind::History { "history" } else { "command" }.into());
-    Item { id, title, subtitle: subtitle.into(), icon, kind, matched: vec![], score, action, more: vec![], provider: String::new() }
+    Item { id, title, subtitle: subtitle.into(), icon, kind, matched: vec![], score, action, more: vec![], choice: Default::default(), provider: String::new() }
 }
 
 /// What Enter does on the name of a command: run it, or wait for what it needs.
@@ -311,8 +312,8 @@ fn search(text: &str, engine: &Engine) -> Vec<Item> {
         } else {
             continue;
         };
-        let matched = if score == ABOUT { vec![] } else { letters(word) };
-        out.push(Item { matched, ..item(id, c.name.clone(), &c.about, Kind::Command, score, enter(c)) });
+        let (matched, choice) = if score == ABOUT { (vec![], Choice::ByHand) } else { (letters(word), Choice::Free) };
+        out.push(Item { matched, choice, ..item(id, c.name.clone(), &c.about, Kind::Command, score, enter(c)) });
     }
     out.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
     out
@@ -439,6 +440,8 @@ mod tests {
         assert_eq!(find("timer "), [("timer".into(), EXACT, Action::Fill("timer ".into()))]);
         assert_eq!(find("w oslo")[0].2, run("w oslo"));
         assert_eq!(find("rain"), [("weather".into(), ABOUT, run("weather"))]);
+        let choice = |text: &str| search(text, &engine)[0].choice;
+        assert_eq!([choice("rain"), choice("weat")], [Choice::ByHand, Choice::Free], "a word of the description is no reason to run it");
         for nothing in ["", " ", "$ help", "firefox", "helpx y", "ra"] {
             assert_eq!(find(nothing), [], "{nothing}");
         }

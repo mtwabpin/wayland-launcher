@@ -2,7 +2,7 @@
 use crate::bus::{Bus, Buses, explain};
 use crate::controls::{Group, percent, row};
 use launcher_core::entry::clean;
-use launcher_core::{Action, Block, Call, Engine, Entry, Event, Item, Output, Source, State};
+use launcher_core::{Action, Block, Call, Choice, Engine, Entry, Event, Item, Output, Source, State};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -313,7 +313,8 @@ impl Group for Session {
         }
         asked.seen.get_or_insert_with(Instant::now);
         let about = format!("Unsaved work is lost. Enter: {enter}");
-        vec![Item { score: SCORE, title: title.into(), action: Action::Run(text.into()), ..row(name, "", about) }]
+        let item = row(name, "", about);
+        vec![Item { score: SCORE, title: title.into(), action: Action::Run(text.into()), choice: Choice::Careful, ..item }]
     }
     fn closed(&self) {
         *self.question.lock().unwrap() = None;
@@ -472,7 +473,8 @@ mod tests {
             assert_eq!(screen.asked(), [method]);
         }
         screen.enter("poweroff");
-        assert_eq!(screen.0.search("poweroff now")[0].action, Action::Run("poweroff now".into()));
+        let item = screen.0.search("poweroff now").remove(0);
+        assert_eq!((item.action, item.choice), (Action::Run("poweroff now".into()), Choice::Careful));
         assert_eq!(screen.0.run("poweroff tomorrow", Source::User).state, State::Failed("“poweroff” takes nothing after it. Write poweroff".into()));
         let kept = screen.0.0.history(100);
         assert!(kept.contains(&"poweroff".into()) && !kept.iter().any(|l| l.ends_with("now")), "{kept:?}");

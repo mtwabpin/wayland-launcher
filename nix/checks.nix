@@ -128,7 +128,7 @@ in
         (pkgs.writeShellScriptBin "planted" "exec ${pkgs.coreutils}/bin/sleep 1000")
         (pkgs.makeDesktopItem { name = "org.example.Planted"; desktopName = "Planted"; exec = "planted"; })
       ];
-      programs.${name} = { enable = true; settings.aliases.pl = "open Planted"; };
+      programs.${name} = { enable = true; settings = { plugins = true; aliases.pl = "open Planted"; }; };
       systemd.user.targets.compositor.unitConfig = { BindsTo = "graphical-session.target"; Wants = "graphical-session.target"; };
       systemd.user.services.sway = {
         path = [ pkgs.bash ];

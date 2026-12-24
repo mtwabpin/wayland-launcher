@@ -1,5 +1,6 @@
 //! A launcher without a window, with plugins in a folder of its own, and a small web server that stands in for the internet.
 #![allow(dead_code)]
+use launcher_core::config::Config;
 use launcher_core::{Activation, Engine, Entry, Event, Item, State, store::Memory};
 use launcher_plugins::{Http, Options, Plugins};
 use std::io::{BufRead, BufReader, Write};
@@ -44,7 +45,8 @@ impl Launcher {
         let home = dir.join("launcher");
         let options = Options { folder: home.join("plugins"), shipped: Some(shipped()), database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
         let plugins = Arc::new(Plugins::new(options).unwrap());
-        let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![plugins]);
+        let config = Config { plugins: true, ..Config::default() }; // They are off by themselves.
+        let (engine, events) = Engine::new(config, Arc::new(Memory::default()), vec![plugins]);
         Launcher { engine, events, dir, others: Default::default() }
     }
 

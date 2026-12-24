@@ -129,6 +129,7 @@ impl Player {
             score: 0,
             action: enter,
             more: vec![("Next".into(), run("skip")), ("Previous".into(), run("previous"))],
+            choice: Default::default(),
             provider: String::new(),
         }
     }
