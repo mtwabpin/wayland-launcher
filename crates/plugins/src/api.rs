@@ -123,7 +123,9 @@ pub fn copyable(text: &str) -> String {
 }
 pub fn open(run: &mut Run, link: &str) -> Result<(), String> {
     allowed(run, "open")?;
-    run.host.send(Event::Open { url: http::check_link(link)?, activation: std::mem::take(&mut run.activation) });
+    let activation = run.activation.clone();
+    run.activation.token = None; // Works once.
+    run.host.send(Event::Open { url: http::check_link(link)?, activation });
     Ok(())
 }
 

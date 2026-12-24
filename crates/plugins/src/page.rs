@@ -8,7 +8,7 @@ use crate::values::{any_text, cells, lines, list, object, plain, tone};
 use crate::api;
 use launcher_core::entry::clean;
 use launcher_core::page::{Body, Button, Card, ChartKind, Field, Input, Page, PageEvent, Picture, Row, Series};
-use launcher_core::{Engine, Line, Source, Tone};
+use launcher_core::{Activation, Engine, Line, Source, Tone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -375,7 +375,7 @@ fn page(v: &Value, plugin: &Plugin) -> Result<(Page, Option<Duration>), String> 
 // ---------- an open page ----------
 
 pub enum Message {
-    Event(PageEvent),
+    Event(PageEvent, Activation),
     /// The window is shown again, and the page may be old.
     Shown,
 }
@@ -441,7 +441,7 @@ pub fn call(run: &mut Run, name: &str, args: &[Value]) -> Result<Value, String> 
                     none.insert(Open { id, engine: run.host.engine(), page: Page::default(), every, events: Some(events), new: true, changed: BTreeSet::new(), error: false })
                 }
             };
-            (open.page, open.every) = (Page { id: open.id, ..page }, every);
+            (open.page, open.every) = (Page { id: open.id, press: run.activation.press, ..page }, every);
             (open.new, open.error) = (true, false);
             run.screen.soon();
         }
@@ -495,11 +495,11 @@ pub fn stay(mut run: Run) {
         let every = page.every;
         if let Some(new) = page.events.take() {
             // It closed the page and opened another one. What the user did on the first is over, but if they closed it, that counts for both.
-            let gone = waiting.drain(..).chain(events.try_iter()).any(|m| matches!(m, Message::Event(PageEvent::Closed)));
+            let gone = waiting.drain(..).chain(events.try_iter()).any(|m| matches!(m, Message::Event(PageEvent::Closed, _)));
             (id, events) = (page.id, new);
             if gone {
                 close(&host, id);
-                waiting.push_back(Message::Event(PageEvent::Closed));
+                waiting.push_back(Message::Event(PageEvent::Closed, Activation::default()));
             }
         }
         if waiting.is_empty() {
@@ -515,8 +515,12 @@ pub fn stay(mut run: Run) {
             }
         }
         waiting.extend(events.try_iter());
+        run.activation = Activation::default(); // Only what the user does brings one.
         let event = match waiting.pop_front().expect("not empty") {
-            Message::Event(event) => Some(event),
+            Message::Event(event, activation) => {
+                run.activation = activation;
+                Some(event)
+            }
             Message::Shown if every.is_none() => continue,
             Message::Shown => {
                 ticked = Instant::now();
@@ -525,7 +529,7 @@ pub fn stay(mut run: Run) {
         };
         // A slider sends many values. Only the last one counts.
         if let Some(PageEvent::Change { card, field, .. }) = &event
-            && waiting.iter().any(|m| matches!(m, Message::Event(PageEvent::Change { card: c, field: f, .. }) if c == card && f == field))
+            && waiting.iter().any(|m| matches!(m, Message::Event(PageEvent::Change { card: c, field: f, .. }, _) if c == card && f == field))
         {
             continue;
         }

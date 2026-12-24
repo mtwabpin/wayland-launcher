@@ -2,7 +2,7 @@
 mod common;
 use common::{Launcher, Web, folder, wait, write};
 use launcher_core::page::{Body, Card, ChartKind, Input};
-use launcher_core::{Event, Page, PageEvent, Provider, Source, State, Tone};
+use launcher_core::{Activation, Event, Page, PageEvent, Provider, Source, State, Tone};
 use launcher_plugins::Http;
 use serde_json::json;
 use std::sync::{Arc, atomic::Ordering::SeqCst};
@@ -375,12 +375,14 @@ command("first", () => page.open({ title: "First", cards: [{ text: "x" }], on: {
         let l = Launcher::bare(folder(), http);
         l.install("two", toml, &[(main, code)]);
         l.text("plugin allow two");
-        l.engine.submit("first");
+        // The window gives a page the keyboard for the press that it came from, so each of them has to know it.
+        let press = |press| Activation { press, ..Default::default() };
+        l.engine.submit_with("first", press(5));
         let first = page(&l);
-        l.engine.page_event(&first, PageEvent::Key("x".into()));
+        l.engine.page_event_with(&first, PageEvent::Key("x".into()), press(6));
         assert_eq!(closed(&l), first.id);
         let second = page(&l);
-        assert_eq!((second.title.as_str(), second.id == first.id), ("Second", false));
+        assert_eq!((second.title.as_str(), second.id == first.id, first.press, second.press), ("Second", false, 5, 6));
         for event in [
             PageEvent::Button("b".into()), PageEvent::Change { card: "form".into(), field: "what".into(), value: json!("Milk") }, PageEvent::Key("k".into()), PageEvent::Closed,
         ] {
@@ -394,11 +396,26 @@ command("first", () => page.open({ title: "First", cards: [{ text: "x" }], on: {
         let first = page(&l);
         l.engine.page_event(&first, PageEvent::Key("x".into()));
         wait("the handler doesn't run", || web.count("/x") > before);
-        l.plugins.page_event(first.id, PageEvent::Closed);
+        l.plugins.page_event_with(first.id, PageEvent::Closed, &Default::default());
         web.hold.store(false, SeqCst);
         assert_eq!(closed(&l), first.id);
         let second = page(&l);
         assert_eq!(closed(&l), second.id);
         assert_eq!(logged(&l), "closed");
     }
+}
+
+/// A page that nobody asked for just now doesn't say so.
+#[test]
+fn a_tick_is_no_press() {
+    let lua = "command('two', function() page.open { title = 'First', every = 0.05, cards = { { text = 'x' } }, on = { tick = function()
+        page.close() page.open { title = 'Second', cards = { { text = 'y' } } } end } } end)";
+    let l = Launcher::bare(folder(), Http::default());
+    l.install("two", "[[command]]\nname = 'two'\n", &[("main.lua", lua)]);
+    l.text("plugin allow two");
+    l.engine.opened();
+    l.engine.submit_with("two", Activation { press: 5, ..Default::default() });
+    assert_eq!(page(&l).press, 5);
+    let second = page(&l);
+    assert_eq!((second.title.as_str(), second.press), ("Second", 0));
 }
