@@ -20,16 +20,19 @@ host=$(cat /etc/hostname)
 check() { local hits; hits=$(grep -aE "${@:2}" <<< "$new" | sort -u); [[ -z $hits ]] || say "$1" <<< "$hits"; }
 check "home folder or session paths" "$HOME|/home/[a-z]+/|/run/user/[0-9]|/tmp/claude"
 [[ -n $host ]] && check "this computer's name" -iw "$host"
-mail=$(grep -aoEi '[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}' <<< "$new" | grep -vE '@[0-9.]+$|@github\.com$|noreply@anthropic\.com$' | sort -u)
+mail=$(grep -aoEi '[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}' <<< "$new" | grep -vE '@[0-9.]+$|@github\.com$|noreply@anthropic\.com$|^336050702\+mtwabpin@users\.noreply\.github\.com$' | sort -u)
 [[ -z $mail ]] || say "email addresses" <<< "$mail"
 check "private keys and tokens" 'BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20}|github_pat_'
 ip=$(grep -aoE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' <<< "$(grep -av 'version = ' <<< "$new")" | grep -vE '^(127\.|0\.|1\.1\.1\.1$|192\.168\.0\.1$)' | sort -u)
 [[ -z $ip ]] || say "network addresses" <<< "$ip"
 files=$(git log --all --diff-filter=A --name-only --format= | cat - <(git ls-files --others --exclude-standard) | grep -iE '\.(png|jpe?g|gif|webp|mp4|webm|log|env|pem|key|sqlite|db)$' | sort -u)
 [[ -z $files ]] || say "pictures, logs and data files" <<< "$files"
-people=$(git log --all --format='%an <%ae>%n%cn <%ce>' | grep -v '@users\.noreply\.github\.com>$' | sort -u)
-[[ -z $people ]] || say "commit authors with a real address" <<< "$people"
+# Everything here belongs to one account, and signatures would tie it to a key that is used elsewhere.
+me='mtwabpin <336050702+mtwabpin@users.noreply.github.com>'
+people=$( (git log --all --format='%an <%ae>%n%cn <%ce>'; git for-each-ref --format='%(taggername) %(taggeremail)' refs/tags) | grep -vxF -e "$me" -e ' ' | sort -u)
+[[ -z $people ]] || say "authors, committers or taggers other than ${me%% *}" <<< "$people"
+signed=$( (git rev-list --all; git for-each-ref --format='%(objectname)' refs/tags) | git cat-file --batch | grep -aE '^(gpgsig|-----BEGIN (SSH|PGP) SIGNATURE)' | sort | uniq -c)
+[[ -z $signed ]] || say "signed commits or tags" <<< "$signed"
 
-echo "authors in the history: $(git log --all --format='%an%n%cn' | sort -u | paste -sd, | sed 's/,/, /g')"
 ((found)) || echo "nothing found in $(git rev-list --all --count) commits on $(git branch --format=x | wc -l) branches"
 exit $found
