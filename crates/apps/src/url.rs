@@ -7,14 +7,14 @@ use std::path::PathBuf;
 
 /// Opens an http or https address in the default browser. The error is a sentence for the user.
 pub fn open_url(url: &str) -> Result<(), String> {
-    open(&Env::current(), url)
+    open(&Env::current(), &[], None, url)
 }
 
-fn open(env: &Env, url: &str) -> Result<(), String> {
+pub fn open(env: &Env, terminal: &[String], token: Option<&str>, url: &str) -> Result<(), String> {
     let kind = check(url)?;
     let apps = desktop::load(&desktop::find(&data_dirs(env)), &Session::new(env));
     let browser = choose(env, &apps, kind).ok_or("this link can't be opened: no browser is installed")?;
-    crate::start_app(env, &[], browser, &browser.exec, Some(url), None).map_err(|why| format!("{} couldn't open the link: {why}", browser.name))
+    crate::start_app(env, terminal, browser, &browser.exec, Some(url), token).map_err(|why| format!("{} couldn't open the link: {why}", browser.name))
 }
 
 /// Links come from plugins and from the network, so only what a browser is for goes through: no file:, no other app's scheme, no option of the browser.
@@ -86,7 +86,7 @@ mod tests {
             ("XDG_CURRENT_DESKTOP".into(), "Umbriel:wlroots".into()),
         ]);
         let url = "https://example.org/a?b=1&c='$(x)'";
-        assert!(open(&env, url).unwrap_err().contains("no browser"));
+        assert!(open(&env, &[], None, url).unwrap_err().contains("no browser"));
         let sh = fs::canonicalize("/bin/sh").unwrap().display().to_string();
         for (name, extra) in [("a", ""), ("b", "NoDisplay=true\n"), ("c", ""), ("d", "Hidden=true\n")] {
             t.script(&format!("bin/{name}"), &format!("#!{sh}\nprintf '%s\\n' {name} \"$@\" > '{0}.tmp'\n{1} '{0}.tmp' '{0}'\n", t.path("out").display(),
@@ -96,7 +96,7 @@ mod tests {
         }
         let opens = |env: &Env| {
             let _ = fs::remove_file(t.path("out"));
-            open(env, url).unwrap();
+            open(env, &[], None, url).unwrap();
             for _ in 0..1000 {
                 if let Ok(said) = fs::read_to_string(t.path("out")) {
                     let (name, args) = said.split_once('\n').unwrap();

@@ -39,13 +39,15 @@ fn word_starts(text: &str) -> Vec<usize> {
 }
 
 impl Texts {
-    pub fn new(app: &App) -> Texts {
+    /// `name` is what the user sees. The app's own name still counts when they gave it another one.
+    pub fn new(app: &App, name: &str) -> Texts {
         let program = crate::exec::program_name(&app.exec);
-        let about = [&app.generic, &program].into_iter().chain(&app.keywords).flat_map(|t| {
+        let own = if name == app.name { "" } else { &app.name };
+        let about = [own, &app.generic, &program].into_iter().chain(app.keywords.iter().map(String::as_str)).flat_map(|t| {
             let folded = fold(t);
             word_starts(t).into_iter().map(move |i| folded[i..].to_vec()).collect::<Vec<_>>()
         });
-        Texts { name: fold(&app.name), starts: word_starts(&app.name), about: about.collect() }
+        Texts { name: fold(name), starts: word_starts(name), about: about.collect() }
     }
 }
 
@@ -158,7 +160,7 @@ mod tests {
 
     fn found(text: &str) -> Vec<String> {
         let mut search = Search::new(text);
-        let mut all: Vec<_> = sample().iter().filter_map(|a| Some((-search.hit(&Texts::new(a))?.score, a.name.clone()))).collect();
+        let mut all: Vec<_> = sample().iter().filter_map(|a| Some((-search.hit(&Texts::new(a, &a.name))?.score, a.name.clone()))).collect();
         all.sort_by_key(|a| a.0);
         all.into_iter().map(|a| a.1).collect()
     }
@@ -179,6 +181,13 @@ mod tests {
     }
 
     #[test]
+    fn a_new_name_does_not_lose_the_old_one() {
+        let texts = Texts::new(&app("Firefox", "", &[], "x"), "Web");
+        let score = |text: &str| Search::new(text).hit(&texts).map_or(0, |h| h.score);
+        assert!(score("web") > score("fire") && score("fire") >= ABOUT);
+    }
+
+    #[test]
     fn leaves_out_what_does_not_fit() {
         assert_eq!(found("fire"), ["Firefox", "Firewall Configuration", "Firefox Developer Edition"]);
         for text in ["env", "zzz", "fire zzz", "opt", "\u{0}", "%"] {
@@ -189,7 +198,7 @@ mod tests {
     #[test]
     fn marks_the_letters() {
         let marks = |text: &str, name: &str| {
-            let hit = Search::new(text).hit(&Texts::new(&app(name, "Browser", &[], "x"))).unwrap();
+            let hit = Search::new(text).hit(&Texts::new(&app(name, "Browser", &[], "x"), name)).unwrap();
             name.chars().enumerate().map(|(i, c)| if hit.matched.contains(&(i as u32)) { c } else { '.' }).collect::<String>()
         };
         assert_eq!(marks("fire", "Firefox"), "Fire...");

@@ -1,6 +1,6 @@
-//! What the launcher remembers about apps: how often each was opened. One small file in the state folder.
+//! What the launcher remembers about apps: how often each was opened, and what the user changed. One small file in the state folder.
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,11 @@ const HALF_LIFE: f64 = 14.0;
 pub struct Memory {
     /// By app id.
     used: BTreeMap<String, Used>,
+    /// In the order they are shown.
+    pub pinned: Vec<String>,
+    pub hidden: BTreeSet<String>,
+    /// The user's own names.
+    pub names: BTreeMap<String, String>,
     #[serde(skip)]
     file: PathBuf,
 }
@@ -56,11 +61,13 @@ impl Memory {
     pub fn opened(&mut self, id: &str, now: u64) -> io::Result<()> {
         let count = self.use_of(id, now) + 1.0;
         self.used.insert(id.into(), Used { count, at: now });
+        let forgotten: Vec<_> = self.used.keys().filter(|id| self.use_of(id, now) < 0.01).cloned().collect();
+        self.used.retain(|id, _| !forgotten.contains(id));
         self.save()
     }
 
     /// All or nothing: a crash or a full disk leaves the old file.
-    fn save(&self) -> io::Result<()> {
+    pub fn save(&self) -> io::Result<()> {
         let dir = self.file.parent().unwrap_or(Path::new("/"));
         fs::create_dir_all(dir)?;
         let temporary = self.file.with_extension(format!("{}.tmp", std::process::id()));
@@ -91,6 +98,9 @@ mod tests {
         assert!((m.use_of("old", 128 * day) - 1.0).abs() < 1e-9 && m.use_of("new", 128 * day) > 1.9);
         assert_eq!((m.use_of("never", 1), m.use_of("new", 0)), (0.0, 2.0)); // The clock went back.
         assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+        let mut m = Memory::load(file);
+        m.opened("new", 1000 * day).unwrap();
+        assert_eq!(m.used.len(), 1); // What was used long ago doesn't stay in the file for ever.
     }
 
     #[test]
