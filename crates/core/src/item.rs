@@ -39,6 +39,10 @@ pub enum Kind {
     Window,
     History,
     Plugin,
+    /// Sends what was typed to the internet. Never chosen by itself, not even when it is the only result: somebody may have typed a password
+    /// or a mistyped command. Only the arrow keys, a click or a command such as "web …" do that.
+    Web,
+    Wallpaper,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

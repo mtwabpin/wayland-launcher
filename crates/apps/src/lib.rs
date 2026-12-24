@@ -92,7 +92,7 @@ impl Apps {
             state,
             saving: Mutex::default(),
             terminal: Mutex::default(),
-            web: Mutex::new(web::DEFAULT.into()),
+            web: Mutex::default(),
             engine: OnceLock::new(),
         }))
     }
@@ -344,6 +344,7 @@ impl Provider for Apps {
 
     fn configure(&self, config: &Arc<Config>) {
         *lock(&self.0.terminal) = config.terminal.clone();
+        *lock(&self.0.web) = config.web_search.clone();
     }
 
     fn opened(&self) {
@@ -620,7 +621,7 @@ mod tests {
         // Through the engine, as the window does it.
         let search = engine.search("a & $(b)");
         let items = loop {
-            if let launcher_core::Event::Results { search: s, items } = events.recv_blocking().unwrap() && s == search {
+            if let launcher_core::Event::Results { search: s, items, .. } = events.recv_blocking().unwrap() && s == search {
                 break items;
             }
         };
@@ -628,13 +629,22 @@ mod tests {
         engine.activate(items.last().unwrap(), 0, Activation { token: Some("tok".into()) });
         while !matches!(events.recv_blocking().unwrap(), launcher_core::Event::Hide) {}
         assert_eq!(opened(), "https://duckduckgo.com/?q=a%20%26%20%24%28b%29");
+        // A line that nobody knows is never sent, however it gets here.
+        let id = engine.submit("what's new?").unwrap();
+        let end = loop {
+            if let Some(e) = engine.log(None, 1).into_iter().find(|e| e.id == id && e.state != launcher_core::State::Running) {
+                break e;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(end.text().contains("isn't a command or an app") && !out.exists(), "{end:?}");
         // By name, with the quotes that search engines know.
         engine.submit("web \"two words\" more");
         assert_eq!(opened(), "https://duckduckgo.com/?q=%22two%20words%22%20more");
         engine.submit("gs");
         assert_eq!(opened(), "https://duckduckgo.com/?q=git%20status");
         // Switched off.
-        lock(&apps.0.web).clear();
+        engine.set_config(Config { web_search: String::new(), ..Config::default() });
         assert_eq!(list("what's new?"), Vec::<String>::new());
         assert!(apps.activate(&json!({ "web": "a" }), &Activation::default()).unwrap_err().contains("switched off"));
     }
@@ -930,7 +940,7 @@ mod tests {
             let mut last = vec![];
             while start.elapsed() < Duration::from_secs(5) {
                 match events.try_recv() {
-                    Ok(launcher_core::Event::Results { search: number, items }) if number == search => {
+                    Ok(launcher_core::Event::Results { search: number, items, .. }) if number == search => {
                         last = items.into_iter().filter(|i| i.kind == Kind::App).map(|i| i.title).collect::<Vec<_>>();
                         if last == wanted {
                             return;

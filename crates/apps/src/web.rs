@@ -3,9 +3,6 @@ use launcher_core::entry::clean;
 use launcher_core::{Action, Icon, Item, Kind};
 use serde_json::json;
 
-/// Where a search goes. `%s` stands for the words.
-pub const DEFAULT: &str = "https://duckduckgo.com/?q=%s";
-
 /// Below everything else. The lowest number of all has no positive one, and the list is sorted by that.
 const LAST: i32 = -i32::MAX;
 /// Of what was typed, in the title. The search gets all of it.
@@ -30,7 +27,7 @@ pub fn row(line: &str) -> Item {
         title: format!("Search the web for “{shown}”"),
         subtitle: "Opens your browser".into(),
         icon: Icon::Builtin("search".into()),
-        kind: Kind::Command,
+        kind: Kind::Web,
         matched: vec![],
         score: LAST,
         action: Action::Activate(json!({ "web": text })),
@@ -77,7 +74,7 @@ mod tests {
 
     #[test]
     fn addresses() {
-        let of = |text: &str| address(DEFAULT, text);
+        let of = |text: &str| address("https://duckduckgo.com/?q=%s", text);
         assert_eq!(of(" rust  traits ").unwrap(), "https://duckduckgo.com/?q=rust%20%20traits");
         assert_eq!(of("a&b=c#d+e%s$(x)`'\"\\é").unwrap(), "https://duckduckgo.com/?q=a%26b%3Dc%23d%2Be%25s%24%28x%29%60%27%22%5C%C3%A9");
         assert_eq!(address("https://a.example/%s/all", "a/../b").unwrap(), "https://a.example/a%2F..%2Fb/all");
