@@ -33,7 +33,8 @@ sample() { local c g; sleep 0.3; get . > /dev/null; c=$(cpu) g=$(gpu); sleep "$1
 still() { sample 1.5; check "$1" "$n == 0 && $cpu < 3 && $gpu < 1" "$n frames in 1.5 s, CPU $cpu ms/s, GPU $gpu ms/s"; }
 # Another program can hold everything up for a moment, so it has five seconds to show one good one. Too many frames are never right.
 moving() { local i; for i in {1..5}; do sample 1 "${4:-$out}"; ((n >= ${2:-27})) && break; done; check "$1" "$n >= ${2:-27} && $n <= ${3:-32}" "$n frames in second $i, CPU $cpu ms/s, GPU $gpu ms/s"; }
-window() { "$bin/examples/testwin" --seconds 50 "$@" & win=$!; umbriel settle; }
+# Settled is also a compositor that hasn't heard of the window yet, so first wait for that.
+window() { "$bin/examples/testwin" --seconds 50 "$@" & win=$!; for _ in {1..100}; do umbriel windows | grep -q testwin && break; sleep 0.05; done; umbriel settle; }
 close_window() { kill $win; wait $win 2>/dev/null; umbriel settle; }
 light() { "$wall" power --max-fps 30 --idle 0; "$wall" set light; sleep 1; }
 picture() { grim -o "${2:-$out}" "$HOME/$1.png"; [[ -n ${KEEP:-} ]] && cp "$HOME/$1.png" "$KEEP/"; }
@@ -44,7 +45,7 @@ launcher() { export PATH=$bin:$PATH; mkfifo "$HOME/in"; "$bin/examples/provider"
 say() { local before; before=$(wc -l < "$HOME/said"); echo "$1" >&3; for _ in {1..400}; do [[ $(wc -l < "$HOME/said") -gt $before ]] && break; sleep 0.05; done; sleep 0.1; tail -n +$((before + 1)) "$HOME/said"; }
 until_is() { local v; for _ in {1..100}; do v=$(get "$2" 2> /dev/null); [[ $v == true ]] && break; sleep 0.1; done; check "$1" "$([[ $v == true ]] && echo 1 || echo 0)" "$(get "$3" 2>&1 | tr -d '\n ')"; }
 # on_page NAME PATTERN: waits until the newest version of a card says this
-on_page() { local card=${2%%:*} l; for _ in {1..80}; do l=$(grep "^$card:" "$HOME/said" | tail -1); grep -q -- "$2" <<< "$l" && break; sleep 0.1; done; check "$1" "$(grep -c -- "$2" <<< "$l")" "$(cut -c1-150 <<< "$l")"; }
+on_page() { local card=${2%%:*} l; for _ in {1..80}; do l=$(grep "^$card:" "$HOME/said" 2> /dev/null | tail -1); grep -q -- "$2" <<< "$l" && break; sleep 0.1; done; check "$1" "$(grep -c -- "$2" <<< "$l")" "$(cut -c1-150 <<< "$l")"; }
 
 umbriel msg cheatsheet-close
 case $1 in
