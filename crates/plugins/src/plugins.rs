@@ -69,9 +69,10 @@ impl Plugins {
     }
 
     /// Run a command of a plugin into an entry.
-    fn command(&self, plugin: &Arc<Plugin>, name: &str, args: Vec<Value>, out: &Output) -> Result<(), String> {
+    fn command(&self, plugin: &Arc<Plugin>, name: &str, args: Vec<Value>, activation: &Activation, out: &Output) -> Result<(), String> {
         plugin.ready()?;
         let result = Run::new(&self.host, plugin, Target::Entry(out.clone()), Wake::new()?).and_then(|mut run| {
+            run.activation = activation.clone();
             let value = run.event("command", name, args, self.host.limits())?;
             // A command can simply return its text.
             match value {
@@ -197,11 +198,11 @@ impl Provider for Plugins {
         }
         let plugin = self.host.by_command(&call.name).ok_or_else(|| format!("no plugin has the command “{}” any more", call.name))?;
         let more = json!({ "rest": call.rest, "input": call.input });
-        self.command(&plugin, &call.name, vec![json!(call.args), more], out)
+        self.command(&plugin, &call.name, vec![json!(call.args), more], &call.activation, out)
     }
 
     /// Enter on a result or a row that a plugin made.
-    fn activate(&self, data: &Value, _: &Activation) -> Result<After, String> {
+    fn activate(&self, data: &Value, activation: &Activation) -> Result<After, String> {
         let Some(id) = data["plugin"].as_str() else { return Ok(After::Stay) }; // It does nothing.
         let plugin = self.host.plugin(id).ok_or_else(|| format!("the plugin “{id}” isn't there any more"))?;
         plugin.ready()?;
@@ -214,7 +215,7 @@ impl Provider for Plugins {
             }
             let engine = self.host.engine().upgrade().ok_or("the launcher is ending")?;
             let out = engine.entry(&words.join(" "), Source::User);
-            let result = self.command(&plugin, name, vec![json!(args), json!({ "rest": args.join(" ") })], &out);
+            let result = self.command(&plugin, name, vec![json!(args), json!({ "rest": args.join(" ") })], activation, &out);
             engine.finish(&out, result);
             return Ok(After::Stay);
         }
@@ -227,11 +228,12 @@ impl Provider for Plugins {
         }
         if let Some(link) = todo["open"].as_str() {
             permissions.check(&choice, "open")?;
-            self.host.send(launcher_core::Event::Open(crate::http::check_link(link)?));
+            self.host.send(launcher_core::Event::Open { url: crate::http::check_link(link)?, activation: activation.clone() });
             return Ok(After::Hide);
         }
         let target = Target::Later { engine: self.host.engine(), input: plugin.name().into(), source: Source::User, made: None };
         let result = Run::new(&self.host, &plugin, target, Wake::new()?).and_then(|mut run| {
+            run.activation = activation.clone();
             let result = run.event("event", "activate", vec![todo["data"].clone()], self.host.limits());
             run.screen.finish(None);
             result

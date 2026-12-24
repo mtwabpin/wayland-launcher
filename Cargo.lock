@@ -3202,22 +3202,19 @@ dependencies = [
 name = "launcher-plugins"
 version = "0.1.0"
 dependencies = [
- "async-channel",
  "jiff",
- "landlock",
  "launcher-core",
  "launcher-plugins",
+ "launcher-wire",
  "libc",
- "mlua",
- "rquickjs",
  "rusqlite",
  "rustls",
- "seccompiler",
  "serde",
  "serde_json",
  "toml 1.2.3+spec-1.1.0",
- "ureq",
+ "ureq-proto",
  "url",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -3258,6 +3255,31 @@ version = "0.1.0"
 dependencies = [
  "launcher-core",
  "launcher-shader",
+]
+
+[[package]]
+name = "launcher-wire"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "launcher-worker"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "landlock",
+ "launcher-core",
+ "launcher-plugins",
+ "launcher-wire",
+ "launcher-worker",
+ "libc",
+ "mlua",
+ "rquickjs",
+ "seccompiler",
+ "serde_json",
 ]
 
 [[package]]
@@ -5399,7 +5421,6 @@ version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
- "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -6586,23 +6607,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
-name = "ureq"
-version = "3.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
-dependencies = [
- "base64 0.23.1",
- "flate2",
- "log",
- "percent-encoding",
- "rustls",
- "rustls-pki-types",
- "ureq-proto",
- "utf8-zero",
- "webpki-roots",
-]
-
-[[package]]
 name = "ureq-proto"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6659,12 +6663,6 @@ name = "utf-8"
 version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09cc8ee72d2a9becf2f2febe0205bbed8fc6615b7cb429ad062dc7b7ddd036a9"
-
-[[package]]
-name = "utf8-zero"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"

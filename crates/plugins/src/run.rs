@@ -2,10 +2,10 @@
 use crate::api;
 use crate::host::{Host, Plugin};
 use crate::process::{End, MEMORY, Wake, Worker};
-use crate::proto;
 use crate::screen::{Screen, Target};
-use crate::worker::{Event, Start};
+use launcher_core::Activation;
 use launcher_core::entry::clean;
+use launcher_wire::{self as wire, Event, Start};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -79,6 +79,8 @@ pub struct Run {
     pub plugin: Arc<Plugin>,
     pub screen: Screen,
     pub wake: Arc<Wake>,
+    /// Lets the browser come to the front, once.
+    pub activation: Activation,
     worker: Worker,
     /// Counts for the event at hand.
     pub used: Used,
@@ -106,10 +108,10 @@ impl Run {
         worker.wait_ready(&wake).map_err(Stop::Worker)?;
         host.watch(&plugin.id, &wake);
         let (screen, end) = (Screen::new(target, wake.clone()), Instant::now());
-        let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, worker, used: Used::default(), end };
+        let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, activation: Activation::default(), worker, used: Used::default(), end };
         let limits = host.limits();
         let start = Start { file: main.into(), source, settings: host.settings(plugin), ms: limits.work.as_millis() as u64 };
-        run.send(proto::START, &serde_json::to_vec(&start).expect("JSON"), limits)?;
+        run.send(wire::START, &serde_json::to_vec(&start).expect("JSON"), limits)?;
         Ok(run)
     }
 
@@ -117,7 +119,7 @@ impl Run {
     pub fn event(&mut self, kind: &str, name: &str, args: Vec<Value>, limits: Limits) -> Result<Value, Stop> {
         let event = Event { kind: kind.into(), name: name.into(), args, ms: limits.work.as_millis() as u64 };
         self.used = Used::default();
-        let result = self.send(proto::EVENT, &serde_json::to_vec(&event).expect("JSON"), limits);
+        let result = self.send(wire::EVENT, &serde_json::to_vec(&event).expect("JSON"), limits);
         self.screen.flush();
         result
     }
@@ -155,23 +157,23 @@ impl Run {
                 return Err(Stop::Flood);
             }
             match kind {
-                proto::CALL => {
+                wire::CALL => {
                     let answer = api::answer(self, &body)?;
                     // A worker that doesn't read its answers is stopped by the same clock.
                     let until = self.end.min(Instant::now() + limits.work * PATIENCE);
                     let sent = match &answer {
-                        Ok(data) if data.len() < proto::MAX_TO_WORKER - 1 => self.worker.write(proto::REPLY, &[&[0], data], until, &self.wake),
-                        Ok(_) => self.worker.write(proto::REPLY, &[&[1], b"the answer is too long"], until, &self.wake),
-                        Err(e) => self.worker.write(proto::REPLY, &[&[1], e.as_bytes()], until, &self.wake),
+                        Ok(data) if data.len() < wire::MAX_TO_WORKER - 1 => self.worker.write(wire::REPLY, &[&[0], data], until, &self.wake),
+                        Ok(_) => self.worker.write(wire::REPLY, &[&[1], b"the answer is too long"], until, &self.wake),
+                        Err(e) => self.worker.write(wire::REPLY, &[&[1], e.as_bytes()], until, &self.wake),
                     };
                     sent.map_err(|e| if e == End::TimeLimit { Stop::TimeLimit(limits.work) } else { Stop::Worker(e) })?;
                 }
-                proto::DONE => {
+                wire::DONE => {
                     let (status, rest) = body.split_first().ok_or(Stop::Worker(End::Protocol("short message")))?;
                     return match *status {
-                        proto::DONE_OK => serde_json::from_slice(rest).map_err(|_| Stop::Worker(End::Protocol("not JSON"))),
-                        proto::DONE_TIMEOUT => Err(Stop::TimeLimit(limits.work)),
-                        proto::DONE_MEMORY => Err(Stop::Memory),
+                        wire::DONE_OK => serde_json::from_slice(rest).map_err(|_| Stop::Worker(End::Protocol("not JSON"))),
+                        wire::DONE_TIMEOUT => Err(Stop::TimeLimit(limits.work)),
+                        wire::DONE_MEMORY => Err(Stop::Memory),
                         _ => Err(Stop::Error(String::from_utf8_lossy(rest).into())),
                     };
                 }

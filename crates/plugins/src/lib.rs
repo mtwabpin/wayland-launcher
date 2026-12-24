@@ -9,20 +9,18 @@ mod host;
 mod http;
 mod manage;
 mod manifest;
-mod names;
 mod permissions;
 mod plugins;
 #[cfg(feature = "testing")]
 pub mod process;
 #[cfg(not(feature = "testing"))]
 mod process;
-mod proto;
 mod run;
 mod screen;
 mod templates;
 mod time;
 mod values;
-pub mod worker;
+mod web;
 
 pub use http::Http;
 pub use plugins::{Options, Plugins};

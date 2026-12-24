@@ -1,17 +1,15 @@
 //! The web, for plugins: https only, only the hosts the user agreed to, never a computer in the home network. Without anything of the
 //! user's: no cookies, passwords or proxy settings.
+use crate::web;
+use launcher_core::NAME;
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
-use ureq::config::Config;
-use ureq::http::Uri;
-use ureq::tls::TlsConfig;
-use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use ureq_proto::http::{self, Uri, header};
 use url::Url;
 
-/// The longest answer, unpacked.
+/// The longest answer.
 pub const LIMIT: usize = 4 << 20;
 const REDIRECTS: usize = 5;
 
@@ -32,50 +30,14 @@ pub struct Answer {
     pub body: String,
 }
 
+#[derive(Default)]
 pub struct Http {
-    agent: ureq::Agent,
     /// Stands in for the internet: every name leads to this address, and http is fine.
     #[cfg(feature = "testing")]
     server: Option<SocketAddr>,
-}
-
-/// Looks up a name and keeps only public addresses. ureq then connects to these very addresses, so a name that points somewhere else
-/// a moment later gains nothing.
-#[derive(Debug)]
-struct Public {
-    lookup: Lookup,
-}
-
-#[derive(Debug)]
-enum Lookup {
-    System(DefaultResolver),
+    /// Names lead to these addresses, which are checked like any other.
     #[cfg(feature = "testing")]
-    Server(SocketAddr),
-    #[cfg(feature = "testing")]
-    Fixed(Vec<SocketAddr>),
-}
-
-impl Resolver for Public {
-    fn resolve(&self, uri: &Uri, config: &Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let all: Vec<SocketAddr> = match &self.lookup {
-            Lookup::System(s) => s.resolve(uri, config, timeout)?.iter().copied().collect(),
-            #[cfg(feature = "testing")]
-            Lookup::Server(a) => {
-                let mut one = self.empty();
-                one.push(*a);
-                return Ok(one);
-            }
-            #[cfg(feature = "testing")]
-            Lookup::Fixed(a) => a.clone(),
-        };
-        let mut public = self.empty();
-        all.iter().filter(|a| is_public(a.ip())).take(16).for_each(|a| public.push(*a));
-        if public.is_empty() {
-            let why = format!("not allowed: {} is an address in the local network", uri.host().unwrap_or_default());
-            return Err(ureq::Error::Io(std::io::Error::other(why)));
-        }
-        Ok(public)
-    }
+    addresses: Vec<SocketAddr>,
 }
 
 /// An address on the internet that belongs to somebody, by the lists of special addresses at IANA.
@@ -129,43 +91,33 @@ fn header_allowed(name: &str) -> bool {
     !ours.contains(&name.as_str()) && !name.starts_with("proxy-") && !name.starts_with("sec-")
 }
 
-fn agent(lookup: Lookup, https_only: bool) -> ureq::Agent {
-    // Marked as deprecated because it lacks keys that hold against quantum computers. The alternative is a large C library to build.
-    #[allow(deprecated)]
-    static CRYPTO: LazyLock<Arc<rustls::crypto::CryptoProvider>> = LazyLock::new(|| Arc::new(rustls::crypto::ring::default_provider()));
-    let tls = TlsConfig::builder().unversioned_rustls_crypto_provider(CRYPTO.clone()).build();
-    let config = Config::builder()
-        .https_only(https_only)
-        .tls_config(tls)
-        .http_status_as_error(false)
-        .max_redirects(0) // Each step is checked here.
-        .max_redirects_will_error(false)
-        .proxy(None)
-        .user_agent(concat!("launcher/", env!("CARGO_PKG_VERSION")))
-        .max_response_header_size(64 * 1024)
-        .build();
-    ureq::Agent::with_parts(config, DefaultConnector::default(), Public { lookup })
-}
-
-impl Default for Http {
-    fn default() -> Http {
-        Http {
-            agent: agent(Lookup::System(DefaultResolver::default()), true),
-            #[cfg(feature = "testing")]
-            server: None,
-        }
-    }
-}
-
 impl Http {
     #[cfg(feature = "testing")]
     pub fn with_server(server: SocketAddr) -> Http {
-        Http { agent: agent(Lookup::Server(server), false), server: Some(server) }
+        Http { server: Some(server), ..Http::default() }
     }
-    /// Names lead to these addresses, which are checked like any other.
     #[cfg(feature = "testing")]
     pub fn with_addresses(addresses: Vec<SocketAddr>) -> Http {
-        Http { agent: agent(Lookup::Fixed(addresses), false), server: None }
+        Http { addresses, ..Http::default() }
+    }
+
+    /// Where to connect to. The connection goes to these very addresses, so a name that leads somewhere else a moment later gains
+    /// nothing.
+    fn look_up(&self, host: &str, end: Instant) -> Result<Vec<SocketAddr>, String> {
+        #[cfg(feature = "testing")]
+        if let Some(server) = self.server {
+            return Ok(vec![server]);
+        }
+        #[cfg(feature = "testing")]
+        let fixed = Some(self.addresses.clone()).filter(|a| !a.is_empty());
+        #[cfg(not(feature = "testing"))]
+        let fixed = None;
+        let mut all = fixed.map_or_else(|| web::look_up(host, 443, end), Ok).map_err(|e| match e.kind() {
+            ErrorKind::TimedOut => format!("{host} didn't answer in time"),
+            _ => format!("{host} wasn't found. Is there an internet connection?"),
+        })?;
+        all.retain(|a| is_public(a.ip()));
+        if all.is_empty() { Err(format!("not allowed: {host} is an address in the local network")) } else { Ok(all) }
     }
 
     fn schemes(&self) -> &[&str] {
@@ -227,51 +179,50 @@ impl Http {
 
     fn one(&self, url: &Url, method: &str, headers: &[(String, String)], body: Option<&[u8]>, end: Instant) -> Result<Answer, String> {
         let host = url.host_str().unwrap_or_default();
-        let failed = |e: ureq::Error| match e {
-            ureq::Error::Timeout(_) => format!("{host} didn't answer in time"),
-            ureq::Error::HostNotFound => format!("{host} wasn't found. Is there an internet connection?"),
-            ureq::Error::Io(e) => format!("{host}: {e}"),
-            e => format!("{host}: {e}"),
-        };
         let uri: Uri = url.as_str().parse().map_err(|e| format!("{url}: {e}"))?;
         // Two readers of addresses have to agree on the host, or the check would be worth nothing.
         if uri.host() != Some(host) {
             return Err(format!("not allowed: {url}"));
         }
-        let mut request = ureq::http::Request::builder().method(method).uri(uri);
+        let body = body.unwrap_or_default();
+        if !body.is_empty() && matches!(method, "GET" | "HEAD") {
+            return Err(format!("{method} has no body. Use POST"));
+        }
+        let mut request = http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::USER_AGENT, format!("{NAME}/{}", env!("CARGO_PKG_VERSION")))
+            .header(header::ACCEPT_ENCODING, "identity")
+            .header(header::CONNECTION, "close");
+        if !matches!(method, "GET" | "HEAD") {
+            request = request.header(header::CONTENT_LENGTH, body.len());
+        }
+        if !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("accept")) {
+            request = request.header(header::ACCEPT, "*/*");
+        }
         for (name, value) in headers {
             request = request.header(name, value);
         }
-        let left = end.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(failed(ureq::Error::Timeout(ureq::Timeout::Global)));
-        }
-        fn run(
-            agent: &ureq::Agent, request: ureq::http::Result<ureq::http::Request<impl ureq::AsSendBody>>, left: Duration,
-        ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
-            agent.run(agent.configure_request(request?).timeout_global(Some(left)).build())
-        }
-        let answer = match body {
-            Some(b) => run(&self.agent, request.body(b), left),
-            None => run(&self.agent, request.body(()), left),
-        };
-        let mut answer = answer.map_err(failed)?;
-        let mut names = BTreeMap::<String, String>::new();
-        for (name, value) in answer.headers() {
-            let value = String::from_utf8_lossy(value.as_bytes());
-            names.entry(name.as_str().to_ascii_lowercase()).and_modify(|v| *v += &format!(", {value}")).or_insert(value.into());
-        }
-        let status = answer.status().as_u16();
-        let mut data = Vec::new();
-        let reader = answer.body_mut().with_config().limit(LIMIT as u64 * 2).reader();
-        std::io::Read::read_to_end(&mut std::io::Read::take(reader, LIMIT as u64 + 1), &mut data).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::TimedOut || end <= Instant::now() { format!("{host} didn't answer in time") } else { format!("{host}: {e}") }
+        let request = request.body(()).map_err(|e| format!("{host}: {e}"))?;
+        let addresses = self.look_up(host, end)?;
+        let secure = (url.scheme() == "https").then_some(host);
+        let answer = web::ask(&addresses, secure, request, body, LIMIT, end).map_err(|e| match e.kind() {
+            ErrorKind::TimedOut | ErrorKind::WouldBlock => format!("{host} didn't answer in time"),
+            _ => format!("{host}: {e}"),
         })?;
-        if data.len() > LIMIT {
+        if answer.body.len() > LIMIT {
             return Err(format!("{host} sent more than {} MB", LIMIT >> 20));
         }
-        let body = String::from_utf8(data).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-        Ok(Answer { status, headers: names, body })
+        let mut names = BTreeMap::<String, String>::new();
+        for (name, value) in &answer.headers {
+            let value = String::from_utf8_lossy(value.as_bytes());
+            names.entry(name.as_str().into()).and_modify(|v| *v += &format!(", {value}")).or_insert(value.into());
+        }
+        if names.get("content-encoding").is_some_and(|e| e != "identity") && !answer.body.is_empty() {
+            return Err(format!("{host} sent a compressed answer, which wasn't asked for"));
+        }
+        let body = String::from_utf8(answer.body).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        Ok(Answer { status: answer.status, headers: names, body })
     }
 }
 
@@ -324,6 +275,24 @@ mod tests {
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "/usr/bin/true", "steam://run/1", "-x", "https:"] {
             assert!(check_link(bad).is_err(), "{bad}");
         }
+    }
+
+    /// cargo test -p launcher-plugins -- --ignored
+    #[test]
+    #[ignore = "needs the internet"]
+    fn certificates() {
+        let get = |host: &str| {
+            let r = Request { method: "GET".into(), url: format!("https://{host}/"), timeout: Duration::from_secs(20), ..Request::default() };
+            Http::default().fetch(&[host.into()], &r)
+        };
+        let a = get("example.org").unwrap();
+        assert!(a.status == 200 && a.body.contains("</html>"), "{a:?}");
+        for bad in ["expired", "wrong.host", "self-signed", "untrusted-root"] {
+            let e = get(&format!("{bad}.badssl.com")).unwrap_err();
+            println!("{e}");
+            assert!(e.contains("certificate"), "{e}");
+        }
+        assert!(get("no-such-name.example.org").unwrap_err().contains("wasn't found"));
     }
 
     /// The names all lead home, whatever they are called.

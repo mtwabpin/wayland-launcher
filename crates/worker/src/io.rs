@@ -1,46 +1,6 @@
-//! Messages between host and worker: `[u32 length][u8 kind][body]`, little endian. Bodies are JSON unless noted.
-//! Both sides check the length before they allocate anything.
+//! The worker's end of the socket.
+use launcher_wire::*;
 use std::io::Error;
-
-/// The worker's end of the socketpair. Every other descriptor is closed.
-pub const FD: i32 = 3;
-/// Longest messages, kind byte included. Answers are longer because of web pages and files.
-pub const MAX_TO_HOST: usize = 1 << 20;
-pub const MAX_TO_WORKER: usize = 10 << 20;
-
-// Worker to host.
-/// The sandbox is closed. No body.
-pub const READY: u8 = b'Y';
-/// It could not be closed. Body: the reason as text.
-pub const REFUSED: u8 = b'X';
-/// Ask the host to do something: `["store.get", "key"]`. It answers with one REPLY.
-pub const CALL: u8 = b'C';
-/// The answer to START and to each EVENT: a status byte, then the result, or the error as text.
-pub const DONE: u8 = b'D';
-// Host to worker.
-pub const START: u8 = b'S';
-pub const EVENT: u8 = b'E';
-/// A zero byte and the result, or a one byte and the error as text.
-pub const REPLY: u8 = b'R';
-
-pub const DONE_OK: u8 = 0;
-pub const DONE_ERROR: u8 = 1;
-pub const DONE_TIMEOUT: u8 = 2;
-pub const DONE_MEMORY: u8 = 3;
-
-pub fn frame(kind: u8, parts: &[&[u8]], max: usize) -> Result<Vec<u8>, String> {
-    let len = 1 + parts.iter().map(|p| p.len()).sum::<usize>();
-    if len > max {
-        return Err(format!("too long: {} KB, the limit is {} KB", len >> 10, max >> 10));
-    }
-    let mut out = Vec::with_capacity(4 + len);
-    out.extend_from_slice(&(len as u32).to_le_bytes());
-    out.push(kind);
-    parts.iter().for_each(|p| out.extend_from_slice(p));
-    Ok(out)
-}
-
-// ---------- the worker's end ----------
 
 pub fn exit(code: i32) -> ! {
     unsafe { libc::_exit(code) }

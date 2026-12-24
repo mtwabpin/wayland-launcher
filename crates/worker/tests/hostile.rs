@@ -68,7 +68,7 @@ fn nothing_gets_out() {
     let descriptors = || std::fs::read_dir("/proc/self/fd").unwrap().count();
     let before = dumps();
     let hostile = worker().with_file_name("examples").join("hostile");
-    assert!(hostile.exists(), "“cargo test -p launcher-plugins” builds it; with “--test hostile” add “--examples”");
+    assert!(hostile.exists(), "“cargo test -p launcher-worker” builds it; with “--test hostile” add “--examples”");
     let l = Launcher::with(folder(), Http::default(), hostile, Duration::from_millis(250));
     std::fs::write(l.dir.join("secret.txt"), "planted").unwrap();
     let mut victim = std::process::Command::new("sleep").arg("60").spawn().unwrap();
@@ -136,10 +136,11 @@ fn nothing_gets_out() {
 }
 
 /// A seccomp filter that answers one system call in this way.
-fn filter(call: i64, action: seccompiler::SeccompAction) -> Vec<seccompiler::sock_filter> {
-    use seccompiler::{SeccompAction, SeccompFilter};
+fn filter(call: i64, action: seccompiler::SeccompAction) -> Vec<libc::sock_filter> {
+    use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};
     let rules = [(call, vec![])].into_iter().collect();
-    SeccompFilter::new(rules, SeccompAction::Allow, action, std::env::consts::ARCH.try_into().unwrap()).unwrap().try_into().unwrap()
+    let program: BpfProgram = SeccompFilter::new(rules, SeccompAction::Allow, action, std::env::consts::ARCH.try_into().unwrap()).unwrap().try_into().unwrap();
+    program.iter().map(|f| libc::sock_filter { code: f.code, jt: f.jt, jf: f.jf, k: f.k }).collect()
 }
 
 fn refuses_without_a_full_sandbox() {

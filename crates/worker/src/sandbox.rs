@@ -10,7 +10,6 @@
 //! 3. Drop capabilities, set limits, no_new_privs.
 //! 4. Landlock, which needs a descriptor and system calls that seccomp then forbids.
 //! 5. Close the last descriptors, then seccomp as the final step.
-use crate::proto;
 use landlock::{
     ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetStatus,
     Scope,
@@ -19,28 +18,9 @@ use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
     SeccompRule,
 };
-use std::ffi::CStr;
+use launcher_wire as wire;
 use std::io::Error;
-
-pub const NAMESPACES: [&CStr; 7] = [
-    c"/proc/self/ns/user",
-    c"/proc/self/ns/net",
-    c"/proc/self/ns/pid",
-    c"/proc/self/ns/ipc",
-    c"/proc/self/ns/uts",
-    c"/proc/self/ns/cgroup",
-    c"/proc/self/ns/mnt",
-];
-
-fn stat(path: &CStr) -> Result<libc::stat, String> {
-    let mut st = unsafe { std::mem::zeroed() };
-    ok(unsafe { libc::stat(path.as_ptr(), &mut st) }, path.to_str().unwrap()).map(|_| st)
-}
-
-/// The identity of each namespace this process is in.
-pub fn namespace_ids() -> Result<Vec<u64>, String> {
-    NAMESPACES.iter().map(|p| stat(p).map(|s| s.st_ino)).collect()
-}
+use std::os::unix::fs::MetadataExt;
 
 fn ok(rc: libc::c_int, what: &str) -> Result<(), String> {
     if rc < 0 { Err(format!("{what}: {}", Error::last_os_error())) } else { Ok(()) }
@@ -60,12 +40,12 @@ pub fn enter(host: &[u64], mem_bytes: u64) -> Result<(), String> {
     // A new, empty key ring instead of the session's.
     ok(unsafe { libc::syscall(libc::SYS_keyctl, libc::KEYCTL_JOIN_SESSION_KEYRING, 0) } as i32, "key ring")?;
     // Two links plus one per thread.
-    if stat(c"/proc/self/task")?.st_nlink != 3 {
+    if std::fs::metadata("/proc/self/task").map_err(|e| format!("/proc/self/task: {e}"))?.nlink() != 3 {
         return Err("more than one thread is running".into());
     }
-    for (i, mine) in namespace_ids()?.iter().enumerate() {
+    for (i, mine) in wire::namespace_ids()?.iter().enumerate() {
         if host.get(i).is_none_or(|h| h == mine) {
-            return Err(format!("{} is shared with the launcher", NAMESPACES[i].to_string_lossy()));
+            return Err(format!("the {} namespace is shared with the launcher", wire::NAMESPACES[i]));
         }
     }
 
@@ -162,8 +142,8 @@ fn seccomp() -> Result<(), String> {
 
     let rules = [
         // Talk to the host, and to nothing else.
-        (libc::SYS_read, when(vec![arg(0, Dword, Eq, proto::FD as u64)])),
-        (libc::SYS_write, when(vec![arg(0, Dword, Eq, proto::FD as u64)])),
+        (libc::SYS_read, when(vec![arg(0, Dword, Eq, wire::FD as u64)])),
+        (libc::SYS_write, when(vec![arg(0, Dword, Eq, wire::FD as u64)])),
         // Memory: anonymous and never executable.
         (libc::SYS_mmap, when(vec![no_exec(), arg(3, Qword, MaskedEq(anon), anon)])),
         (libc::SYS_mprotect, when(vec![no_exec()])),
