@@ -3130,6 +3130,9 @@ name = "launcher-apps"
 version = "0.1.0"
 dependencies = [
  "launcher-core",
+ "libc",
+ "nucleo-matcher",
+ "serde",
  "serde_json",
 ]
 
@@ -3138,6 +3141,7 @@ name = "launcher-cli"
 version = "0.1.0"
 dependencies = [
  "launcher-core",
+ "rustix",
 ]
 
 [[package]]
@@ -3145,6 +3149,7 @@ name = "launcher-core"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "rustix",
  "serde",
  "serde_json",
 ]
@@ -3185,8 +3190,14 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "gpui-kit",
+ "image",
  "launcher-app",
  "launcher-core",
+ "libc",
+ "raw-window-handle",
+ "resvg",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]
@@ -3694,6 +3705,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cbd044e85df3d939d8e32a1c35a3b737c7d0a4eeb7acd737bd207644e00f4e5f"
 dependencies = [
  "bitflags 2.13.2",
+]
+
+[[package]]
+name = "nucleo-matcher"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf33f538733d1a5a3494b836ba913207f14d9d4a1d3cd67030c5061bdd2cac85"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]
