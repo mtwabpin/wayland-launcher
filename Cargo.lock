@@ -3182,6 +3182,9 @@ version = "0.1.0"
 dependencies = [
  "launcher-core",
  "serde_json",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
  "zbus 6.6.0",
 ]
 
