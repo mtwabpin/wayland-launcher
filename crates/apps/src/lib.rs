@@ -311,6 +311,13 @@ mod tests {
         t.file(path, &format!("[Desktop Entry]\nType=Application\nName={name}\n{rest}\n"));
     }
 
+    /// Until the counts are saved. Otherwise that would bring back the test's folder after its end.
+    fn settle(apps: &Apps) {
+        while Arc::strong_count(&apps.0) > 1 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn titles(apps: &Apps, text: &str) -> Vec<String> {
         apps.search(&Query::new(text)).into_iter().map(|i| i.title).collect()
     }
@@ -421,7 +428,7 @@ mod tests {
 
         // Used twice now, so it comes first, also after a restart.
         entry(&t, "one/applications/a.desktop", "A", "Exec=a");
-        wait(&t.path("state/apps.json"));
+        settle(&apps);
         for apps in [apps, self::apps(&t)] {
             apps.opened();
             assert_eq!(titles(&apps, ""), ["Show \"$HOME\"", "A"]);
@@ -447,6 +454,7 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(5));
         }
+        settle(&apps);
     }
 
     #[test]
@@ -464,6 +472,7 @@ mod tests {
         let args: Vec<_> = said.lines().filter_map(|l| l.strip_prefix("arg:")).skip(1).collect();
         assert_eq!(args, ["--run", t.path("bin/top").to_str().unwrap(), "-x"]);
         assert!(said.contains("work here"));
+        settle(&apps);
     }
 
     #[test]
@@ -561,6 +570,7 @@ mod tests {
 
         good("open web");
         assert!(wait(&out).contains("arg:"));
+        settle(&apps);
         assert_eq!(apps.search(&Query::new("open we"))[0].title, "Web");
         assert!(bad("open mail").contains("program a isn't installed") && bad("open file:///etc/passwd").contains("only http") && bad("open https://a.example").contains("no browser"));
     }
