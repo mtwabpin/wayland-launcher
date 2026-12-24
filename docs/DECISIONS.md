@@ -89,7 +89,7 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **A plugin that nobody agreed to has no commands**, because their names could be those of apps. `plugin add` asks.
 
 ## How it is built
-- **At most 14 plugin workers at once, 64 MB each**, with separate places for commands, searches and timers: timers that hang can't block a command.
+- **At most 14 plugin workers at once, 64 MB each for the script and 192 MB for the whole process**, with separate places for commands, searches and timers: timers that hang can't block a command.
 - **A result says how sure Enter has to be** (`Item::choice`): chosen by itself, only by hand, or only after a quarter of a second on the
   screen. A word in the description of a command is no reason to run it, and what can't be undone must not happen to somebody who types
   ahead. A plugin can't say this about its own results.
