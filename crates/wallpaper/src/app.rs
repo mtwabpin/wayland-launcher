@@ -22,9 +22,10 @@ use std::rc::Rc;
 use std::sync::mpsc::{SyncSender, channel};
 use std::time::Duration;
 use wayland_client::globals::{GlobalList, registry_queue_init};
-use wayland_client::protocol::{wl_compositor::WlCompositor, wl_output::WlOutput, wl_registry::WlRegistry, wl_seat::WlSeat};
+use wayland_client::protocol::{wl_compositor::WlCompositor, wl_output::WlOutput, wl_pointer::WlPointer, wl_registry::WlRegistry, wl_seat::WlSeat};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::ext::idle_notify::v1::client::{ext_idle_notification_v1::ExtIdleNotificationV1, ext_idle_notifier_v1::ExtIdleNotifierV1};
+use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1::WpCursorShapeDeviceV1, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1};
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::presentation_time::client::wp_presentation::WpPresentation;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
@@ -74,7 +75,13 @@ pub struct App {
     fractions: Option<WpFractionalScaleManagerV1>,
     presentation: Option<WpPresentation>,
     pub presentation_clock: u32,
-    idle_notifier: Option<(ExtIdleNotifierV1, WlSeat)>,
+    idle_notifier: Option<ExtIdleNotifierV1>,
+    seat: Option<WlSeat>,
+    /// Without it the cursor would keep the shape it had over the last window, so then there is no pointer input at all.
+    pub cursors: Option<WpCursorShapeManagerV1>,
+    pub pointer: Option<(WlPointer, WpCursorShapeDeviceV1)>,
+    /// The monitor whose wallpaper has the pointer.
+    pub under_pointer: Option<u32>,
     idle_notification: Option<ExtIdleNotificationV1>,
     pub screens: Vec<Screen>,
     egl: Egl,
@@ -147,7 +154,11 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
         fractions: bind(&globals, &qh, 1).ok(),
         presentation: bind(&globals, &qh, 1).ok(),
         presentation_clock: 0,
-        idle_notifier: bind(&globals, &qh, 1).and_then(|n| Ok((n, bind(&globals, &qh, 1)?))).ok(),
+        idle_notifier: bind(&globals, &qh, 1).ok(),
+        cursors: bind(&globals, &qh, 1).ok(),
+        seat: bind(&globals, &qh, 3).ok(),
+        pointer: None,
+        under_pointer: None,
         idle_notification: None,
         screens: vec![],
         look: Look::from(saved.theme.as_ref().unwrap_or(&Theme::default())),
@@ -332,8 +343,24 @@ impl App {
                 view.remember(&mut tools);
             }
             view.show(Scene { key, compiled, params: choice.params });
+            self.touchable(i);
         }
         self.clean_up();
+    }
+
+    /// Pointer input only for shaders that have a use for it. For all others clicks go past the wallpaper, to what the compositor makes of them.
+    fn touchable(&mut self, i: usize) {
+        let can = self.cursors.is_some();
+        let Some(v) = &mut self.screens[i].view else { return };
+        let wants = can && v.scene.as_ref().is_some_and(|s| s.compiled.shader.uses_pointer);
+        if std::mem::replace(&mut v.touchable, wants) != wants {
+            let region = self.compositor.create_region(&self.qh, ());
+            if wants {
+                region.add(0, 0, i32::MAX, i32::MAX);
+            }
+            v.surface.set_input_region(Some(&region));
+            region.destroy();
+        }
     }
 
     fn compile(&mut self, key: Key, params: &BTreeMap<String, f32>, reply: Option<SyncSender<Response>>, choice: Option<(Option<String>, Choice)>) {
@@ -712,7 +739,7 @@ impl App {
         }
         self.idle = false;
         let seconds = self.saved.power.idle;
-        if let Some((notifier, seat)) = self.idle_notifier.as_ref().filter(|_| seconds > 0) {
+        if let Some((notifier, seat)) = self.idle_notifier.as_ref().zip(self.seat.as_ref()).filter(|_| seconds > 0) {
             self.idle_notification = Some(notifier.get_idle_notification(seconds.saturating_mul(1000), seat, &self.qh, ()));
         }
     }
@@ -743,7 +770,7 @@ impl App {
                     "scale": v.scale.unwrap_or(0) as f64 / 120.0, "buffer": [v.buffer.0, v.buffer.1], "fps": v.governor.fps(v.asked(rules.max_fps)),
                     "size": v.governor.scale(), "stopped": v.governor.stopped(), "time": v.clock, "frames": v.stats.draws, "presented": v.stats.presents.len(),
                     "discarded": v.stats.discarded, "seconds": (now() - v.stats.since) as f64 / 1e9, "gpu_ms": at(&gpu, 50), "gpu_ms_95": at(&gpu, 95),
-                    "gap_ms": [at(&gaps, 5), at(&gaps, 50), at(&gaps, 95), at(&gaps, 100)], "waiting": v.waiting.is_some(),
+                    "gap_ms": [at(&gaps, 5), at(&gaps, 50), at(&gaps, 95), at(&gaps, 100)], "waiting": v.waiting.is_some(), "pointer": v.touchable,
                 });
                 out.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
             }
