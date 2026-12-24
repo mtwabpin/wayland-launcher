@@ -35,6 +35,9 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **The currency plugin fetches all rates at once** and calculates here, so that the service doesn't learn what is converted. The rates are
   Frankfurter's blend of many central banks: about 200 currencies instead of the European Central Bank's 30.
 - **The weather doesn't show up while typing**, only as a command: otherwise the plugin would see everything that is typed.
+- **Enter on a sum keeps the answer in the log, as in the mockup.** Copying is the first of the other actions: the row says so, and nothing
+  disappears unannounced.
+- **A mistake in the settings file never switches plugins on:** if the file can't be read, or its words about plugins are broken, they are off.
 - **The web row can be chosen only after it was on the screen for a moment** (0.25 s), so that keys typed in a hurry don't reach it.
 - **Moving in the wallpaper gallery only looks, Enter uses it:** each new wallpaper is seen by everybody in the room. In the mockup a click is enough.
 - **Only shaders that use the pointer get it.** With all others, clicks go past the wallpaper to the compositor, as on an empty desktop.
