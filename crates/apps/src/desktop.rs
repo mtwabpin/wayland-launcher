@@ -175,7 +175,7 @@ pub fn load(found: &[Found], session: &Session) -> Vec<App> {
                 seen.insert(&f.id);
                 apps.extend(app.map(|app| App { id: f.id.clone(), file: f.file.clone(), ..app }));
             }
-            Err(why) => eprintln!("{}: skipped {}: {why}", launcher_core::NAME, f.file.display()),
+            Err(why) => crate::note(&format!("skipped {}: {why}", f.file.display())),
         }
     }
     apps

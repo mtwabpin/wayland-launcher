@@ -41,7 +41,7 @@ impl Memory {
             Ok(text) => serde_json::from_slice(&text).unwrap_or_else(|e| {
                 // Keep it for a look, and so that the next save doesn't destroy it.
                 let aside = file.with_extension("broken");
-                eprintln!("{}: {} can't be read ({e}). Moved to {}", launcher_core::NAME, file.display(), aside.display());
+                crate::note(&format!("{} can't be read ({e}). Moved to {}", file.display(), aside.display()));
                 let _ = fs::rename(&file, aside);
                 Memory::default()
             }),

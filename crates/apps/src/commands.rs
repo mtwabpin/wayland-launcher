@@ -1,5 +1,5 @@
 //! The commands for apps: open, apps, pin, unpin, hide, unhide, rename.
-use crate::{Inner, Ready, url};
+use crate::{Inner, Ready, lock, url};
 use launcher_core::entry::clean;
 use launcher_core::{Block, Call, CommandInfo, Event, Output};
 use std::sync::{Arc, Weak};
@@ -37,7 +37,7 @@ impl Inner {
         let app = |hidden: bool| if text.is_empty() { Err(missing()) } else { self.named(&apps, &text, hidden) };
         match call.name.as_str() {
             "open" if text.contains("://") => {
-                url::open(&self.env, &self.terminal.lock().unwrap().clone(), call.activation.token.as_deref(), &text)?;
+                url::open(&self.env, &lock(&self.terminal).clone(), call.activation.token.as_deref(), &text)?;
                 self.hide_window();
             }
             "open" => {
