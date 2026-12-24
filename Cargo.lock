@@ -3178,7 +3178,9 @@ version = "0.1.0"
 name = "launcher-tools"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "launcher-core",
+ "rustix",
  "serde_json",
 ]
 

@@ -9,3 +9,7 @@ publish.workspace = true
 [dependencies]
 launcher-core.workspace = true
 serde_json.workspace = true
+rustix = { version = "=1.1.6", features = ["event", "fs", "pipe", "process"] }
+
+[dev-dependencies]
+async-channel.workspace = true
