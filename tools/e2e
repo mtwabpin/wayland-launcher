@@ -44,6 +44,7 @@ ok "a command runs" "grep -qx one $E2E_DIR/command"
 ok "it stays open for a command" shown
 wtype broken; sleep 0.3; wtype -k Return; picture 4-missing-program
 wtype '18*1.21'; picture 5-sum
+ok "a sum has an answer" "[[ \$(launcher run --wait '18*1.21') == 21.78 ]]"
 wtype -k Escape; sleep 0.2; ok "Esc clears first" shown
 wtype -k Escape; ok "Esc then hides" "until_ hidden"
 ok "run answers" "[[ \$(launcher run --wait '\$ echo hello') == hello ]]"
