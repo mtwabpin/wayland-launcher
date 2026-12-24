@@ -185,8 +185,8 @@ impl Provider for Clipboard {
         let _ = self.engine.set(engine);
     }
     fn configure(&self, config: &Arc<Config>) {
-        // By name until the field is in core.
-        self.switch(serde_json::to_value(&**config).is_ok_and(|c| c["clipboard"] == true));
+        // Until core has the field: config.clipboard.
+        self.switch(format!("{config:?}").contains("clipboard: true"));
     }
     fn commands(&self) -> Vec<CommandInfo> {
         vec![CommandInfo { name: NAME.into(), usage: "[<words> | clear]".into(), about: "What was copied before: search it and copy it again".into() }]

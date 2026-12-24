@@ -2,6 +2,7 @@
 //!   ? text   search and list the results
 //!   ! text   search and press Enter on the first result
 //!   > line   run a line and show its log entry
+//!
 //! Only inside tools/nested and with buses of your own: it controls whatever it finds. crates/desktop/check.sh uses it.
 use launcher_core::{Activation, Block, Engine, Event, Item, Line, Source, State, store::Memory};
 use std::io::Write;
@@ -22,7 +23,7 @@ fn main() {
             "?" | "!" => {
                 let number = engine.search(text);
                 let items = loop {
-                    if let Event::Results { search, items, .. } = events.recv_blocking().unwrap() && search == number {
+                    if let Event::Results { search, items, whole: true } = events.recv_blocking().unwrap() && search == number {
                         break items;
                     }
                 };
