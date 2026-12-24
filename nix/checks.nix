@@ -46,7 +46,7 @@ in
       cp $unit $out
     '';
 
-  # The service in a virtual machine, about a minute: it sees the session's environment, comes back after a crash but not forever, and
+  # The service in a virtual machine, about a minute: it sees the session's environment, reads new settings, comes back after a crash but not forever, and
   # the apps it started outlive it.
   service = pkgs.testers.runNixOSTest {
     name = "${name}-service";
@@ -56,11 +56,14 @@ in
       users.users.somebody = { isNormalUser = true; uid = 1000; linger = true; };
       # What a compositor brings: a target that pulls in graphical-session.target.
       systemd.user.targets.compositor.unitConfig = { BindsTo = "graphical-session.target"; Wants = "graphical-session.target"; };
+      specialisation.settings.configuration.programs.${name}.settings.results = lib.mkForce 7;
       programs.${name} = {
         enable = true;
         # Notes what it was given, and starts an app that stays in the service's cgroup.
+        settings.results = 6;
         package = pkgs.writeShellScriptBin name ''
           echo "$1 $WAYLAND_DISPLAY PATH=$PATH DATA=$XDG_DATA_DIRS" >> /tmp/started
+          [ "$1" = start ] || exit 0
           ${pkgs.util-linux}/bin/setsid ${pkgs.coreutils}/bin/sleep 1000 &
           ${pkgs.coreutils}/bin/sleep infinity & wait
         '';
@@ -78,14 +81,21 @@ in
       machine.wait_until_succeeds("test -e /tmp/started")
       assert starts()[0].startswith("start wayland-7 PATH=/session/bin:") and starts()[0].endswith("DATA=/session/data"), starts()
 
+      # New settings: the same process reads them.
+      before = user("systemctl --user show -P MainPID ${name}")
+      machine.succeed("/run/current-system/specialisation/settings/bin/switch-to-configuration test")
+      assert starts()[-1].startswith("reload wayland-7 "), starts()
+      assert user("systemctl --user show -P MainPID ${name}") == before
+      machine.succeed("rm /tmp/started")
+
       crash()
-      machine.wait_until_succeeds("test $(wc -l < /tmp/started) = 2")
+      machine.wait_until_succeeds("test $(wc -l < /tmp/started) = 1")
       assert apps() == 2
       user("systemctl --user stop ${name}")
       assert apps() == 2
 
       user("systemctl --user reset-failed ${name}; systemctl --user start ${name}")
-      for n in range(4, 8):
+      for n in range(3, 7):
           crash()
           machine.wait_until_succeeds(f"test $(wc -l < /tmp/started) = {n}")
       crash()
