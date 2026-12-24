@@ -24,9 +24,9 @@ use memory::Memory;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 /// More than anybody looks at.
 const MAX_RESULTS: usize = 50;
@@ -36,13 +36,14 @@ pub struct Apps(Arc<Inner>);
 
 struct Inner {
     env: Env,
-    apps: RwLock<Arc<Vec<Ready>>>,
+    apps: Mutex<Arc<Vec<Ready>>>,
     /// Apps that are never offered, but have windows like any other.
-    helpers: RwLock<Arc<Vec<Ready>>>,
+    helpers: Mutex<Arc<Vec<Ready>>>,
     /// The files the list was made from. Held while loading, so that two loads don't cross.
     found: Mutex<Vec<Found>>,
+    /// A copy of what is in `state`. Searches need it, so it is never held while the disk works.
     memory: Mutex<Memory>,
-    /// Held while writing the file. Searches need `memory`, so that one is never held that long.
+    state: PathBuf,
     saving: Mutex<()>,
     terminal: Mutex<Vec<String>>,
     engine: OnceLock<Weak<Engine>>,
@@ -72,12 +73,18 @@ impl Apps {
     }
 
     fn with(env: Env, state: PathBuf) -> Apps {
+        // An empty memory does no harm: it is never saved over a file that couldn't be read.
+        let memory = Memory::read(&state).unwrap_or_else(|e| {
+            note(&format!("{} can't be read: {e}", state.display()));
+            Memory::default()
+        });
         Apps(Arc::new(Inner {
             env,
-            apps: RwLock::default(),
-            helpers: RwLock::default(),
+            apps: Mutex::default(),
+            helpers: Mutex::default(),
             found: Mutex::default(),
-            memory: Mutex::new(Memory::load(state)),
+            memory: Mutex::new(memory),
+            state,
             saving: Mutex::default(),
             terminal: Mutex::default(),
             engine: OnceLock::new(),
@@ -110,25 +117,25 @@ fn small_id(id: &str) -> String {
 impl Inner {
     /// Looks for apps, if anything changed since the last time. Takes a few milliseconds when nothing did.
     fn refresh(&self) {
-        let mut found = self.found.lock().unwrap();
+        let mut found = lock(&self.found);
         let data_dirs = desktop::data_dirs(&self.env);
         let now = desktop::find(&data_dirs);
         if *found == now {
             return;
         }
         let apps = desktop::load(&now, &Session::new(&self.env));
-        *found = now;
         // The apps first, with the icons known so far. Looking for icons takes longer.
         let known: HashMap<String, Icon> = self.apps().iter().map(|r| (r.app.icon.clone(), r.icon.clone())).collect();
         let builtin = || Icon::Builtin("app".into());
         self.publish(apps.iter().cloned(), |name| known.get(name).cloned().unwrap_or_else(builtin));
         let files = icons::resolve(apps.iter().map(|a| a.icon.as_str()), &icons::Places::new(&self.env, &data_dirs));
         self.publish(apps.iter().cloned(), |name| files.get(name).cloned().map_or_else(builtin, Icon::File));
+        *found = now; // Only now: if something goes wrong before, the next look tries again.
     }
 
     fn publish(&self, apps: impl Iterator<Item = App>, icon: impl Fn(&str) -> Icon) {
         let mut ready: Vec<Ready> = {
-            let memory = self.memory.lock().unwrap();
+            let memory = lock(&self.memory);
             let make = |app: App| {
                 let title = memory.names.get(&app.id).unwrap_or(&app.name).clone();
                 let (pinned, hidden) = (memory.pinned.contains(&app.id), memory.hidden.contains(&app.id));
@@ -138,15 +145,14 @@ impl Inner {
         };
         ready.sort_by_cached_key(|r| (r.title.to_lowercase(), r.app.id.clone())); // What a search finds equally good stays in this order.
         let (apps, helpers) = ready.into_iter().partition(|r| r.app.shown);
-        *self.apps.write().unwrap() = Arc::new(apps);
-        *self.helpers.write().unwrap() = Arc::new(helpers);
+        *lock(&self.apps) = Arc::new(apps);
+        *lock(&self.helpers) = Arc::new(helpers);
     }
 
     /// Something the user wants to have different. Shown at once, and kept.
-    fn change(&self, change: impl FnOnce(&mut Memory)) -> Result<(), String> {
-        let _no_loading = self.found.lock().unwrap();
-        change(&mut self.memory.lock().unwrap());
-        let saved = self.save();
+    fn change(&self, change: impl Fn(&mut Memory)) -> Result<(), String> {
+        let _no_loading = lock(&self.found);
+        let saved = self.remember(change);
         let (apps, helpers) = (self.apps(), self.helpers());
         let all = || apps.iter().chain(helpers.iter());
         let icons: HashMap<&str, &Icon> = all().map(|r| (r.app.icon.as_str(), &r.icon)).collect();
@@ -154,13 +160,15 @@ impl Inner {
         if let Some(engine) = self.engine.get().and_then(Weak::upgrade) {
             engine.search_again(); // The list on the screen is from before.
         }
-        saved.map_err(|e| format!("this works until the launcher ends, but it couldn't be saved: {e}"))
+        saved.map_err(|e| format!("this works until the launcher ends, but it couldn't be saved in {}: {e}", self.state.display()))
     }
 
-    fn save(&self) -> std::io::Result<()> {
-        let _one_at_a_time = self.saving.lock().unwrap();
-        let copy = self.memory.lock().unwrap().clone();
-        copy.save()
+    /// In the file, or at least in the memory of this launcher.
+    fn remember(&self, change: impl Fn(&mut Memory)) -> std::io::Result<()> {
+        let _one_at_a_time = lock(&self.saving);
+        let updated = Memory::update(&self.state, &change);
+        let mut memory = lock(&self.memory);
+        updated.map(|new| *memory = new).inspect_err(|_| change(&mut memory))
     }
 
     /// The apps that fit, best first, each with its score and the letters of its name that matched. All of them for an empty text.
@@ -168,7 +176,7 @@ impl Inner {
         let mut search = Search::new(text);
         let empty = text.trim().is_empty();
         let now = memory::now();
-        let memory = self.memory.lock().unwrap();
+        let memory = lock(&self.memory);
         let mut hits = vec![];
         for ready in apps.iter().filter(|r| r.hidden == hidden) {
             let used = memory.use_of(&ready.app.id, now);
@@ -188,11 +196,11 @@ impl Inner {
     }
 
     fn apps(&self) -> Arc<Vec<Ready>> {
-        self.apps.read().unwrap().clone()
+        lock(&self.apps).clone()
     }
 
     fn helpers(&self) -> Arc<Vec<Ready>> {
-        self.helpers.read().unwrap().clone()
+        lock(&self.helpers).clone()
     }
 
     /// Starts an app or one of its actions, and remembers that it was used.
@@ -205,17 +213,27 @@ impl Inner {
                 (format!("{}: {}", ready.title, action.name), &action.exec)
             }
         };
-        let terminal = self.terminal.lock().unwrap().clone();
+        let terminal = lock(&self.terminal).clone();
         start_app(&self.env, &terminal, app, exec, None, activation.token.as_deref()).map_err(|why| format!("{what} couldn't start: {why}"))?;
-        self.memory.lock().unwrap().opened(&app.id, memory::now());
-        let me = self.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = me.save() {
-                eprintln!("{NAME}: can't remember that an app was opened: {e}");
+        // Without room for another thread this start isn't counted. The app is running, and that is what matters.
+        let (me, id) = (self.clone(), app.id.clone());
+        let _ = std::thread::Builder::new().spawn(move || {
+            if let Err(e) = me.remember(|m| m.opened(&id, memory::now())) {
+                note(&format!("can't save that an app was opened: {e}"));
             }
         });
         Ok(())
     }
+}
+
+/// A panic in one call must not make all later ones fail. What these locks guard is changed in one step or doesn't matter much, such as a count.
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A line for whoever looks for the cause of something. `eprintln!` would panic when nobody can take it: a closed terminal, a full disk.
+fn note(text: &str) {
+    let _ = writeln!(std::io::stderr(), "{NAME}: {text}");
 }
 
 /// The environment for a program that another part of the launcher starts in `dir`: the launcher's own, without what is only meant for the launcher.
@@ -293,11 +311,13 @@ impl Provider for Apps {
     fn start(&self, engine: Weak<Engine>) {
         let _ = self.0.engine.set(engine);
         let inner = self.0.clone();
-        std::thread::spawn(move || inner.refresh());
+        if std::thread::Builder::new().spawn(move || inner.refresh()).is_err() {
+            self.0.refresh();
+        }
     }
 
     fn configure(&self, config: &Arc<Config>) {
-        *self.0.terminal.lock().unwrap() = config.terminal.clone();
+        *lock(&self.0.terminal) = config.terminal.clone();
     }
 
     fn opened(&self) {
@@ -451,6 +471,99 @@ mod tests {
         assert!(!titles(&apps, "").contains(&"Helper".to_string()));
         apps.0.change(|m| drop(m.names.insert("code.desktop".into(), "Mine".into()))).unwrap();
         assert_eq!((name("code"), name("helper")), ("Mine".into(), "Helper".into()));
+    }
+
+    #[test]
+    fn a_panic_somewhere_is_not_the_end() {
+        let t = Folder::new("poison");
+        entry(&t, "one/applications/a.desktop", "One", "Exec=a");
+        let apps = apps(&t);
+        apps.opened();
+        let crash = std::thread::scope(|s| {
+            let hold = || {
+                let inner = &apps.0;
+                let _held = (lock(&inner.found), lock(&inner.apps), lock(&inner.helpers), lock(&inner.memory), lock(&inner.saving), lock(&inner.terminal));
+                panic!("on purpose");
+            };
+            s.spawn(hold).join()
+        });
+        assert!(crash.is_err() && apps.0.found.is_poisoned() && apps.0.memory.is_poisoned());
+        entry(&t, "one/applications/b.desktop", "Two", "Exec=a");
+        apps.configure(&Arc::new(Config::default()));
+        apps.opened();
+        assert_eq!(titles(&apps, ""), ["One", "Two"]);
+    }
+
+    /// Stderr belongs to the whole process, so a second one runs `complains_to_nobody` with one that takes nothing.
+    #[test]
+    fn nobody_has_to_read_the_messages() {
+        let full = std::fs::File::options().write(true).open("/dev/full").unwrap();
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        let done = again.args(["--exact", "tests::complains_to_nobody", "--ignored"]).stderr(full).output().unwrap();
+        assert!(done.status.success() && String::from_utf8_lossy(&done.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&done.stdout));
+    }
+
+    #[test]
+    #[ignore]
+    fn complains_to_nobody() {
+        let t = Folder::new("nobody");
+        entry(&t, "one/applications/broken.desktop", "", "Exec=a");
+        entry(&t, "one/applications/good.desktop", "Good", "Exec=a");
+        t.file("state/apps.json", "nonsense");
+        let apps = apps(&t);
+        apps.opened();
+        assert_eq!(titles(&apps, ""), ["Good"]);
+    }
+
+    #[test]
+    fn changes_from_another_session_stay() {
+        let t = Folder::new("sessions");
+        for id in ["a", "b"] {
+            entry(&t, &format!("one/applications/{id}.desktop"), id, "Exec=a");
+        }
+        let (one, two) = (apps(&t), apps(&t));
+        one.opened();
+        two.opened();
+        one.0.change(|m| m.pinned.push("b.desktop".into())).unwrap();
+        two.0.change(|m| drop(m.names.insert("a.desktop".into(), "Mine".into()))).unwrap();
+        one.0.change(|m| m.pinned.push("a.desktop".into())).unwrap();
+        for apps in [one, apps(&t)] {
+            apps.opened();
+            assert_eq!(titles(&apps, ""), ["b", "Mine"]);
+        }
+        // A folder that can't be written: it works here, and says that it isn't kept.
+        let broken = Apps::with(apps(&t).0.env.clone(), t.path("one/applications/a.desktop/apps.json"));
+        broken.opened();
+        assert!(broken.0.change(|m| m.pinned.push("b.desktop".into())).unwrap_err().contains("couldn't be saved"));
+        assert_eq!(titles(&broken, "")[0], "b");
+    }
+
+    #[test]
+    fn one_strange_folder_does_not_hide_the_others() {
+        let t = Folder::new("loops");
+        t.file("own/applications/keep", "");
+        for i in 0..10 {
+            std::os::unix::fs::symlink(".", t.path(&format!("own/applications/l{i}"))).unwrap();
+        }
+        std::os::unix::fs::symlink("..", t.path("own/applications/up")).unwrap();
+        entry(&t, "own/applications/a.desktop", "Once", "Exec=a");
+        entry(&t, "own/applications/z/z/z/deep.desktop", "Deep", "Exec=a");
+        for i in 0..11_000 {
+            t.file(&format!("own/applications/m/{i}"), "");
+        }
+        entry(&t, "one/applications/firefox.desktop", "Firefox", "Exec=a");
+        // Two links to the same folder, and the folder itself, each in a data folder of its own: the ids differ, so all count.
+        std::fs::create_dir_all(t.path("two/applications")).unwrap();
+        std::os::unix::fs::symlink(t.path("one/applications"), t.path("two/applications/other")).unwrap();
+        let apps = apps(&t);
+        let start = Instant::now();
+        apps.opened();
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        let ids: Vec<_> = apps.search(&Query::new("")).into_iter().map(|i| i.id).collect();
+        for id in ["a.desktop", "firefox.desktop", "other-firefox.desktop"] {
+            assert_eq!(ids.iter().filter(|i| *i == id).count(), 1, "{id}: {ids:?}");
+        }
+        assert_eq!(titles(&apps, "once"), ["Once"]);
     }
 
     /// Pipes, devices and files without end in all the places we read. Each would stop or fill the launcher if it were simply read.
@@ -722,7 +835,7 @@ mod tests {
         time("load", &mut || apps.opened());
         time("look again", &mut || apps.opened());
         let all = apps.0.apps();
-        println!("{} files, {} apps, {} with an icon", apps.0.found.lock().unwrap().len(), all.len(), all.iter().filter(|r| matches!(r.icon, Icon::File(_))).count());
+        println!("{} files, {} apps, {} with an icon", lock(&apps.0.found).len(), all.len(), all.iter().filter(|r| matches!(r.icon, Icon::File(_))).count());
         for r in all.iter().filter(|r| !matches!(r.icon, Icon::File(_))) {
             println!("  no icon file: {} wants {:?}", r.app.id, r.app.icon);
         }
