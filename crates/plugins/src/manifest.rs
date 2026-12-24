@@ -44,6 +44,9 @@ pub struct Search {
     /// Only from this many letters on.
     #[serde(default = "two")]
     pub min: usize,
+    /// Why it wants to see everything the user types. Needed without a prefix.
+    #[serde(default)]
+    pub why: String,
 }
 
 fn two() -> usize {
@@ -92,6 +95,9 @@ pub struct Setting {
 pub struct Permissions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub internet: Option<Internet>,
+    /// Sees what the user types. Comes from `[search]`, not from `[permissions]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<Plain>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<Plain>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -320,7 +326,23 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     }
 
     let (span, mut permissions) = raw.permissions.map_or((0..0, Permissions::default()), |p| (p.span(), p.into_inner()));
+    if permissions.search.is_some() {
+        return Err(r.error(span, "there is no permission “search”. Write its reason into [search]: why = \"Finds your notes\""));
+    }
     check_permissions(&r, span, &mut permissions)?;
+    if let Some(s) = &raw.search {
+        let (at, s) = (s.span(), s.get_ref());
+        if !s.prefix.is_empty() && !is_word(&s.prefix) {
+            return Err(r.inside(at, &s.prefix, "the prefix is a word with small letters, digits and -"));
+        }
+        let why = launcher_core::entry::clean(&s.why);
+        if s.prefix.is_empty() {
+            if why.trim().is_empty() || why.chars().count() > 200 {
+                return Err(r.error(at, "without a prefix the plugin sees everything the user types. Give a prefix, or a reason: why = \"Finds your notes\""));
+            }
+            permissions.search = Some(Plain { why });
+        }
+    }
 
     Ok(Manifest {
         id: word(&raw.id, "the id")?,
@@ -441,6 +463,8 @@ why = "Gets the forecast"
             ("permissions.internet", "permissions.everything", 25, "unknown field `everything`"),
             ("hosts = [", "host = [", 26, "unknown field `host`"),
             ("why = ", "# why = ", 25, "missing field `why`"),
+            ("[permissions.internet]", "[search]\n[permissions.internet]", 25, "everything the user types"),
+            ("[permissions.internet]", "[permissions.search]\nwhy = \"x\"\n[permissions.internet]", 25, "[search]"),
             ("version = \"1.0.0\"", "version = 1", 4, "string"),
             ("version = \"1.0.0\"", "version = \"1", 4, ""),
         ] {
