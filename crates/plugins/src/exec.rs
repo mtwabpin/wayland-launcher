@@ -26,7 +26,8 @@ pub struct Done {
 /// Programs that run whatever they are given. A plugin that may start one of these can do everything the user can.
 pub fn runs_anything(program: &str) -> bool {
     let stem = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
-    [
+    // Each of ours: “launcher run” takes any line.
+    stem.starts_with(launcher_core::NAME) || [
         "sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "env", "sudo", "doas", "su", "pkexec", "python", "node", "deno", "bun", "perl", "ruby",
         "lua", "php", "awk", "gawk", "find", "xargs", "make", "just", "nix", "nix-shell", "ssh", "systemd-run", "docker", "podman", "tmux",
         "screen", "vim", "nvim", "emacs", "gdb", "busybox", "nohup", "timeout", "setsid", "watch", "script", "git",
@@ -142,5 +143,7 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(3));
         assert!(run(&job("no-such-program", &[]), || false).err().unwrap().contains("installed"));
         assert!(runs_anything("python3.12") && runs_anything("bash") && !runs_anything("ls"));
+        let name = launcher_core::NAME;
+        assert!(runs_anything(name) && runs_anything(&format!("{name}-ui")));
     }
 }
