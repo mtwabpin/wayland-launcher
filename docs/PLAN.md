@@ -150,8 +150,8 @@ A crash in a plugin or shader can't take down the launcher.
 
 | Part | Choice | Why |
 |---|---|---|
-| Window and UI | GPUI 0.3 (Apache-2.0), with GPUI Kit components | Drawn on the GPU, all Rust. Layer shell, Wayland input methods, fractional scaling and accessibility are in its Linux code |
-| Shaders | `glow` and EGL in our own renderer; cards and previews arrive in the UI as images | GPUI 0.3 has no public way to add a custom shader on Linux |
+| Window and UI | GPUI Kit 1.1 (Apache-2.0) on GPUI 0.3 | Ready-made lists, tables, charts, forms and a code editor. Its own API is stable for all of 1.x. Drawn on the GPU, all Rust. Layer shell, Wayland input methods, fractional scaling and accessibility are in its Linux code |
+| Shaders | `glow` and EGL in our own renderer; cards and previews are copied into a GPUI texture | GPUI 0.3 can't run a custom shader on Linux, but GPUI Kit's optional GPUI Fast backend has textures that update in place on Linux |
 | Lua | `mlua`, Lua 5.4 | Memory limit and instruction hooks |
 | JavaScript | `rquickjs` | Memory limit and interrupt handler. The limit is ignored with its `rust-alloc` feature, so keep that off |
 | Sandbox | Landlock, seccomp, empty network namespace | Proven or replaced in milestone 0 |
@@ -162,14 +162,17 @@ A crash in a plugin or shader can't take down the launcher.
 **Toolkits compared** (published source, December 2026)
 | Toolkit | For | Against |
 |---|---|---|
-| **GPUI** | See above. A GPUI Wayland shell with a launcher already exists | Before 1.0, so updates can break us. Its docs ask apps to patch two dependencies. No custom shaders on Linux |
+| **GPUI Kit** | See above. Powers a shipped desktop app, Longbridge Pro. A GPUI Wayland shell with a launcher also exists | 1.0 came out on 2026-12-14. GPUI underneath is still 0.x, so code that uses it directly can break in a Kit minor release. GPUI's docs ask apps to patch two dependencies |
 | Iced | Custom GPU drawing inside the UI | Layer shell comes from a separate project; no accessibility code found |
 | Slint | Stable 1.x, accepts OpenGL textures | No layer shell found |
 | Freya, Dioxus Native | New and pleasant to write | No layer shell found |
 | GTK4 | Most mature, runs our GLSL directly | A C library underneath, and harder to give its own look |
 
 GTK4 is the fallback if GPUI fails milestone 0. Only `crates/ui` may depend on the toolkit, so a change stays in one place.
-The GPUI version is pinned and updated on purpose, not automatically.
+The Kit version is pinned and updated on purpose, not automatically.
+
+**Not used: GPUI Kit's own plugin runtime, `gpui-shell`.** It has QuickJS and a permission model, but no Lua, and scripts run inside the
+app's process. We want both languages in separate workers. Its permission and page design are worth studying before milestone 2.
 
 ```
 crates/core        commands, parser, log, timers, config. No GTK, no Wayland
@@ -188,7 +191,7 @@ opens as a normal window and wallpapers are exported images.
 ## 8. Milestones
 | # | Result | Done when |
 |---|---|---|
-| 0 | **Prove the risky parts** | On Umbriel: a GPUI layer window opens over other apps, takes typing and an input method, and gets blur. It scrolls a 10,000-line log smoothly and shows a live GLSL card. Start-up time and memory are measured. A GLSL wallpaper runs on every monitor and pauses. A Lua and a JS worker cannot read the home folder or open a socket. All of it builds with `nix build` |
+| 0 | **Prove the risky parts** | On Umbriel: a GPUI Kit layer window opens over other apps, takes typing and an input method, and gets blur. It scrolls a 10,000-line log smoothly and shows a live GLSL card, with standard GPUI and GPUI Fast compared. Start-up time and memory are measured. A GLSL wallpaper runs on every monitor and pauses. A Lua and a JS worker cannot read the home folder or open a socket. All of it builds with `nix build` |
 | 1 | **A launcher you can use daily** | Apps, `$` commands, calculator, dates, log, aliases, themes, config, CLI. Opens within 100 ms of the key press and uses no CPU when idle |
 | 2 | **Plugins** | Commands, live search results, timers, events, storage, HTTP, permission screen, `plugin new`, reload on save. The same test set passes in Lua and JavaScript |
 | 3 | **Pages** | All cards except web. Official todo, notes, weather and feeds plugins use only the public API |
