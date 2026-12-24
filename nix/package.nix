@@ -1,82 +1,83 @@
-# The launcher, in two steps, because compiling GPUI takes about 20 minutes. The first step compiles only what others wrote, with
-# empty files in place of our code. It is built again when a Cargo.toml or Cargo.lock changes, not when our code does.
-{ lib, name, makeRustPlatform, newerRust, runtimeLibs, pkg-config, cmake, zstd, libxkbcommon, fontconfig, freetype, wayland, libglvnd }:
+# The launcher, in two steps, because compiling GPUI takes about 20 minutes. The first step compiles only GPUI and what it needs, a fixed
+# package without our code (nix/gpui). The second compiles everything else.
+{ lib, name, stdenv, glibc, makeRustPlatform, newerRust, runtimeLibs, pkg-config, cmake, zstd, libxkbcommon, fontconfig, freetype, wayland }:
 let
   # GPUI 0.3 needs Rust 1.100. Everything the programs link or load is from the system's nixpkgs.
   rustPlatform = makeRustPlatform { inherit (newerRust) cargo rustc; };
-  root = ../.;
-  programs = [ name "${name}-ui" "${name}-wallpaper" ];
 
-  readDir = dir: if builtins.pathExists dir then builtins.readDir dir else { };
-  crates = lib.filter (c: builtins.pathExists (root + "/${c}/Cargo.toml"))
-    (map (c: "crates/${c}") (lib.attrNames (readDir (root + "/crates"))));
-  # Every file that makes Cargo see a library, a program or a build script.
-  roots = lib.concatMap (c: lib.filter (f: builtins.pathExists (root + "/${f}")) (
-    map (f: "${c}/${f}") [ "build.rs" "src/lib.rs" "src/main.rs" ]
-    ++ lib.concatMap (b: [ "${c}/src/bin/${b}/main.rs" ] ++ lib.optional (lib.hasSuffix ".rs" b) "${c}/src/bin/${b}")
-      (lib.attrNames (readDir (root + "/${c}/src/bin")))
-  )) crates;
-  own = map (c: (lib.importTOML (root + "/${c}/Cargo.toml")).package.name) crates;
-
-  source = files: lib.fileset.toSource {
-    inherit root;
-    fileset = lib.fileset.unions (map (f: root + "/${f}") ([ "Cargo.toml" "Cargo.lock" ] ++ files));
-  };
-
-  common = {
-    inherit ((lib.importTOML ../Cargo.toml).workspace.package) version;
-    cargoLock.lockFile = ../Cargo.lock;
-    nativeBuildInputs = [ pkg-config cmake zstd ];
-    buildInputs = [ libxkbcommon fontconfig freetype wayland libglvnd ];
-    dontUseCmakeConfigure = true;
+  settings = {
     # Cargo runs a build script again when its files are newer than its last result, and Nix has just copied them.
     prePatch = ''find "$cargoDepsCopy" -exec touch -h -d @1 {} +'';
-    # The same command in both steps, or Cargo picks other features and compiles everything again.
-    buildPhase = ''
-      runHook preBuild
-      cargo build --release --frozen --workspace -j $NIX_BUILD_CORES
-      runHook postBuild
-    '';
-    # The tests run in the dev shell: `cargo test`.
-    doCheck = false;
+    dontCargoUseSystemLibs = true; # SQLite as its crate brings it, like in the dev shell
+    doCheck = false; # tests run in the dev shell: cargo test, tools/e2e
+  };
+  common = settings // {
+    nativeBuildInputs = [ pkg-config cmake zstd ];
+    buildInputs = [ libxkbcommon fontconfig freetype wayland ];
+    dontUseCmakeConfigure = true;
+  };
+  ours = {
+    inherit ((lib.importTOML ../Cargo.toml).workspace.package) version;
+    src = lib.fileset.toSource {
+      root = ../.;
+      fileset = lib.fileset.unions [ ../Cargo.toml ../Cargo.lock ../crates ];
+    };
+    cargoLock.lockFile = ../Cargo.lock;
   };
 
-  dependencies = rustPlatform.buildRustPackage (common // {
-    pname = "${name}-dependencies";
-    src = source (map (c: "${c}/Cargo.toml") crates);
-    postPatch = ''
-      for f in ${toString roots}; do mkdir -p "$(dirname "$f")"; echo 'fn main() {}' > "$f"; done
-    '';
+  gpui = rustPlatform.buildRustPackage (common // {
+    pname = "gpui-step";
+    version = "0";
+    src = ./gpui;
+    cargoLock.lockFile = ./gpui/Cargo.lock;
+    buildPhase = "cargo build --release --frozen -j $NIX_BUILD_CORES";
     # Since 1.100 Cargo keeps everything it makes for a package in build/<package>.
     installPhase = ''
       cd target/release/build
-      rm -r ${toString own}
+      rm -r gpui-step
       tar -c . | zstd -T$NIX_BUILD_CORES > $out
     '';
     dontFixup = true;
   });
+
+  # Runs plugins in a sandbox. Linked statically, so that the sandbox needs no libraries from outside.
+  worker = rustPlatform.buildRustPackage (settings // ours // {
+    pname = "${name}-worker";
+    RUSTFLAGS = "-C target-feature=+crt-static -L native=${glibc.static}/lib";
+    buildPhase = "cargo build --release --frozen --target ${stdenv.hostPlatform.rust.rustcTarget} -p launcher-worker -j $NIX_BUILD_CORES";
+    installPhase = "install -Dm755 target/*/release/launcher-worker $out/bin/${name}-worker";
+  });
 in
-rustPlatform.buildRustPackage (common // {
+rustPlatform.buildRustPackage (common // ours // {
   pname = name;
-  src = source [ "crates" ];
-  preBuild = ''
+  # The wallpaper in a call of its own: together, Cargo would give the libraries under GPUI its features too, and compile GPUI again.
+  buildPhase = ''
+    runHook preBuild
     mkdir -p target/release/build
-    tar -xf ${dependencies} -C target/release/build
+    tar -xf ${gpui} -C target/release/build
+    cargo build --release --frozen -p launcher-cli -p launcher-ui -j $NIX_BUILD_CORES
+    cargo build --release --frozen -p launcher-wallpaper -j $NIX_BUILD_CORES
+    runHook postBuild
   '';
+  # The programs look for each other in one folder.
   installPhase = ''
     runHook preInstall
-    for p in ${toString programs}; do install -Dm755 -t $out/bin target/release/$p; done
+    install -Dm755 target/release/launcher $out/bin/${name}
+    install -Dm755 target/release/launcher-ui $out/bin/${name}-ui
+    install -Dm755 target/release/launcher-wallpaper $out/bin/${name}-wallpaper
+    install -Dm755 -t $out/bin ${worker}/bin/${name}-worker
+    install -Dm644 crates/ui/fonts/OFL.txt -t $out/share/licenses/${name}/fonts
     runHook postInstall
   '';
   # Libraries opened at run time are found through the program itself. A wrapper that sets LD_LIBRARY_PATH would hand it on
   # to every app the launcher starts.
   postFixup = ''
-    patchelf --add-rpath ${lib.makeLibraryPath runtimeLibs} $out/bin/${name}-ui
+    patchelf --add-rpath ${lib.makeLibraryPath runtimeLibs} $out/bin/${name}-ui $out/bin/${name}-wallpaper
   '';
-  passthru = { inherit dependencies; };
+  passthru = { inherit gpui worker; };
   meta = {
     description = "Keyboard-first launcher for Wayland: apps, commands and a lasting log";
-    license = lib.licenses.gpl3Plus;
+    license = with lib.licenses; [ gpl3Plus ofl mit ]; # ours, the fonts, and the shaders with their notice in each file
     platforms = [ "x86_64-linux" ];
     mainProgram = name;
   };

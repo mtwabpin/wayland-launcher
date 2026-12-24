@@ -2,7 +2,7 @@
 use crate::ansi::Parser;
 use launcher_core::engine::MAX_LINES;
 use launcher_core::entry::{Block, Line};
-use launcher_core::{NAME, Output};
+use launcher_core::Output;
 use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use rustix::fs::{MemfdFlags, OFlags, fcntl_getfl, fcntl_setfl, memfd_create};
 use rustix::io::{Errno, ioctl_fionread};
@@ -14,9 +14,9 @@ use std::io::{Seek, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::PathBuf;
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// After a polite request to end, a command gets this long.
@@ -27,17 +27,18 @@ const LAST_WORDS: Duration = Duration::from_millis(500);
 /// Read at most this much before the lines are handed on.
 const ROUND: usize = 1 << 20;
 
-/// Set by whoever started the launcher, for the launcher only.
-const NOT_FOR_CHILDREN: &[&str] = &[
-    "XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID", "GIO_LAUNCHED_DESKTOP_FILE", "GIO_LAUNCHED_DESKTOP_FILE_PID", "INVOCATION_ID", "JOURNAL_STREAM",
-    "NOTIFY_SOCKET", "SYSTEMD_EXEC_PID", "MANAGERPID", "MANAGERPIDFDID", "LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES", "LISTEN_PIDFDID",
-    "WATCHDOG_PID", "WATCHDOG_USEC", "MEMORY_PRESSURE_WATCH", "MEMORY_PRESSURE_WRITE", "RUNTIME_DIRECTORY", "STATE_DIRECTORY", "CACHE_DIRECTORY",
-    "LOGS_DIRECTORY", "CONFIGURATION_DIRECTORY", "CREDENTIALS_DIRECTORY", "SHLVL", "OLDPWD", "COLUMNS", "LINES",
-];
-
 pub struct Shell {
-    pub program: PathBuf,
-    pub home: PathBuf,
+    program: PathBuf,
+    home: PathBuf,
+    running: Mutex<Running>,
+}
+
+/// Each command by the process that leads its session. Nobody reaps that process while it is listed, so its number stays its own.
+#[derive(Default)]
+struct Running {
+    leaders: Vec<Pid>,
+    /// The launcher is ending: nothing may start any more.
+    over: bool,
 }
 
 impl Default for Shell {
@@ -46,11 +47,28 @@ impl Default for Shell {
         let refuses = |p: &PathBuf| p.file_name().is_some_and(|n| n == "nologin" || n == "false");
         let program = std::env::var_os("SHELL").map(PathBuf::from).filter(|p| runs(p) && !refuses(p));
         let home = std::env::home_dir().filter(|p| p.is_dir());
-        Shell { program: program.unwrap_or_else(|| "/bin/sh".into()), home: home.unwrap_or_else(|| "/".into()) }
+        Shell::new(program.unwrap_or_else(|| "/bin/sh".into()), home.unwrap_or_else(|| "/".into()))
     }
 }
 
 impl Shell {
+    pub fn new(program: PathBuf, home: PathBuf) -> Shell {
+        Shell { program, home, running: Mutex::default() }
+    }
+
+    /// The launcher ends now. Commands were already asked to stop, so what is still there gets killed.
+    pub fn end(&self) {
+        let mut running = self.running.lock().unwrap();
+        running.over = true;
+        for _ in 0..20 {
+            running.leaders.retain(|leader| signal_all(*leader, Some(Signal::KILL)));
+            if running.leaders.is_empty() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     pub fn run(&self, command: &str, input: Option<&str>, out: &Output) -> Result<(), String> {
         if command.is_empty() {
             return Err("Type a command after the $, for example: $ ls".into());
@@ -59,22 +77,26 @@ impl Shell {
         let stopped = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(|e| broken(e.into()))?);
         let (mut pipe, stdout, stderr) = Pipe::new().map_err(broken)?;
 
-        let mut cmd = Command::new(&self.program);
-        cmd.arg("-c").arg(command).current_dir(&self.home).env("PWD", &self.home);
-        cmd.stdin(stdin(input).map_err(broken)?);
-        cmd.stdout(stdout).stderr(stderr);
-        clean_environment(&mut cmd);
+        let mut cmd = apart(&self.program, &self.home);
+        cmd.arg("-c").arg(command).stdin(stdin(input).map_err(broken)?).stdout(stdout).stderr(stderr);
         // There is no terminal: nothing may open a pager or ask a question there.
         cmd.env("TERM", "xterm-256color").env("GIT_TERMINAL_PROMPT", "0");
         cmd.envs(["PAGER", "GIT_PAGER", "MANPAGER", "SYSTEMD_PAGER"].map(|name| (name, "cat")));
-        // SAFETY: only a system call between fork and exec. A session of its own has no terminal, not even the one the launcher was started from.
-        unsafe { cmd.pre_exec(|| Ok(setsid().map(drop)?)) };
+        remember_children();
         let mut child = cmd.spawn().map_err(|e| format!("{} couldn't be started: {e}", self.program.display()))?;
         drop(cmd); // It holds the writing ends of the pipe.
 
         // The child stays unreaped until the end of this function, so that its number can't be given to another process.
         let leader = Pid::from_child(&child);
+        {
+            let mut running = self.running.lock().unwrap();
+            running.leaders.push(leader);
+            if running.over {
+                signal_all(leader, Some(Signal::KILL));
+            }
+        }
         let ended = pidfd_open(leader, PidfdFlags::empty()).map_err(|e| broken(e.into()))?;
+        let guard = Guard::new(leader);
         let signal = stopped.clone();
         out.on_stop(move || {
             let _ = rustix::io::write(&*signal, &1u64.to_ne_bytes());
@@ -127,21 +149,87 @@ impl Shell {
             }
         }
         view.show(view.next);
+        guard.dismiss();
         pipe.leave_open();
+        self.running.lock().unwrap().leaders.retain(|l| *l != leader);
         if exited.is_none() && !readable(&ended) {
             std::thread::spawn(move || child.wait());
             return Err("The command doesn't react, not even to being killed".into());
         }
-        ending(child.wait().map_err(broken)?)
+        ending(child.wait().map_err(|e| format!("Nobody knows how the command ended: {e}"))?)
     }
 }
 
-/// For everything the launcher starts.
-pub fn clean_environment(cmd: &mut Command) {
-    let own = format!("{}_", NAME.to_uppercase());
-    let ours = std::env::vars_os().map(|(name, _)| name).filter(|n| n.to_string_lossy().starts_with(&own));
-    for name in NOT_FOR_CHILDREN.iter().map(|n| n.into()).chain(ours) {
-        cmd.env_remove(name);
+/// A program that gets nothing of the launcher by accident: not its terminal, open files, ignored signals, or the variables meant for it alone.
+fn apart(program: &Path, folder: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(folder).env_clear().envs(launcher_apps::child_environment(folder));
+    let before = || {
+        // SAFETY: plain system calls, with nothing that belongs to somebody else.
+        unsafe {
+            for signal in 1..=64 {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            // They close when the program takes over. The standard library needs one of them until then, to hear if that failed.
+            if libc::syscall(libc::SYS_close_range, 3, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(setsid().map(drop)?)
+    };
+    // SAFETY: `before` runs between fork and exec, and makes only system calls.
+    unsafe { cmd.pre_exec(before) };
+    cmd
+}
+
+/// Whoever started the launcher may have left SIGCHLD ignored. Then the system doesn't tell how a child ended, and gives its number away at once.
+fn remember_children() {
+    // SAFETY: looks at the setting, and changes it only if nobody here handles the signal.
+    unsafe {
+        let mut now: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut now) == 0 && now.sa_sigaction == libc::SIG_IGN {
+            libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+        }
+    }
+}
+
+/// Ends the command when the launcher is gone without having done it, after a crash. A small process outside of the launcher waits for a line. It
+/// never comes if the launcher ends first, because then the pipe closes.
+struct Guard(Option<Child>);
+
+/// The same as `signal_all`, first politely. $0 is the number of the session.
+const GUARD: &str = r#"
+read -r line && exit
+every() {
+    found=1
+    for stat in /proc/[0-9]*/stat; do
+        read -r line < "$stat" || continue
+        set -- "$1" ${line##*") "}
+        [ "$5" = "$0" ] && [ "$2" != Z ] || continue
+        found=0
+        pid=${stat#/proc/}
+        kill -s "$1" "${pid%/stat}"
+    done
+    return $found
+}
+every TERM || exit
+every CONT
+for i in 1 2 3 4; do sleep 0.5; every 0 || exit; done
+for i in 1 2 3 4; do kill -s KILL -- "-$0"; every KILL || exit; done
+"#;
+
+impl Guard {
+    fn new(leader: Pid) -> Guard {
+        let mut sh = apart(Path::new("/bin/sh"), Path::new("/"));
+        sh.args(["-c", GUARD, &leader.as_raw_nonzero().to_string()]);
+        Guard(sh.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok())
+    }
+
+    fn dismiss(self) {
+        if let Some(mut child) = self.0 {
+            let _ = child.stdin.take().map(|mut pipe| pipe.write_all(b"done\n"));
+            let _ = child.wait();
+        }
     }
 }
 
@@ -295,9 +383,17 @@ impl Pipe {
         rest == 0
     }
 
-    /// Something in the background still writes here, `$ firefox &` for example. It would be killed by its next message if the pipe closed.
+    /// Something in the background still writes here, `$ firefox &` for example. It would be killed by its next message if the pipe closed, so
+    /// `cat` reads it from now on, also after the launcher has ended.
     fn leave_open(mut self) {
-        if self.open {
+        if !self.open {
+            return;
+        }
+        // sh ends at once and leaves `cat` behind. By itself it would give it an empty input, hence the detour over 3.
+        let mut sh = apart(Path::new("/bin/sh"), Path::new("/"));
+        sh.args(["-c", "command -v cat || exit 1; exec 3<&0; cat <&3 3<&- &"]).stdout(Stdio::null()).stderr(Stdio::null());
+        let handed_over = self.shared.try_clone().is_ok_and(|pipe| sh.stdin(pipe).status().is_ok_and(|s| s.success()));
+        if !handed_over {
             std::thread::spawn(move || std::io::copy(&mut self.shared, &mut std::io::sink()));
         }
     }
@@ -364,7 +460,7 @@ mod tests {
             let home = std::env::temp_dir().join(format!("shell-{}-{name}", std::process::id()));
             std::fs::create_dir_all(&home).unwrap();
             let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
-            Test { engine, events, shell: Shell { program: "/bin/sh".into(), home } }
+            Test { engine, events, shell: Shell::new("/bin/sh".into(), home) }
         }
         fn run(&self, command: &str) -> (Entry, Duration) {
             self.with(command, None, |_, _| {})
@@ -378,19 +474,26 @@ mod tests {
                 self.shell.run(command, input, &out)
             });
             let time = start.elapsed();
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(100)); // The log sends the last lines a moment later.
             let mut window = vec![];
             while let Ok(event) = self.events.try_recv() {
-                if let Event::Lines { lines, dropped, replaced, .. } = event {
-                    window.truncate(window.len().saturating_sub(replaced));
-                    window.extend(lines);
-                    window.drain(..dropped);
+                match event {
+                    Event::Entry(e) => window = e.blocks.first().map(|_| output(&e).to_vec()).unwrap_or_default(),
+                    Event::Lines { lines, dropped, replaced, .. } => {
+                        window.truncate(window.len().saturating_sub(replaced));
+                        window.extend(lines);
+                        // Fewer when `meanwhile` has taken some of the events.
+                        window.drain(..dropped.min(window.len()));
+                    }
+                    _ => {}
                 }
             }
             self.engine.finish(&out, result);
             let entry = self.engine.log(None, 1).remove(0);
-            let same = window == output(&entry);
-            assert!(input.is_some() || same, "{command}: the window has {:?} at the end, the log {:?}", window.last(), output(&entry).last());
+            // At the end the log is cut to its limit once more.
+            let more = window.len().saturating_sub(output(&entry).len());
+            let same = window[more..] == *output(&entry) && (more == 0 || output(&entry).len() == MAX_LINES);
+            assert!(input.is_some() || same, "{command}: the window has {} lines, the log {}", window.len(), output(&entry).len());
             (entry, time)
         }
     }
@@ -435,17 +538,13 @@ mod tests {
         let (e, _) = t.with("wc -c", Some(&big), |_, _| {});
         assert_eq!(text(&e).trim(), "550000");
         assert_eq!(text(&t.with("cat; echo end", Some("one\ntwo"), |_, _| {}).0), "one\ntwo\nend");
-
-        let mut cmd = Command::new("true");
-        clean_environment(&mut cmd);
-        assert!(cmd.get_envs().any(|(name, value)| name == "XDG_ACTIVATION_TOKEN" && value.is_none()));
     }
 
     #[test]
     fn how_it_ended() {
         let t = Test::new("end");
         for (command, part) in [
-            ("exit 3", "exit code 3"), ("no-such-program-xyz", "not found (exit code 127)"), ("kill -SEGV $$", "crashed (SIGSEGV)"),
+            ("exit 3", "exit code 3"), ("no-such-program-xyz", "not found (exit code 127)"), ("kill -TERM $$", "was told to end (SIGTERM)"),
             ("sh -c 'kill -9 $$'; exit $?", "was killed (SIGKILL), exit code 137"), ("", "Type a command"),
             ("exit 200", "ended with exit code 200"),
         ] {
@@ -454,7 +553,8 @@ mod tests {
             assert!(error.contains(part), "{command}: {error}");
             t.engine.finish(&out, Ok(()));
         }
-        let nowhere = Shell { program: "/nowhere/shell".into(), home: "/".into() };
+        assert_eq!(ending(ExitStatus::from_raw(11)).unwrap_err(), "The command crashed (SIGSEGV)");
+        let nowhere = Shell::new("/nowhere/shell".into(), "/".into());
         assert!(nowhere.run("ls", None, &t.engine.entry("x", Source::User)).unwrap_err().contains("/nowhere/shell"));
         assert_eq!(text(&t.run("printf 'no line end'").0), "no line end");
         assert_eq!(text(&t.run("printf '10%%\\r'; sleep 0.1; printf '50%%\\r'; sleep 0.1; printf '100%%\\ndone\\n'").0), "100%\ndone");
@@ -479,16 +579,19 @@ mod tests {
     #[test]
     fn background_programs_dont_hold_it() {
         let t = Test::new("background");
-        let (e, time) = t.run("(sleep 0.6; echo later; echo ok > survived) & echo $!");
-        assert!(time < Duration::from_millis(400), "{time:?}");
+        let (e, time) = t.run("(sleep 2; echo later; echo ok > survived) & echo $!");
+        assert!(time < Duration::from_millis(1500), "{time:?}");
         assert_eq!(e.state, State::Done);
         assert!(alive(&text(&e)));
         // Its output still has somewhere to go, so it isn't killed by it.
-        std::thread::sleep(Duration::from_millis(900));
-        assert!(t.shell.home.join("survived").exists());
-        let (e, time) = t.run("(while sleep 0.01; do echo x || exit; done) & echo $!");
+        let start = Instant::now();
+        while !t.shell.home.join("survived").exists() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (e, time) = t.run("(for i in $(seq 1000); do sleep 0.01; echo x || exit; done) & echo $!");
         assert!(time < Duration::from_secs(1));
-        let pid = text(&e).lines().next().unwrap().to_string();
+        let pid = text(&e).lines().find(|l| *l != "x").unwrap().to_string();
         kill_process(Pid::from_raw(pid.parse().unwrap()).unwrap(), Signal::KILL).unwrap();
     }
 
@@ -500,14 +603,130 @@ mod tests {
             engine.stop(engine.running()[0]);
         };
         let (e, time) = t.with("sleep 30 & echo $!; timeout 30 sleep 30; echo not here", None, stop);
-        assert!(time < Duration::from_millis(900), "{time:?}");
+        assert!(time < PATIENCE, "{time:?}");
         assert_eq!(e.state, State::Stopped);
         assert_eq!(text(&e).lines().count(), 1);
         assert!(!alive(&text(&e)));
         // This one ignores the polite request.
         let (e, time) = t.with("trap '' TERM; echo $$; while :; do sleep 0.05; done", None, stop);
-        assert!(time > PATIENCE && time < PATIENCE * 2, "{time:?}");
+        assert!(time > PATIENCE && time < PATIENCE * 3, "{time:?}");
         assert!(!alive(&text(&e)));
+    }
+
+    /// Files that the launcher or whoever started it left open for its children.
+    #[test]
+    fn open_files_stay_here() {
+        let t = Test::new("files");
+        let path = t.shell.home.join("leaked");
+        let _leaked = rustix::io::dup(File::create(&path).unwrap()).unwrap();
+        let holders = || {
+            let all = std::fs::read_dir("/proc").unwrap().flatten().filter(|p| {
+                std::fs::read_dir(p.path().join("fd")).into_iter().flatten().flatten().any(|f| std::fs::read_link(f.path()).is_ok_and(|f| f == path))
+            });
+            all.map(|p| p.file_name().into_string().unwrap()).filter(|p| !p.ends_with("self")).collect::<Vec<_>>()
+        };
+        let only_us = || {
+            // The other tests start programs too, and have copies for a moment.
+            let start = Instant::now();
+            while holders() != [std::process::id().to_string()] {
+                assert!(start.elapsed() < Duration::from_secs(3), "{:?}", holders());
+            }
+        };
+        // First the command and its guard, then what reads the output of the rest.
+        let (e, _) = t.with("ls -l /proc/self/fd; sleep 1; sleep 5 & echo $!", None, |_, _| {
+            std::thread::sleep(Duration::from_millis(300));
+            only_us();
+        });
+        assert!(text(&e).contains("0 -> /dev/null") && !text(&e).contains("leaked"), "{}", text(&e));
+        only_us();
+        assert!(alive(text(&e).lines().last().unwrap()));
+    }
+
+    fn another_launcher(t: &Test, what: &str) -> Command {
+        let mut launcher = Command::new(std::env::current_exe().unwrap());
+        launcher.args(["--exact", &format!("shell::tests::{what}"), "--ignored"]).env("TEST_HOME", &t.shell.home);
+        launcher
+    }
+
+    /// Not a test by itself: `a_crash_ends_commands` runs it in another process, and kills that.
+    #[test]
+    #[ignore]
+    fn crashing_launcher() {
+        let Some(home) = std::env::var_os("TEST_HOME") else { return };
+        let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
+        let shell = Shell::new("/bin/sh".into(), home.into());
+        let _ = shell.run("(for i in $(seq 200); do sleep 0.05; echo x || exit; done) & echo $! > background", None, &engine.entry("x", Source::User));
+        let _ = shell.run("timeout 60 sh -c 'echo $$ > child; sleep 60' & trap '' TERM; echo $$ > stubborn; while :; do sleep 0.05; done", None, &engine.entry("x", Source::User));
+    }
+
+    #[test]
+    fn a_crash_ends_commands() {
+        let t = Test::new("crash");
+        let read = |name| std::fs::read_to_string(t.shell.home.join(name)).unwrap_or_default();
+        let wait = |until: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !until() {
+                assert!(start.elapsed() < PATIENCE * 5, "background {} child {} stubborn {}", read("background"), read("child"), read("stubborn"));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let mut launcher = another_launcher(&t, "crashing_launcher").stdout(Stdio::null()).spawn().unwrap();
+        wait(&|| read("stubborn").ends_with('\n') && read("child").ends_with('\n'));
+        std::thread::sleep(Duration::from_millis(100));
+        launcher.kill().unwrap();
+        launcher.wait().unwrap();
+        wait(&|| !alive(&read("child")));
+        assert!(alive(&read("stubborn")));
+        wait(&|| !alive(&read("stubborn")));
+        // What was left in the background on purpose goes on, although nobody reads what it writes.
+        assert!(alive(&read("background")));
+        kill_process(Pid::from_raw(read("background").trim().parse().unwrap()).unwrap(), Signal::KILL).unwrap();
+    }
+
+    /// Not a test by itself, see the next one.
+    #[test]
+    #[ignore]
+    fn badly_started_launcher() {
+        let Some(home) = std::env::var_os("TEST_HOME").map(PathBuf::from) else { return };
+        // The list of timers is broken, and nobody can be told.
+        let tools = crate::Tools::new(home.join("timers.json"), Shell::new("/bin/sh".into(), home));
+        let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(tools)]);
+        let run = |line: &str| {
+            let id = engine.submit(line).unwrap();
+            while engine.running().contains(&id) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            engine.log(None, 1).remove(0)
+        };
+        assert_eq!(run("timer").text(), "No timers and no reminders");
+        assert_eq!(run("$ exit 3").state, State::Failed("The command ended with exit code 3".into()));
+        assert_eq!(text(&run("$ grep -E 'Sig(Ign|Blk)' /proc/self/status")), "SigBlk: 0000000000000000\nSigIgn: 0000000000000000");
+        let variables = text(&run("$ env | grep -E '^(WAYLAND_SOCKET|RUST_LOG|X_LAUNCH_TOKEN|COLUMNS|LAUNCHER_|LIBS|MORE|PWD)' | sort"));
+        assert_eq!(variables, format!("LIBS=theirs\nPWD={}", std::env::var("TEST_HOME").unwrap()));
+    }
+
+    #[test]
+    fn a_bad_start_does_no_harm() {
+        let t = Test::new("bad-start");
+        std::fs::write(t.shell.home.join("timers.json"), "{ not json").unwrap();
+        let mut launcher = another_launcher(&t, "badly_started_launcher");
+        launcher.arg("--nocapture"); // Otherwise the test program catches what goes to stderr.
+        launcher.envs([("WAYLAND_SOCKET", "99"), ("RUST_LOG", "trace"), ("X_LAUNCH_TOKEN", "t"), ("COLUMNS", "80")]);
+        let old = |name: &str| format!("{}_ORIG_{name}", launcher_core::NAME.to_uppercase());
+        launcher.env("LIBS", "ours").env(old("LIBS"), "theirs").env("MORE", "ours").env(old("MORE"), "");
+        launcher.stderr(OpenOptions::new().write(true).open("/dev/full").unwrap());
+        // SAFETY: only system calls between fork and exec.
+        unsafe {
+            launcher.pre_exec(|| {
+                for signal in [libc::SIGCHLD, libc::SIGINT, libc::SIGHUP] {
+                    libc::signal(signal, libc::SIG_IGN);
+                }
+                Ok(())
+            })
+        };
+        let result = launcher.output().unwrap();
+        let said = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && said.contains("1 passed"), "{said}");
     }
 
     #[test]

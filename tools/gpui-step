@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Would Nix compile GPUI again? Compares what nix/gpui compiles once with what the launcher needs of the same crates now.
+#   tools/gpui-step        inside the dev shell, after a change of dependencies. Exit code 1: GPUI would be compiled for every version
+#   tools/gpui-step -w     write nix/gpui/Cargo.lock again, from the one at the top. Nix then compiles GPUI once more
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")/.."
+tree() { cargo tree --offline --target x86_64-unknown-linux-gnu -e normal,build --prefix none -f '{p} [{f}]' "$@" | sed 's/ (\*)$//; /^$/d; /^launcher-/d; /^gpui-step /d' | sort -u; }
+if [[ ${1:-} == -w ]]; then
+  cp Cargo.lock nix/gpui/Cargo.lock
+  cargo metadata --offline --format-version 1 --manifest-path nix/gpui/Cargo.toml > /dev/null # Leaves only what is needed there.
+fi
+once=$(tree --manifest-path nix/gpui/Cargo.toml) now=$(tree -p launcher-cli -p launcher-ui)
+if missing=$(comm -23 <(echo "$once") <(echo "$now")) && [[ -z $missing ]]; then
+  echo "Nothing to do: $(wc -l <<< "$once") crates stay compiled, $(comm -13 <(echo "$once") <(echo "$now") | wc -l) others are compiled with the launcher."
+else
+  echo "These are needed in another version or with other features now, so GPUI would be compiled for every version of the launcher:"
+  while read -r name rest; do echo "  $name $rest"; echo "$now" | sed -n "s/^$name /    now: /p"; done <<< "$missing"
+  echo "Keep them as they were, or change nix/gpui/Cargo.toml to match and run: tools/gpui-step -w"
+  exit 1
+fi

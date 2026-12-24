@@ -8,6 +8,7 @@ use crate::process::{End, Wake};
 use crate::run::{Limits, Run, Stop};
 use crate::screen::Target;
 use crate::{api, ask, manage, page, values};
+use launcher_core::config::Config;
 use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, PageEvent, Provider, Query, Source, paths};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -179,6 +180,25 @@ fn prepare(host: &Arc<Host>, plugin: &Arc<Plugin>) {
     }
 }
 
+/// What the log says when somebody wants a plugin and the setting is off.
+pub const OFF: &str = "Plugins are off: they are experimental, and the sandbox they run in is still being fixed. To try them anyway, put \
+    “plugins = true” into config.toml and restart the launcher, and use only plugins that you wrote or read yourself.";
+
+/// Takes the place of `Plugins` while the setting `plugins` is off. Nothing of a plugin is read or started: this only answers.
+pub struct Off;
+
+impl Provider for Off {
+    fn id(&self) -> &str {
+        crate::ID
+    }
+    fn commands(&self) -> Vec<CommandInfo> {
+        vec![CommandInfo { usage: String::new(), about: "Plugins are off, because their sandbox is still being fixed".into(), ..manage::info() }]
+    }
+    fn run(&self, _: &Call, _: &Output) -> Result<(), String> {
+        Err(OFF.into())
+    }
+}
+
 impl Provider for Plugins {
     fn id(&self) -> &str {
         crate::ID
@@ -192,6 +212,10 @@ impl Provider for Plugins {
             // eprintln! would panic when the log's disk is full.
             let _ = writeln!(std::io::stderr(), "timers and events of plugins don't work: {e}");
         }
+    }
+
+    fn configure(&self, config: &Arc<Config>) {
+        self.host.switch(config.plugins);
     }
 
     fn slow(&self) -> bool {
@@ -240,6 +264,9 @@ impl Provider for Plugins {
     }
 
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
+        if self.host.off() {
+            return Err(OFF.into());
+        }
         if call.name == manage::COMMAND {
             return manage::run(&self.host, call, out);
         }

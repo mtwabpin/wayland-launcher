@@ -52,7 +52,7 @@ pub fn fonts(cx: &App) {
         include_bytes!("../fonts/FiraMono-Medium.otf"),
     ];
     if let Err(e) = cx.text_system().add_fonts(fonts.map(Cow::Borrowed).into()) {
-        eprintln!("fonts: {e:#}");
+        launcher_core::complain(format!("fonts: {e:#}"));
     }
 }
 

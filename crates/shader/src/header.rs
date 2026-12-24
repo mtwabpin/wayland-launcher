@@ -1,0 +1,147 @@
+//! Settings in a shader's comments: `// @fps 20`, `// @param birds 0..7 = 5 Birds`, `// @param fit fill|edges|whole = edges Photo`.
+use crate::tokens::is_name;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub id: String,
+    pub min: f32,
+    pub max: f32,
+    pub default: f32,
+    /// The range and the default are whole numbers, so a slider should step by one.
+    pub integer: bool,
+    pub label: String,
+    /// Names for the values 0, 1, 2 and so on. Empty for a slider.
+    pub choices: Vec<String>,
+    /// `@follow battery` or `@follow weather.rain * 0.1`: the live value it tracks until the user picks one, and a factor for it.
+    pub follow: Option<(String, f32)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Header {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub author: Option<String>,
+    pub license: Option<String>,
+    pub tags: Vec<String>,
+    pub fps: Option<f64>,
+    pub animated: bool,
+    /// The moment that makes the best single picture, in seconds.
+    pub still: Option<f64>,
+    /// It takes a photo: the label for the choice.
+    pub photo: Option<String>,
+    /// Without the photo there is nothing to see.
+    pub needs_photo: bool,
+    pub params: Vec<Param>,
+    /// Lines that look like a setting but can't be read, with their line number.
+    pub problems: Vec<(usize, String)>,
+}
+
+impl Header {
+    pub fn parse(source: &str) -> Header {
+        let mut h = Header::default();
+        for (i, line) in source.lines().enumerate() {
+            let Some(rest) = line.trim_start().strip_prefix("//").map(str::trim_start) else { continue };
+            let Some(rest) = rest.strip_prefix('@') else { continue };
+            let (key, value) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            let value = value.trim();
+            let text = || Some(launcher_core::entry::clean(value)).filter(|v| !v.is_empty());
+            let mut problem = |text: String| h.problems.push((i + 1, text));
+            match key {
+                "name" => h.name = text(),
+                "description" => h.description = text(),
+                "author" => h.author = text(),
+                "license" | "licence" => h.license = text(),
+                "tags" => h.tags = value.split(',').map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect(),
+                "animated" => h.animated = true,
+                "needs" if value.trim() == "photo" => h.needs_photo = true,
+                "image" => h.photo = Some(value.split_once(' ').map_or("Photo", |v| v.1).trim().into()),
+                "fps" => match value.parse::<f64>() {
+                    Ok(f) if f > 0.0 && f <= 1000.0 => h.fps = Some(f),
+                    _ => problem(format!("@fps needs a number above 0, not “{value}”")),
+                },
+                "still" => match value.parse::<f64>() {
+                    Ok(f) if (0.0..1e6).contains(&f) => h.still = Some(f),
+                    _ => problem(format!("@still needs a time in seconds, not “{value}”")),
+                },
+                "param" => match param(value) {
+                    Some(p) if h.params.iter().any(|q| q.id == p.id) => problem(format!("there are two parameters called “{}”", p.id)),
+                    Some(p) => h.params.push(p),
+                    None => problem(format!("@param looks like “speed 0.5..2.0 = 1.0 Speed”, not “{value}”")),
+                },
+                _ => {}
+            }
+        }
+        h
+    }
+}
+
+impl Param {
+    /// What the user typed for it: a number, or the name of a choice.
+    pub fn read(&self, text: &str) -> Result<f32, String> {
+        if let Some(i) = self.choices.iter().position(|c| c.eq_ignore_ascii_case(text)) {
+            return Ok(i as f32);
+        }
+        match text.parse::<f32>() {
+            Ok(v) if (self.min..=self.max).contains(&v) => Ok(v),
+            _ if !self.choices.is_empty() => Err(format!("{} is one of {}, not “{text}”", self.id, self.choices.join(", "))),
+            _ => Err(format!("{} is a number from {} to {}, not “{text}”", self.id, self.min, self.max)),
+        }
+    }
+}
+
+fn param(s: &str) -> Option<Param> {
+    let (id, rest) = s.split_once(' ')?;
+    let (range, rest) = rest.split_once('=')?;
+    let (range, rest) = (range.trim(), rest.trim());
+    let (default, label) = rest.split_once(' ').unwrap_or((rest, ""));
+    let (label, follow) = match label.split_once("@follow") {
+        Some((l, f)) => (l.trim(), Some(follow(f)?)),
+        None => (label.trim(), None),
+    };
+    let choices: Vec<String> = if range.contains('|') { range.split('|').map(|c| c.trim().into()).collect() } else { vec![] };
+    let (min, max, default, integer) = if choices.is_empty() {
+        let (min, max) = range.split_once("..")?;
+        (min.parse().ok()?, max.parse().ok()?, default.parse().ok()?, ![min, max, default].iter().any(|n| n.contains('.')))
+    } else {
+        let i = choices.iter().position(|c| c == default)?;
+        (0.0, choices.len() as f32 - 1.0, i as f32, true)
+    };
+    let label = launcher_core::entry::clean(if label.is_empty() { id } else { label });
+    let p = Param { id: id.into(), min, max, default, integer, label, choices, follow };
+    let named = is_name(id) && !id.starts_with("gl_") && !id.starts_with('_') && !p.choices.iter().any(String::is_empty);
+    (named && p.min.is_finite() && p.max.is_finite() && p.min <= p.max && (p.min..=p.max).contains(&p.default)).then_some(p)
+}
+
+fn follow(s: &str) -> Option<(String, f32)> {
+    let (name, factor) = s.split_once('*').unwrap_or((s, "1"));
+    let name = name.trim();
+    (!name.is_empty() && !name.contains(char::is_whitespace)).then_some((name.into(), factor.trim().parse().ok().filter(|f: &f32| f.is_finite())?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_bad_lines_and_goes_on() {
+        let h = Header::parse(
+            "// @fps fast\n// @param x 1..0 = 5 Broken\n//@param y -1..1 = 0 Fine\n// just a comment\n// @animated\n// @param y 0..1 = 0 Again\n\
+             // @param gl_x 0..1 = 0\n// @param z 0..1 = 0.5\n// @still never\n// @param a|b = a",
+        );
+        assert_eq!(h.problems.iter().map(|p| p.0).collect::<Vec<_>>(), [1, 2, 6, 7, 9, 10]);
+        assert_eq!((h.fps, h.animated, h.params.len(), h.params[0].min), (None, true, 2, -1.0));
+        assert_eq!((h.params[1].label.as_str(), h.params[0].integer, h.params[1].integer), ("z", true, false));
+    }
+
+    #[test]
+    fn choices_and_live_values() {
+        let h = Header::parse("// @param fit fill|edges|whole = edges Photo\n// @param wet 0.0..1.0 = 0.2 How wet @follow weather.rain * 0.1");
+        assert_eq!(h.problems, vec![]);
+        let [fit, wet] = &h.params[..] else { panic!() };
+        assert_eq!((fit.default, fit.max, fit.label.as_str()), (1.0, 2.0, "Photo"));
+        assert_eq!((fit.read("Whole"), fit.read("0")), (Ok(2.0), Ok(0.0)));
+        assert_eq!(fit.read("3").unwrap_err(), "fit is one of fill, edges, whole, not “3”");
+        assert_eq!(wet.follow, Some(("weather.rain".into(), 0.1)));
+        assert!(wet.read("nan").is_err() && wet.read("7").is_err());
+    }
+}

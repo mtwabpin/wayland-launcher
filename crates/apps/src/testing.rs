@@ -20,6 +20,12 @@ impl Folder {
         fs::write(&path, text).unwrap();
         path
     }
+    /// Reading from it waits for a writer that never comes.
+    pub fn pipe(&self, name: &str) {
+        let path = std::ffi::CString::new(self.path(name).to_str().unwrap()).unwrap();
+        // SAFETY: a valid C string.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    }
     pub fn script(&self, name: &str, text: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = self.file(name, text);

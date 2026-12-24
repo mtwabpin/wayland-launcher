@@ -1,7 +1,8 @@
 //! The log below the prompt: newest entry first, as in the mockup. Every line of output is a row of its own, so that long output stays quick.
-use gpui_kit::{ListAlignment, ListOffset, ListState, px};
+use gpui_kit::{ListAlignment, ListOffset, ListState, Pixels, px};
 use launcher_core::{Block, Entry, EntryId, Line, Source, State};
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 /// What a row of the list shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,18 +27,24 @@ pub struct Log {
     /// The row where each entry starts.
     starts: Vec<usize>,
     pub list: ListState,
-    /// Show the end of this entry while it grows. Off as soon as the user scrolls.
-    pub follow: Option<EntryId>,
+    /// The newest entry, and since when. A new entry shows from its header on. One that still runs after a moment shows its end instead,
+    /// while it grows, until the user scrolls.
+    pub follow: Option<(EntryId, Instant)>,
+    following: bool,
+    /// Where the list was when it last tried to follow, so that it doesn't try forever.
+    kept: Option<(usize, Pixels, Pixels)>,
     /// There may be older ones in the store.
     pub more: bool,
 }
 
+/// What ends in this time isn't followed.
+const QUICK: Duration = Duration::from_millis(400);
 /// Rows above the first entry.
 const ABOVE: usize = 1;
 
 impl Log {
     pub fn new(entries: Vec<Entry>, more: bool) -> Log {
-        let mut log = Log { entries, starts: vec![], list: new_list(0), follow: None, more };
+        let mut log = Log { entries, starts: vec![], list: new_list(0), follow: None, following: false, kept: None, more };
         log.count();
         log.fresh();
         log
@@ -92,13 +99,30 @@ impl Log {
         } else {
             self.list.splice(old, new);
         }
-        self.keep_up();
     }
 
-    fn keep_up(&self) {
-        if let Some(Ok(entry)) = self.follow.map(|id| self.find(id)) {
-            self.list.scroll_to_reveal_item(self.starts[entry + 1] - 1);
+    /// After every layout: scrolls to the end of the entry that is followed. True when another frame is needed for it, because
+    /// rows have no height before they are drawn once.
+    pub fn keep_up(&mut self) -> bool {
+        let Some((id, since)) = self.follow else { return false };
+        let Ok(entry) = self.find(id) else { return false };
+        self.following |= self.entries[entry].state == State::Running && since.elapsed() > QUICK;
+        if !self.following {
+            return false;
         }
+        let (last, view, top) = (self.starts[entry + 1] - 1, self.list.viewport_bounds(), self.list.logical_scroll_top());
+        let below = match self.list.bounds_for_item(last) {
+            Some(row) => row.bottom() - view.bottom(),
+            None if last >= top.item_ix => view.size.height,
+            None => px(0.),
+        };
+        let at = (top.item_ix, top.offset_in_item, below);
+        if below <= px(0.5) || self.kept == Some(at) {
+            return false;
+        }
+        self.kept = Some(at);
+        self.list.scroll_by(below);
+        true
     }
 
     pub fn entry(&mut self, entry: Entry) {
@@ -115,7 +139,7 @@ impl Log {
                 self.entries.insert(i, entry);
                 self.splice(at..at, new, was_empty);
                 if mine && i == 0 {
-                    self.follow = Some(id);
+                    (self.follow, self.following) = (Some((id, Instant::now())), false);
                     self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
                 }
             }
@@ -137,7 +161,6 @@ impl Log {
         self.list.splice(start + kept..start + old, grown - kept);
         self.list.splice(start..start + dropped, 0);
         self.count();
-        self.keep_up();
     }
 
     pub fn remove(&mut self, id: EntryId) {
@@ -223,7 +246,7 @@ mod tests {
         assert_eq!(rows(&log), "pins #7 big. #5 big 0.");
         log.entry(entry(6, 2));
         assert_eq!(rows(&log), "pins #7 big. #6 big 0 1. #5 big 0.");
-        assert_eq!(log.follow, Some(7), "the newest one, not one that comes late");
+        assert_eq!(log.follow.map(|f| f.0), Some(7), "the newest one, not one that comes late");
 
         let new = |t: &str| vec![Line::plain(t)];
         log.lines(6, 1, [new("a"), new("b")].concat(), 1, 1);

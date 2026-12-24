@@ -25,24 +25,20 @@
     in
     {
       packages.${system} = spikes // {
-        ${name} = launcher; # not finished: the workspace is still being written
-        # What people and the cache get. The prototypes to look at, until the launcher opens apps. Then: default = launcher;
-        default = pkgs.symlinkJoin {
-          name = "launcher-prototypes";
-          paths = [ spikes.spike-ui spikes.spike-wallpaper ];
-          meta = {
-            description = "Prototypes of a launcher panel and of shader wallpapers. Not a launcher yet";
-            license = with lib.licenses; [ gpl3Plus mit ];
-            mainProgram = "ui-fast";
-          };
-        };
+        ${name} = launcher;
+        default = launcher;
       };
+
+      nixosModules.default = import ./nix/module.nix { inherit self name; };
+      homeModules.default = import ./nix/module.nix { inherit self name; home = true; };
+
+      checks.${system} = import ./nix/checks.nix { inherit self name pkgs; otherNixpkgs = nixpkgs-rust; };
 
       devShells.${system}.default = pkgs.mkShell {
         nativeBuildInputs = lib.attrValues newerRust ++ (with pkgs; [
           pkg-config cmake mold
           # Test tools
-          jq grim wtype wlrctl wlr-randr wayland-utils cage sway imagemagick swaybg foot python3 strace gitleaks
+          jq grim wtype wlrctl wlr-randr wayland-utils cage sway imagemagick swaybg foot python3 strace gitleaks dbus.out
         ]);
         buildInputs = runtimeLibs ++ (with pkgs; [ wayland-protocols wayland-scanner libxcb libx11 ]);
         LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;

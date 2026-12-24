@@ -9,7 +9,25 @@ publish.workspace = true
 [dependencies]
 launcher-core.workspace = true
 launcher-shader.workspace = true
+serde_json.workspace = true
+glow = "=0.18.0"
+khronos-egl = { version = "=6.0.0", features = ["dynamic"] }
+libc.workspace = true
+rustix.workspace = true
+wayland-backend = { version = "=0.3.17", features = ["client_system"] }
+wayland-client = "=0.31.15"
+wayland-egl = "=0.32.11"
+wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
 
 [[bin]]
 name = "launcher-wallpaper"
 path = "src/main.rs"
+
+# A window to hide the wallpaper with, for tests/nested.sh.
+[[example]]
+name = "testwin"
+
+# The launcher without its window, for the same script.
+[[example]]
+name = "provider"
