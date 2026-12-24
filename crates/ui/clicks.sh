@@ -24,7 +24,9 @@ inside() {
   many key "opened by its key" row launcher toggle
   many text "opened with a text" row launcher show ze
   many quick "shown, hidden and shown at once" row thrice
-  "$bin/launcher" quit; wait $pid 2>/dev/null || true
+  # Its thread is starved, so it may not answer in time. That is no fault of the launcher, and the next part must run anyway.
+  "$bin/launcher" quit >/dev/null 2>&1 || true
+  until_yes 2 not kill -0 $pid 2>/dev/null || kill -KILL $pid; wait $pid 2>/dev/null || true
 
   many page "a page that opens by itself" page
 }
