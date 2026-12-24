@@ -59,6 +59,11 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **A folder replaced by a copy counts as another plugin** and asks again.
 - **No second lock for official plugins in a folder that the user can write to:** whoever can write there can change the launcher beside them too.
 - **No plugin runs from a folder that another one may write to.** The one whose code could be changed is refused, at every start, and asks again later.
+- **What plugins may do with files:** nothing whose name begins with a dot, and never the home itself. They write no programs, no `.desktop` files, and
+  nothing in folders that programs, settings or services are started or read from. Asked at every start. A project with a Makefile can still be
+  changed, and the question says so.
+- **A plugin that is switched on again must lie in the same folder as when the user agreed,** or it asks again. While it is off its folder isn't held
+  open, so that a disk can be unmounted.
 - **A yes counts only for what the question showed:** this folder, these permissions, and what was said about old data.
 - **A plugin whose folder is a link into the Nix store asks again when a new configuration gives it another folder.** Its data stays. A list of
   permissions in the settings may come later, if somebody needs it.
