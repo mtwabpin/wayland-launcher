@@ -1,7 +1,7 @@
 //! Draws a moving picture for the launcher's window, which asks for each frame: see `launcher_shader::preview`.
 use launcher_shader::dmabuf::{Buffer, Maker, open};
 use launcher_shader::preview::{Ask, Gone, Scene, Tell, Wire};
-use launcher_shader::{Canvas, Frame, Gallery, Look, Part, Photo, Renderer, START, Shader, Source, Studio, date, photo};
+use launcher_shader::{Canvas, Frame, Gallery, Look, Part, Photo, Pointer, Renderer, START, Shader, Source, Studio, date, photo};
 use rustix::fs::MemfdFlags;
 use std::fs::File;
 use std::os::fd::{AsFd, OwnedFd};
@@ -205,7 +205,7 @@ impl Preview {
 fn frame<'a>(scene: &'a Scene, look: &'a Look, c: &'a Compiled, time: f64) -> Frame<'a> {
     Frame {
         width: scene.width, height: scene.height, time, date: date(None), scale: scene.scale, look, params: &scene.params, values: &scene.values,
-        photo: c.photo.as_ref(),
+        photo: c.photo.as_ref(), pointer: Pointer::default(),
     }
 }
 

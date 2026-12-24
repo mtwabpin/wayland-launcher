@@ -7,7 +7,7 @@ use crate::governor::Governor;
 use crate::pace::{MS, Ns, Pace, now};
 use khronos_egl::Surface as EglSurface;
 use launcher_shader::egl::Egl;
-use launcher_shader::{Canvas, Frame, Look, Part, Renderer, START, date};
+use launcher_shader::{Canvas, Frame, Look, Part, Pointer, Renderer, START, date};
 use std::collections::{BTreeMap, VecDeque};
 use std::os::fd::OwnedFd;
 use std::rc::Rc;
@@ -28,6 +28,8 @@ const BATCH: f64 = 8.0;
 const LONGEST: f64 = 7200.0;
 /// A still picture of a scene that follows the hour is drawn again this often.
 const STALE: Ns = 60_000 * MS;
+/// So long after the pointer has moved, a picture that asks for its age may still change.
+const SETTLE: Ns = 6_000 * MS;
 
 /// What is on it.
 #[derive(Clone)]
@@ -68,6 +70,30 @@ pub struct View {
     cost_so_far: f64,
     pub governor: Governor,
     pub stats: Stats,
+    /// It takes pointer input, because the shader has a use for it.
+    pub touchable: bool,
+    hand: Hand,
+}
+
+/// The pointer over this monitor, in points from its top left.
+#[derive(Default)]
+struct Hand {
+    at: Option<(f64, f64)>,
+    moved: Ns,
+    pressed: bool,
+    pulled: (f64, f64),
+    clicked: (f64, f64),
+    just_clicked: bool,
+    /// Something of this isn't drawn yet.
+    news: bool,
+}
+
+/// What a picture shows, apart from its scene. The same for all parts of it.
+#[derive(Clone, Copy)]
+struct Moment {
+    time: f64,
+    date: [f32; 4],
+    pointer: Pointer,
 }
 
 /// A picture that is only partly drawn.
@@ -75,8 +101,7 @@ struct Work {
     next_row: u32,
     /// Readable when the last batch is finished. None where the driver has no such thing: then it is finished already.
     fence: Option<OwnedFd>,
-    time: f64,
-    date: [f32; 4],
+    moment: Moment,
 }
 
 #[derive(Default)]
@@ -120,12 +145,43 @@ impl View {
         View {
             surface, layer, viewport, fraction, window: None, logical: (0, 0), scale: None, buffer: (0, 0), configured: false, dirty: true, waiting: None,
             scene: None, pace: Pace::default(), clock: START, seq: 0, canvas: None, canvas_full: false, work: None, ghost: None, cost: 0.0,
-            cost_so_far: 0.0, governor: Governor::default(), stats: Stats { since: now(), ..Stats::default() },
+            cost_so_far: 0.0, governor: Governor::default(), stats: Stats { since: now(), ..Stats::default() }, touchable: false, hand: Hand::default(),
         }
     }
 
     pub fn fence(&self) -> Option<&OwnedFd> {
         self.work.as_ref()?.fence.as_ref()
+    }
+
+    pub fn pointer_at(&mut self, x: f64, y: f64) {
+        self.hand.at = Some((x, y));
+        if self.hand.pressed {
+            self.hand.pulled = (x, y);
+        }
+        (self.hand.moved, self.hand.news) = (now(), true);
+    }
+
+    pub fn pointer_pressed(&mut self, down: bool) {
+        let Some(at) = self.hand.at.filter(|_| self.hand.pressed != down) else { return };
+        if down {
+            (self.hand.pulled, self.hand.clicked, self.hand.just_clicked) = (at, at, true);
+        }
+        (self.hand.pressed, self.hand.moved, self.hand.news) = (down, now(), true);
+    }
+
+    fn moment(&self) -> Moment {
+        let (h, height) = (&self.hand, self.buffer.1 as f32);
+        let scale = [self.buffer.0 as f64 / self.logical.0 as f64, self.buffer.1 as f64 / self.logical.1 as f64];
+        let pixels = |(x, y): (f64, f64)| [(x * scale[0]) as f32, height - (y * scale[1]) as f32];
+        let age = (now() - h.moved) as f32 / 1e9;
+        let pointer = match h.at {
+            Some(at) => {
+                let (pulled, clicked) = if h.clicked == (0.0, 0.0) { ([0.0; 2], [0.0; 2]) } else { (pixels(h.pulled), pixels(h.clicked)) };
+                Pointer { at: Some(pixels(at)), age, pressed: h.pressed, pulled, clicked, just_clicked: h.just_clicked }
+            }
+            None => Pointer::default(),
+        };
+        Moment { time: self.clock, date: date(None), pointer }
     }
 
     /// The rate asked for, before the governor has its say.
@@ -140,6 +196,9 @@ impl View {
         }
         let animated = scene.compiled.shader.animated && rules.moves && !self.governor.stopped();
         let stale = scene.compiled.shader.uses_date && rules.refresh;
+        // A shader that moves anyway shows the pointer with its next frame. A still one needs a frame for it, though never more a second.
+        let settling = scene.compiled.shader.uses_pointer_age && self.hand.at.is_some() && now() - self.hand.moved < SETTLE;
+        let touched = self.touchable && rules.moves && !self.governor.stopped() && (self.hand.news || settling);
         let fps = if self.ghost.is_some() { FADE_FPS.min(rules.max_fps) } else { self.governor.fps(self.asked(rules.max_fps)) };
         self.pace.cap = (1e9 / fps) as Ns;
         if self.pace.refresh == 0 {
@@ -149,7 +208,7 @@ impl View {
             // It may be hidden. A slider that moves quickly doesn't need more pictures than the monitor shows.
             Some((_, since)) if self.dirty => Next::At(since + 200 * MS),
             None if self.dirty => Next::At(0),
-            None if self.ghost.is_some() || animated => Next::At(self.pace.next()),
+            None if self.ghost.is_some() || animated || touched => Next::At(self.pace.next()),
             None if stale => Next::At(self.pace.last().unwrap_or(0) + STALE),
             _ => Next::Nothing,
         }
@@ -181,21 +240,22 @@ impl View {
             }
         }
         self.dirty = false;
-        let (time, date) = (self.clock, date(None));
+        let moment = self.moment();
+        (self.hand.news, self.hand.just_clicked) = (false, false);
         if careful {
             if self.canvas.as_ref().is_none_or(|c| (c.width, c.height) != self.buffer) {
                 self.canvas.take().into_iter().for_each(|c| c.delete(t.renderer));
                 self.canvas = Some(Canvas::new(t.renderer, self.buffer.0, self.buffer.1)?);
             }
             self.canvas_full = false;
-            self.work = Some(Work { next_row: 0, fence: None, time, date });
+            self.work = Some(Work { next_row: 0, fence: None, moment });
             self.batch(t, global);
             return Ok(false);
         }
         self.canvas.take().into_iter().for_each(|c| c.delete(t.renderer));
         self.canvas_full = false;
         unbind(t.renderer);
-        let timed = t.renderer.timed(|r| draw(r, t.look, t.values, &scene, self.buffer, self.density(), (time, date), 0..self.buffer.1, self.cost));
+        let timed = t.renderer.timed(|r| draw(r, t.look, t.values, &scene, self.buffer, self.density(), moment, 0..self.buffer.1, self.cost));
         if timed {
             t.timing.push_back((global, true));
         }
@@ -237,7 +297,7 @@ impl View {
         canvas.bind(t.renderer);
         let density = self.buffer.0 as f32 / self.logical.0 as f32;
         let started = now();
-        let timed = t.renderer.timed(|r| draw(r, t.look, t.values, scene, self.buffer, density, (work.time, work.date), from..to, self.cost));
+        let timed = t.renderer.timed(|r| draw(r, t.look, t.values, scene, self.buffer, density, work.moment, from..to, self.cost));
         work.fence = t.egl.fence(&t.renderer.gl);
         if work.fence.is_none() {
             t.renderer.finish(std::time::Duration::from_secs(4));
@@ -279,7 +339,7 @@ impl View {
                 // The one it was working on, if any, isn't complete. This one costs a whole picture in one go, but only when the user
                 // changes the wallpaper twice within a moment, or for a light shader.
                 let Ok(c) = Canvas::new(t.renderer, self.buffer.0, self.buffer.1) else { return };
-                draw(t.renderer, t.look, t.values, &scene, self.buffer, self.density(), (self.clock, date(None)), 0..self.buffer.1, self.cost);
+                draw(t.renderer, t.look, t.values, &scene, self.buffer, self.density(), self.moment(), 0..self.buffer.1, self.cost);
                 c
             }
         };
@@ -412,11 +472,12 @@ fn unbind(r: &Renderer) {
 /// Draws rows of a scene into the bound framebuffer, in jobs of about `STRIP` milliseconds.
 #[expect(clippy::too_many_arguments)]
 fn draw(
-    r: &Renderer, look: &Look, values: &BTreeMap<String, f32>, scene: &Scene, size: (u32, u32), scale: f32, (time, date): (f64, [f32; 4]),
+    r: &Renderer, look: &Look, values: &BTreeMap<String, f32>, scene: &Scene, size: (u32, u32), scale: f32, moment: Moment,
     rows: std::ops::Range<u32>, cost: f64,
 ) {
     let c = &scene.compiled;
-    let frame = Frame { width: size.0, height: size.1, time, date, scale, look, params: &scene.params, values, photo: c.photo.as_ref() };
+    let Moment { time, date, pointer } = moment;
+    let frame = Frame { width: size.0, height: size.1, time, date, scale, look, params: &scene.params, values, photo: c.photo.as_ref(), pointer };
     let whole = Part { x: 0, y: 0, width: size.0, height: size.1 };
     r.begin(&c.shader, &frame, whole, false);
     let step = ((size.1 as f64 * STRIP / cost.max(0.1)) as u32).max(1);
