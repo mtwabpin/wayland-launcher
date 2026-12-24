@@ -29,6 +29,8 @@ pub struct Saved {
     pub monitors: BTreeMap<String, Choice>,
     pub theme: Option<Theme>,
     pub power: Power,
+    /// The user wants pictures that stand still.
+    pub still: bool,
     /// Shaders that were started and haven't run well yet, and how often. One that takes the process down twice stays off.
     pub trying: BTreeMap<String, u32>,
 }

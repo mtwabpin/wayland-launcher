@@ -132,6 +132,7 @@ impl Provider for Tools {
     fn search(&self, query: &Query) -> Vec<Item> {
         let item = |id: &str, icon: &str, kind, title: String, subtitle: &str, action, more| Item {
             id: id.into(), title, subtitle: subtitle.into(), icon: Icon::Builtin(icon.into()), kind, matched: vec![], score: 2000, action, more,
+            choice: Default::default(),
             provider: String::new(),
         };
         if let Some(command) = shell_command(&query.text) {
@@ -141,11 +142,19 @@ impl Provider for Tools {
             };
             return vec![item("shell", "terminal", Kind::Command, title, "Runs in your shell, output goes into the log", action, vec![])];
         }
-        let (word, rest) = query.text.trim().split_once(' ').unwrap_or_default();
-        let Some(Ok(a)) = asked(word, rest).or_else(|| answer(&query.text, true)) else { return vec![] };
-        let more = a.more.into_iter().map(|(name, text)| (name, Action::Copy(text)));
-        let more = std::iter::once(("Keep in the log".into(), Action::Run(query.text.trim().into()))).chain(more).collect();
-        vec![item("answer", "sum", Kind::Answer, a.shown, &a.about, Action::Copy(a.copied), more)]
+        let text = query.text.trim();
+        let (word, rest) = text.split_once(' ').unwrap_or_default();
+        let (a, line) = match asked(word, rest) {
+            Some(Ok(a)) => (a, text),
+            _ => {
+                let Some(Ok(a)) = answer(text, true) else { return vec![] };
+                // Of "1000 * 1.5 +" only the finished part can be run.
+                let parts = text.char_indices().rev().map(|(i, c)| text[..i + c.len_utf8()].trim_end());
+                (a, parts.into_iter().find(|part| answer(part, false).is_some()).unwrap_or(text))
+            }
+        };
+        let more = std::iter::once(("Copy".into(), a.copied)).chain(a.more).map(|(name, text)| (name, Action::Copy(text))).collect();
+        vec![item("answer", "sum", Kind::Answer, a.shown, &a.about, Action::Run(line.into()), more)]
     }
 
     fn accepts(&self, line: &str) -> bool {
@@ -204,7 +213,9 @@ mod tests {
         let tools = tools();
         let first = |text: &str| tools.search(&Query::new(text)).into_iter().next();
         let item = first("1000 * 1.5 +").unwrap();
-        assert_eq!((item.title.as_str(), item.score, item.action), ("1,500", 2000, Action::Copy("1500".into())));
+        assert_eq!((item.title.as_str(), item.score, item.action), ("1,500", 2000, Action::Run("1000 * 1.5".into())));
+        assert_eq!(item.more, [("Copy".into(), Action::Copy("1500".into()))]);
+        assert_eq!(first("5 mi to km").unwrap().more.len(), 2);
         assert_eq!(first("$ ls  -l").unwrap().action, Action::Run("$ ls  -l".into()));
         assert_eq!(first("$").unwrap().action, Action::Fill("$ ".into()));
         assert_eq!((first("firefox"), first(""), first("1/0")), (None, None, None));

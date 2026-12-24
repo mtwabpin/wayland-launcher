@@ -16,6 +16,8 @@ use std::time::Duration;
 const MAX_LINE: u64 = 64 * 1024;
 /// How long a client may take to send a line, or to read an answer.
 const TIME: Duration = Duration::from_secs(5);
+/// How long `show` and `toggle` wait for the keyboard.
+const READY: Duration = Duration::from_millis(200);
 const MAX_CLIENTS: usize = 32;
 /// Clients that wait for a command to finish are counted apart: they may wait for hours, and must not keep the key from working.
 const MAX_WAITING: usize = 64;
@@ -88,7 +90,7 @@ impl Claim {
         let new = self.socket.with_extension("new");
         let _ = fs::remove_file(&new);
         let listen = || {
-            let listener = UnixListener::bind(&new)?;
+            let listener = crate::ipc::near(&new, |p| UnixListener::bind(p))?;
             fs::set_permissions(&new, Permissions::from_mode(0o600))?;
             let about = fs::metadata(&new)?;
             fs::rename(&new, &self.socket)?;
@@ -227,11 +229,19 @@ pub fn start(claim: Claim, engine: &Arc<Engine>) -> Result<(), Error> {
     Ok(())
 }
 
+/// Whoever asked may type as soon as we answer, so the window must have the keyboard by then. A compositor that never gives it can't hold us up.
+fn shown(engine: &Engine, event: Event) {
+    let (ready, wait) = std::sync::mpsc::sync_channel(1);
+    engine.send(event);
+    engine.send(Event::Ready(ready));
+    let _ = wait.recv_timeout(READY);
+}
+
 fn answer(engine: &Arc<Engine>, request: Request, client: &mut Client) -> Response {
     let mut text = String::new();
     match request {
-        Request::Toggle { token } => engine.send(Event::Toggle { token }),
-        Request::Show { token, text } => engine.send(Event::Show { token, text }),
+        Request::Toggle { token } => shown(engine, Event::Toggle { token }),
+        Request::Show { token, text } => shown(engine, Event::Show { token, text }),
         Request::Hide => engine.send(Event::Hide),
         Request::Quit => {
             let engine = engine.clone();
@@ -303,6 +313,29 @@ mod tests {
         (engine, events)
     }
 
+    /// Around the limit of 107 bytes, and far beyond. The new socket has a shorter name than the final one, so there was one length at which the
+    /// launcher ran and nobody could reach it.
+    #[test]
+    fn long_paths() {
+        let dir = Folder::new();
+        let base = dir.socket().parent().unwrap().to_path_buf();
+        for length in (100..=112usize).chain([200]) {
+            let name = "launcher-wayland-0.sock";
+            // Not where the folder for temporary files is long itself.
+            let Some(fill @ 1..) = length.checked_sub(base.as_os_str().len() + name.len() + 2) else { continue };
+            let deep = base.join("x".repeat(fill));
+            fs::create_dir(&deep).unwrap();
+            fs::set_permissions(&deep, Permissions::from_mode(0o700)).unwrap();
+            let socket = deep.join(name);
+            assert_eq!(socket.as_os_str().len(), length);
+            let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Echo)]);
+            start(claim_at(socket.clone()).unwrap(), &engine).unwrap();
+            let status = Connection::open_at(&socket).and_then(|mut c| c.ask::<_, Response>(&Request::Status, Some(TIME)));
+            assert!(status.is_ok_and(|s| s.ok), "{length}");
+            assert!(matches!(claim_at(socket), Err(Error::Running)));
+        }
+    }
+
     #[test]
     fn requests() {
         let dir = Folder::new();
@@ -312,8 +345,22 @@ mod tests {
         let token = Some("abc".to_string());
         assert!(dir.ask(&Request::Toggle { token: token.clone() }).ok);
         assert!(matches!(events.try_recv(), Ok(Event::Toggle { token: t }) if t == token));
+        assert!(matches!(events.try_recv(), Ok(Event::Ready(_))));
         assert!(dir.ask(&Request::Show { token: None, text: Some("fire".into()) }).ok);
         assert!(matches!(events.try_recv(), Ok(Event::Show { token: None, text: Some(t) }) if t == "fire"));
+        // The answer waits for the window, which has the keyboard after 50 ms here.
+        let ready = events.try_recv();
+        assert!(matches!(ready, Ok(Event::Ready(_))));
+        let start = std::time::Instant::now();
+        std::thread::scope(|s| {
+            let client = s.spawn(|| (dir.ask(&Request::Toggle { token: None }).ok, start.elapsed()));
+            assert!(matches!(events.recv_blocking(), Ok(Event::Toggle { .. })));
+            let Ok(Event::Ready(ready)) = events.recv_blocking() else { panic!("no question") };
+            std::thread::sleep(Duration::from_millis(50));
+            ready.send(()).unwrap();
+            let (ok, time) = client.join().unwrap();
+            assert!(ok && time >= Duration::from_millis(50), "{time:?}");
+        });
         assert!(!dir.ask(&Request::Status).visible);
         engine.opened();
         assert!(dir.ask(&Request::Status).visible);

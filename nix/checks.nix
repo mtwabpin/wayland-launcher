@@ -33,9 +33,12 @@ let
   plugin = pkgs.linkFarm "planted-plugin" {
     "plugin.toml" = (pkgs.formats.toml { }).generate "plugin.toml" {
       id = "planted"; name = "Planted"; version = "1.0.0"; api = 1; main = "main.lua"; about = "For the test";
+      events = [ "start" "opened" ];
       command = [ { name = "hello"; about = "Says hello"; } ];
     };
     "main.lua" = pkgs.writeText "main.lua" ''
+      on("start", function() end)
+      on("opened", function() end)
       command("hello", function(args)
         store.set("times", (store.get("times") or 0) + 1)
         log("hello " .. args[1] .. ", " .. store.get("times") .. " time, " .. (io and "with" or "without") .. " files")
@@ -115,8 +118,9 @@ in
     '';
   };
 
-  # The finished package in a virtual machine with a compositor: it starts with the session, reads its settings, runs a plugin, and an app it opens gets a
-  # systemd scope of its own, so that the app outlives it. This one compiles the launcher, if the cache doesn't have it.
+  # The finished package in a virtual machine with a compositor: it starts with the session, reads its settings, runs no plugin before the user
+  # agreed, and an app it opens gets a systemd scope of its own, so that the app outlives it. This one compiles the launcher, if the cache
+  # doesn't have it.
   real = pkgs.testers.runNixOSTest {
     name = "${name}-real";
     nodes.machine = {
@@ -125,10 +129,12 @@ in
       hardware.graphics.enable = true;
       users.users.somebody = { isNormalUser = true; uid = 1000; linger = true; };
       environment.systemPackages = [
+        pkgs.acct
         (pkgs.writeShellScriptBin "planted" "exec ${pkgs.coreutils}/bin/sleep 1000")
         (pkgs.makeDesktopItem { name = "org.example.Planted"; desktopName = "Planted"; exec = "planted"; })
       ];
-      programs.${name} = { enable = true; settings = { plugins = true; aliases.pl = "open Planted"; }; };
+      programs.${name} = { enable = true; settings.aliases.pl = "open Planted"; };
+      specialisation.plugins.configuration.programs.${name}.settings.plugins = true;
       systemd.user.targets.compositor.unitConfig = { BindsTo = "graphical-session.target"; Wants = "graphical-session.target"; };
       systemd.user.services.sway = {
         path = [ pkgs.bash ];
@@ -137,31 +143,63 @@ in
       };
     };
     testScript = ''
-      def user(command): return machine.succeed(f"su - somebody -c 'export XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1; {command}'").strip()
+      def user(command, do=machine.succeed): return do(f"su - somebody -c 'export XDG_RUNTIME_DIR=/run/user/1000; export WAYLAND_DISPLAY=wayland-1; {command}'").strip()
+      def run(line, do=machine.succeed): return user(f"${name} run --wait \"{line}\" 2>&1", do)
+      def ready(): user("until ${name} status; do sleep 0.2; done", lambda c: machine.succeed(c, timeout=120))
+      def open_and_hide(): user("${name} toggle; sleep 2; ${name} hide")
+      def workers(): return int(machine.succeed("lastcomm -f /tmp/processes ${name}-worker | wc -l"))
 
       machine.wait_for_unit("user@1000.service")
+      # The kernel notes every process that ends. A plugin's worker lives too short to be seen.
+      machine.succeed("touch /tmp/processes && accton /tmp/processes")
+      user("mkdir -p ~/.local/share/${name}/plugins && cp -rL --no-preserve=mode ${plugin} ~/.local/share/${name}/plugins/planted")
       user("systemctl --user start sway")
-      machine.wait_until_succeeds("su - somebody -c 'XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1 ${name} status'", timeout=120)
-      print(user("${name} status; systemctl --user status ${name} --no-pager"))
+      ready()
 
-      # A plugin in its sandbox.
-      folder = "~somebody/.local/share/${name}/plugins/planted"
-      machine.succeed(f"install -d -o somebody {folder} && cp ${plugin}/* {folder}/")
-      user("${name} run --wait \"plugin reload\"; ${name} run --wait \"plugin allow planted\"")
-      said = user("${name} run --wait \"hello VM\"")
-      assert said == "hello VM, 1 time, without files", said
+      with subtest("plugins are off, those in the user's folder and the bundled ones"):
+          for line in ["plugin", "plugin allow planted", "plugin add todo"]:
+              assert "Plugins are off" in run(line, machine.fail)
+          run("hello VM", machine.fail)
+          open_and_hide()
+          assert workers() == 0
 
-      # Through an alias from the settings.
-      user("${name} run --wait pl")
-      machine.wait_until_succeeds("pgrep -f '[s]leep 1000'", timeout=30)
-      app = machine.succeed("pgrep -f '[s]leep 1000'").strip()
-      group = machine.succeed(f"cat /proc/{app}/cgroup").strip()
-      print(group)
-      user("systemctl --user restart ${name}")
-      user("systemctl --user stop ${name}")
-      machine.succeed(f"kill -0 {app}")
-      print(machine.succeed("journalctl _UID=1000 --no-pager | grep -i ${name} | tail -20"))
-      assert "/app-${name}-org.example.Planted-" in group, group
+      with subtest("with the setting, none runs before the user agreed"):
+          machine.succeed("/run/current-system/specialisation/plugins/bin/switch-to-configuration test")
+          user("systemctl --user restart ${name}")
+          ready()
+          plugins = run("plugin")
+          for bundled in "${toString (lib.attrNames (builtins.readDir ../plugins))}".split():
+              assert bundled in plugins, plugins
+          open_and_hide()
+          assert workers() == 0
+
+      with subtest("a bundled one asks for its permission first, then runs, also after a restart"):
+          assert "not allowed" in run("plugin add todo")
+          run("todo buy milk", machine.fail)
+          open_and_hide()
+          assert workers() == 0
+          run("plugin allow todo")
+          assert run("todo buy milk") == "Added to your list: today"
+          assert workers() > 0
+          user("systemctl --user restart ${name}")
+          ready()
+          assert run("todo feed the cat tomorrow") == "Added to your list: tomorrow"
+
+      with subtest("one from the user's folder does the same, without access to files"):
+          run("plugin allow planted")
+          said = run("hello VM")
+          assert said == "hello VM, 1 time, without files", said
+          assert workers() > 0
+
+      with subtest("an app has a scope of its own and outlives the launcher"):
+          run("pl") # through an alias from the settings
+          machine.wait_until_succeeds("pgrep -f '[s]leep 1000'", timeout=30)
+          app = machine.succeed("pgrep -f '[s]leep 1000'").strip()
+          group = machine.succeed(f"cat /proc/{app}/cgroup").strip()
+          assert "/app-${name}-org.example.Planted-" in group, group
+          user("systemctl --user restart ${name}")
+          user("systemctl --user stop ${name}")
+          machine.succeed(f"kill -0 {app}")
     '';
   };
 }

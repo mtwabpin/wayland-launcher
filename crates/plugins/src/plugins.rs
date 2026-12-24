@@ -185,6 +185,7 @@ fn offer(p: Plugin) -> Item {
         id: format!("{}:add:{}", crate::ID, p.id),
         matched: vec![],
         more: vec![],
+        choice: Default::default(), // It only asks for the permissions.
         provider: crate::ID.into(),
     }
 }

@@ -3,7 +3,7 @@
 use crate::wake::Wake;
 use khronos_egl as gl_api;
 use launcher_shader::egl::{Api, Egl, load_gl};
-use launcher_shader::{Choice, Frame, Gallery, Look, Photo, Renderer, START, Shader, Source, date, photo};
+use launcher_shader::{Choice, Frame, Gallery, Look, Photo, Pointer, Renderer, START, Shader, Source, date, photo};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -93,7 +93,7 @@ fn compile(r: &Renderer, gallery: &Gallery, job: &Job) -> Result<Compiled, Strin
         let photo = photo::load_for(r, &shader, file.as_deref(), 2 * job.size.0.max(job.size.1))?;
         let frame = Frame {
             width: job.size.0, height: job.size.1, time: START, date: date(None), scale: 1.0, look: &job.look, params: &job.params,
-            values: &BTreeMap::new(), photo: photo.as_ref(),
+            values: &BTreeMap::new(), photo: photo.as_ref(), pointer: Pointer::default(),
         };
         // This also makes the driver finish the machine code, which it otherwise does when a shader first draws.
         match r.cost(&shader, &frame) {

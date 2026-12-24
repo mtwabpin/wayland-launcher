@@ -31,6 +31,8 @@ struct Inner {
     entry: Entry,
     /// Not in the log: removed by the user, or only the first half of a pipe.
     hidden: bool,
+    /// Never written to the disk.
+    private: bool,
     /// The window needs the whole entry. Otherwise `changes` by block number are enough.
     whole: bool,
     changes: BTreeMap<usize, Change>,
@@ -64,8 +66,8 @@ impl Inner {
 }
 
 impl Running {
-    pub(crate) fn new(shared: Arc<Shared>, entry: Entry, hidden: bool) -> Arc<Running> {
-        let inner = Inner { entry, hidden, whole: false, changes: BTreeMap::new(), helper: false, saved: Instant::now() };
+    pub(crate) fn new(shared: Arc<Shared>, entry: Entry, hidden: bool, private: bool) -> Arc<Running> {
+        let inner = Inner { entry, hidden, private, whole: false, changes: BTreeMap::new(), helper: false, saved: Instant::now() };
         Arc::new(Running {
             id: inner.entry.id,
             shared,
@@ -78,7 +80,7 @@ impl Running {
 
     pub(crate) fn scratch(&self) -> Arc<Running> {
         let entry = Entry { blocks: vec![], ..self.entry() };
-        Running::new(self.shared.clone(), entry, true)
+        Running::new(self.shared.clone(), entry, true, true)
     }
 
     pub(crate) fn block(self: &Arc<Self>, block: Block) -> usize {
@@ -148,11 +150,17 @@ impl Running {
                 me.flush(&mut inner);
                 if inner.saved.elapsed() > SAVE && !inner.hidden {
                     inner.saved = Instant::now();
-                    me.shared.store.save(&inner.entry);
+                    me.save(&inner);
                 }
             }
         };
         inner.helper = std::thread::Builder::new().name("output".into()).spawn(help).is_ok();
+    }
+
+    fn save(&self, inner: &Inner) {
+        if !inner.private {
+            self.shared.store.save(&inner.entry);
+        }
     }
 
     fn flush(&self, inner: &mut Inner) {
@@ -180,12 +188,13 @@ impl Running {
             _ if self.stopped() => State::Stopped,
             Ok(()) => State::Done,
             Err(error) => {
+                let error = crate::sentence(&error);
                 inner.entry.blocks.push(Block::Text(error.lines().map(|l| Line::toned(l, Tone::Error)).collect()));
                 State::Failed(clean(&error))
             }
         };
         if !inner.hidden {
-            self.shared.store.save(&inner.entry);
+            self.save(inner);
             self.shared.send(Event::Entry(Arc::new(inner.entry.clone())));
         }
         self.shared.running.lock().unwrap().remove(&self.id);
@@ -223,7 +232,7 @@ impl Running {
     pub(crate) fn again(self: &Arc<Self>) {
         let mut inner = self.lock();
         if inner.entry.state == State::Running && !inner.hidden {
-            self.shared.store.save(&inner.entry);
+            self.save(&inner);
             self.whole(&mut inner);
         }
     }

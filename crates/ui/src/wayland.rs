@@ -10,6 +10,9 @@ use wayland_client::{
     globals::{GlobalListContents, registry_queue_init},
     protocol::{wl_callback::{self, WlCallback}, wl_compositor::WlCompositor, wl_keyboard, wl_region::WlRegion, wl_registry, wl_seat, wl_surface::WlSurface},
 };
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
+    zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1, zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
+};
 use wayland_protocols::{
     ext::background_effect::v1::client::{
         ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
@@ -29,6 +32,17 @@ pub struct Wayland {
     seat: Option<wl_seat::WlSeat>,
     activation: Option<XdgActivationV1>,
     effects: Option<ExtBackgroundEffectManagerV1>,
+    inhibit: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
+}
+
+/// While it exists, the compositor's own shortcuts are off in our window.
+pub struct ShortcutsOff(ZwpKeyboardShortcutsInhibitorV1, Connection);
+
+impl Drop for ShortcutsOff {
+    fn drop(&mut self) {
+        self.0.destroy();
+        let _ = self.1.flush();
+    }
 }
 
 #[derive(Default)]
@@ -56,6 +70,7 @@ impl Wayland {
             compositor: globals.bind(&handle, 1..=5, ()).ok()?,
             activation: globals.bind(&handle, 1..=1, ()).ok(),
             effects: globals.bind(&handle, 1..=1, ()).ok(),
+            inhibit: globals.bind(&handle, 1..=1, ()).ok(),
             seat,
             connection,
             queue: Mutex::new((queue, state)),
@@ -70,6 +85,11 @@ impl Wayland {
             let (queue, state) = &mut *queue;
             let _ = queue.dispatch_pending(state);
         }
+    }
+
+    pub fn shortcuts_off(&self, surface: &WlSurface) -> Option<ShortcutsOff> {
+        let inhibitor = self.inhibit.as_ref()?.inhibit_shortcuts(surface, self.seat.as_ref()?, &self.handle, ());
+        Some(ShortcutsOff(inhibitor, self.connection.clone()))
     }
 
     /// From now until `shown`: whether the picture that is drawn next has been on the screen.
@@ -192,6 +212,8 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(_: &mut State, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<State>) {}
 }
 
+delegate_noop!(State: ZwpKeyboardShortcutsInhibitManagerV1);
+delegate_noop!(State: ignore ZwpKeyboardShortcutsInhibitorV1);
 delegate_noop!(State: WlCompositor);
 delegate_noop!(State: WlRegion);
 delegate_noop!(State: XdgActivationV1);

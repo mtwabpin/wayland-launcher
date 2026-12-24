@@ -77,7 +77,12 @@ impl Settings {
         }
         for folder in &self.folders {
             let path = folder.join(FILE);
-            if let Some(text) = read(&path, &mut out.problems) {
+            let before = out.problems.len();
+            let text = read(&path, &mut out.problems);
+            if text.is_none() && out.problems.len() > before {
+                out.config.plugins = false; // Perhaps it says so.
+            }
+            if let Some(text) = text {
                 let name = if folder == self.folder() { FILE.into() } else { paths::short(&path) };
                 read_config(name, &text, &mut out);
             }
@@ -254,7 +259,10 @@ fn entries<'v, 't>(table: &'v DeTable<'t>) -> Vec<(&'v Spanned<std::borrow::Cow<
 
 fn read_config(name: String, text: &str, out: &mut Loaded) {
     let Loaded { config, themes, problems, theme: named, .. } = out;
+    let before = problems.len();
     let (mut file, table) = File::parse(name, text, problems);
+    // Parts of a broken file are lost. If one of them may have been about plugins, they are off.
+    let doubtful = file.problems.len() > before && text.contains("plugins");
     for (key, value) in entries(&table) {
         let name: &str = key.get_ref();
         match name {
@@ -288,9 +296,24 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                     None => file.wrong(name, value, "a command such as \"foot -e\" or a list of words"),
                 }
             }
+            "web_search" => {
+                let expected = "an address such as \"https://duckduckgo.com/?q=%s\" with one %s for the words, or \"\" for none";
+                match file.text(name, value, expected) {
+                    Some(t) if t.is_empty() || searches(&t) => config.web_search = t,
+                    Some(_) => file.wrong(name, value, expected),
+                    None => {}
+                }
+            }
+            "clipboard" => match value.get_ref() {
+                DeValue::Boolean(b) => config.clipboard = *b,
+                _ => file.wrong(name, value, "true or false"),
+            },
             "plugins" => match value.get_ref() {
                 DeValue::Boolean(b) => config.plugins = *b,
-                _ => file.wrong(name, value, "true or false"),
+                _ => {
+                    config.plugins = false; // Whoever writes "no" or 0 wants them off.
+                    file.wrong(name, value, "true or false");
+                }
             },
             "aliases" => {
                 let Some(table) = file.table(name, value) else { continue };
@@ -320,9 +343,18 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                     }
                 }
             }
-            _ => file.unknown(key, "", &["theme", "glass", "results", "terminal", "plugins", "aliases", "wallpaper"]),
+            _ => file.unknown(key, "", &["theme", "glass", "results", "terminal", "web_search", "clipboard", "plugins", "aliases", "wallpaper"]),
         }
     }
+    if doubtful {
+        config.plugins = false;
+    }
+}
+
+/// An address that a browser gets as it is, apart from the words.
+fn searches(address: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || ":/?=._~%+,@#-&".contains(c);
+    address.starts_with("https://") && address.matches("%s").count() == 1 && address.chars().all(plain)
 }
 
 fn read_themes(folder: &Path, out: &mut Loaded) {
@@ -444,11 +476,26 @@ mod tests {
         assert_eq!(format!("{:?}", c.aliases), r#"{"a": "x", "b": "z && y", "gs": "$ git status | cat 'x"}"#);
         assert_eq!((c.wallpaper.max_fps, c.wallpaper.battery, c.wallpaper.idle), (30, OnBattery::Slow, 0));
         assert_eq!(p.read("terminal = ['foot', '-e']").config.terminal, ["foot", "-e"]);
+        assert!(p.read("clipboard = true").config.clipboard && p.read("clipboard = 1").problems[0].contains("true or false, not 1"));
+        for (address, fine) in [
+            ("", true), ("https://a.example/find?q=%s&l=en", true), ("http://a.example/?q=%s", false), ("https://a.example/", false),
+            ("https://a.example/?q=%s%s", false), ("https://a.example/?q=%s x", false), ("https://a.example/?q=%s\\u0007", false),
+        ] {
+            let l = p.read(&format!("web_search = \"{address}\""));
+            assert_eq!((l.problems.is_empty(), l.config.web_search == address), (fine, fine), "{address} {:?}", l.problems);
+        }
         // Only a plain `true` switches plugins on.
         assert!(p.read("plugins = true").config.plugins && !p.read("").config.plugins);
         for wrong in ["'true'", "1", "'on'", "[true]"] {
             let l = p.read(&format!("plugins = {wrong}"));
             assert!(!l.config.plugins && l.problems[0].contains("true or false"), "{wrong} {:?}", l.problems);
+        }
+        // Nor does a file whose words about them may be lost, whatever another file or the start says.
+        for broken in ["plugins = flase", "plugins = true\nplugins = false", "glass = \nplugins = true", "plugins: false"] {
+            let mut l = Loaded { themes: Theme::built_in(), ..Loaded::default() };
+            l.config.plugins = true;
+            read_config("a.toml".into(), broken, &mut l);
+            assert!(!l.config.plugins && !l.problems.is_empty(), "{broken} {:?}", l.problems);
         }
     }
 

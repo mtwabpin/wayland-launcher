@@ -44,6 +44,10 @@ fn main() {
         match event {
             Event::Quit => break,
             Event::Entry(_) | Event::Config(_) => continue,
+            Event::Ready(ready) => {
+                let _ = ready.send(()); // At once, like a window that has the keyboard.
+                continue;
+            }
             Event::Show { .. } => engine.opened(),
             Event::Hide => engine.closed(),
             _ => {}

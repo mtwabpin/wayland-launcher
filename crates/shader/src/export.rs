@@ -1,6 +1,6 @@
 //! Pictures from shaders, with no window and no compositor: images as files, thumbnails.
 use crate::egl::{Egl, Target};
-use crate::{Canvas, Frame, Gallery, Look, Part, Photo, Renderer, START, Shader, date, photo};
+use crate::{Canvas, Frame, Gallery, Look, Part, Photo, Pointer, Renderer, START, Shader, date, photo};
 use png::{BitDepth, ColorType, DeflateCompression, Filter};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -60,6 +60,7 @@ impl Studio {
         let time = order.at.or(shader.header.still).unwrap_or(START);
         let frame = Frame {
             width, height, time, date: date(order.hour), scale: 1.0, look: &order.look, params: &order.params, values: &order.values, photo,
+            pointer: Pointer::default(),
         };
         r.cost(shader, &frame)?;
         let band = (BAND / width).clamp(1, height);

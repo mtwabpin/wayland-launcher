@@ -11,7 +11,7 @@ pub fn outside(event: &Event) {
             let (url, token) = (url.clone(), activation.token.clone());
             let open = move || {
                 if let Err(why) = launcher_apps::open_url(&url, token.as_deref()) {
-                    launcher_desktop::notify("The link didn't open", &why);
+                    launcher_desktop::notify("The link didn't open", &launcher_core::sentence(&why));
                 }
             };
             if let Err(e) = std::thread::Builder::new().spawn(open) {

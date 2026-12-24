@@ -50,6 +50,8 @@ struct Pending {
 /// Its entry in the log, counting while the window is open. Dropping `_done` ends the entry.
 struct Live {
     out: Output,
+    /// The count, with a line of small type after it. Other commands of the same line may have written before it.
+    block: usize,
     _done: Sender<()>,
 }
 
@@ -260,7 +262,7 @@ impl Timers {
                     next = next.min(left);
                 }
                 if visible && let Some(live) = &p.live {
-                    live.out.set(0, Block::Big(p.count(clock)));
+                    live.out.set(live.block, Block::Big(p.count(clock)));
                     // Until the digits change.
                     next = next.min(if left > 0 { (left - 1) % 1000 + 1 } else { 1000 - -left % 1000 });
                 }
@@ -299,12 +301,14 @@ impl Timers {
             _ => (format!("{title}: time is up"), format!("{} from {}, over at {}{late}", p.length(), at(p.saved.start, clock), at(p.saved.due, clock))),
         };
         if let Some(live) = &p.live {
-            live.out.set(0, plain("Time is up", Tone::Good));
+            live.out.set(live.block, plain(&news, Tone::Good));
+            live.out.set(live.block + 1, plain(&details, Tone::Dim));
+        } else {
+            let out = engine.entry(&p.saved.line, Source::Timer);
+            out.block(plain(&news, Tone::Good));
+            out.dim(&details);
+            engine.finish(&out, Ok(()));
         }
-        let out = engine.entry(&p.saved.line, Source::Timer);
-        out.block(plain(&news, Tone::Good));
-        out.dim(&details);
-        engine.finish(&out, Ok(()));
         let text = if p.saved.what == What::Reminder { details } else { format!("Time is up: {details}") };
         engine.send(Event::Notify { title, text });
     }
@@ -368,11 +372,13 @@ impl Timers {
         {
             let mut list = self.list.lock().unwrap();
             let clock = Clock::now();
-            let Some(p) = list.pending.iter_mut().find(|p| p.saved.id == id) else { return };
-            out.block(Block::Big(p.count(clock)));
+            let Some(p) = list.pending.iter_mut().find(|p| p.saved.id == id) else {
+                return out.forget(); // It rang or was stopped just now.
+            };
+            let block = out.block(Block::Big(p.count(clock)));
             let name = if p.saved.name.is_empty() { String::new() } else { format!("{}, ", capital(&p.saved.name)) };
             out.dim(&if p.saved.what == What::Stopwatch { format!("{name}since {}", at(p.saved.start, clock)) } else { format!("{name}until {}", at(p.saved.due, clock)) });
-            p.live = Some(Live { out: out.clone(), _done: done });
+            p.live = Some(Live { out: out.clone(), block, _done: done });
         }
         self.wake();
         let me = Arc::downgrade(self);
@@ -439,7 +445,7 @@ impl Timers {
                 },
                 action: Action::Fill(format!("timer stop {title}")),
                 more: vec![("Stop".into(), Action::Run(format!("timer stop {title}")))],
-                title: capital(&title), icon: Icon::Builtin("command".into()), kind: Kind::Command, matched: vec![], score: 0, provider: String::new(),
+                title: capital(&title), icon: Icon::Builtin("command".into()), kind: Kind::Command, matched: vec![], score: 0, choice: Default::default(), provider: String::new(),
             }
         };
         out.block(Block::List(all.iter().map(item).collect()));
@@ -451,8 +457,8 @@ fn end(p: &Pending) {
     let clock = Clock::now();
     if let Some(live) = &p.live {
         match p.saved.what {
-            What::Stopwatch => live.out.set(0, Block::Big(p.count(clock))),
-            _ => live.out.set(0, plain(&format!("Stopped with {} left", p.count(clock)), Tone::Normal)),
+            What::Stopwatch => live.out.set(live.block, Block::Big(p.count(clock))),
+            _ => live.out.set(live.block, plain(&format!("Stopped with {} left", p.count(clock)), Tone::Normal)),
         }
     }
 }
@@ -656,8 +662,10 @@ mod tests {
         assert_eq!(t.saved(), ["tea"]);
         running.join().unwrap().unwrap();
         assert!((1950..2400).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
-        wait(|| t.newest().source == Source::Timer && t.newest().state == State::Done);
-        assert!(t.newest().text().starts_with("Tea: time is up\n2 s from "), "{}", t.newest().text());
+        // The same entry says so, there is no second one.
+        let log = t.engine.log(None, 10);
+        assert_eq!((log.len(), &log[0].state, log[0].blocks.len()), (1, &State::Done, 2));
+        assert!(log[0].text().starts_with("Tea: time is up\n2 s from "), "{}", log[0].text());
         // The window saw it count.
         let mut seen = vec![];
         let mut notes = 0;
@@ -670,6 +678,12 @@ mod tests {
         }
         assert_eq!((seen, notes), (vec!["0:02".into(), "0:01".into()], 1));
         assert!(t.saved().is_empty());
+
+        // After another command on the same line, whose answer stays.
+        let out = t.engine.entry("calc 6*7 && timer 1s", Source::User);
+        out.big("42");
+        t.timers.run("timer", "1s", "timer 1s", &out).unwrap();
+        assert!(t.newest().text().starts_with("42\n1 s timer: time is up\n1 s from "), "{}", t.newest().text());
     }
 
     #[test]

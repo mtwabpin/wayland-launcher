@@ -1,15 +1,20 @@
 //! Made-up apps and commands for `check.sh`, so that the window can be tried without the other parts. Not in release builds.
+mod pages;
+
 use launcher_core::{
-    Action, Activation, After, Block, Call, Engine, Event, Icon, Item, Kind, Line, Output, Provider, Query, Span, Tone, config::Config, store::Memory,
+    Action, Activation, After, Block, Call, Engine, Event, Icon, Item, Kind, Line, Output, PageEvent, Provider, Query, Span, Tone, config::Config, store::Memory, theme::Theme,
 };
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::sync::{Arc, OnceLock, Weak};
+use std::{path::PathBuf, time::Duration};
 
 pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
-    Engine::new(Config::default(), Arc::new(Memory::default()), vec![Arc::new(Sample(icons))])
+    let wanted = std::env::var("SAMPLE_THEME").unwrap_or_default();
+    let theme = Theme::built_in().into_iter().find(|t| t.name == wanted).unwrap_or_default();
+    Engine::new(Config { theme, ..Config::default() }, Arc::new(Memory::default()), vec![Arc::new(Sample(icons, OnceLock::new()))])
 }
 
-struct Sample(PathBuf);
+struct Sample(PathBuf, OnceLock<Weak<Engine>>);
 
 const APPS: [(&str, &str); 12] = [
     ("Firefox", "Web browser"),
@@ -39,6 +44,7 @@ impl Sample {
             score,
             action: Action::Activate(json!(name)),
             more: vec![],
+            choice: Default::default(),
             provider: String::new(),
         }
     }
@@ -47,6 +53,22 @@ impl Sample {
 impl Provider for Sample {
     fn id(&self) -> &str {
         "sample"
+    }
+    fn start(&self, engine: Weak<Engine>) {
+        let _ = self.1.set(engine);
+    }
+    fn page_event(&self, page: u64, event: PageEvent) {
+        println!("page {event:?}");
+        if let (Some(card), Some(engine)) = (pages::answer(&event), self.1.get().and_then(Weak::upgrade)) {
+            engine.card("sample", page, card);
+        }
+        if let (PageEvent::Button(button), Some(engine)) = (event, self.1.get().and_then(Weak::upgrade))
+            && button == "clear"
+        {
+            engine.send(Event::Hide);
+            std::thread::sleep(Duration::from_secs(1));
+            engine.send(Event::Show { token: None, text: None });
+        }
     }
     fn search(&self, query: &Query) -> Vec<Item> {
         let text = query.text.trim().to_lowercase();
@@ -66,6 +88,7 @@ impl Provider for Sample {
             score,
             action: Action::Run(query.text.clone()),
             more: vec![],
+            choice: Default::default(),
             provider: String::new(),
         };
         if text == "12 * 7.5" {
@@ -77,11 +100,22 @@ impl Provider for Sample {
         out
     }
     fn accepts(&self, line: &str) -> bool {
-        line.starts_with('$') || line == "12 * 7.5"
+        line.starts_with('$') || ["page ", "later "].iter().any(|p| line.starts_with(p)) || line == "12 * 7.5"
     }
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
         println!("ran {}", call.line);
         let span = |text: &str, tone| Span { text: text.into(), tone, bold: false };
+        let (later, line) = call.line.strip_prefix("later ").map_or((false, call.line.as_str()), |l| (true, l));
+        if let Some(page) = line.strip_prefix("page ").and_then(|name| pages::page(name, &self.0)) {
+            let engine = self.1.get().and_then(Weak::upgrade).ok_or("too late")?;
+            if later {
+                engine.send(Event::Hide);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            engine.page("sample", page);
+            engine.send(Event::Show { token: None, text: None });
+            return Ok(());
+        }
         match call.line.as_str() {
             "12 * 7.5" => out.big("90"),
             "$ many" => {

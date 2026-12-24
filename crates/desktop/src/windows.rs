@@ -66,6 +66,7 @@ impl Windows {
             score,
             action: act(what),
             more: vec![more],
+            choice: Default::default(),
             provider: ID.into(),
         }
     }
@@ -93,6 +94,7 @@ impl Windows {
                 score: 0,
                 action: Action::Activate(json!({ "run": self.run, "workspace": w.id })),
                 more: vec![],
+                choice: Default::default(),
                 provider: ID.into(),
             };
             out.block(Block::List(all.iter().map(item).collect()));

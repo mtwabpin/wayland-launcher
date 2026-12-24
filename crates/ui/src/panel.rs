@@ -3,7 +3,7 @@ use crate::icons::{Icons, Room};
 use crate::keys::{Found, Keys};
 use crate::log::Log;
 use crate::look::{MONO, Look, SANS, icon};
-use crate::wayland::{Shape, Wayland};
+use crate::wayland::{Shape, ShortcutsOff, Wayland};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::{prelude::*, *};
@@ -45,7 +45,12 @@ pub struct Panel {
     /// All quick providers have answered, or have had their time. Until then the first result may still change.
     whole: bool,
     items: Vec<Item>,
-    selected: usize,
+    /// The highlighted result. None when there is only a search of the web, which nobody asked for yet.
+    selected: Option<usize>,
+    /// The user has chosen it, so it stays when more results come.
+    picked: bool,
+    /// The key at hand was typed before its results could be seen.
+    blind: bool,
     /// Enter, or another key that needs the results, was pressed before they were there. It waits, and so does what was typed after it.
     waiting: Vec<Keystroke>,
     /// Something was activated, and neither has the window hidden nor an answer come. A second Enter must not start it twice.
@@ -254,7 +259,9 @@ impl Panel {
             answered: 0,
             whole: false,
             items: vec![],
-            selected: 0,
+            selected: None,
+            picked: false,
+            blind: false,
             waiting: vec![],
             sent: false,
             pins: vec![],
@@ -323,9 +330,27 @@ impl Panel {
         }
         self.take_found(window, cx);
         if let (Some(wayland), Some(open)) = (&self.wayland, &self.window) && let Some(shape) = &open.shape {
-            wayland.tell_when_shown(&shape.borrow().surface);
+            let surface = &shape.borrow().surface;
+            wayland.tell_when_shown(surface);
+            if self.keys.as_ref().is_some_and(Keys::held) && let Some(off) = wayland.shortcuts_off(surface) {
+                self.until_released(off, window, cx);
+            }
         }
         self.settle_when_shown(window, cx);
+    }
+
+    /// The window goes on with what keys.rs has begun: the compositor's shortcuts are off while Super is still down.
+    fn until_released(&self, off: ShortcutsOff, window: &mut Window, cx: &mut Context<Self>) {
+        let still = |this: &mut Self, window: &mut Window, _: &mut Context<Self>| {
+            this.window.is_some() && this.keys.as_ref().is_some_and(Keys::held) && (!window.is_window_active() || window.modifiers().platform)
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            while this.update_in(cx, still).unwrap_or(false) {
+                cx.background_executor().timer(Duration::from_millis(20)).await;
+            }
+            drop(off);
+        })
+        .detach();
     }
 
     /// Only a window that is on the screen can take the keyboard. Letting go of it earlier would give it to the program below. Compositors
@@ -364,6 +389,12 @@ impl Panel {
 
     /// A key that didn't come through the window.
     fn caught(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        self.blind = true;
+        self.catch(key, window, cx);
+        self.blind = false;
+    }
+
+    fn catch(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         if self.page.is_some() {
             // As if it had been typed into the window, once this one is drawn and can take it.
             let key = key.clone();
@@ -449,13 +480,19 @@ impl Panel {
         }
         self.ask(&text);
         self.text = text;
-        self.selected = 0;
+        self.picked = false;
+        self.selected = self.first();
         self.pin = None;
         self.sent = false;
         if let Some(w) = &self.wayland {
             w.drain();
         }
         cx.notify();
+    }
+
+    /// The most that the panel can fill.
+    pub fn room(&self) -> Size<Pixels> {
+        self.window.as_ref().map(|w| w.size).unwrap_or_default()
     }
 
     /// Puts text into the prompt, with the caret at its end.
@@ -480,9 +517,11 @@ impl Panel {
             return;
         }
         // More results for the same text: stay on the item that was chosen.
-        let chosen = (self.answered == search && self.selected > 0).then(|| self.items.get(self.selected).map(|i| i.id.clone())).flatten();
+        let chosen = self.selected.filter(|_| self.answered == search && self.picked).and_then(|i| self.items.get(i)).map(|i| i.id.clone());
         self.items = items;
-        self.selected = chosen.and_then(|id| self.items.iter().position(|i| i.id == id)).unwrap_or(0);
+        let kept = chosen.and_then(|id| self.items.iter().position(|i| i.id == id));
+        self.picked = kept.is_some();
+        self.selected = kept.or_else(|| self.first());
         if self.answered != search && let Some(open) = &self.window {
             open.results.scroll_to_item(0, ScrollStrategy::Top);
         }
@@ -529,7 +568,10 @@ impl Panel {
         // Results of another text say nothing about this one. And a line that is run as it stands keeps the space it may start with, which
         // leaves it out of the history.
         let itself = |item: &Item| matches!(&item.action, Action::Run(line) if line.trim() == self.text.trim());
-        match self.items.get(self.selected).filter(|item| self.answered == self.search && !itself(item)).cloned() {
+        // What was typed is sent to a search engine only by those who have seen that row, and chosen it.
+        let meant = |item: &Item| item.kind != Kind::Web || self.picked && !self.blind;
+        let chosen = self.selected.and_then(|i| self.items.get(i));
+        match chosen.filter(|item| self.answered == self.search && meant(item) && !itself(item)).cloned() {
             Some(item) if !self.text.trim_start().starts_with('$') => self.activate(item, window, cx),
             _ => {
                 let (engine, line, token) = (self.engine.clone(), self.text.clone(), self.token());
@@ -545,7 +587,7 @@ impl Panel {
 
     /// A line was run: the prompt is empty again and the log shows what comes of it.
     fn ran(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
-        if !line.starts_with(char::is_whitespace) {
+        if self.engine.keeps(&line) {
             self.history.retain(|l| *l != line);
             self.history.insert(0, line);
         }
@@ -593,8 +635,35 @@ impl Panel {
         }
     }
 
+    /// The result to begin with.
+    fn first(&self) -> Option<usize> {
+        self.items.iter().position(|i| i.kind != Kind::Web)
+    }
+
+    /// The next or the previous result, around the end. `arrow`: only the arrow keys get to the search of the web.
+    fn step(&mut self, down: bool, arrow: bool, cx: &mut Context<Self>) {
+        let web = arrow && !self.blind;
+        let open: Vec<usize> = (0..self.items.len()).filter(|i| web || self.items[*i].kind != Kind::Web).collect();
+        let at = open.iter().position(|i| Some(*i) == self.selected);
+        let to = match (at, down) {
+            (Some(at), true) => (at + 1) % open.len(),
+            (Some(at), false) => (at + open.len() - 1) % open.len(),
+            (None, true) => 0,
+            (None, false) => open.len().saturating_sub(1),
+        };
+        if let Some(to) = open.get(to) {
+            self.choose(*to, cx);
+        }
+    }
+
+    fn page(&mut self, down: bool, cx: &mut Context<Self>) {
+        let Some(last) = self.items.iter().rposition(|i| i.kind != Kind::Web) else { return };
+        let (at, page) = (self.selected.unwrap_or(0), self.shown());
+        self.choose(if down { (at + page).min(last) } else { at.saturating_sub(page) }, cx);
+    }
+
     fn choose(&mut self, to: usize, cx: &mut Context<Self>) {
-        self.selected = to;
+        (self.selected, self.picked) = (Some(to), true);
         if let Some(open) = &self.window {
             open.results.scroll_to_item(to, ScrollStrategy::Nearest);
         }
@@ -633,8 +702,8 @@ impl Panel {
         let any = self.whole || self.answered == self.search;
         let results = match key.key.as_str() {
             // What was chosen with the arrows stays. The first one may still give way to a better one.
-            "enter" => text.starts_with('$') || self.whole || any && self.selected > 0,
-            "tab" => self.whole || any && self.selected > 0,
+            "enter" => text.starts_with('$') || self.whole || any && self.picked,
+            "tab" => self.whole || any && self.picked,
             // Through the history they need no results.
             "up" | "down" => any || self.recalled.is_some(),
             "n" | "p" if m.control => any || self.recalled.is_some(),
@@ -659,7 +728,6 @@ impl Panel {
             return true;
         }
         let list = !self.text.trim().is_empty() && self.recalled.is_none();
-        let last = self.items.len().saturating_sub(1);
         match (m.control, m.shift, key.key.as_str()) {
             (false, _, "enter") => self.enter(window, cx),
             (false, false, "escape") if self.pin.is_some() => self.pin = None,
@@ -668,12 +736,11 @@ impl Panel {
                 self.fill("", window, cx)
             }
             (false, false, "escape") => self.hide(Some(window), cx),
-            (false, false, "up") | (true, false, "p") if list => self.choose(self.selected.checked_sub(1).unwrap_or(last), cx),
-            (false, false, "down") | (true, false, "n") if list => self.choose(if self.selected >= last { 0 } else { self.selected + 1 }, cx),
+            (false, false, "up") | (true, false, "p") if list => self.step(false, !m.control, cx),
+            (false, false, "down") | (true, false, "n") if list => self.step(true, !m.control, cx),
             (false, false, "up") | (true, false, "p") => self.recall(true, window, cx),
             (false, false, "down") | (true, false, "n") => self.recall(false, window, cx),
-            (false, false, "pageup") if !self.text.is_empty() => self.choose(self.selected.saturating_sub(self.shown()), cx),
-            (false, false, "pagedown") if !self.text.is_empty() => self.choose((self.selected + self.shown()).min(last), cx),
+            (false, false, "pageup" | "pagedown") if !self.text.is_empty() => self.page(key.key == "pagedown", cx),
             (false, false, "pageup" | "pagedown") => {
                 let page = self.log.list.viewport_bounds().size.height * 0.85;
                 self.log.follow = None;
@@ -682,7 +749,8 @@ impl Panel {
             (false, _, "tab") if self.text.trim().is_empty() => self.next_pin(!m.shift),
             (false, false, "left" | "right") if self.pin.is_some() => self.next_pin(key.key == "right"),
             (false, false, "tab") => {
-                if let Some(item) = self.items.get(self.selected).filter(|_| self.answered == self.search) {
+                let chosen = self.selected.and_then(|i| self.items.get(i));
+                if let Some(item) = chosen.filter(|item| self.answered == self.search && item.kind != Kind::Web) {
                     let text = match &item.action {
                         Action::Run(line) | Action::Fill(line) => line.clone(),
                         _ => item.title.clone(),
@@ -805,7 +873,8 @@ impl Panel {
     fn result(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let item = self.items.get(i)?.clone();
         let look = Look::of(cx);
-        let chosen = i == self.selected;
+        let chosen = self.selected == Some(i);
+        let web = item.kind == Kind::Web;
         let answer = item.kind == Kind::Answer;
         let kind = match item.kind {
             Kind::App => "App",
@@ -816,6 +885,8 @@ impl Panel {
             Kind::Window => "Window",
             Kind::History => "History",
             Kind::Plugin => "Plugin",
+            Kind::Web => "Web",
+            Kind::Wallpaper => "Wallpaper",
         };
         let title = div()
             .min_w_0()
@@ -824,7 +895,8 @@ impl Panel {
             .when(answer, |t| t.font_family(MONO).font_weight(FontWeight::NORMAL).text_size(px(26.)).line_height(relative(1.2)))
             .child(highlighted(&item, &look));
         let row = div()
-            .id(i)
+            // Not its number: a click that began on one result must not end on another.
+            .id(SharedString::from(format!("{} {}", item.provider, item.id)))
             .h(px(ROW))
             .w_full()
             .flex()
@@ -834,6 +906,7 @@ impl Panel {
             .rounded(px(10.))
             .cursor_pointer()
             .when(chosen, |r| r.bg(look.surface))
+            .when(web && !chosen, |r| r.hover(|r| r.bg(look.hover)))
             .child(self.tile(&item, 32., 8., if chosen { look.bg } else { look.surface }, window, cx))
             .child(
                 div().flex_1().min_w_0().flex().items_baseline().gap(px(10.)).child(title).child(
@@ -845,8 +918,9 @@ impl Panel {
             // then open what happens to be there.
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 let before = this.window.as_mut().and_then(|w| w.pointer.replace(event.position));
-                if before.is_some_and(|p| p != event.position) && this.selected != i {
-                    this.selected = i;
+                // The pointer may lie there by chance, which is no reason to send something to the web. A click is.
+                if before.is_some_and(|p| p != event.position) && !web && this.selected != Some(i) {
+                    (this.selected, this.picked) = (Some(i), true);
                     cx.notify();
                 }
             }))
@@ -876,6 +950,8 @@ impl Panel {
                 Kind::Window => "window",
                 Kind::History => "history",
                 Kind::Plugin => "plugin",
+                Kind::Web => "search",
+                Kind::Wallpaper => "app",
             },
         };
         let line = if side > 36. { 24. } else { 20. };
@@ -901,16 +977,20 @@ impl Panel {
         match self.text.trim().is_empty() {
             true => hints(&[("↑", "last command"), ("help", "everything you can type"), ("Esc", "close")], look),
             false if self.nothing() => hints(&[("Esc", "clear")], look),
+            false if self.items.iter().all(|i| i.kind == Kind::Web) => match self.selected {
+                Some(_) => hints(&[("Enter", "search the web"), ("Esc", "clear")], look),
+                None => hints(&[("↓ Enter", "search the web"), ("Esc", "clear")], look),
+            },
             false => hints(&[("↑ ↓", "choose"), ("Enter", "run"), ("Tab", "complete"), ("Esc", "clear")], look),
         }
     }
 }
 
 /// The last line of the panel: keys, and what they do.
-pub(crate) fn hints(keys: &[(&'static str, &'static str)], look: &Look) -> Div {
-    let hint = |(key, text): &(&'static str, &'static str)| {
-        let key = div().font_family(MONO).font_weight(FontWeight::MEDIUM).text_color(look.fg).child(*key);
-        div().flex().items_baseline().gap(px(5.)).child(key).child(*text)
+pub(crate) fn hints(keys: &[(&str, &str)], look: &Look) -> Div {
+    let hint = |(key, text): &(&str, &str)| {
+        let key = div().font_family(MONO).font_weight(FontWeight::MEDIUM).text_color(look.fg).child(key.to_string());
+        div().flex().items_baseline().gap(px(5.)).child(key).child(text.to_string())
     };
     div()
         .flex()
