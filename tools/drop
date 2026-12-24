@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
-# Copies the programs of the last cargo build to drops/<name>, so that they run outside the dev shell too:
-#   tools/drop drop-1       run it inside the dev shell. For trying a version before its Nix package is built
+# Builds the commit that is checked out and puts its programs into drops/<name>, so that they run outside the dev shell too:
+#   tools/drop drop-2       run it inside the dev shell. For trying a version before its Nix package is built
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
-out=drops/${1:?name of the drop}; from=${CARGO_TARGET_DIR:-target}/debug
-mkdir -p "$out"
+out=drops/${1:?name of the drop}
+[[ -z $(git status --porcelain) ]] || { echo "drop: there are changes that aren't committed, so this wouldn't be the commit" >&2; exit 1; }
+[[ ! -e $out ]] || { echo "drop: $out is there already" >&2; exit 1; }
+commit=$(git rev-parse HEAD)
+tools/build --fresh
+new=$(mktemp -d drops/new.XXXXXX); chmod 755 "$new"
 for p in launcher launcher-ui; do
-  cp "$from/$p" "$out/$p.new"
+  cp "drops/build/$p" "$new/$p"
   # Libraries that are opened at run time are found through the program itself, never through LD_LIBRARY_PATH, which every started app would inherit.
-  nix shell nixpkgs#patchelf -c patchelf --set-rpath "$(nix shell nixpkgs#patchelf -c patchelf --print-rpath "$out/$p.new"):$LD_LIBRARY_PATH" "$out/$p.new"
-  strip --strip-debug "$out/$p.new"; mv "$out/$p.new" "$out/$p"
+  nix shell nixpkgs#patchelf -c patchelf --set-rpath "$(nix shell nixpkgs#patchelf -c patchelf --print-rpath "$new/$p"):$LD_LIBRARY_PATH" "$new/$p"
+  strip --strip-debug "$new/$p"
 done
-ls -la "$out"
+[[ $(git rev-parse HEAD) == "$commit" && -z $(git status --porcelain) ]] || { echo "drop: the checkout changed during the build" >&2; exit 1; }
+echo "$commit" > "$new/COMMIT"; mv "$new" "$out"; ls -la "$out"
