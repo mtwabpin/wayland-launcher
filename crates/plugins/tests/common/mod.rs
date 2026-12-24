@@ -1,0 +1,203 @@
+//! A launcher without a window, with plugins in a folder of its own, and a small web server that stands in for the internet.
+#![allow(dead_code)]
+use launcher_core::{Activation, Engine, Entry, Event, Item, State, store::Memory};
+use launcher_plugins::{Http, Options, Plugins};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+pub struct Launcher {
+    pub engine: Arc<Engine>,
+    pub events: async_channel::Receiver<Event>,
+    pub dir: PathBuf,
+    /// Events that were not about the entry somebody waited for.
+    pub others: std::sync::Mutex<Vec<Event>>,
+}
+
+pub fn worker() -> PathBuf {
+    env!("CARGO_BIN_EXE_launcher-worker").into()
+}
+
+pub fn folder() -> PathBuf {
+    static NUMBER: AtomicUsize = AtomicUsize::new(0);
+    let n = NUMBER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("plugins-test-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("launcher/plugins")).unwrap();
+    dir.canonicalize().unwrap()
+}
+
+impl Launcher {
+    pub fn new(dir: PathBuf, http: Http) -> Launcher {
+        Launcher::with_worker(dir, http, worker())
+    }
+    pub fn with_worker(dir: PathBuf, http: Http, worker: PathBuf) -> Launcher {
+        let home = dir.join("launcher");
+        let work = Duration::from_millis(250);
+        let options = Options { folder: home.join("plugins"), database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
+        let plugins = Arc::new(Plugins::new(options).unwrap());
+        let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![plugins]);
+        Launcher { engine, events, dir, others: Default::default() }
+    }
+
+    /// Put a plugin into the folder and let the launcher see it.
+    pub fn install(&self, id: &str, manifest: &str, files: &[(&str, &str)]) {
+        write(&self.dir.join("launcher/plugins").join(id), id, manifest, files);
+        self.run("plugin reload");
+    }
+
+    pub fn event(&self) -> Event {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            match self.events.try_recv() {
+                Ok(e) => return e,
+                Err(_) if Instant::now() > end => panic!("nothing happened for 20 seconds"),
+                Err(_) => std::thread::sleep(Duration::from_micros(200)),
+            }
+        }
+    }
+    /// The next event that `pick` wants. The others are kept in `others`.
+    pub fn wait<T>(&self, mut pick: impl FnMut(&Event) -> Option<T>) -> T {
+        loop {
+            let e = self.event();
+            if let Some(t) = pick(&e) {
+                return t;
+            }
+            self.others.lock().unwrap().push(e);
+        }
+    }
+    pub fn finished(&self, id: i64) -> Entry {
+        self.wait(|e| match e {
+            Event::Entry(e) if e.id == id && e.state != State::Running => Some(Entry::clone(e)),
+            _ => None,
+        })
+    }
+    pub fn run(&self, line: &str) -> Entry {
+        self.finished(self.engine.submit(line).unwrap())
+    }
+    /// The text of a command that must work.
+    pub fn text(&self, line: &str) -> String {
+        let e = self.run(line);
+        assert_eq!(e.state, State::Done, "{line}: {}", e.text());
+        e.text()
+    }
+    pub fn error(&self, line: &str) -> String {
+        match self.run(line).state {
+            State::Failed(e) => e,
+            s => panic!("{line}: {s:?}"),
+        }
+    }
+    /// All results for this text.
+    pub fn search(&self, text: &str) -> Vec<Item> {
+        let n = self.engine.search(text);
+        self.wait(|e| match e {
+            Event::Results { search, items } if *search == n && !items.is_empty() => Some(items.clone()),
+            _ => None,
+        })
+    }
+    pub fn activate(&self, item: &Item) {
+        self.engine.activate(item, 0, Activation::default());
+    }
+}
+
+impl Drop for Launcher {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+pub fn write(folder: &Path, id: &str, manifest: &str, files: &[(&str, &str)]) {
+    std::fs::create_dir_all(folder).unwrap();
+    let main = files[0].0;
+    let mut name = id.to_string();
+    name[..1].make_ascii_uppercase();
+    let head = format!("id = \"{id}\"\nname = \"{name}\"\nversion = \"1.0\"\napi = 1\nmain = \"{main}\"\n");
+    std::fs::write(folder.join("plugin.toml"), head + manifest).unwrap();
+    for (name, text) in files {
+        std::fs::write(folder.join(name), text).unwrap();
+    }
+}
+
+/// Every host name leads here. Counts its requests.
+pub fn server() -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (at, count) = (listener.local_addr().unwrap(), Arc::new(AtomicUsize::new(0)));
+    let counter = count.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let counter = counter.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                while let Some((head, body)) = request(&mut reader) {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    if answer(&mut &stream, &head, &body).is_none() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (at, count)
+}
+
+fn request(reader: &mut impl BufRead) -> Option<(String, Vec<u8>)> {
+    let mut head = String::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        if line == "\r\n" {
+            break;
+        }
+        head += &line;
+    }
+    let length = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length: ")?.parse().ok()).unwrap_or(0);
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    Some((head, body))
+}
+
+fn answer(mut out: impl Write, head: &str, body: &[u8]) -> Option<()> {
+    let mut first = head.lines().next()?.split(' ');
+    let (method, path) = (first.next()?, first.next()?);
+    let mut reply = |status: &str, more: &str, body: &[u8]| -> Option<()> {
+        // In one piece: two would wait for each other on the way.
+        let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n{more}\r\n", body.len());
+        out.write_all(&[head.as_bytes(), body].concat()).ok()
+    };
+    match path.split_once('?').unwrap_or((path, "")) {
+        ("/json", _) => reply("200 OK", "Content-Type: application/json\r\nSet-Cookie: a=b\r\n", br#"{"rain": [0, null, 2.5], "ok": true}"#),
+        ("/to", target) => reply("302 Found", &format!("Location: {target}\r\n"), b""),
+        ("/keep", target) => reply("307 Temporary Redirect", &format!("Location: {target}\r\n"), b""),
+        ("/loop", _) => reply("302 Found", "Location: /loop\r\n", b""),
+        ("/echo", _) => {
+            let mut lines: Vec<&str> = head.lines().skip(1).collect();
+            lines.sort_by_key(|l| l.to_lowercase());
+            reply("200 OK", "", format!("{method}\n{}\n{}", lines.join("\n").to_lowercase(), String::from_utf8_lossy(body)).as_bytes())
+        }
+        ("/big", _) => reply("200 OK", "", &vec![b'x'; 5 << 20]),
+        ("/slow", _) => {
+            std::thread::sleep(Duration::from_secs(3));
+            None
+        }
+        ("/drip", _) => {
+            write!(out, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n").ok()?;
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(100));
+                out.write_all(b"x").and_then(|_| out.flush()).ok()?;
+            }
+            None
+        }
+        ("/broken", _) => out.write_all(b"\xff\x00 nonsense\r\n\r\n").ok().and(None),
+        ("/feed", _) => reply("200 OK", "", FEED.as_bytes()),
+        _ => reply("404 Not Found", "", b"nothing here"),
+    }
+}
+
+pub const FEED: &str = r#"<?xml version="1.0"?><rss version="2.0"><channel><title>News</title>
+<item><title>First &amp; best</title><link>https://news.example.org/1</link><pubDate>Thu, 24 Dec 2026 17:30:00 +0000</pubDate><guid>one</guid></item>
+<item><title>Second</title><link>https://news.example.org/2</link></item></channel></rss>"#;
