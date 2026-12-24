@@ -90,6 +90,8 @@ scroll() {
     echo "== Scrolling 10000 lines at ${hz%:*} Hz. Interval between frames, then CPU time to draw the log, then the whole process"
     head_row "ms"; nested "${hz#*:}" 90 scroll "${hz%:*}"
   done
+  echo "   GPUI Fast redraws once about 100 ms after the last wheel event. The wheel rows count that pause as missed frames, 12 at 120 Hz"
+  echo "   and 5 at 60 Hz, but nothing was moving any more."
 }
 card() {
   echo "== Live GLSL card on a 120 Hz screen. Interval between pictures, cpu and gpu are the whole process"
