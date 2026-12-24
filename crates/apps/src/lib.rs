@@ -453,6 +453,34 @@ mod tests {
         assert_eq!((name("code"), name("helper")), ("Mine".into(), "Helper".into()));
     }
 
+    #[test]
+    fn one_strange_folder_does_not_hide_the_others() {
+        let t = Folder::new("loops");
+        t.file("own/applications/keep", "");
+        for i in 0..10 {
+            std::os::unix::fs::symlink(".", t.path(&format!("own/applications/l{i}"))).unwrap();
+        }
+        std::os::unix::fs::symlink("..", t.path("own/applications/up")).unwrap();
+        entry(&t, "own/applications/a.desktop", "Once", "Exec=a");
+        entry(&t, "own/applications/z/z/z/deep.desktop", "Deep", "Exec=a");
+        for i in 0..11_000 {
+            t.file(&format!("own/applications/m/{i}"), "");
+        }
+        entry(&t, "one/applications/firefox.desktop", "Firefox", "Exec=a");
+        // Two links to the same folder, and the folder itself, each in a data folder of its own: the ids differ, so all count.
+        std::fs::create_dir_all(t.path("two/applications")).unwrap();
+        std::os::unix::fs::symlink(t.path("one/applications"), t.path("two/applications/other")).unwrap();
+        let apps = apps(&t);
+        let start = Instant::now();
+        apps.opened();
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        let ids: Vec<_> = apps.search(&Query::new("")).into_iter().map(|i| i.id).collect();
+        for id in ["a.desktop", "firefox.desktop", "other-firefox.desktop"] {
+            assert_eq!(ids.iter().filter(|i| *i == id).count(), 1, "{id}: {ids:?}");
+        }
+        assert_eq!(titles(&apps, "once"), ["Once"]);
+    }
+
     /// Pipes, devices and files without end in all the places we read. Each would stop or fill the launcher if it were simply read.
     #[test]
     fn strange_files_do_no_harm() {

@@ -49,7 +49,7 @@ fn choose<'a>(env: &Env, apps: &'a [App], kind: &str) -> Option<&'a App> {
         removed.extend(ids("Removed Associations"));
     }
     let added = added.iter().find_map(|id| apps.iter().find(|a| a.id == *id));
-    added.or_else(|| apps.iter().find(|a| a.mimes.iter().any(|m| m == kind) && !removed.contains(&a.id)))
+    added.or_else(|| apps.iter().find(|a| a.links.iter().any(|m| m == kind) && !removed.contains(&a.id)))
 }
 
 /// The most important first. A file for one desktop comes before the common one in each folder.

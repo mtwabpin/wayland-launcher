@@ -7,11 +7,15 @@ use std::fs::{self, Metadata};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-const MAX_FILES: usize = 20_000;
-const MAX_DEPTH: usize = 6;
+/// For each data folder on its own, so that a strange one can't take the room of the others: files and folders looked at, and folders opened.
+const MAX_LOOKS: usize = 10_000;
+const MAX_FOLDERS: usize = 500;
 /// Longer names and too many keywords only slow the search down.
 const MAX_TEXT: usize = 300;
 const MAX_KEYWORDS: usize = 200;
+/// Longer lists of actions don't fit a menu, and longer lines, paths and names of icons aren't meant to be used.
+const MAX_ACTIONS: usize = 30;
+const MAX_VALUE: usize = 10_000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct App {
@@ -32,8 +36,8 @@ pub struct App {
     pub actions: Vec<DesktopAction>,
     /// False for helpers that only open files or links, and for apps of other desktops.
     pub shown: bool,
-    /// Which kinds of files and links it opens: "text/html", "x-scheme-handler/https".
-    pub mimes: Vec<String>,
+    /// Which web links it opens: "x-scheme-handler/https".
+    pub links: Vec<String>,
     /// The app id its windows have, when that isn't its own id.
     pub window: String,
 }
@@ -107,25 +111,48 @@ pub struct Found {
 /// All desktop files, those of the most important folder first.
 pub fn find(data_dirs: &[PathBuf]) -> Vec<Found> {
     let mut out = vec![];
-    data_dirs.iter().for_each(|dir| walk(&dir.join("applications"), "", 0, &mut out));
+    for dir in data_dirs {
+        let mut walk = Walk { seen: HashSet::new(), looks: 0, out: &mut out };
+        let dir = dir.join("applications");
+        if let Ok(m) = fs::metadata(&dir) {
+            walk.folder(&dir, &m, "");
+        }
+    }
     out
 }
 
-fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<Found>) {
-    let Ok(list) = fs::read_dir(dir) else { return };
-    let mut list: Vec<_> = list.flatten().map(|e| e.path()).collect();
-    list.sort(); // Two files can get the same id: always take the same one.
-    for path in list {
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-        let entry = name.ends_with(".desktop");
-        if out.len() >= MAX_FILES || (!entry && name.contains('.')) {
-            continue;
+struct Walk<'a> {
+    /// The folders so far. A link back to one of them would go round for ever, and every round gives all files once more under another id.
+    seen: HashSet<(u64, u64)>,
+    looks: usize,
+    out: &'a mut Vec<Found>,
+}
+
+impl Walk<'_> {
+    fn folder(&mut self, dir: &Path, m: &Metadata, prefix: &str) {
+        if self.seen.len() >= MAX_FOLDERS || !self.seen.insert((m.dev(), m.ino())) {
+            return;
         }
-        let Ok(m) = fs::metadata(&path) else { continue }; // A link to nowhere.
-        if m.is_dir() && depth < MAX_DEPTH {
-            walk(&path, &format!("{prefix}{name}-"), depth + 1, out);
-        } else if entry && file::fits(&m, file::LARGEST) {
-            out.push(Found { id: format!("{prefix}{name}"), stamp: stamp(&m), file: path });
+        let mut list: Vec<_> = fs::read_dir(dir).into_iter().flatten().flatten().take(MAX_LOOKS - self.looks).map(|e| e.path()).collect();
+        self.looks += list.len();
+        list.sort(); // Two files can get the same id: always take the same one.
+        let mut folders = vec![];
+        for path in list {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            let entry = name.ends_with(".desktop");
+            if !entry && name.contains('.') {
+                continue;
+            }
+            let Ok(m) = fs::metadata(&path) else { continue }; // A link to nowhere.
+            if m.is_dir() {
+                folders.push((format!("{prefix}{name}-"), path, m));
+            } else if entry && file::fits(&m, file::LARGEST) {
+                self.out.push(Found { id: format!("{prefix}{name}"), stamp: stamp(&m), file: path });
+            }
+        }
+        // The files of this folder come first: they are more likely real than what is somewhere below.
+        for (prefix, path, m) in folders {
+            self.folder(&path, &m, &prefix);
         }
     }
 }
@@ -188,6 +215,9 @@ pub fn read(text: &str, session: &Session) -> Result<Option<App>, String> {
     let shown = |group: &Group, key: &str| short(&localised(group, key, session).unwrap_or_default());
     let command = |group: &Group| {
         let exec = text_value(group.get("Exec").ok_or("no Exec line")?);
+        if exec.len() > MAX_VALUE {
+            return Err("the Exec line is too long".into());
+        }
         exec::parse(&exec).map(|_| exec)
     };
     let name = shown(main, "Name");
@@ -200,7 +230,8 @@ pub fn read(text: &str, session: &Session) -> Result<Option<App>, String> {
         keywords.push(untranslated);
     }
     keywords.retain(|k| !k.is_empty());
-    let actions = main.get("Actions").map_or(vec![], |a| list(a)).into_iter().filter_map(|id| {
+    let mut ids = HashSet::new();
+    let actions = main.get("Actions").map_or(vec![], |a| list(a)).into_iter().filter(|id| ids.insert(id.clone())).filter_map(|id| {
         let group = groups.get(format!("Desktop Action {id}").as_str())?;
         let name = Some(shown(group, "Name")).filter(|n| !n.is_empty())?;
         Some(DesktopAction { name, exec: command(group).ok()?, id })
@@ -208,14 +239,14 @@ pub fn read(text: &str, session: &Session) -> Result<Option<App>, String> {
     Ok(Some(App {
         generic: shown(main, "GenericName"),
         comment: shown(main, "Comment"),
-        icon: localised(main, "Icon", session).unwrap_or_default(),
+        icon: localised(main, "Icon", session).filter(|i| i.len() <= MAX_VALUE).unwrap_or_default(),
         exec: command(main)?,
         dir: main.get("Path").map(|p| text_value(p)).unwrap_or_default(),
         terminal: is("Terminal"),
         shown: !is("NoDisplay") && wanted(main, session),
-        mimes: main.get("MimeType").map_or(vec![], |m| list(m)),
-        window: main.get("StartupWMClass").map(|w| text_value(w)).unwrap_or_default(),
-        actions: actions.collect(),
+        links: main.get("MimeType").map_or(vec![], |m| list(m)).into_iter().filter(|m| m.starts_with("x-scheme-handler/http")).take(MAX_ACTIONS).collect(),
+        window: main.get("StartupWMClass").map(|w| short(w)).unwrap_or_default(),
+        actions: actions.take(MAX_ACTIONS).collect(),
         name,
         keywords,
         ..App::default()
@@ -357,6 +388,19 @@ mod tests {
                 let _ = read(&String::from_utf8_lossy(&copy), &session(&["de"], "x"));
             }
         }
+    }
+
+    #[test]
+    fn long_and_repeated_values_stay_small() {
+        let read = |text: String| read(&format!("[Desktop Entry]\nName=A\n{text}"), &session(&[], ""));
+        let many = |of: &str| of.repeat(10_000);
+        let app = read(format!("Exec=a {}\nActions={}b;\n[Desktop Action a]\nName=a\nExec=a {}\n[Desktop Action b]\nName=b\nExec=b", "x".repeat(9000), many("a;"), "x".repeat(9000)));
+        assert_eq!(app.unwrap().unwrap().actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        let actions: String = (0..1000).map(|i| format!("[Desktop Action {i}]\nName=a\nExec=a\n")).collect();
+        let ids: String = (0..1000).map(|i| format!("{i};")).collect();
+        let app = read(format!("Exec=a\nActions={ids}\nMimeType={}\nKeywords={}\nIcon={}\n{actions}", many("x-scheme-handler/http;"), many("k;"), many("i"))).unwrap().unwrap();
+        assert_eq!((app.actions.len(), app.links.len(), app.keywords.len(), app.icon.len()), (MAX_ACTIONS, MAX_ACTIONS, MAX_KEYWORDS, 10_000));
+        assert!(read(format!("Exec=a {}", many("x"))).unwrap_err().contains("too long"));
     }
 
     #[test]
