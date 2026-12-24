@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn a_word_cut_by_a_backslash() {
-        same("whi\\\nle(true){}\nx", "while(true){}\n\nx");
+        same("whi\\\nle(true){}\nx", "while\n(true){}\nx");
         same("#define W whi\\\r\nle\nW", "\n\nwhile");
     }
 

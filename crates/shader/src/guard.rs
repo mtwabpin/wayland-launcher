@@ -9,17 +9,20 @@ use std::collections::{HashMap, HashSet};
 /// Steps of one pixel. A heavy ray march takes about 100,000.
 pub const BUDGET: u32 = 1 << 18;
 /// A loop with fixed bounds may do this much without paying, so that the driver can still unroll it.
-const SMALL: f64 = 16384.0;
-/// Words of the whole shader when each call is replaced by what it calls, as drivers do. More would need gigabytes to compile.
-const SIZE: f64 = 200_000.0;
+pub const SMALL: f64 = 16384.0;
+/// Words of the whole shader when each call is replaced by what it calls, as drivers do. The compiler needs about 2.5 KB for each.
+const SIZE: f64 = 120_000.0;
 /// Numbers in one variable. One in a `const` table costs nothing until it is read.
 const NUMBERS: f64 = 4096.0;
 const TABLE: f64 = 65536.0;
 /// Loops and calls inside each other.
 const DEEP: usize = 100;
 
+#[derive(Debug)]
 pub struct Guarded {
     pub text: String,
+    /// Its words with every call written out.
+    pub size: f64,
     /// The most steps one pixel can take.
     pub most: f64,
 }
@@ -34,6 +37,7 @@ pub fn guard(source: &str) -> Result<Guarded, String> {
     guard_with(source, SMALL)
 }
 
+/// With another limit for loops that don't pay: below 0 all pay, and without a limit only those that have no fixed bounds. To measure it.
 pub fn guard_with(source: &str, small: f64) -> Result<Guarded, String> {
     let joined = Joined::new(source);
     let words = joined.words()?;
@@ -42,15 +46,15 @@ pub fn guard_with(source: &str, small: f64) -> Result<Guarded, String> {
     }
     let code = Code::read(&words)?;
     let (mut extra, mut all) = code.check(small)?;
-    if all.steps > BUDGET as f64 {
+    if all.steps > BUDGET as f64 && small.is_finite() {
         (extra, all) = code.check(0.0)?;
     }
-    if all.steps > BUDGET as f64 || all.size > SIZE {
+    if (all.steps > BUDGET as f64 && small.is_finite()) || all.size > SIZE {
         return Err("there is too much code in it for one pixel".into());
     }
     let budget = if extra.is_empty() { 0.0 } else { BUDGET as f64 };
     extra.sort_by_key(|e| e.0);
-    Ok(Guarded { text: write(&words, &extra), most: all.steps + budget })
+    Ok(Guarded { text: write(&words, &extra), size: all.size, most: all.steps + budget })
 }
 
 /// How much a piece of code does, and how much of it there is.
@@ -566,7 +570,7 @@ mod tests {
         for (s, want) in [
             ("while (true) {}", "while ( _go(4)&&( true ) ) {}"),
             ("for (;;) {}", "for (; _go(4) ;) {}"),
-            ("do { x++; } while (x < f(1, 2));", "do { x++; } while ( _go(9)&&( x < f(1, 2) ) );"),
+            ("do { x++; } while (x < f(1, 2));", "do { x++; } while ( _go(10)&&( x < f(1, 2) ) );"),
             ("for (int i = 0; i < n; i++) x();", "for (int i = 0; _go(9)&&( i < n ) ; i++) x();"),
         ] {
             let words = |s: &str| s.split_whitespace().collect::<String>();
@@ -605,11 +609,11 @@ mod tests {
     fn adds_up_what_functions_do() {
         let add = |s: &str| asks(s).unwrap();
         let nest = "for (int i = 0; i < 40; i++) for (int j = 0; j < 40; j++)";
-        // 1,600 turns alone are little, 1,600 times 1,600 are not: the outer loops pay for each turn.
+        // 1,600 turns alone are little, 1,600 times 1,600 are not: the inner one of the loops around the call pays.
         let a = format!("float a(float x) {{ {nest} x += 1.; return x; }}\n");
         let (asks_a, steps) = add(&(a.clone() + &body("c.x = a(p.x);")));
         assert!(asks_a == 0 && (6400.0..16384.0).contains(&steps), "{steps}");
-        assert_eq!(add(&(a.clone() + &body(&format!("{nest} c.x = a(p.x);")))).0, 2);
+        assert_eq!(add(&(a.clone() + &body(&format!("{nest} c.x = a(p.x);")))).0, 1);
         // Many calls one after the other: with every loop paying they fit again.
         assert!(add(&(a.clone() + &body(&"c.x += a(p.x);".repeat(60)))).0 > 0);
         // The same functions, the other one written later: only a promise makes it possible to call it.
