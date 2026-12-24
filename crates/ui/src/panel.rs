@@ -30,7 +30,7 @@ const PAGE: usize = 60;
 pub struct Panel {
     pub engine: Arc<Engine>,
     keyboard: KeyboardInteractivity,
-    wayland: Option<Arc<Wayland>>,
+    pub wayland: Option<Arc<Wayland>>,
     pub icons: Icons,
     /// Whether the window should be there. It opens with a delay, and may be wanted no more by then.
     wanted: Arc<AtomicBool>,
@@ -639,13 +639,16 @@ impl Panel {
         if self.sent {
             return;
         }
-        self.sent = matches!(action, Action::Activate(_));
+        // An answer to a question may come too early for the one who asked. Then the question stays.
+        let answer = item.choice == Choice::Careful;
+        self.sent = matches!(action, Action::Activate(_)) && !answer;
         // Only what may open a window needs a token.
         let token = self.token().filter(|_| !matches!(action, Action::Fill(_) | Action::Copy(_)));
         let run = move || engine.activate(&item, which, Activation { token: token.and_then(|t| t()) });
         cx.background_executor().spawn(async move { run() }).detach();
         match action {
             Action::Run(line) => self.ran(line, window, cx),
+            Action::Activate(_) if answer => {}
             // The window usually hides now. If not, the prompt is ready for the next line.
             Action::Activate(_) => {
                 let text = self.text.clone();

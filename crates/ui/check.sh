@@ -9,7 +9,7 @@ self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && 
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true
   # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
-  wtype -s 90000 & sleep 0.2
+  wtype -s 270000 & sleep 0.2
   swaybg -i "$shots/wallpaper.png" >/dev/null 2>&1 & sleep 0.5
   "$bin/launcher-ui" --seconds 40 --show --sample "$shots/icons" > "$shots/log" 2>&1 & pid=$!
   until_yes 10 mapped; sleep 0.6; shot home
@@ -140,13 +140,21 @@ inside() {
   # Settings, while it runs.
   mkdir -p "$XDG_CONFIG_HOME/launcher"; printf 'theme = "gruvbox-light"\nglass = 0.3\nresults = 3\n' > "$XDG_CONFIG_HOME/launcher/config.toml"
   sleep 1; "$bin/launcher" toggle; until_yes 3 mapped; sleep 0.4; shot light; wtype e; sleep 0.4; shot light-results
+  say "a light theme, set while it runs, and it still takes keys" mapped
   "$bin/launcher" hide
   "$bin/launcher" quit; sleep 0.8; say "quit ends it" not kill -0 $pid
 
   # Started by the command from a shell that holds a lock and ignores its children.
   (trap '' CHLD; exec 9> "$shots/lock"; flock 9; "$bin/launcher" toggle); until_yes 5 mapped
   say "the launcher doesn't keep the lock of the shell that started it" flock -n "$shots/lock" true
-  "$bin/launcher" quit
+  "$bin/launcher" quit; sleep 0.8
+
+  # When the compositor is gone, that is an error for whoever started us, and not a crash. Everything is saved and cleaned up before.
+  "$bin/launcher-ui" --seconds 20 --show --lose 4 2> "$shots/lost" & pid=$!; until_yes 3 mapped; sleep 0.3
+  wtype 'echo kept' -k Return; sleep 0.3
+  code=0; wait $pid || code=$?; say "an end of the connection ends it with an error" test $code = 1
+  say "and says so" grep -q 'connection to the compositor has ended' "$shots/lost"
+  say "and the log is kept" grep -rq 'echo kept' "$XDG_STATE_HOME"
 }
 
 start() { local log=$1; shift; "$bin/launcher-ui" --seconds 40 "$@" > "$log" 2>&1 & pid=$!; until_yes 10 mapped; sleep 0.5; }

@@ -52,6 +52,17 @@ const LIMIT_FIRST: Duration = Duration::from_secs(30);
 /// graphics, which took 2.5 seconds on a busy computer.
 const PATIENCE: Duration = Duration::from_secs(5);
 const PATIENCE_FIRST: Duration = Duration::from_secs(15);
+/// What the compositor sends to say which key is which.
+pub fn keymap(context: &xkb::Context, fd: OwnedFd, size: u32) -> Option<xkb::Keymap> {
+    // Read, not mapped: the compositor may take the file away.
+    let mut text = vec![0; size as usize];
+    std::fs::File::from(fd).read_exact_at(&mut text, 0).ok()?;
+    let end = text.iter().position(|b| *b == 0).unwrap_or(text.len());
+    text.truncate(end);
+    let text = String::from_utf8(text).ok()?;
+    xkb::Keymap::new_from_string(context, text, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS)
+}
+
 pub enum Found {
     Key(Keystroke),
     /// A click beside the window, or no window came.
@@ -457,16 +468,7 @@ impl Dispatch<WlKeyboard, ()> for State {
     fn event(state: &mut State, _: &WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
         match event {
             wl_keyboard::Event::Keymap { format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1), fd, size } => {
-                // Read, not mapped: the compositor may take the file away.
-                let mut text = vec![0; size as usize];
-                if std::fs::File::from(fd).read_exact_at(&mut text, 0).is_err() {
-                    return;
-                }
-                let end = text.iter().position(|b| *b == 0).unwrap_or(text.len());
-                text.truncate(end);
-                let Ok(text) = String::from_utf8(text) else { return };
-                let map = xkb::Keymap::new_from_string(&state.context, text, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS);
-                state.layout = map.map(|m| xkb::State::new(&m));
+                state.layout = keymap(&state.context, fd, size).map(|m| xkb::State::new(&m));
             }
             wl_keyboard::Event::Enter { .. } => {
                 crate::trace("keyboard");
