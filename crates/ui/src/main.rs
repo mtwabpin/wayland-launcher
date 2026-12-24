@@ -1,8 +1,10 @@
 //! The window of the launcher. Resident: it waits without a window until it is asked to show one.
 mod home;
 mod icons;
+mod keys;
 mod log;
 mod look;
+mod page;
 mod panel;
 #[cfg(debug_assertions)]
 mod sample;
@@ -10,25 +12,34 @@ mod wayland;
 
 use gpui_kit::{QuitMode, layer_shell::KeyboardInteractivity, prelude::*};
 use launcher_core::{Engine, Event, NAME};
+use keys::Keys;
 use panel::Panel;
-use std::{sync::Arc, time::Duration};
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 struct Args {
     show: bool,
     seconds: Option<f32>,
-    keyboard: KeyboardInteractivity,
+    keyboard: Option<KeyboardInteractivity>,
     /// For tests: made-up apps with the icons in this folder, and no socket.
     #[cfg(debug_assertions)]
     sample: Option<std::path::PathBuf>,
+    /// For tests: the window's thread hangs after so many seconds.
+    #[cfg(debug_assertions)]
+    hang: Option<f32>,
 }
 
 fn args() -> Result<Args, String> {
     let mut out = Args {
         show: false,
         seconds: None,
-        keyboard: KeyboardInteractivity::OnDemand,
+        keyboard: None,
         #[cfg(debug_assertions)]
         sample: None,
+        #[cfg(debug_assertions)]
+        hang: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -37,13 +48,15 @@ fn args() -> Result<Args, String> {
             "--show" => out.show = true,
             "--seconds" => out.seconds = Some(value()?.parse().map_err(|_| "--seconds needs a number")?),
             "--keyboard" => {
-                out.keyboard = match value()?.as_str() {
+                out.keyboard = Some(match value()?.as_str() {
                     "exclusive" => KeyboardInteractivity::Exclusive,
                     "on-demand" => KeyboardInteractivity::OnDemand,
                     "none" => KeyboardInteractivity::None,
                     other => return Err(format!("--keyboard can be exclusive, on-demand or none, not {other}")),
-                }
+                })
             }
+            #[cfg(debug_assertions)]
+            "--hang" => out.hang = Some(value()?.parse().map_err(|_| "--hang needs a number")?),
             #[cfg(debug_assertions)]
             "--sample" => out.sample = Some(value()?.into()),
             other => return Err(format!("unknown flag {other}. There are --show, --seconds N and --keyboard exclusive|on-demand|none")),
@@ -53,9 +66,14 @@ fn args() -> Result<Args, String> {
 }
 
 /// Ends at once. A plain `exit` runs Mesa's clean-up while its threads still draw, which now and then crashes.
-fn leave() -> ! {
+pub fn leave(code: i32) -> ! {
     // SAFETY: always sound.
-    unsafe { libc::_exit(0) }
+    unsafe { libc::_exit(code) }
+}
+
+/// For the file with what the program says. Not `eprintln`, which ends the program when that can't be written, on a full disk for example.
+pub fn complain(what: &str) {
+    let _ = writeln!(std::io::stderr(), "{NAME}: {what}");
 }
 
 type Started = (Arc<Engine>, async_channel::Receiver<Event>);
@@ -67,7 +85,7 @@ fn start(args: &Args) -> Started {
     }
     let _ = args;
     launcher_app::start().unwrap_or_else(|e| {
-        eprintln!("{NAME}: {e}");
+        complain(&e.to_string());
         std::process::exit(1)
     })
 }
@@ -76,27 +94,59 @@ fn main() {
     // A layer window gets the focus without it, and programs we start must not inherit it.
     // SAFETY: no other thread is running yet.
     unsafe { std::env::remove_var("XDG_ACTIVATION_TOKEN") };
+    // Whoever started us may ignore the end of its children. We want to know how ours ended.
+    // SAFETY: the default action needs no function of ours.
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
     let args = args().unwrap_or_else(|e| {
-        eprintln!("{NAME}: {e}");
+        complain(&e.to_string());
         std::process::exit(2)
     });
     // For tests: a thread of its own ends the program even when the window hangs.
     if let Some(seconds) = args.seconds {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs_f32(seconds.clamp(0., 1e6)));
-            leave()
+            leave(0)
         });
     }
-    let (engine, events) = start(&args);
+    // First of all, because the user may be typing already.
+    let (found, finds) = async_channel::unbounded();
+    let keys = match args.keyboard {
+        None | Some(KeyboardInteractivity::Exclusive) => Keys::start(move |f| drop(found.try_send(f))),
+        _ => None,
+    };
+    let wanted = Arc::new(AtomicBool::new(args.show));
+    if args.show && let Some(keys) = &keys {
+        keys.grab();
+    }
+    let (engine, reports) = start(&args);
+    let events = on_time(reports, wanted.clone(), keys.clone());
+    let keyboard = args.keyboard.unwrap_or(if keys.is_some() { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::OnDemand });
     let app = gpui_kit::application().with_assets(look::Assets).with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         gpui_kit::init(cx);
         look::fonts(cx);
         look::apply(&engine.config(), cx);
-        let panel = cx.new(|cx| Panel::new(engine, args.keyboard, cx));
+        let panel = cx.new(|cx| Panel::new(engine, keyboard, keys, finds.clone(), wanted, cx));
         if args.show {
             panel::show(&panel, None, cx);
+        } else {
+            panel::warm_up(cx);
         }
+        #[cfg(debug_assertions)]
+        if let Some(seconds) = args.hang {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_secs_f32(seconds)).await;
+                std::thread::sleep(Duration::from_secs(3600));
+            })
+            .detach();
+        }
+        let typing = panel.clone();
+        cx.spawn(async move |cx| {
+            while let Ok(found) = finds.recv().await {
+                cx.update(|cx| panel::found(&typing, found, cx));
+            }
+        })
+        .detach();
         cx.spawn(async move |cx| {
             while let Ok(first) = events.recv().await {
                 // Everything that is waiting, for one frame.
@@ -106,14 +156,59 @@ fn main() {
                         cx.update(|cx| panel::event(&panel, Event::Hide, cx));
                         let engine = cx.update(|cx| panel.read(cx).engine.clone());
                         cx.background_executor().spawn(async move { engine.end() }).await;
-                        leave()
+                        leave(0)
                     }
                     cx.update(|cx| panel::event(&panel, event, cx));
                     next = events.try_recv().ok();
                 }
             }
-            leave()
+            leave(0)
         })
         .detach();
     });
+}
+
+/// Looks at the events on a thread of its own before the window gets them, so that a busy window can't delay taking the keyboard.
+/// Toggle becomes Show or Hide on the way.
+fn on_time(events: async_channel::Receiver<Event>, wanted: Arc<AtomicBool>, keys: Option<Keys>) -> async_channel::Receiver<Event> {
+    let (to, out) = async_channel::unbounded();
+    std::thread::spawn(move || {
+        while let Ok(event) = events.recv_blocking() {
+            let event = match event {
+                Event::Toggle { .. } if wanted.load(Relaxed) => Event::Hide,
+                Event::Toggle { token } => Event::Show { token, text: None },
+                other => other,
+            };
+            let show = matches!(event, Event::Show { .. });
+            if (show || matches!(event, Event::Hide | Event::Quit)) && wanted.swap(show, Relaxed) != show {
+                trace(if show { "show" } else { "hide" });
+                match &keys {
+                    Some(keys) if show => keys.grab(),
+                    Some(keys) => keys.release(),
+                    None => {}
+                }
+            }
+            if to.try_send(event).is_err() {
+                return;
+            }
+        }
+    });
+    out
+}
+
+/// With LAUNCHER_TRACE in the environment (or whatever the name is by then): what happens when, in milliseconds, and how much processor
+/// time this thread has used, which says more on a busy machine.
+pub fn trace(what: &str) {
+    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os(format!("{}_TRACE", NAME.to_uppercase())).is_some());
+    if *ON {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_micros() % 1_000_000_000;
+        // SAFETY: a valid pointer, and all-zero is a valid `timespec`.
+        let used = unsafe {
+            let mut used: libc::timespec = std::mem::zeroed();
+            libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut used);
+            used
+        };
+        let used = used.tv_sec as f64 * 1000. + used.tv_nsec as f64 / 1e6;
+        let _ = writeln!(std::io::stderr(), "{:10.2} {used:8.2} {what}", now as f64 / 1000.);
+    }
 }

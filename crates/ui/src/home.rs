@@ -1,4 +1,5 @@
 //! What is below an empty prompt: the most used apps, then the log.
+use crate::icons::Room;
 use crate::log::{Part, Row};
 use crate::look::{Look, MONO, icon};
 use crate::panel::{Panel, author};
@@ -11,8 +12,29 @@ const MAX_LINE: usize = 20_000;
 
 impl Panel {
     pub fn home(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let rows = cx.processor(|this: &mut Self, row, window, cx| this.row(row, window, cx));
-        list(self.log.list.clone(), rows).with_sizing_behavior(ListSizingBehavior::Infer).flex_shrink(1.).min_h_0().w_full()
+        // Rows with a width of their own: the list also measures them without one, and wrapped text would count as one line.
+        let width = self.width() - px(2.);
+        let rows = cx.processor(move |this: &mut Self, row, window, cx| div().w(width).child(this.row(row, window, cx)).into_any_element());
+        let me = cx.weak_entity();
+        let after = canvas(
+            move |_, _, cx| {
+                let _ = me.update(cx, |this, cx| {
+                    if this.log.keep_up() {
+                        let me = cx.weak_entity();
+                        cx.defer(move |cx| drop(me.update(cx, |_, cx| cx.notify())));
+                    }
+                });
+            },
+            |_, _, _, _| {},
+        );
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink(1.)
+            .min_h_0()
+            .w_full()
+            .child(list(self.log.list.clone(), rows).with_sizing_behavior(ListSizingBehavior::Infer).flex_shrink(1.).min_h_0().w_full())
+            .child(after.absolute().size_0())
     }
 
     fn row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -69,13 +91,16 @@ impl Panel {
             .invisible()
             .group_hover("entry", |c| c.visible())
             .cursor_pointer()
+            .h(px(21.))
+            .flex()
+            .items_center()
             .child(svg().path(icon("copy")).size(px(16.)).text_color(look.dim))
             .on_click(cx.listener(move |this, _, _, cx| this.copy_entry(id, cx)));
         let line = div()
             .id(("head", id as u64))
             .group("entry")
             .flex()
-            .items_center()
+            .items_start()
             .gap(px(10.))
             .pt(px(12.))
             .when(e.blocks.is_empty(), |l| l.pb(px(12.)))
@@ -91,7 +116,8 @@ impl Panel {
                     .id("again")
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .line_clamp(5)
+                    .text_ellipsis()
                     .cursor_pointer()
                     .hover(move |t| t.text_color(fg))
                     .child(e.input.clone())
@@ -162,7 +188,14 @@ impl Panel {
                         .on_click(cx.listener(move |this, _, window, cx| this.activate(own.clone(), window, cx))),
                 )
             }
-            Block::Image(path) => row.child(img(path.clone()).max_w(px(460.)).max_h(px(320.)).rounded(px(10.)).my(px(4.))),
+            Block::Image(path) => {
+                let scale = window.scale_factor();
+                let image = self.icons.get(path, Room::Within((460. * scale) as u32, (320. * scale) as u32), cx);
+                row.children(image.map(|image| {
+                    let size = image.size(0).map(|v| px(v.0 as f32 / scale));
+                    img(image).w(size.width).h(size.height).rounded(px(10.)).my(px(4.))
+                }))
+            }
         };
         self.end(at, part.last, row)
     }
@@ -179,7 +212,7 @@ fn empty(block: &Block) -> bool {
     matches!(block, Block::Text(l) | Block::Output(l) if l.is_empty())
 }
 
-fn text(line: &Line, look: &Look) -> StyledText {
+pub(crate) fn text(line: &Line, look: &Look) -> StyledText {
     let mut all = String::new();
     let mut marks = vec![];
     for span in &line.0 {

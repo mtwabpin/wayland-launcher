@@ -3175,6 +3175,7 @@ name = "launcher-cli"
 version = "0.1.0"
 dependencies = [
  "launcher-core",
+ "libc",
  "rustix",
 ]
 
@@ -3261,9 +3262,12 @@ dependencies = [
  "libc",
  "raw-window-handle",
  "resvg",
+ "rustix",
  "serde_json",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-wlr",
+ "xkbcommon",
 ]
 
 [[package]]
