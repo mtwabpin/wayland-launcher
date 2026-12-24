@@ -136,7 +136,7 @@ fn agree(host: &Host, p: &Plugin, values: &BTreeMap<String, Value>) -> Result<()
         if folder.is_empty() {
             return Err("Choose the folder it may use, or switch Files off".into());
         }
-        folders.push(files::check_choice(&manage::home(folder), &host.taken())?);
+        folders.push(files::check_choice(&manage::home(folder), &host.taken(), m.permissions.writes())?);
     }
     host.decide(p, |c| {
         let new = m.permissions.new_since(c.agreed.as_ref());

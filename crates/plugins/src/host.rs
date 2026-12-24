@@ -27,7 +27,8 @@ pub struct Plugin {
     pub folder: PathBuf,
     /// Where the user added it: a folder, the name of one that comes with the launcher, or nothing for the launcher's own folder.
     pub place: PathBuf,
-    /// Which folder this is, and the folder itself, whatever lies at its path later. None: it can't be opened.
+    /// Which folder this is, and the folder itself, whatever lies at its path later. Open only while the plugin is on, or nobody could unmount
+    /// the disk that it is on.
     pub stamp: String,
     home: Option<Held>,
     /// None: plugin.toml can't be used, and `error` says why.
@@ -68,7 +69,7 @@ impl Plugin {
     }
     /// Is it still what lies at its path?
     pub fn there(&self) -> bool {
-        self.home.as_ref().map_or_else(|| Held::open(&self.folder).is_err(), |h| h.lies_at(&self.folder))
+        self.home.as_ref().map_or_else(|| files::stamp_at(&self.folder) == self.stamp, |h| h.lies_at(&self.folder))
     }
     /// Why no other plugin can lie here: this one may use the folder, now or when the user switches it on again.
     fn reaches(&self, real: &Path) -> Option<String> {
@@ -212,6 +213,12 @@ impl Host {
     pub fn reached(&self, real: &Path) -> Option<String> {
         self.plugins().iter().find_map(|p| p.reaches(real))
     }
+    /// Why it can't keep a folder that it was given once.
+    pub fn unfit(&self, plugin: &Plugin) -> Option<String> {
+        let writes = plugin.manifest.as_ref()?.permissions.writes();
+        let why = plugin.choice().folders.iter().find_map(|f| files::fit(&files::existing(f), writes).err())?;
+        Some(format!("{why}. Type “plugin allow {} files <folder>” to give it another one", plugin.id))
+    }
     /// The same for one that is there, wherever its folder has been moved to.
     pub fn within_reach(&self, plugin: &Plugin) -> Option<String> {
         let real = plugin.home.as_ref()?.real()?;
@@ -226,6 +233,10 @@ impl Host {
     /// Read all plugin folders again.
     pub fn reload(&self) {
         let _changing = self.changing.lock().unwrap();
+        self.read_all();
+    }
+    /// Only while holding `changing`.
+    fn read_all(&self) {
         if self.off() {
             return self.replace(BTreeMap::new());
         }
@@ -246,7 +257,7 @@ impl Host {
         folders.sort();
         found.extend(folders.into_iter().map(|f| self.read(f, PathBuf::new(), "")));
         let reach = |p: &Plugin| {
-            let real = p.home.as_ref()?.real()?;
+            let real = files::existing(&p.folder);
             found.iter().filter(|o| !std::ptr::eq(*o, p)).find_map(|o| o.reaches(&real))
         };
         let reached: Vec<Option<String>> = found.iter().map(reach).collect();
@@ -270,7 +281,7 @@ impl Host {
                 p = Plugin { id: free.expect("one of them is free"), manifest: None, error, choice: Mutex::default(), ..p };
             }
             // The same one goes on, with its runs. One that changed or is gone stops.
-            let old = self.plugin(&p.id).filter(|o| o.there() && o.choice() == p.choice() && (&o.folder, &o.place, &o.manifest, &o.error) == (&p.folder, &p.place, &p.manifest, &p.error));
+            let old = self.plugin(&p.id).filter(|o| o.there() && o.home.is_some() == p.home.is_some() && o.choice() == p.choice() && (&o.folder, &o.place, &o.manifest, &o.error) == (&p.folder, &p.place, &p.manifest, &p.error));
             all.insert(p.id.clone(), old.unwrap_or_else(|| Arc::new(p)));
         }
         self.replace(all);
@@ -350,33 +361,45 @@ impl Host {
             None if own => self.reserved(&id).map_or(Ok(m), Err),
             _ => Ok(m),
         });
-        if choice.place.as_ref() != Some(&place) {
+        // One that comes with the launcher moves with every update.
+        let same = choice.folder == stamp || !own && place.is_relative();
+        if choice.place.as_ref() != Some(&place) || choice.agreed.is_some() && !same {
             // An older launcher didn't keep the place, so nobody knows whose data this is.
-            let unknown = choice.agreed.is_some() && choice.place.is_none();
+            let unknown = choice.agreed.is_some() && choice.place.as_ref().is_none_or(|p| *p == place);
             choice = Choice { place: unknown.then(|| place.clone()), ..Choice::default() };
         }
+        let unfit = |f: &PathBuf| read.as_ref().ok().and_then(|m| files::fit(&files::existing(f), m.permissions.writes()).err());
+        if choice.folders.iter().any(|f| unfit(f).is_some()) {
+            choice.folders.retain(|f| unfit(f).is_none());
+            if choice.folders.is_empty() {
+                choice.allowed.remove("files");
+            }
+            let _ = self.db.choose(&id, &choice);
+        }
         let (manifest, error) = read.map_or_else(|e| (None, e), |m| (Some(m), String::new()));
-        Plugin { choice: Mutex::new(choice), id, folder, place, stamp, home: held.ok(), manifest, error }
+        let home = held.ok().filter(|_| choice.active());
+        Plugin { choice: Mutex::new(choice), id, folder, place, stamp, home, manifest, error }
     }
 
     /// Change what the user decided about a plugin. Takes effect at once, also for runs that are under way.
     pub fn decide(&self, plugin: &Plugin, change: impl FnOnce(&mut Choice)) -> Result<(), String> {
-        let changing = self.changing.lock().unwrap();
+        let _changing = self.changing.lock().unwrap();
         // The last run of a plugin that is gone must not write its permissions back, and nobody agrees to a folder that came just now.
         if self.plugin(&plugin.id).is_none_or(|p| !std::ptr::eq(Arc::as_ptr(&p), plugin)) || !plugin.there() {
-            drop(changing);
-            self.reload();
+            self.read_all();
             return Err(format!("{} changed in this moment. Try again", plugin.name()));
         }
-        let mut choice = plugin.choice.lock().unwrap();
-        let mut new = choice.clone();
+        let mut new = plugin.choice();
         change(&mut new);
         if new.agreed.is_some() {
             (new.place, new.folder) = (Some(plugin.place.clone()), plugin.stamp.clone());
         }
         self.db.choose(&plugin.id, &new)?;
-        *choice = new;
-        drop(choice);
+        if new.active() != plugin.home.is_some() {
+            self.read_all(); // Its folder has to be opened or closed, so there is a new one in the list now.
+            return Ok(());
+        }
+        *plugin.choice.lock().unwrap() = new;
         if plugin.status() != Status::On {
             self.stop(&plugin.id);
         }

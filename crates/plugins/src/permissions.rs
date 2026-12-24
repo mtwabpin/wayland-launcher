@@ -55,7 +55,8 @@ impl Permissions {
         }
         if let Some(p) = &self.files {
             let detail = if p.write { "Reads and changes files in the folders you choose" } else { "Reads files in the folders you choose" };
-            add("files", "Files", detail.into(), &p.why, None);
+            let warning = "It can change every file in there, also those of projects and what these run, such as a Makefile";
+            add("files", "Files", detail.into(), &p.why, p.write.then(|| warning.into()));
         }
         if let Some(p) = &self.exec {
             let names = p.programs.join(", ");
@@ -87,6 +88,10 @@ impl Permissions {
         add("files", self.files.as_ref().is_some_and(|p| old.files.as_ref().is_none_or(|o| p.write && !o.write)));
         add("exec", self.exec.as_ref().is_some_and(|p| new(&p.programs, old.exec.as_ref().map(|o| &o.programs))));
         all
+    }
+
+    pub fn writes(&self) -> bool {
+        self.files.as_ref().is_some_and(|f| f.write)
     }
 
     /// What the user has to agree to: all of it, or what is more than they agreed to before.

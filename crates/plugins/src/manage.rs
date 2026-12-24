@@ -192,7 +192,7 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
     let ids: Vec<&str> = match which {
         [] => wants.iter().map(|w| w.id).filter(|id| *id != "exec" && !(*id == "files" && nowhere)).collect(),
         ["files", path] => {
-            folder = Some(files::check_choice(&home(path), &host.taken())?);
+            folder = Some(files::check_choice(&home(path), &host.taken(), m.permissions.writes())?);
             vec!["files"]
         }
         ids if ids.contains(&"files") && nowhere => {
@@ -218,7 +218,7 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
         c.folders.extend(folder.filter(|f| !c.folders.contains(f)));
     })?;
     refresh(host);
-    let choice = p.choice();
+    let choice = host.plugin(&p.id).ok_or("the plugin is gone")?.choice();
     let on: Vec<&str> = wants.iter().filter(|w| choice.allowed.contains(w.id)).map(|w| w.title).collect();
     let mut l = vec![Line::plain(&match on.is_empty() {
         true => format!("{} is on", p.name()),
