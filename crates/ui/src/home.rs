@@ -12,7 +12,26 @@ const MAX_LINE: usize = 20_000;
 impl Panel {
     pub fn home(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let rows = cx.processor(|this: &mut Self, row, window, cx| this.row(row, window, cx));
-        list(self.log.list.clone(), rows).with_sizing_behavior(ListSizingBehavior::Infer).flex_shrink(1.).min_h_0().w_full()
+        let me = cx.weak_entity();
+        let after = canvas(
+            move |_, _, cx| {
+                let _ = me.update(cx, |this, cx| {
+                    if this.log.keep_up() {
+                        let me = cx.weak_entity();
+                        cx.defer(move |cx| drop(me.update(cx, |_, cx| cx.notify())));
+                    }
+                });
+            },
+            |_, _, _, _| {},
+        );
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink(1.)
+            .min_h_0()
+            .w_full()
+            .child(list(self.log.list.clone(), rows).with_sizing_behavior(ListSizingBehavior::Infer).flex_shrink(1.).min_h_0().w_full())
+            .child(after.absolute().size_0())
     }
 
     fn row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

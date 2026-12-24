@@ -718,6 +718,7 @@ impl Render for Panel {
 
 /// The shadow, only around the panel. GPUI draws shadows below the whole box too, where they would darken the glass.
 fn shadow(panel: Bounds<Pixels>, window: &mut Window) {
+    let size = window.viewport_size();
     let cast = [BoxShadow {
         color: black().opacity(0.5),
         offset: point(px(0.), px(16.)),
@@ -725,31 +726,30 @@ fn shadow(panel: Bounds<Pixels>, window: &mut Window) {
         spread_radius: px(0.),
         inset: false,
     }];
-    let all = window.viewport_size();
-    let mut part = |left: Pixels, top: Pixels, right: Pixels, bottom: Pixels| {
-        let bounds = Bounds::from_corners(point(left, top), point(right, bottom));
+    // In whole pixels of the screen, so that no pixel is left out or painted twice.
+    let scale = window.scale_factor();
+    let whole = |v: Pixels| (f32::from(v) * scale).round();
+    let mut part = |left: f32, top: f32, right: f32, bottom: f32| {
+        let at = |v: f32| px(v / scale);
+        let bounds = Bounds::from_corners(point(at(left + 0.1), at(top + 0.1)), point(at(right - 0.1), at(bottom - 0.1)));
         window.with_content_mask(Some(ContentMask { bounds }), |w| w.paint_drop_shadows(panel, Corners::all(px(RADIUS)), &cast));
     };
-    let (none, r) = (px(0.), px(RADIUS));
-    part(none, none, all.width, panel.top());
-    part(none, panel.bottom(), all.width, all.height);
-    part(none, panel.top() + r, panel.left(), panel.bottom() - r);
-    part(panel.right(), panel.top() + r, all.width, panel.bottom() - r);
+    let (width, height) = (whole(size.width), whole(size.height));
+    let (left, top, right, bottom) = (whole(panel.left()), whole(panel.top()), whole(panel.right()), whole(panel.bottom()));
+    let radius = (RADIUS * scale).ceil();
+    part(0., 0., width, top);
+    part(0., bottom, width, height);
+    part(0., top + radius, left, bottom - radius);
+    part(right, top + radius, width, bottom - radius);
     // Beside the round corners, one line of pixels at a time.
-    let step = 1. / window.scale_factor();
-    let mut y = 0.;
-    while y < RADIUS {
-        let up = RADIUS - y - step / 2.;
-        let inset = px(RADIUS - (RADIUS * RADIUS - up * up).sqrt());
-        let mut line = |top: Pixels| {
-            let bounds = |left: Pixels, right: Pixels| Bounds::from_corners(point(left, top), point(right, top + px(step)));
-            for bounds in [bounds(none, panel.left() + inset), bounds(panel.right() - inset, all.width)] {
-                window.with_content_mask(Some(ContentMask { bounds }), |w| w.paint_drop_shadows(panel, Corners::all(px(RADIUS)), &cast));
-            }
-        };
-        line(panel.top() + px(y));
-        line(panel.bottom() - px(y + step));
-        y += step;
+    for y in 0..radius as i32 {
+        let y = y as f32;
+        let up = radius - y - 0.5;
+        let inset = (radius - (radius * radius - up * up).sqrt()).round();
+        for line in [top + y, bottom - y - 1.] {
+            part(0., line, left + inset, line + 1.);
+            part(right - inset, line, width, line + 1.);
+        }
     }
 }
 
