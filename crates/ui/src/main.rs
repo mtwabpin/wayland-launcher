@@ -71,11 +71,6 @@ pub fn leave(code: i32) -> ! {
     unsafe { libc::_exit(code) }
 }
 
-/// For the file with what the program says. Not `eprintln`, which ends the program when that can't be written, on a full disk for example.
-pub fn complain(what: &str) {
-    let _ = writeln!(std::io::stderr(), "{NAME}: {what}");
-}
-
 type Started = (Arc<Engine>, async_channel::Receiver<Event>);
 
 fn start(args: &Args) -> Started {
@@ -85,7 +80,7 @@ fn start(args: &Args) -> Started {
     }
     let _ = args;
     launcher_app::start().unwrap_or_else(|e| {
-        complain(&e.to_string());
+        launcher_core::complain(e);
         std::process::exit(1)
     })
 }
@@ -98,7 +93,7 @@ fn main() {
     // SAFETY: the default action needs no function of ours.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
     let args = args().unwrap_or_else(|e| {
-        complain(&e.to_string());
+        launcher_core::complain(e);
         std::process::exit(2)
     });
     // For tests: a thread of its own ends the program even when the window hangs.
