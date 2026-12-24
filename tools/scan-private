@@ -15,12 +15,14 @@ new=$(git log --all --full-history -p --format= | grep -a '^+'; git diff HEAD | 
   git ls-files --others --exclude-standard -z | xargs -0 -r grep -aH '' 2> /dev/null)
 gitleaks stdin --no-banner --redact --log-level error <<< "$new" || say "gitleaks, files not committed yet" <<< "run: git diff HEAD | gitleaks stdin --redact --verbose"
 new=$(grep -avE '^[^ ]*check "' <<< "$new") # the patterns below
+# The first user inside the test machine of nix/checks.nix. Any other path like it still needs a look.
+new=$(sed 's|XDG_RUNTIME_DIR=/run/user/1000;||' <<< "$new")
 # The words come from this machine, so this file holds none of them.
 host=$(cat /etc/hostname)
 check() { local hits; hits=$(grep -aE "${@:2}" <<< "$new" | sort -u); [[ -z $hits ]] || say "$1" <<< "$hits"; }
 check "home folder or session paths" "$HOME|/home/[a-z]+/|/run/user/[0-9]|/tmp/claude"
 [[ -n $host ]] && check "this computer's name" -iw "$host"
-mail=$(grep -aoEi '[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}' <<< "$new" | grep -vE '@[0-9.]+$|@github\.com$|noreply@anthropic\.com$|[@.]example(\.(org|com|net))?$|^336050702\+mtwabpin@users\.noreply\.github\.com$' | sort -u)
+mail=$(grep -aoEi '[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}' <<< "$new" | grep -vE '@[0-9.]+$|@github\.com$|noreply@anthropic\.com$|[@.]example(\.(org|com|net))?$|^user@1000\.service$|^336050702\+mtwabpin@users\.noreply\.github\.com$' | sort -u)
 [[ -z $mail ]] || say "email addresses" <<< "$mail"
 check "private keys and tokens" 'BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20}|github_pat_'
 # Addresses that stand for whole ranges in the tests. Anything else needs a look.

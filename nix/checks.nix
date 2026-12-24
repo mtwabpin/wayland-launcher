@@ -1,0 +1,95 @@
+# `nix flake check`: the module in small systems. A script stands in for the launcher, so this never compiles it.
+{ self, name, pkgs, otherNixpkgs }:
+let
+  lib = pkgs.lib;
+  standIn = pkgs.writeShellScriptBin name "exec sleep infinity";
+  configuration = nixpkgs: system: settings: nixpkgs.lib.nixosSystem {
+    modules = [
+      self.nixosModules.default
+      {
+        nixpkgs.hostPlatform = system;
+        boot.isContainer = true; # no kernel and no boot loader to download
+        system.stateVersion = "26.11";
+        programs.${name} = { enable = true; } // settings;
+      }
+    ];
+  };
+  installs = path: machine: lib.any (p: "${p}" == "${path}") machine.config.environment.systemPackages;
+  own = self.packages.x86_64-linux.${name};
+  failed = machine: map (a: a.message) (lib.filter (a: !a.assertion) machine.config.assertions);
+
+  # What must hold without building anything.
+  rules = {
+    "a system with another nixpkgs gets the package from the cache" = installs own (configuration otherNixpkgs "x86_64-linux" { });
+    "autostart = false installs it without a service" =
+      let machine = configuration self.inputs.nixpkgs "x86_64-linux" { autostart = false; };
+      in installs own machine && !(machine.config.systemd.user.services ? ${name});
+    "another processor gets one clear message" =
+      let messages = failed (configuration self.inputs.nixpkgs "aarch64-linux" { });
+      in lib.length messages == 1 && lib.hasInfix "no package for aarch64-linux" (lib.head messages);
+  };
+  broken = lib.attrNames (lib.filterAttrs (_: ok: !ok) rules);
+  machine = configuration self.inputs.nixpkgs "x86_64-linux" { package = standIn; settings = { results = 6; aliases.gs = "$ git status"; }; };
+in
+{
+  module = assert lib.assertMsg (broken == [ ]) "not true any more: ${lib.concatStringsSep "; " broken}";
+    pkgs.runCommand "${name}-module" { nativeBuildInputs = [ pkgs.systemd ]; } ''
+      system=${machine.config.system.build.toplevel}
+      unit=$system/etc/systemd/user/${name}.service
+      test -x $system/sw/bin/${name}
+      test -e $system/etc/systemd/user/graphical-session.target.wants/${name}.service
+      grep -qx "results = 6" $system/etc/xdg/${name}/config.toml
+      grep -q ^X-Reload-Triggers= $unit
+      # Its own PATH would hide the user's programs from it and from every app it starts.
+      ! grep PATH= $unit
+      SYSTEMD_UNIT_PATH=$system/etc/systemd/user: XDG_RUNTIME_DIR=$TMPDIR HOME=$TMPDIR systemd-analyze --user verify --man=no $unit
+      cp $unit $out
+    '';
+
+  # The service in a virtual machine, about a minute: it sees the session's environment, comes back after a crash but not forever, and
+  # the apps it started outlive it.
+  service = pkgs.testers.runNixOSTest {
+    name = "${name}-service";
+    nodes.machine = {
+      imports = [ self.nixosModules.default ];
+      virtualisation.cores = 1;
+      users.users.somebody = { isNormalUser = true; uid = 1000; linger = true; };
+      # What a compositor brings: a target that pulls in graphical-session.target.
+      systemd.user.targets.compositor.unitConfig = { BindsTo = "graphical-session.target"; Wants = "graphical-session.target"; };
+      programs.${name} = {
+        enable = true;
+        # Notes what it was given, and starts an app that stays in the service's cgroup.
+        package = pkgs.writeShellScriptBin name ''
+          echo "$1 $WAYLAND_DISPLAY PATH=$PATH DATA=$XDG_DATA_DIRS" >> /tmp/started
+          ${pkgs.util-linux}/bin/setsid ${pkgs.coreutils}/bin/sleep 1000 &
+          ${pkgs.coreutils}/bin/sleep infinity & wait
+        '';
+      };
+    };
+    testScript = ''
+      def user(command): return machine.succeed(f"su - somebody -c 'export XDG_RUNTIME_DIR=/run/user/1000; {command}'").strip()
+      def starts(): return machine.succeed("cat /tmp/started").strip().splitlines()
+      def apps(): return int(machine.succeed("pgrep -cf '[s]leep 1000'"))
+      def crash(): machine.succeed("kill -SEGV " + user("systemctl --user show -P MainPID ${name}"))
+
+      machine.wait_for_unit("user@1000.service")
+      user("WAYLAND_DISPLAY=wayland-7 XDG_DATA_DIRS=/session/data PATH=/session/bin:$PATH systemctl --user import-environment WAYLAND_DISPLAY XDG_DATA_DIRS PATH")
+      user("systemctl --user start compositor.target")
+      machine.wait_until_succeeds("test -e /tmp/started")
+      assert starts()[0].startswith("start wayland-7 PATH=/session/bin:") and starts()[0].endswith("DATA=/session/data"), starts()
+
+      crash()
+      machine.wait_until_succeeds("test $(wc -l < /tmp/started) = 2")
+      assert apps() == 2
+      user("systemctl --user stop ${name}")
+      assert apps() == 2
+
+      user("systemctl --user reset-failed ${name}; systemctl --user start ${name}")
+      for n in range(4, 8):
+          crash()
+          machine.wait_until_succeeds(f"test $(wc -l < /tmp/started) = {n}")
+      crash()
+      machine.wait_until_succeeds("journalctl _UID=1000 | grep -q '${name}.service: Failed with result .start-limit-hit'")
+    '';
+  };
+}
