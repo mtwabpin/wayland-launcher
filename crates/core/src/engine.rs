@@ -391,6 +391,10 @@ impl Engine {
     pub fn history(&self, limit: usize) -> Vec<String> {
         self.shared.store.history(limit)
     }
+    /// Take a line out of the history, or all of them.
+    pub fn forget(&self, line: Option<&str>) {
+        self.shared.store.forget(line);
+    }
 
     // ---------- everything else ----------
 

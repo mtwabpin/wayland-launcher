@@ -1,5 +1,6 @@
 //! Everything the parts of the launcher share: the types they exchange, the engine that connects them, and the messages between processes.
 //! No GPUI, no Wayland. Interfaces here change only by agreement between all tracks.
+pub mod commands;
 pub mod config;
 pub mod database;
 pub mod engine;
@@ -18,6 +19,7 @@ mod testing;
 pub mod theme;
 
 pub use engine::{Engine, Event};
+pub use commands::Commands;
 pub use database::Database;
 pub use entry::{Block, Entry, EntryId, Line, Source, Span, State, Tone};
 pub use item::{Action, Icon, Item, Kind};
