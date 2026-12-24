@@ -31,7 +31,7 @@
         nativeBuildInputs = lib.attrValues newerRust ++ (with pkgs; [
           pkg-config cmake mold
           # Test tools
-          jq grim wtype wlrctl wlr-randr wayland-utils cage sway imagemagick swaybg python3 strace gitleaks
+          jq grim wtype wlrctl wlr-randr wayland-utils cage sway imagemagick swaybg foot python3 strace gitleaks
         ]);
         buildInputs = runtimeLibs ++ (with pkgs; [ wayland-protocols wayland-scanner libxcb libx11 ]);
         LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
