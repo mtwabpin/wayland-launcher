@@ -3,7 +3,8 @@ use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-/// One word of the line: text, and field codes to replace. A code inside quotes counts too, as GLib does it.
+/// One word of the line: text, and field codes to replace. The specification leaves open what a code inside quotes means. Here it counts, but see
+/// `harmless`.
 #[derive(Debug, PartialEq)]
 enum Part {
     Text(String),
@@ -84,6 +85,15 @@ pub struct Fields<'a> {
     pub url: Option<&'a str>,
 }
 
+/// `sh -c "browser %u"` hands the address to a shell, and one with `$(...)` in it would run commands. Quotes can't help, because the line may have its
+/// own around the code. So an address that becomes part of a longer argument may only have signs that mean nothing to a shell.
+fn harmless(url: &str) -> Result<(), String> {
+    match url.chars().find(|c| !c.is_ascii_alphanumeric() && !":/?=._~%+,@#-".contains(*c)) {
+        Some(c) => Err(format!("its desktop file puts the address into a longer command, where the “{}” in it could do harm", c.escape_debug())),
+        None => Ok(()),
+    }
+}
+
 /// The program and its arguments, never empty. Without an address %f, %F, %u and %U go away.
 pub fn expand(line: &str, fields: &Fields) -> Result<Vec<String>, String> {
     let mut out = vec![];
@@ -102,7 +112,13 @@ pub fn expand(line: &str, fields: &Fields) -> Result<Vec<String>, String> {
                     out.push("--icon".into());
                     text.push_str(fields.icon);
                 }
-                Part::Code('f' | 'F' | 'u' | 'U') => text.push_str(url.take().unwrap_or_default()), // Only one is allowed.
+                Part::Code('f' | 'F' | 'u' | 'U') => {
+                    let url = url.take().unwrap_or_default(); // Only one of these codes is allowed, so only the first counts.
+                    if !alone {
+                        harmless(url)?;
+                    }
+                    text.push_str(url);
+                }
                 Part::Code(_) => {} // Codes that are no longer in use.
             }
         }
@@ -181,8 +197,22 @@ mod tests {
         let url = "https://example.org/?a=%u b;$(x)\"";
         let with = |line: &str| expand(line, &Fields { url: Some(url), ..Fields::default() }).unwrap();
         assert_eq!(with("a %u b"), ["a", url, "b"]);
-        assert_eq!(with("a --open=%U %u"), ["a", &format!("--open={url}")]);
         assert_eq!(with("a b"), ["a", "b", url]);
+    }
+
+    #[test]
+    fn an_address_inside_a_longer_argument_has_to_be_harmless() {
+        let with = |line: &str, url: &str| expand(line, &Fields { url: Some(url), ..Fields::default() });
+        let good = "https://user@a.example:80/a-b_c~d/%20,+x?q=1.5#top";
+        assert_eq!(with("a --open=%U %u", good).unwrap(), ["a", &format!("--open={good}")]);
+        assert_eq!(with(r#"sh -c "b '%u' c""#, good).unwrap()[2], format!("b '{good}' c"));
+        for c in " \t\n$`'\"\\;&|<>()[]{}*!^\u{a0}\u{3000}ü".chars() {
+            let url = format!("https://a.example/{c}x");
+            for line in [r#"sh -c "b %u""#, "sh -c 'b %u'", "a --open=%u", "a %u%u", "a %u%i", r#"a %u"" "#, "a x%f"] {
+                assert_eq!(with(line, &url).is_err(), line != r#"a %u"" "#, "{line} {url}");
+            }
+            assert_eq!(with("a %u", &url).unwrap(), ["a", &url]);
+        }
     }
 
     #[test]

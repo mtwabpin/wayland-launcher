@@ -3,7 +3,7 @@ use crate::{Line, Tone};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -40,7 +40,11 @@ pub enum Body {
     Text(Vec<Line>),
     Stat { value: String, label: String, tone: Tone },
     Progress { value: f32, label: String },
-    Image(PathBuf),
+    #[serde(skip)]
+    Image(Picture),
+    /// Pictures side by side, to choose one. Moving on it sends `Select`, and Enter sends `Row` with the id of the tile.
+    #[serde(skip)]
+    Gallery { tiles: Vec<Tile>, selected: Option<usize> },
     Code { text: String, language: String },
     List { rows: Vec<Row>, search: bool, empty: String },
     Table { head: Vec<String>, rows: Vec<Vec<String>>, sort: bool },
@@ -49,6 +53,26 @@ pub enum Body {
     /// Characters in a fixed grid: games, clocks, big text.
     Grid(Vec<Line>),
     Shader { source: String, params: BTreeMap<String, f32> },
+}
+
+/// A picture file as it was read, so that nobody can swap it afterwards. The window checks what is in it.
+#[derive(Clone, PartialEq)]
+pub struct Picture(pub Arc<[u8]>);
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Picture({} bytes)", self.0.len())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tile {
+    pub id: String,
+    pub title: String,
+    /// None: not there yet.
+    pub picture: Option<Picture>,
+    /// "In use"
+    pub note: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

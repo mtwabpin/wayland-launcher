@@ -8,6 +8,7 @@ pub mod engine;
 pub mod entry;
 pub mod ipc;
 pub mod item;
+pub mod matching;
 pub mod page;
 mod parse;
 pub mod paths;

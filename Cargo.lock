@@ -3166,7 +3166,6 @@ version = "0.1.0"
 dependencies = [
  "launcher-core",
  "libc",
- "nucleo-matcher",
  "serde",
  "serde_json",
 ]
@@ -3185,6 +3184,7 @@ name = "launcher-core"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "nucleo-matcher",
  "rusqlite",
  "rustix",
  "serde",
@@ -3232,7 +3232,9 @@ dependencies = [
  "khronos-egl",
  "launcher-core",
  "libc",
+ "libloading",
  "png",
+ "rustix",
  "serde",
  "serde_json",
 ]

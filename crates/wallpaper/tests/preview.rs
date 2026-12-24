@@ -1,0 +1,168 @@
+//! Runs the program the way the window does: previews over a socket, and the small pictures for lists. Without a window or a compositor.
+//! Passes without doing anything where there is no graphics card.
+use launcher_core::theme::Theme;
+use launcher_shader::egl::{Egl, Target};
+use launcher_shader::{Preview, Renderer, Scene, Shot, dmabuf};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_launcher-wallpaper");
+
+fn scene(text: &str) -> Scene {
+    Scene {
+        shader: "test".into(), text: Some(text.into()), params: BTreeMap::new(), values: BTreeMap::new(), photo: None, theme: Theme::default(),
+        width: 64, height: 40, scale: 1.0, fps: 60.0,
+    }
+}
+
+fn start(pixels: bool) -> Option<(Preview, Receiver<Shot>)> {
+    let egl = Egl::new(Target::Surfaceless).inspect_err(|e| eprintln!("skipped: {e}")).ok()?;
+    if !pixels && let Err(e) = dmabuf::Maker::new(&egl) {
+        eprintln!("skipped: {e}");
+        return None;
+    }
+    let (tx, shots) = channel();
+    Some((Preview::start_as(Path::new(PROGRAM), pixels, move |shot| drop(tx.send(shot))).unwrap(), shots))
+}
+
+fn wait(shots: &Receiver<Shot>) -> Shot {
+    shots.recv_timeout(Duration::from_secs(20)).expect("an answer")
+}
+
+/// Red says how far up, green how far right, blue is a setting.
+const PLACE: &str = "// @param blue 0..1 = 0.2\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(p.y / resolution.y, p.x / resolution.x, blue + 0.001 * fract(time), 1.); }";
+
+#[test]
+fn pixels_arrive_the_right_way_up() {
+    let Some((p, shots)) = start(true) else { return };
+    p.show(&scene(PLACE));
+    let Shot::Buffers { width: 64, height: 40, buffers } = wait(&shots) else { panic!("buffers first") };
+    let Shot::Frame(n) = wait(&shots) else { panic!("then a frame") };
+    let at = |pixels: &[u8], x: usize, y: usize| <[u8; 4]>::try_from(&pixels[(y * 64 + x) * 4..][..4]).unwrap();
+    let pixels = buffers[n].read(40).unwrap();
+    // Blue, green, red, alpha. In shaders y grows upwards, so the top row has the most red.
+    let corners = [(0, 0), (63, 0), (0, 39)].map(|(x, y)| at(&pixels, x, y));
+    assert_eq!((pixels.len(), corners), (64 * 40 * 4, [[51, 2, 252, 255], [51, 253, 252, 255], [51, 2, 3, 255]]));
+
+    // Nothing more comes until the window asks. Then the other buffer has it.
+    assert!(shots.recv_timeout(Duration::from_millis(200)).is_err());
+    p.next();
+    assert!(matches!(wait(&shots), Shot::Frame(m) if m == 1 - n));
+    // A setting changes the picture at once, without new buffers.
+    p.show(&Scene { params: [("blue".into(), 1.0)].into(), ..scene(PLACE) });
+    let Shot::Frame(n) = wait(&shots) else { panic!("a frame") };
+    assert_eq!(at(&buffers[n].read(40).unwrap(), 5, 5)[0], 255);
+    // Another size: new buffers.
+    p.show(&Scene { width: 10, height: 10, ..scene(PLACE) });
+    assert!(matches!(wait(&shots), Shot::Buffers { width: 10, height: 10, .. }));
+}
+
+#[test]
+fn frames_stay_on_the_graphics_card() {
+    let Some((p, shots)) = start(false) else { return };
+    p.show(&scene(PLACE));
+    let Shot::Buffers { width, height, buffers } = wait(&shots) else { panic!("buffers first") };
+    let Shot::Frame(n) = wait(&shots) else { panic!("then a frame") };
+    // Opened again here, in another process than the one that draws, as the window does.
+    let egl = Egl::new(Target::Surfaceless).unwrap();
+    let r = Renderer::new(egl.gl()).unwrap();
+    let canvas = dmabuf::open(&egl, &r, &buffers[n], width, height).unwrap();
+    let pixels = canvas.read(&r, height); // Turned over by `read`, so this starts with the last row in memory: the lowest one.
+    assert_eq!((&pixels[..4], &pixels[39 * 64 * 4..][..4]), (&[3, 2, 51, 255][..], &[252, 2, 51, 255][..]));
+}
+
+#[test]
+fn keeps_to_the_rate_and_stops_with_the_picture() {
+    let Some((p, shots)) = start(true) else { return };
+    p.show(&Scene { fps: 20.0, ..scene(PLACE) });
+    wait(&shots);
+    wait(&shots);
+    let begin = Instant::now();
+    for _ in 0..10 {
+        p.next();
+        assert!(matches!(wait(&shots), Shot::Frame(_)));
+    }
+    assert!(begin.elapsed() >= Duration::from_millis(450), "{:?} for 10 frames at 20 a second", begin.elapsed());
+    // One that doesn't move is drawn once.
+    p.show(&scene("void mainImage(out vec4 c, in vec2 p) { c = vec4(1.); }"));
+    wait(&shots); // The same size, so no new buffers.
+    p.next();
+    assert!(shots.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+#[test]
+fn mistakes_are_reported_and_the_next_one_works() {
+    let Some((p, shots)) = start(true) else { return };
+    let problem = |s: Scene| {
+        p.show(&s);
+        match wait(&shots) {
+            Shot::Problem(e) => e,
+            other => panic!("{other:?}"),
+        }
+    };
+    let e = problem(scene("\nvoid mainImage(out vec4 c, in vec2 p) { c = oops; }"));
+    assert!(e.contains("test:2:"), "{e}");
+    let endless = "void mainImage(out vec4 c, in vec2 p) { float x = 0.; while (true) x += sin(x); c = vec4(x); }";
+    let e = problem(Scene { width: 1920, height: 1080, ..scene(endless) });
+    assert!(e.contains("too slow"), "{e}");
+    let e = problem(Scene { text: None, shader: "photo".into(), ..scene("") });
+    assert!(e.contains("needs a picture"), "{e}");
+    problem(Scene { text: None, shader: "nothing".into(), ..scene("") });
+    p.show(&Scene { text: None, shader: "koi".into(), width: 0, height: 99_999, ..scene("") });
+    assert!(matches!(wait(&shots), Shot::Buffers { width: 1, height: 4096, .. }));
+}
+
+#[test]
+fn ends_when_the_window_does() {
+    let Some((p, shots)) = start(true) else { return };
+    p.show(&scene(PLACE));
+    wait(&shots);
+    wait(&shots);
+    drop(p);
+    // The thread that listens has waited for the process, and reports no problem.
+    loop {
+        match shots.recv_timeout(Duration::from_secs(5)) {
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(Shot::Problem(e)) => panic!("{e}"),
+            Ok(_) => {}
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+#[test]
+fn small_pictures_are_made_once() {
+    if Egl::new(Target::Surfaceless).is_err() {
+        return;
+    }
+    let home = std::env::temp_dir().join(format!("thumbs-{}", std::process::id()));
+    let own = home.join("data/launcher/shaders");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("mine.frag"), "void mainImage(out vec4 c, in vec2 p) { c = accent; }").unwrap();
+    std::fs::write(own.join("bad.frag"), "void mainImage(out vec4 c, in vec2 p) { c = nope; }").unwrap();
+    let run = || {
+        let mut c = Command::new(PROGRAM);
+        c.arg("thumbs").env("XDG_CACHE_HOME", home.join("cache")).env("XDG_DATA_HOME", home.join("data"));
+        let out = c.env("XDG_CONFIG_HOME", home.join("config")).env("XDG_STATE_HOME", home.join("state")).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let start = Instant::now();
+    assert!(run().contains("bad:1:"));
+    eprintln!("all small pictures in {:?}", start.elapsed());
+    let files = || {
+        let mut files: Vec<_> = std::fs::read_dir(home.join("cache/launcher/shaders")).unwrap().map(|f| f.unwrap()).collect();
+        files.sort_by_key(|f| f.file_name());
+        files.iter().map(|f| (f.file_name().into_string().unwrap(), f.metadata().unwrap().modified().unwrap())).collect::<Vec<_>>()
+    };
+    let first = files();
+    // All but "photo", which needs one, and the broken one. And mine.
+    assert_eq!(first.len(), launcher_shader::gallery::BUILTIN.len(), "{first:?}");
+    assert!(first.iter().any(|f| f.0.starts_with("mine-")) && first.iter().all(|f| f.0.ends_with(".png")));
+    run();
+    assert_eq!(first, files());
+    std::fs::remove_dir_all(home).unwrap();
+}

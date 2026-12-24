@@ -32,6 +32,11 @@ pub trait Provider: Send + Sync + 'static {
     fn accepts(&self, _line: &str) -> bool {
         false
     }
+    /// False for a line that must not come back with the Up key, such as "poweroff now". It is still in the log. The window asks too, so only
+    /// compare text here.
+    fn keeps(&self, _line: &str) -> bool {
+        true
+    }
     /// Run a command, on a thread of its own. Return when it is finished; write to `out` meanwhile. An error becomes a red line.
     fn run(&self, _call: &Call, _out: &Output) -> Result<(), String> {
         Err("this can't be run".into())
