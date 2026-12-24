@@ -56,6 +56,8 @@ struct Ready {
     title: String,
     pinned: bool,
     hidden: bool,
+    /// Another one has the same title, so this one shows its id too.
+    twin: bool,
     icon: Icon,
     texts: Texts,
 }
@@ -139,12 +141,16 @@ impl Inner {
             let make = |app: App| {
                 let title = memory.names.get(&app.id).unwrap_or(&app.name).clone();
                 let (pinned, hidden) = (memory.pinned.contains(&app.id), memory.hidden.contains(&app.id));
-                Ready { icon: icon(&app.icon), texts: search::texts(&app, &title), title, pinned, hidden, app }
+                Ready { icon: icon(&app.icon), texts: search::texts(&app, &title), title, pinned, hidden, twin: false, app }
             };
             apps.map(make).collect()
         };
         ready.sort_by_cached_key(|r| (r.title.to_lowercase(), r.app.id.clone())); // What a search finds equally good stays in this order.
-        let (apps, helpers) = ready.into_iter().partition(|r| r.app.shown);
+        let (mut apps, helpers): (Vec<Ready>, Vec<Ready>) = ready.into_iter().partition(|r| r.app.shown);
+        let titles: Vec<String> = apps.iter().map(|r| r.title.to_lowercase()).collect();
+        for (i, app) in apps.iter_mut().enumerate() {
+            app.twin = titles.get(i + 1) == Some(&titles[i]) || (i > 0 && titles[i - 1] == titles[i]); // They are sorted by it.
+        }
         *lock(&self.apps) = Arc::new(apps);
         *lock(&self.helpers) = Arc::new(helpers);
     }
@@ -291,7 +297,11 @@ impl Ready {
         Item {
             id: app.id.clone(),
             title: self.title.clone(),
-            subtitle: if app.generic.is_empty() { app.comment.clone() } else { app.generic.clone() },
+            subtitle: match (self.twin, if app.generic.is_empty() { &app.comment } else { &app.generic }) {
+                (false, about) => about.clone(),
+                (true, about) if about.is_empty() => app.id.clone(),
+                (true, about) => format!("{} · {about}", app.id),
+            },
             icon: self.icon.clone(),
             kind: Kind::App,
             matched,
@@ -494,13 +504,62 @@ mod tests {
         assert_eq!(titles(&apps, ""), ["One", "Two"]);
     }
 
-    /// Stderr belongs to the whole process, so a second one runs `complains_to_nobody` with one that takes nothing.
-    #[test]
-    fn nobody_has_to_read_the_messages() {
-        let full = std::fs::File::options().write(true).open("/dev/full").unwrap();
+    /// Runs one of the ignored tests below in a process of its own, for what counts for a whole process.
+    fn alone(test: &str, stderr: std::process::Stdio) {
         let mut again = std::process::Command::new(std::env::current_exe().unwrap());
-        let done = again.args(["--exact", "tests::complains_to_nobody", "--ignored"]).stderr(full).output().unwrap();
-        assert!(done.status.success() && String::from_utf8_lossy(&done.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&done.stdout));
+        let done = again.args(["--exact", &format!("tests::{test}"), "--ignored"]).stderr(stderr).output().unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success() && said.contains("1 passed"), "{said}\n{}", String::from_utf8_lossy(&done.stderr));
+    }
+
+    #[test]
+    fn in_processes_of_their_own() {
+        alone("complains_to_nobody", std::fs::File::options().write(true).open("/dev/full").unwrap().into());
+        alone("starts_with_few_descriptors", std::process::Stdio::piped());
+    }
+
+    /// With any number of free descriptors a program starts as it should, or says why it can't. It never runs with something missing.
+    #[test]
+    #[ignore]
+    fn starts_with_few_descriptors() {
+        let t = Folder::new("few");
+        let out = witness(&t, "bin/show");
+        entry(&t, "one/applications/s.desktop", "S", "Exec=show");
+        let apps = apps(&t);
+        apps.opened();
+        // SAFETY: plain numbers in and out, in a process that runs nothing else.
+        unsafe {
+            let mut limit = std::mem::zeroed::<libc::rlimit>();
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit);
+            limit.rlim_cur = 64;
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+        }
+        let (mut started, mut refused) = (0, 0);
+        for (free, closed_stdin) in (0..12).map(|n| (n, false)).chain([(20, true)]) {
+            if closed_stdin {
+                // SAFETY: nobody reads stdin here. Its number goes to one of the pipes.
+                unsafe { libc::close(0) };
+            }
+            let mut keep = vec![];
+            while let Ok(f) = std::fs::File::open("/dev/null") {
+                keep.push(f);
+            }
+            keep.truncate(keep.len() - free);
+            let result = apps.activate(&json!({ "app": "s.desktop" }), &Activation::default());
+            drop(keep);
+            settle(&apps);
+            if let Err(e) = result {
+                assert!(e.contains("Too many open files") && !out.exists(), "{free}: {e}");
+                refused += 1;
+                continue;
+            }
+            let said = wait(&out);
+            let fds: Vec<_> = said.lines().filter(|l| l.contains(" -> ") && !l.contains("bin/show")).map(|l| l.rsplit(' ').next().unwrap()).collect();
+            assert_eq!(fds, ["/dev/null"; 3], "{free}");
+            std::fs::remove_file(&out).unwrap();
+            started += 1;
+        }
+        assert!(started > 4 && refused > 2, "{started} {refused}");
     }
 
     #[test]
@@ -513,6 +572,29 @@ mod tests {
         let apps = apps(&t);
         apps.opened();
         assert_eq!(titles(&apps, ""), ["Good"]);
+    }
+
+    #[test]
+    fn two_apps_with_one_name_can_be_told_apart() {
+        let t = Folder::new("twins");
+        entry(&t, "one/applications/org.mozilla.firefox.desktop", "Firefox", "Exec=a\nGenericName=Web Browser");
+        entry(&t, "own/applications/aaa.desktop", "firefox", "Exec=a");
+        entry(&t, "one/applications/other.desktop", "Other", "Exec=a\nComment=Something");
+        let apps = Arc::new(apps(&t));
+        apps.opened();
+        let mut about: Vec<_> = apps.search(&Query::new("")).into_iter().map(|i| i.subtitle).collect();
+        about.sort();
+        assert_eq!(about, ["Something", "aaa.desktop", "org.mozilla.firefox.desktop · Web Browser"]);
+        // A command by name doesn't choose one of them silently. By id it does.
+        let list = apps.0.apps();
+        let named = |text: &str| apps.0.named(&list, text, false).map(|r| r.app.id.as_str());
+        assert_eq!(named("Firefox"), Err("there are several apps called Firefox. Name one by its id: aaa.desktop, org.mozilla.firefox.desktop".into()));
+        assert_eq!((named("aaa"), named("org.mozilla.firefox"), named("other")), (Ok("aaa.desktop"), Ok("org.mozilla.firefox.desktop"), Ok("other.desktop")));
+        // Once one of them is hidden, the name is clear again.
+        apps.0.change(|m| assert!(m.hidden.insert("aaa.desktop".into()))).unwrap();
+        let list = apps.0.apps();
+        let named = |hidden: bool| apps.0.named(&list, "Firefox", hidden).map(|r| r.app.id.as_str());
+        assert_eq!((named(false), named(true)), (Ok("org.mozilla.firefox.desktop"), Ok("aaa.desktop")));
     }
 
     #[test]

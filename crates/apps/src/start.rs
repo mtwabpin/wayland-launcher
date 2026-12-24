@@ -1,6 +1,7 @@
 //! Starting a program so that it has nothing to do with the launcher any more: own session, own parent, no open files or signals of ours.
 use crate::env::Env;
 use std::ffi::{CString, OsStr, OsString, c_char, c_uint};
+use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -73,13 +74,16 @@ pub fn detached(start: &Start, before: impl FnOnce(i32)) -> Result<(), Failed> {
     let dir = c(start.dir.as_os_str())?;
     let list = |all: &[CString]| -> Vec<*const c_char> { all.iter().map(|a| a.as_ptr()).chain([null()]).collect() };
     let (argv, envp) = (list(&args), list(&env));
-    let (mut answer, tell) = pipe().map_err(other)?;
+    // And everything that can fail for want of descriptors: the child couldn't say so any more.
+    let null = File::options().read(true).write(true).open("/dev/null").and_then(|f| above_stdio(f.into())).map_err(other)?;
+    let (answer, tell) = pipe().map_err(other)?;
     let (wait, go) = pipe().map_err(other)?;
+    let mut answer = File::from(answer);
 
     // SAFETY: the child only calls functions that are safe after a fork, and uses only memory prepared above.
     let middle = unsafe { libc::fork() };
     if middle == 0 {
-        unsafe { child(tell.as_raw_fd(), wait.as_raw_fd(), &program, &argv, &envp, &dir) }
+        unsafe { child(null.as_raw_fd(), tell.as_raw_fd(), wait.as_raw_fd(), &program, &argv, &envp, &dir) }
     }
     let error = io::Error::last_os_error();
     drop(tell);
@@ -110,7 +114,7 @@ const FOLDER: i32 = 1;
 const PROGRAM: i32 = 2;
 
 /// The child forks once more and ends, so that the program belongs to the system and not to us.
-unsafe fn child(tell: RawFd, wait: RawFd, program: &CString, argv: &[*const c_char], envp: &[*const c_char], dir: &CString) -> ! {
+unsafe fn child(null: RawFd, tell: RawFd, wait: RawFd, program: &CString, argv: &[*const c_char], envp: &[*const c_char], dir: &CString) -> ! {
     unsafe {
         let say = |numbers: &[i32]| {
             libc::write(tell, numbers.as_ptr().cast(), size_of_val(numbers));
@@ -125,7 +129,6 @@ unsafe fn child(tell: RawFd, wait: RawFd, program: &CString, argv: &[*const c_ch
             _ => libc::_exit(0),
         }
         libc::setsid();
-        let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
         for fd in 0..3 {
             libc::dup2(null, fd);
         }
@@ -156,14 +159,28 @@ unsafe fn child(tell: RawFd, wait: RawFd, program: &CString, argv: &[*const c_ch
     }
 }
 
-fn pipe() -> io::Result<(std::fs::File, OwnedFd)> {
+/// Its two ends: to read and to write.
+fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0; 2];
     // SAFETY: room for two descriptors, which belong to nobody else afterwards.
-    unsafe {
+    let (read, write) = unsafe {
         if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok((std::fs::File::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])))
+        (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))
+    };
+    Ok((above_stdio(read)?, above_stdio(write)?))
+}
+
+/// If somebody closed stdin, stdout or stderr of the launcher, the next descriptors get their numbers. The child puts /dev/null there.
+fn above_stdio(fd: OwnedFd) -> io::Result<OwnedFd> {
+    if fd.as_raw_fd() > 2 {
+        return Ok(fd);
+    }
+    // SAFETY: a copy of our own descriptor, which belongs to nobody else.
+    match unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) } {
+        -1 => Err(io::Error::last_os_error()),
+        copy => Ok(unsafe { OwnedFd::from_raw_fd(copy) }),
     }
 }
 
