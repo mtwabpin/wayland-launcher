@@ -15,6 +15,8 @@ rustPlatform.buildRustPackage {
   postInstall = "install -Dm644 shaders/LICENSE $out/share/licenses/shader-wallpaper/shaders-LICENSE";
   meta = {
     description = "GLSL ES 3.00 wallpapers on every monitor, and image export (milestone 0 prototype)";
+    # Ours, and the shaders converted from Kolahal's, which keep their own licence.
+    license = with lib.licenses; [ gpl3Plus mit ];
     mainProgram = "shader-wallpaper";
   };
 }

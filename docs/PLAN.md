@@ -196,12 +196,12 @@ opens as a normal window and wallpapers are exported images.
 | # | Result | Done when |
 |---|---|---|
 | 0 | **Prove the risky parts** | On Umbriel: a GPUI Kit layer window opens over other apps, takes typing and an input method, and gets blur. It scrolls a 10,000-line log smoothly and shows a live GLSL card, with standard GPUI and GPUI Fast compared. Start-up time and memory are measured. A GLSL wallpaper runs on every monitor and pauses. A Lua and a JS worker cannot read the home folder or open a socket. All of it builds with `nix build` |
-| 1 | **A launcher you can use daily** | Apps, `$` commands, calculator, dates, log, aliases, themes, config, CLI. Opens within 100 ms of the key press and uses no CPU when idle |
+| 1 | **A launcher you can use daily** | Apps, `$` commands, calculator, dates, log, aliases, themes, config, CLI, and a NixOS module (`programs.<name>.enable`). Opens within 100 ms of the key press and uses no CPU when idle |
 | 2 | **Plugins** | Commands, live search results, timers, events, storage, HTTP, permission screen, `plugin new`, reload on save. The same test set passes in Lua and JavaScript |
 | 3 | **Pages** | All cards except web. Official todo, notes, weather and feeds plugins use only the public API |
 | 4 | **Shaders** | Gallery, parameters, photos, plugin values, image export, power saving |
 | 5 | **Desktop control** | Windows, media, sound, network, session, clipboard |
-| 6 | **Sharing and release** | Plugin and shader catalogue with checksums, updates, Nix flake with Home Manager module, docs |
+| 6 | **Sharing and release** | Plugin and shader catalogue with checksums, updates, Home Manager module, docs |
 
 Milestone 1 replaces Noctalia's launcher. Milestone 4 needs only milestone 0, so it can run beside 1 and 2.
 
@@ -225,7 +225,7 @@ shaders and wallpaper. `plugin-api` and the messages between processes are agree
 | Text is hard to read over a picture | The panel gets its own contrast treatment, not just a theme color |
 
 ## 11. Decisions for the owner
+Decided on 2026-12-24: our code is GPL-3.0-or-later. That also allows porting code or tests from Kolahal's app, which is GPL-3.0.
+
 1. **Name.** Also used for the command, config folder and window rules.
-2. **Licence.** Kolahal's app is GPL-3.0. We port no code by default, so any licence works. Porting its code or tests would mean GPL-3.0.
-   Suggested: GPL-3.0-or-later, which keeps that option open.
-3. **Window.** A centered panel that fits its content, as in the mockup the owner approved on 2026-12-24. Side and full screen stay possible later.
+2. **Window.** A centered panel that fits its content, as in the mockup the owner approved on 2026-12-24. Side and full screen stay possible later.

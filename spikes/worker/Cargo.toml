@@ -3,6 +3,7 @@ name = "worker-spike"
 version = "0.0.0"
 edition = "2024"
 publish = false
+license = "GPL-3.0-or-later"
 
 [features]
 # Test only. Gives scripts native code through attack() and lets the caller switch sandbox layers off.

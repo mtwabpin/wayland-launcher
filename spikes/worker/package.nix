@@ -43,5 +43,9 @@ rustPlatform.buildRustPackage {
     runHook postInstall
   '';
 
-  meta.mainProgram = "worker-lab";
+  meta = {
+    description = "Sandboxed Lua and JavaScript plugin workers, with their hostile tests (milestone 0 prototype)";
+    license = lib.licenses.gpl3Plus;
+    mainProgram = "worker-lab";
+  };
 }
