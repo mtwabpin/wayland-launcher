@@ -44,6 +44,10 @@ fn code(kind: &str, n: u32) -> String {
         "matrices" => matrices("m = m * m;"),
         "inverse" => matrices("m = inverse(m);"),
         "arrays" => format!("void mainImage(out vec4 c, in vec2 p) {{ float a[4000], b[4000]; a[int(p.x)] = p.y; {} c = vec4(b[int(p.y)]); }}", many("b = a; a[int(p.y)] = #;")),
+        "nests" => format!(
+            "void mainImage(out vec4 c, in vec2 p) {{ float a[32]; {} c = vec4(a[int(p.y)]); }}",
+            many("for (int i = 0; i < 32; i++) for (int j = 0; j < 32; j++) a[i] += a[j] * #;")
+        ),
         _ => panic!("{kind}"),
     }
 }
@@ -71,7 +75,7 @@ fn table() {
     println!("without any: {} MB", empty / 1024);
     for (kind, times) in [
         ("tree", &[9, 10, 11, 12][..]), ("sines", &[1000, 4000]), ("branches", &[1000, 4000]), ("short loops", &[200, 1000]), ("loops", &[500, 2500]),
-        ("matrices", &[200, 1000]), ("inverse", &[20, 100]), ("arrays", &[20, 100]),
+        ("matrices", &[200, 1000]), ("inverse", &[20, 100]), ("arrays", &[5, 20]), ("nests", &[1, 4]),
     ] {
         for &n in times {
             let text = code(kind, n);

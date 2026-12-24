@@ -10,8 +10,12 @@ use std::collections::{HashMap, HashSet};
 pub const BUDGET: u32 = 1 << 18;
 /// A loop with fixed bounds may do this much without paying, so that the driver can still unroll it.
 pub const SMALL: f64 = 16384.0;
-/// Words of the whole shader when each call is replaced by what it calls, as drivers do. The compiler needs about 2.5 KB for each.
+/// Words of the whole shader when each call is replaced by what it calls and short loops by their turns, as drivers do. The compiler needs
+/// about 2.5 KB for each.
 const SIZE: f64 = 120_000.0;
+/// Loops that a driver may write out: up to this many turns, when they are small altogether, or when they use an array.
+const SHORT: f64 = 65.0;
+const WRITTEN_OUT: f64 = 2000.0;
 /// Numbers in one variable. One in a `const` table costs nothing until it is read.
 const NUMBERS: f64 = 4096.0;
 const TABLE: f64 = 65536.0;
@@ -67,11 +71,20 @@ pub fn guard_with(source: &str, small: f64) -> Result<Guarded, String> {
 struct Work {
     steps: f64,
     size: f64,
+    /// Uses an array, or one part of a vector by its number.
+    index: bool,
 }
 
 impl std::ops::AddAssign for Work {
     fn add_assign(&mut self, other: Work) {
-        (self.steps, self.size) = (self.steps + other.steps, self.size + other.size);
+        *self = Work { steps: self.steps + other.steps, size: self.size + other.size, index: self.index || other.index };
+    }
+}
+
+impl Work {
+    /// The worse one of two that can be meant.
+    fn max(self, other: Work) -> Work {
+        Work { steps: self.steps.max(other.steps), size: self.size.max(other.size), index: self.index || other.index }
     }
 }
 
@@ -391,7 +404,7 @@ impl<'w> Code<'w> {
         for f in 0..self.functions.len() {
             let w = c.function(f)?;
             if matches!(self.functions[f].name, "main" | "mainImage") {
-                most = Work { steps: most.steps.max(w.steps), size: most.size.max(w.size) };
+                most = most.max(w);
             }
         }
         all += most;
@@ -427,7 +440,7 @@ impl Check<'_, '_> {
         let Some(all) = self.code.named.get(name) else { return Ok(most) };
         for &f in all.iter().filter(|&&f| f < by || (f != by && self.code.promised.contains(name))) {
             let w = self.function(f)?;
-            most = Work { steps: most.steps.max(w.steps), size: most.size.max(w.size) };
+            most = most.max(w);
         }
         Ok(most)
     }
@@ -450,11 +463,12 @@ impl Check<'_, '_> {
                     all += self.work(open + 1, a, by)?;
                     turn += self.work(a + 1, close, by)?;
                     turn += self.work(close + 1, end, by)?;
-                    let turns = code.turns(open, a, b, close, end).map(|n| n * turn.steps.max(1.0)).filter(|n| *n <= self.small);
-                    all.steps += match turns {
+                    let turns = code.turns(open, a, b, close, end);
+                    all.steps += match turns.map(|n| n * turn.steps.max(1.0)).filter(|n| *n <= self.small) {
                         Some(steps) => steps,
                         None => self.pay(a + 1, b, turn)?,
                     };
+                    turn.size = written_out(turn, turns);
                     i = end;
                 }
                 "while" => {
@@ -462,6 +476,7 @@ impl Check<'_, '_> {
                     let end = code.end(close + 1, 0)?;
                     turn += self.work(open + 1, end, by)?;
                     all.steps += self.pay(open + 1, close, turn)?;
+                    turn.size = written_out(turn, None);
                     i = end;
                 }
                 "do" => {
@@ -474,6 +489,7 @@ impl Check<'_, '_> {
                     turn += self.work(open + 1, close, by)?;
                     // The first turn comes before the question.
                     all.steps += turn.steps + self.pay(open + 1, close, turn)?;
+                    turn.size = written_out(turn, None);
                     i = close + 1;
                 }
                 _ => {
@@ -481,7 +497,7 @@ impl Check<'_, '_> {
                     i += 1;
                 }
             }
-            all.size += turn.size;
+            all += Work { steps: 0.0, ..turn };
         }
         self.deep -= 1;
         Ok(all)
@@ -507,23 +523,33 @@ impl Check<'_, '_> {
         if matches!(text, "(" | ")" | "[" | "]" | "{" | "}" | "," | ";" | "." | ":") || self.code.words[i].is_directive() {
             return Ok(Work::default());
         }
-        let mut w = Work { steps: 1.0, size: 1.0 };
-        if !is_name(text) {
-            return Ok(w);
-        }
+        // Of what is written out number by number: arrays and matrices.
+        let mut parts = 0.0;
         if let Some((one, all)) = self.code.sizes.get(text) {
-            w.steps += if next == "[" { one / 2.0 } else { all / 2.0 };
+            parts += if next == "[" { one / 2.0 } else { all / 2.0 };
         }
-        if next == "(" && self.code.functions.get(by).is_none_or(|f| f.from != i) {
-            w.steps += match text {
-                _ if text.starts_with("texture") || text.starts_with("texel") => 24.0,
-                "inverse" | "determinant" => 100.0,
-                _ => numbers(text).unwrap_or(3.0),
-            };
+        let mut w = Work { steps: 1.0, size: 1.0, index: next == "[" };
+        if is_name(text) && next == "(" && self.code.functions.get(by).is_none_or(|f| f.from != i) {
+            match text {
+                _ if text.starts_with("texture") || text.starts_with("texel") => w.steps += 24.0,
+                "inverse" | "determinant" => parts += 100.0,
+                _ => match numbers(text) {
+                    Some(n) => parts += n,
+                    None => w.steps += 3.0,
+                },
+            }
             w += self.call(text, by)?;
         }
+        w += Work { steps: parts, size: parts, index: false };
         Ok(w)
     }
+}
+
+/// The size of a loop. One whose turns aren't known here may still be short for a driver, which looks closer.
+fn written_out(turn: Work, turns: Option<f64>) -> f64 {
+    let turns = turns.unwrap_or(SHORT);
+    let all = turns * turn.size;
+    if turns <= SHORT && (turn.index || all <= WRITTEN_OUT) { all } else { turn.size }
 }
 
 /// How many numbers a type of GLSL has. None if it isn't one.
@@ -655,6 +681,12 @@ mod tests {
         refused("float a[1 << 20];", "length");
         refused("const int nan = 9999; float a[nan];", "too big");
         assert!(guard("const float a[5000];").is_ok());
+        // Short loops with an array inside each other, which a driver writes out.
+        let nest = |n: usize| "for (int i = 0; i < 32; i++) ".repeat(n);
+        refused(&body(&format!("float a[32]; {} a[i] += a[i] * p.x;", nest(4))), "too large");
+        assert!(guard(&body(&format!("float a[32]; {} a[i] += a[i] * p.x;", nest(2)))).is_ok());
+        assert!(guard(&body(&format!("float a; {} a += a * p.x;", nest(4)))).is_ok());
+        refused(&body(&format!("mat4 m; {}", "m = m * m;".repeat(5000))), "too large");
         for s in ["for (int i = 0)", "while true {}", "for (int i = 0; bool b = true;) {}", "do {} if (true);", "for (int i = 0; i < 9) {}"] {
             assert!(guard(&body(s)).is_err(), "{s}");
         }
