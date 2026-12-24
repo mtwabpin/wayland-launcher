@@ -1,6 +1,6 @@
 // What a plugin finds when it starts. prelude.lua does the same for Lua: change both together.
 // ask(json) sends a request to the launcher. It returns the answer as JSON, or throws.
-(ask, evaluate, names) => {
+(ask, evaluate, readFeed, names) => {
   const g = globalThis, handlers = { command: {}, timer: {}, event: {}, page: {} };
   const call = (name, args) => {
     const answer = ask(JSON.stringify([name, ...args], (k, v) => v === undefined ? null : v));
@@ -34,6 +34,10 @@
   g.print = (...values) => call("log", [values.map(String).join("\t")]);
   g.console = { log: g.print, info: g.print, warn: g.print, error: g.print };
   g.json = { encode: value => JSON.stringify(value) ?? "null", decode: text => JSON.parse(text) };
+
+  g.feed = { parse: text => {
+    try { return JSON.parse(readFeed(String(text))); } catch (e) { throw new Error("feed.parse: " + e.message); }
+  } };
 
   const handler = (kind, name, f) => {
     if (typeof name !== "string" || typeof f !== "function") throw new TypeError("this needs a name and a function");

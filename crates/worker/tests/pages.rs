@@ -104,7 +104,7 @@ const TOML: &str = "[[command]]\nname = 'show'\n[[command]]\nname = 'ticks'\n[[c
 fn launcher(lang: &str, more: &str) -> Launcher {
     let l = Launcher::with(folder(), Http::default(), common::worker(), Duration::from_millis(400));
     let (main, code) = if lang == "lua" { ("main.lua", LUA) } else { ("main.js", JS) };
-    l.install("things", &(TOML.to_string() + more), &[(main, code), ("rain.frag", "void main() {}"), ("icon.png", "not really")]);
+    l.install("things", &(TOML.to_string() + more), &[(main, code), ("rain.frag", "void mainImage(out vec4 c, in vec2 p) {}"), ("icon.png", "not really")]);
     l.text("plugin allow things");
     l
 }
@@ -189,17 +189,13 @@ fn a_page_in_both_languages() {
         closed(&l);
         seen.push(Page { by: String::new(), id: 0, ..Page::clone(&p) });
     }
-    // Both languages say the same, apart from the folder of the picture.
-    for p in &mut seen {
-        let picture = p.cards.iter_mut().find_map(|c| if let Body::Image(path) = &mut c.body { Some(path) } else { None }).unwrap();
-        assert!(picture.ends_with("plugins/things/icon.png") && picture.is_absolute());
-        picture.clear();
-    }
+    // Both languages say the same.
     assert_eq!(seen[0], seen[1]);
     let bodies: Vec<&Body> = seen[0].cards.iter().map(|c| &c.body).collect();
     assert!(matches!(bodies[3], Body::Chart { kind: ChartKind::Bars, selected: Some(2), series, .. } if series[0].values == [Some(1.0), None, Some(2.5)]));
     assert!(matches!(bodies[5], Body::Form { fields, .. } if fields[4].input == Input::Slider { value: 5.0, min: 1.0, max: 9.0, step: 1.0 }));
-    assert!(matches!(bodies[11], Body::Shader { source, params } if source == "void main() {}" && params["amount"] == 0.5));
+    assert!(matches!(bodies[10], Body::Image(p) if &*p.0 == b"not really"));
+    assert!(matches!(bodies[11], Body::Shader { source, params } if source == "void mainImage(out vec4 c, in vec2 p) {}" && params["amount"] == 0.5));
     assert_eq!((seen[0].cards[0].column, seen[0].cards[1].column), (0, 1));
 }
 

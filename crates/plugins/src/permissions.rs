@@ -23,7 +23,12 @@ impl Permissions {
         let mut all = vec![];
         let mut add = |id, title, detail: String, why: &str, warning| all.push(Want { id, title, detail, why: why.into(), warning });
         if let Some(p) = &self.internet {
-            add("internet", "Internet", format!("Only {}", p.hosts.join(", ")), &p.why, None);
+            if p.hosts.iter().any(|h| h == "*") {
+                let warning = "It can send what it knows to any website. It can't reach computers in your own network.";
+                add("internet", "Internet", "Any website".into(), &p.why, Some(warning.into()));
+            } else {
+                add("internet", "Internet", format!("Only {}", p.hosts.join(", ")), &p.why, None);
+            }
         }
         if let Some(p) = &self.search {
             add("search", "Search", "Sees what you type in the prompt, except lines that start with $".into(), &p.why, None);

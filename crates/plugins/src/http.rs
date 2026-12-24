@@ -205,7 +205,11 @@ impl Http {
         }
         let request = request.body(()).map_err(|e| format!("{host}: {e}"))?;
         let addresses = self.look_up(host, end)?;
-        let secure = (url.scheme() == "https").then_some(host);
+        #[cfg(feature = "testing")]
+        let plain = self.server.is_some();
+        #[cfg(not(feature = "testing"))]
+        let plain = false;
+        let secure = (url.scheme() == "https" && !plain).then_some(host);
         let answer = web::ask(&addresses, secure, request, body, LIMIT, end).map_err(|e| match e.kind() {
             ErrorKind::TimedOut | ErrorKind::WouldBlock => format!("{host} didn't answer in time"),
             _ => format!("{host}: {e}"),
@@ -224,6 +228,16 @@ impl Http {
         let body = String::from_utf8(answer.body).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
         Ok(Answer { status: answer.status, headers: names, body })
     }
+}
+
+/// The address with these after the question mark, so that no plugin has to know how a space or an & is written there.
+pub fn with_query(url: &str, query: &BTreeMap<String, String>) -> Result<String, String> {
+    if query.is_empty() {
+        return Ok(url.into());
+    }
+    let mut url = Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
+    url.query_pairs_mut().extend_pairs(query);
+    Ok(url.into())
 }
 
 /// Can this be handed to the browser? Other schemes start other programs.

@@ -3,13 +3,15 @@ use crate::background::{Background, tell, unattended};
 use crate::db::Db;
 use crate::host::{Host, Plugin, Status};
 use crate::http::Http;
+use crate::places::For;
 use crate::process::{End, Wake};
 use crate::run::{Limits, Run, Stop};
 use crate::screen::Target;
 use crate::{api, ask, manage, page, values};
 use launcher_core::{Activation, After, Call, CommandInfo, Engine, Item, NAME, Output, PageEvent, Provider, Query, Source, paths};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Weak, mpsc};
 use std::time::{Duration, Instant};
@@ -17,6 +19,8 @@ use std::time::{Duration, Instant};
 pub struct Options {
     /// Where installed plugins live, one folder each.
     pub folder: PathBuf,
+    /// The plugins that come with the launcher, one folder each. The user adds them by name.
+    pub shipped: Option<PathBuf>,
     /// None: remember nothing.
     pub database: Option<PathBuf>,
     /// Folders with the launcher's own files. No plugin gets one, or a folder around one.
@@ -39,6 +43,7 @@ impl Default for Options {
             folder: data.join("plugins"),
             database: Some(data.join("plugins.sqlite")),
             own: own.chain(runtime).collect(),
+            shipped: here.parent().and_then(Path::parent).map(|p| p.join("share").join(NAME).join("plugins")).filter(|p| p.is_dir()),
             worker: here.with_file_name(format!("{NAME}-worker")),
             http: Http::default(),
             work: Duration::from_secs(5),
@@ -63,7 +68,7 @@ impl Plugins {
         let mut own = options.own;
         own.push(options.folder.clone());
         let db = Db::open(options.database.as_deref())?;
-        let host = Arc::new(Host::new(options.folder, own, db, options.http, &options.worker, options.work)?);
+        let host = Arc::new(Host::new(options.folder, options.shipped, own, db, options.http, &options.worker, options.work)?);
         host.reload();
         Ok(Plugins { background: Background::new(host.clone()), host })
     }
@@ -71,7 +76,9 @@ impl Plugins {
     /// Run a command of a plugin into an entry.
     fn command(&self, plugin: &Arc<Plugin>, name: &str, args: Vec<Value>, activation: &Activation, out: &Output) -> Result<(), String> {
         plugin.ready()?;
-        let result = Run::new(&self.host, plugin, Target::Entry(out.clone()), Wake::new()?).and_then(|mut run| {
+        let wake = Wake::new()?;
+        let run = self.host.place(For::User).and_then(|place| Run::new(&self.host, plugin, Target::Entry(out.clone()), wake, place));
+        let result = run.and_then(|mut run| {
             (run.activation, run.asked) = (activation.clone(), true);
             let value = run.event("command", name, args, self.host.limits()).inspect_err(|_| leave(&run))?;
             // A command can simply return its text.
@@ -125,10 +132,16 @@ fn leave(run: &Run) {
 /// One search in one plugin.
 fn search_one(host: &Arc<Host>, plugin: &Arc<Plugin>, text: &str, wake: &Arc<Wake>) -> Vec<Item> {
     let mut offline = false;
-    let result = host.take_waiting(&plugin.id).map_or_else(|| Run::new(host, plugin, Target::Nowhere, wake.clone()), |mut run| {
-        run.wake = wake.clone();
-        Ok(run)
-    });
+    let result = match host.take_waiting(&plugin.id) {
+        Some(mut run) => {
+            run.wake = wake.clone();
+            Ok(run)
+        }
+        None => match host.place_for_search(Instant::now() + Limits::SEARCH.total, wake) {
+            Some(place) => Run::new(host, plugin, Target::Nowhere, wake.clone(), place),
+            None => return vec![],
+        },
+    };
     let result = result.and_then(|mut run| {
         let value = run.event("event", "search", vec![text.into()], Limits::SEARCH);
         offline = run.used.offline;
@@ -144,7 +157,7 @@ fn search_one(host: &Arc<Host>, plugin: &Arc<Plugin>, text: &str, wake: &Arc<Wak
 /// Have a worker ready for the next key.
 fn prepare(host: &Arc<Host>, plugin: &Arc<Plugin>) {
     let open = host.engine().upgrade().is_some_and(|e| e.visible());
-    if open && let Ok(wake) = Wake::new() && let Ok(run) = Run::new(host, plugin, Target::Nowhere, wake) {
+    if open && let (Ok(place), Ok(wake)) = (host.place(For::Search), Wake::new()) && let Ok(run) = Run::new(host, plugin, Target::Nowhere, wake, place) {
         host.park(run);
     }
 }
@@ -171,26 +184,25 @@ impl Provider for Plugins {
     fn search(&self, query: &Query) -> Vec<Item> {
         let (tx, rx) = mpsc::channel();
         let mut wakes = vec![];
-        for plugin in self.host.plugins() {
+        for (i, plugin) in self.host.plugins().into_iter().enumerate() {
             let Some(text) = Plugins::wanted(&plugin, &query.text).map(String::from) else { continue };
             let Ok(wake) = Wake::new() else { continue };
             wakes.push(wake.clone());
             let (host, tx) = (self.host.clone(), tx.clone());
-            std::thread::spawn(move || tx.send(search_one(&host, &plugin, &text, &wake)));
+            std::thread::spawn(move || tx.send((i, search_one(&host, &plugin, &text, &wake))));
         }
         drop(tx);
-        let (mut items, end) = (vec![], Instant::now() + Limits::SEARCH.total);
+        // In the order of the plugins and not of their answers, or results would jump about from key to key.
+        let (mut found, end) = (BTreeMap::new(), Instant::now() + Limits::SEARCH.total);
         loop {
             match rx.recv_timeout(Duration::from_millis(5)) {
-                Ok(more) => items.extend(more),
-                Err(RecvTimeoutError::Disconnected) => return items,
-                Err(RecvTimeoutError::Timeout) if query.cancelled() || Instant::now() > end => {
-                    wakes.iter().for_each(|w| w.stop());
-                    return if query.cancelled() { vec![] } else { items };
-                }
-                Err(RecvTimeoutError::Timeout) => {}
+                Ok((i, items)) => drop(found.insert(i, items)),
+                Err(RecvTimeoutError::Timeout) if !query.cancelled() && Instant::now() <= end => {}
+                Err(_) => break,
             }
         }
+        wakes.iter().for_each(|w| w.stop());
+        if query.cancelled() { vec![] } else { found.into_values().flatten().collect() }
     }
 
     fn commands(&self) -> Vec<CommandInfo> {
@@ -251,7 +263,8 @@ impl Provider for Plugins {
             return Ok(After::Hide);
         }
         let target = Target::Later { engine: self.host.engine(), input: plugin.name().into(), source: Source::User, made: None };
-        let result = Run::new(&self.host, &plugin, target, Wake::new()?).and_then(|mut run| {
+        let wake = Wake::new()?;
+        let result = self.host.place(For::User).and_then(|place| Run::new(&self.host, &plugin, target, wake, place)).and_then(|mut run| {
             (run.activation, run.asked) = (activation.clone(), true);
             let result = run.event("event", "activate", vec![todo["data"].clone()], self.host.limits());
             run.screen.finish(None);

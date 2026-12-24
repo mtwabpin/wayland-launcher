@@ -3314,6 +3314,7 @@ dependencies = [
  "launcher-worker",
  "libc",
  "mlua",
+ "roxmltree",
  "rquickjs",
  "seccompiler",
  "serde_json",

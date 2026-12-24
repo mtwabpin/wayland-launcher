@@ -3,21 +3,22 @@ use crate::db::{Choice, Db};
 use crate::ask::{self, Question};
 use crate::http::Http;
 use crate::manifest::{self, Manifest};
-use crate::process::{Spawner, Wake};
 use crate::page::Message;
-use crate::run::{Limits, Run};
+use crate::places::{For, Place, Places};
+use crate::process::{Spawner, Wake};
+use crate::run::{Limits, Run, Stop};
 use launcher_core::{Engine, Event, PageEvent};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How many failed runs in a row pause a plugin.
 const TRIES: u32 = 5;
 /// Pages that are open at the same time. The window shows one; more can only be left over.
-const PAGES: usize = 8;
+const PAGES: usize = 4;
 
 /// A plugin that is loaded. A changed plugin.toml makes a new one.
 pub struct Plugin {
@@ -81,11 +82,14 @@ impl Plugin {
 pub struct Host {
     /// Where installed plugins live, one folder each.
     pub folder: PathBuf,
+    /// The plugins that come with the launcher. The user adds them by name.
+    pub shipped: Option<PathBuf>,
     /// Folders of the launcher that no plugin may ever get.
     pub own: Vec<PathBuf>,
     pub db: Db,
     pub http: Http,
     pub spawner: Spawner,
+    places: Arc<Places>,
     work: Duration,
     pub engine: OnceLock<Weak<Engine>>,
     plugins: RwLock<BTreeMap<String, Arc<Plugin>>>,
@@ -100,9 +104,9 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn new(folder: PathBuf, own: Vec<PathBuf>, db: Db, http: Http, worker: &Path, work: Duration) -> Result<Host, String> {
+    pub fn new(folder: PathBuf, shipped: Option<PathBuf>, own: Vec<PathBuf>, db: Db, http: Http, worker: &Path, work: Duration) -> Result<Host, String> {
         Ok(Host {
-            folder, own, db, http, work, spawner: Spawner::new(worker), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(),
+            folder, shipped, own, db, http, work, spawner: Spawner::new(worker), places: Arc::default(), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(),
             pages: Mutex::default(), last_page: AtomicU64::new(0), active: Mutex::default(), bell: Wake::new()?,
         })
     }
@@ -134,6 +138,20 @@ impl Host {
         self.plugins.read().unwrap().values().find(has).cloned()
     }
 
+    /// The folder of a plugin that comes with the launcher.
+    pub fn official(&self, name: &str) -> Option<PathBuf> {
+        let folder = self.shipped.as_ref()?.join(name);
+        (manifest::is_word(name) && folder.join("plugin.toml").is_file()).then_some(folder)
+    }
+    /// Those that the user hasn't added.
+    pub fn available(&self) -> Vec<Plugin> {
+        let Some(all) = self.shipped.as_ref().and_then(|s| std::fs::read_dir(s).ok()) else { return vec![] };
+        let mut all: Vec<Plugin> = all.flatten().filter_map(|e| self.official(&e.file_name().to_string_lossy())).map(|f| self.read(f, true)).collect();
+        all.retain(|p| p.manifest.is_some() && self.plugin(&p.id).is_none());
+        all.sort_by(|a, b| a.id.cmp(&b.id));
+        all
+    }
+
     /// Folders that no plugin may get: the launcher's own, and those of plugins.
     pub fn taken(&self) -> Vec<PathBuf> {
         self.own.iter().cloned().chain(self.plugins().iter().map(|p| p.folder.clone())).collect()
@@ -146,7 +164,9 @@ impl Host {
             .map(|d| d.flatten().map(|e| (e.path(), false)).filter(|(p, _)| p.is_dir()).collect())
             .unwrap_or_default();
         folders.sort();
-        folders.extend(self.db.linked().into_iter().map(|p| (p, true)));
+        // One that came with the launcher is remembered by its name, because its folder moves with every update.
+        let whole = |p: PathBuf| self.shipped.as_ref().map_or(p.clone(), |s| s.join(p));
+        folders.extend(self.db.linked().into_iter().map(|p| (whole(p), true)));
         for (folder, linked) in folders {
             let mut p = Arc::new(self.read(folder, linked));
             // The same one goes on, with its runs. One that changed or is gone stops.
@@ -226,6 +246,26 @@ impl Host {
     }
 
     // ---------- runs ----------
+
+    pub fn place(&self, what: For) -> Result<Place, Stop> {
+        self.places.take(what).ok_or_else(|| Stop::NoStart("too many plugins are busy. Close a page, or try again when one has finished".into()))
+    }
+    /// None when all are busy until `end`, or nobody wants this search any more.
+    pub fn place_for_search(&self, end: Instant, wake: &Wake) -> Option<Place> {
+        while !wake.stopped() && Instant::now() < end {
+            if let Some(place) = self.places.take(For::Search) {
+                return Some(place);
+            }
+            // One that only waits makes room.
+            let mut all = self.waiting.lock().unwrap();
+            let oldest = (!all.is_empty()).then(|| all.remove(0));
+            drop(all);
+            if oldest.is_none() {
+                self.places.wait();
+            }
+        }
+        None
+    }
 
     pub fn watch(&self, plugin: &str, wake: &Arc<Wake>) {
         let mut active = self.active.lock().unwrap();
