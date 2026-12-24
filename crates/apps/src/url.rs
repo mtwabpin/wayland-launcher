@@ -1,8 +1,8 @@
 //! Links go to the default browser: its desktop entry comes from the mimeapps.list files (MIME applications specification), and it starts like any app.
 use crate::desktop::{self, App, Session, data_dirs, groups, list};
 use crate::env::Env;
+use crate::file;
 use std::collections::HashSet;
-use std::fs;
 use std::path::PathBuf;
 
 /// Opens an http or https address in the default browser. The error is a sentence for the user.
@@ -35,7 +35,7 @@ fn check(url: &str) -> Result<&'static str, String> {
 }
 
 fn choose<'a>(env: &Env, apps: &'a [App], kind: &str) -> Option<&'a App> {
-    let files: Vec<String> = lists(env).into_iter().filter_map(|f| fs::read_to_string(f).ok()).collect();
+    let files: Vec<String> = lists(env).into_iter().filter_map(|f| file::read(&f).ok()).collect();
     let mut removed = HashSet::new();
     let mut added = vec![];
     for file in &files {
@@ -66,6 +66,7 @@ fn lists(env: &Env) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use crate::testing::Folder;
+    use std::fs;
 
     #[test]
     fn only_web_addresses() {

@@ -3,6 +3,7 @@ mod commands;
 mod desktop;
 mod env;
 mod exec;
+mod file;
 mod icons;
 mod memory;
 mod scope;
@@ -450,6 +451,44 @@ mod tests {
         assert!(!titles(&apps, "").contains(&"Helper".to_string()));
         apps.0.change(|m| drop(m.names.insert("code.desktop".into(), "Mine".into()))).unwrap();
         assert_eq!((name("code"), name("helper")), ("Mine".into(), "Helper".into()));
+    }
+
+    /// Pipes, devices and files without end in all the places we read. Each would stop or fill the launcher if it were simply read.
+    #[test]
+    fn strange_files_do_no_harm() {
+        let t = Folder::new("strange");
+        entry(&t, "two/applications/good.desktop", "Good", "Exec=a\nIcon=pic\nMimeType=x-scheme-handler/https;");
+        t.file("two/icons/hicolor/scalable/apps/pic.svg", "x");
+        t.file("own/applications/keep", "");
+        t.pipe("own/applications/pipe.desktop");
+        std::fs::File::create(t.path("own/applications/sparse.desktop")).unwrap().set_len(200 << 30).unwrap();
+        t.file("own/icons/hicolor/scalable/apps/keep", "");
+        t.pipe("own/icons/hicolor/scalable/apps/pic.svg");
+        t.pipe("own/applications/mimeapps.list");
+        t.file("config/gtk-4.0/keep", "");
+        t.pipe("config/gtk-4.0/settings.ini");
+        std::os::unix::fs::symlink("/dev/zero", t.path("config/mimeapps.list")).unwrap();
+        for (i, index) in ["pipe", "sparse", "endless"].into_iter().enumerate() {
+            let at = format!("one/icons/hicolor{}/index.theme", if i == 0 { "" } else { index });
+            t.file(&at, "");
+            std::fs::remove_file(t.path(&at)).unwrap();
+            match i {
+                0 => t.pipe(&at),
+                1 => std::fs::File::create(t.path(&at)).unwrap().set_len(200 << 30).unwrap(),
+                _ => std::os::unix::fs::symlink("/dev/zero", t.path(&at)).unwrap(),
+            }
+            t.file("config/gtk-3.0/settings.ini", &format!("[Settings]\ngtk-icon-theme-name=hicolor{index}\n"));
+            let (apps, (tell, done)) = (apps(&t), std::sync::mpsc::channel());
+            std::thread::spawn(move || {
+                apps.opened();
+                let browser = url::open(&apps.0.env, &[], None, "https://a.example").unwrap_err();
+                let _ = tell.send((apps.search(&Query::new("")), browser));
+            });
+            let (items, browser) = done.recv_timeout(Duration::from_secs(10)).expect("an answer in time");
+            assert_eq!(items.len(), 1, "{index}");
+            assert_eq!(items[0].icon, Icon::File(t.path("two/icons/hicolor/scalable/apps/pic.svg")), "{index}");
+            assert!(browser.contains("program a isn't installed"), "{browser}"); // It was found, although the lists are nonsense.
+        }
     }
 
     #[test]
