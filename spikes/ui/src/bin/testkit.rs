@@ -6,14 +6,15 @@ mod stats;
 
 use anyhow::{Context as _, Result, bail};
 use std::{
-    io::{BufRead as _, BufReader},
+    io::{BufRead as _, BufReader, Write as _},
+    os::fd::{AsFd as _, FromRawFd as _, OwnedFd},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
-    protocol::{wl_compositor, wl_pointer, wl_registry, wl_seat, wl_surface},
+    protocol::{wl_buffer, wl_compositor, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface},
 };
 use wayland_protocols_misc::zwp_input_method_v2::client::{
     zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
@@ -59,6 +60,9 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
 delegate_noop!(State: ignore wl_seat::WlSeat);
 delegate_noop!(State: ignore wl_compositor::WlCompositor);
 delegate_noop!(State: ignore wl_surface::WlSurface);
+delegate_noop!(State: ignore wl_shm::WlShm);
+delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
+delegate_noop!(State: ignore wl_buffer::WlBuffer);
 delegate_noop!(State: ignore ZwpInputMethodManagerV2);
 delegate_noop!(State: ignore ZwlrVirtualPointerManagerV1);
 delegate_noop!(State: ignore ZwlrVirtualPointerV1);
@@ -107,8 +111,19 @@ fn ime(hold: u64) -> Result<()> {
     let manager: ZwpInputMethodManagerV2 = globals.bind(&qh, 1..=1, ())?;
     let method = manager.get_input_method(&seat, &qh, ());
     let surface = compositor.create_surface(&qh, ());
-    // Never given a picture: its only job is to be told where the text cursor is.
     let popup = method.get_input_popup_surface(&surface, &qh, ());
+    // A red box stands in for the list of candidates. The compositor puts it at the text cursor the panel reported.
+    let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ())?;
+    // SAFETY: a plain system call with a valid name; the result is checked.
+    let file = unsafe { libc::memfd_create(c"box".as_ptr(), 0) };
+    if file < 0 {
+        bail!("memfd_create failed");
+    }
+    // SAFETY: the descriptor was just made and nobody else owns it.
+    let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(file) });
+    file.write_all(&[0x20, 0x20, 0xff, 0xff].repeat(120 * 24))?;
+    let pool = shm.create_pool(file.as_fd(), 120 * 24 * 4, &qh, ());
+    let buffer = pool.create_buffer(0, 120, 24, 480, wl_shm::Format::Argb8888, &qh, ());
     let mut state = State::default();
     let start = Instant::now();
     while !state.active || state.serial == 0 {
@@ -118,6 +133,9 @@ fn ime(hold: u64) -> Result<()> {
         pump(&mut queue, &mut state, Duration::from_millis(20))?;
     }
     let hold = Duration::from_millis(hold);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage(0, 0, 120, 24);
+    surface.commit();
     for text in ["n", "ni", "に", "にほ", "にほん"] {
         println!("ime -> preedit {text:?}");
         method.set_preedit_string(text.into(), text.len() as i32, text.len() as i32);

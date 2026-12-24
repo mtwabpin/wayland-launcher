@@ -63,7 +63,8 @@ pub struct Panel {
     pub card: Option<Entity<Card>>,
     pub frames: Rc<RefCell<Frames>>,
     menu_bounds: Rc<RefCell<Bounds<Pixels>>>,
-    popup: Option<WindowHandle<Popup>>,
+    /// The native popup, and the hook that sends it the keys the panel gets.
+    popup: Option<(WindowHandle<Popup>, Subscription)>,
     typed: Vec<SharedString>,
     down: bool,
     last_tick: Option<Instant>,
@@ -138,7 +139,7 @@ impl Panel {
     }
 
     fn open_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(popup) = self.popup.take() {
+        if let Some((popup, _)) = self.popup.take() {
             let closed = popup.update(cx, |_, window, _| window.remove_window()).is_ok();
             event(&self.args, &format!("native popup closed={closed}"));
             if closed {
@@ -168,9 +169,16 @@ impl Panel {
         });
         cx.spawn(async move |this, cx| match opened.await {
             Ok(popup) => {
-                let _ = this.update(cx, |this, _| {
+                let _ = this.update(cx, |this, cx| {
                     event(&this.args, "native popup opened");
-                    this.popup = Some(popup);
+                    // The compositor leaves the keyboard with the panel, so the panel passes keys on.
+                    let keys = cx.intercept_keystrokes(move |key, _, cx| {
+                        // An error means the popup is gone, and the key is for the panel again.
+                        if popup.update(cx, |popup, window, cx| popup.key(&key.keystroke, window, cx)).is_ok() {
+                            cx.stop_propagation();
+                        }
+                    });
+                    this.popup = Some((popup, keys));
                 });
             }
             Err(error) => eprintln!("native popup: {error:#}"),
@@ -239,10 +247,11 @@ impl Render for Panel {
         div()
             .id("panel")
             .key_context("Launcher")
-            .on_action(cx.listener(move |this, _: &Dismiss, window, _| {
+            .on_action(cx.listener(move |this, _: &Dismiss, window, cx| {
                 event(&args, "escape");
                 if this.args.bench == Bench::None {
                     window.remove_window();
+                    cx.quit();
                 }
             }))
             .relative()
@@ -312,21 +321,28 @@ pub struct Popup {
     at: usize,
 }
 
+impl Popup {
+    fn key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        event(&self.args, &format!("native popup key {}", key.key));
+        match key.key.as_str() {
+            "escape" => window.remove_window(),
+            "enter" => {
+                event(&self.args, &format!("native popup item {} chosen", self.at));
+                window.remove_window();
+            }
+            "down" => self.at = (self.at + 1).min(15),
+            "up" => self.at = self.at.saturating_sub(1),
+            _ => {}
+        }
+        cx.notify();
+    }
+}
+
 impl Render for Popup {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("popup")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, key: &KeyDownEvent, window, cx| {
-                event(&this.args, &format!("native popup key {}", key.keystroke.key));
-                match key.keystroke.key.as_str() {
-                    "escape" => window.remove_window(),
-                    "down" => this.at = (this.at + 1).min(15),
-                    "up" => this.at = this.at.saturating_sub(1),
-                    _ => {}
-                }
-                cx.notify();
-            }))
             .size_full()
             .p(px(8.))
             .rounded(px(12.))

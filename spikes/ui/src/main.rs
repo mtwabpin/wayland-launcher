@@ -29,6 +29,12 @@ const KIT_SHADOW: f32 = 20.;
 
 static BIRTH: OnceLock<u64> = OnceLock::new();
 
+/// Ends the process at once. A plain `exit` runs Mesa's clean-up while its threads still draw, which now and then crashes.
+fn leave() -> ! {
+    // SAFETY: always sound. Standard output is line-buffered, so nothing is lost.
+    unsafe { libc::_exit(0) }
+}
+
 /// Milliseconds since the process was started, by the clock of whoever started it if they passed it on.
 fn age() -> f64 {
     (stats::now_ns() - BIRTH.get().copied().unwrap_or_default()) as f64 / 1e6
@@ -58,7 +64,7 @@ fn main() -> anyhow::Result<()> {
     std::thread::spawn(move || {
         std::thread::sleep(limit);
         println!("time is up after {limit:?}");
-        std::process::exit(0);
+        leave();
     });
 
     let steps: Steps = Rc::default();
@@ -131,7 +137,12 @@ async fn open(args: &Rc<Args>, entries: &Rc<Vec<log_view::Entry>>, steps: &Steps
     let task = cx.update(|cx| {
         mark(steps, "open_called");
         // Standard GPUI adds the Kit's shadow frame to the size it asked for, GPUI Fast doesn't.
-        let extra = if GPUI_FAST && args.frame == Frame::Placed { 2. * KIT_SHADOW } else { 0. };
+        let placed = args.frame == Frame::Placed;
+        let extra = if GPUI_FAST && placed { 2. * KIT_SHADOW } else { 0. };
+        // So standard GPUI ends up half a frame too far right and down, unless we do the centering ourselves.
+        let screen = args.screen.map(|(w, h)| size(px(w), px(h)));
+        let screen = screen.or_else(|| cx.displays().first().map(|display| display.bounds().size)).filter(|_| placed && !GPUI_FAST);
+        let margin = |whole: Pixels, panel: f32| (whole - px(panel)) / 2. - px(KIT_SHADOW);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: point(px(0.), px(0.)),
@@ -146,7 +157,8 @@ async fn open(args: &Rc<Args>, entries: &Rc<Vec<log_view::Entry>>, steps: &Steps
                 namespace: "launcher-spike".into(),
                 layer: Layer::Overlay,
                 // No edge at all: the compositor centers the window.
-                anchor: Edge::empty(),
+                anchor: if screen.is_some() { Edge::TOP | Edge::LEFT } else { Edge::empty() },
+                margin: screen.map(|screen| (margin(screen.height, HEIGHT), px(0.), px(0.), margin(screen.width, WIDTH))),
                 keyboard_interactivity: match args.keyboard {
                     Keyboard::None => KeyboardInteractivity::None,
                     Keyboard::OnDemand => KeyboardInteractivity::OnDemand,
@@ -225,7 +237,7 @@ async fn run(args: Rc<Args>, entries: Rc<Vec<log_view::Entry>>, steps: Steps, cx
         Bench::Startup => {
             let at = steps.borrow().last().map_or(f64::NAN, |(_, at)| *at);
             println!("first_frame_ms {at:.1}");
-            std::process::exit(0);
+            leave();
         }
         Bench::Reopen => {
             let mut times = Vec::new();
@@ -251,7 +263,7 @@ async fn run(args: Rc<Args>, entries: Rc<Vec<log_view::Entry>>, steps: Steps, cx
                 sleep(cx, Duration::from_millis(150)).await;
             }
             println!("reopen_ms {}", stats::summary(&times));
-            std::process::exit(0);
+            leave();
         }
         Bench::Scroll | Bench::Wheel | Bench::Card => {
             let frames = opened.panel.read_with(cx, |panel, _| panel.frames.clone());
@@ -297,7 +309,7 @@ async fn run(args: Rc<Args>, entries: Rc<Vec<log_view::Entry>>, steps: Steps, cx
             if let Some((report, _)) = card {
                 println!("{report}");
             }
-            std::process::exit(0);
+            leave();
         }
         Bench::None => {
             if args.hidden {
