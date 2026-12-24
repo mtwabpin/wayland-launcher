@@ -235,9 +235,18 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     if text.len() > 100_000 {
         return Err("plugin.toml is too large".into());
     }
-    let raw: Raw = toml::from_str(text).map_err(|e| match e.span() {
-        Some(span) => r.error(span, e.message()),
-        None => format!("plugin.toml: {}", e.message()),
+    let raw: Raw = toml::from_str(text).map_err(|e| {
+        let mut why = crate::values::in_words(e.message());
+        let lines = [
+            r#"id = "hello""#, r#"name = "Hello""#, r#"version = "1.0.0""#, "api = 1", r#"main = "main.lua""#, r#"why = "Gets the forecast""#,
+            r#"hosts = ["api.example.org"]"#, r#"programs = ["ffmpeg"]"#,
+        ];
+        if let Some(name) = why.strip_suffix(" is missing")
+            && let Some(line) = lines.iter().find(|l| l.split(' ').next() == Some(name.trim_matches(['“', '”'])))
+        {
+            why += &format!(", such as {line}");
+        }
+        e.span().map_or_else(|| format!("plugin.toml: {why}"), |span| r.error(span, &why))
     })?;
     let word = |s: &Spanned<String>, what: &str| {
         if is_word(s.get_ref()) {
@@ -442,14 +451,15 @@ why = "Gets the forecast"
     fn mistakes_have_a_line() {
         for (from, to, line, words) in [
             ("api = 1", "api = 2", 5, "version 2"),
-            ("name = \"Weather\"", "nam = \"Weather\"", 3, "unknown field `nam`"),
+            ("id = \"weather\"", "", 1, "“id” is missing, such as id = \"hello\""),
+            ("name = \"Weather\"", "nam = \"Weather\"", 3, "“nam” isn\'t known here"),
             ("name = \"Weather\"", "name = \"\"", 3, "1 to 60"),
             ("id = \"weather\"", "id = \"../x\"", 2, "small letters"),
             ("main.lua", "../main.lua", 6, "in the plugin's folder"),
             ("main.lua", "main.py", 6, "main.js"),
             ("[\"opened\"]", "[\"opened\", \"boom\"]", 7, "“boom”"),
             ("name = \"weather\"\nusage", "name = \"$\"\nusage", 10, "“$”"),
-            ("usage = ", "use = ", 11, "unknown field `use`"),
+            ("usage = ", "use = ", 11, "“use” isn\'t known here"),
             ("\"30m\"", "\"soon\"", 15, "“soon”"),
             ("\"30m\"", "\"10s\"", 15, "once a minute"),
             ("\"07:30\"", "\"25:00\"", 19, "“25:00”"),
@@ -460,9 +470,9 @@ why = "Gets the forecast"
             ("*.example.org", "*.org", 26, "“*.org”"),
             ("*.example.org", "127.0.0.1", 26, "127.0.0.1"),
             ("*.example.org", "printer.local", 26, "printer.local"),
-            ("permissions.internet", "permissions.everything", 25, "unknown field `everything`"),
-            ("hosts = [", "host = [", 26, "unknown field `host`"),
-            ("why = ", "# why = ", 25, "missing field `why`"),
+            ("permissions.internet", "permissions.everything", 25, "“everything” isn\'t known here"),
+            ("hosts = [", "host = [", 26, "“host” isn\'t known here"),
+            ("why = ", "# why = ", 25, "“why” is missing, such as why = \"Gets the forecast\""),
             ("[permissions.internet]", "[search]\n[permissions.internet]", 25, "everything the user types"),
             ("[permissions.internet]", "[permissions.search]\nwhy = \"x\"\n[permissions.internet]", 25, "[search]"),
             ("version = \"1.0.0\"", "version = 1", 4, "string"),

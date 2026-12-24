@@ -28,7 +28,7 @@ impl Args<'_> {
 }
 
 /// Text, or a number or true and false as text.
-fn plain(v: &Value) -> Option<String> {
+pub fn plain(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),
         Value::Number(_) | Value::Bool(_) => Some(v.to_string()),
@@ -41,7 +41,21 @@ pub fn object<T: DeserializeOwned>(v: &Value) -> Result<T, String> {
     if !v.is_object() {
         return Err(format!("this must have named fields, not be {}", clean(&v.to_string()).chars().take(50).collect::<String>()));
     }
-    T::deserialize(v).map_err(|e| e.to_string())
+    T::deserialize(v).map_err(|e| in_words(&e.to_string()))
+}
+
+/// What a library says about a wrong name, for somebody who doesn't write Rust.
+pub fn in_words(error: &str) -> String {
+    let name = |start: &str| error.strip_prefix(start)?.split_once('`');
+    if let Some((name, _)) = name("missing field `") {
+        return format!("“{}” is missing", clean(name));
+    }
+    if let Some((name, rest)) = name("unknown field `") {
+        let known: Vec<&str> = rest.split('`').skip(1).step_by(2).collect();
+        let known = if known.is_empty() { "nothing".into() } else { known.join(", ") };
+        return format!("“{}” isn't known here. Known are: {known}", clean(name));
+    }
+    error.into()
 }
 
 /// An empty table in Lua looks the same whether it is a list or not.

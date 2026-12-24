@@ -82,6 +82,8 @@ pub struct Run {
     /// Lets the browser come to the front, once.
     pub activation: Activation,
     worker: Worker,
+    /// The user started this, so it may open a page.
+    pub asked: bool,
     /// Counts for the event at hand.
     pub used: Used,
     end: Instant,
@@ -108,7 +110,7 @@ impl Run {
         worker.wait_ready(&wake).map_err(Stop::Worker)?;
         host.watch(&plugin.id, &wake);
         let (screen, end) = (Screen::new(target, wake.clone()), Instant::now());
-        let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, activation: Activation::default(), worker, used: Used::default(), end };
+        let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, activation: Activation::default(), worker, asked: false, used: Used::default(), end };
         let limits = host.limits();
         let start = Start { file: main.into(), source, settings: host.settings(plugin), ms: limits.work.as_millis() as u64 };
         run.send(wire::START, &serde_json::to_vec(&start).expect("JSON"), limits)?;

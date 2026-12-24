@@ -201,6 +201,11 @@ fn answer(mut out: impl Write, head: &str, body: &[u8]) -> Option<()> {
         ("/until-close", _) => write!(out, "HTTP/1.1 200 OK\r\n\r\nall of it").ok().and(None),
         ("/cut", _) => write!(out, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly this").ok().and(None),
         ("/cut-chunk", _) => write!(out, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n50\r\nonly this").ok().and(None),
+        ("/endless-chunk", _) => {
+            write!(out, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;").ok()?;
+            while out.write_all(&[b'x'; 1000]).is_ok() {}
+            None
+        }
         ("/headers", _) => {
             write!(out, "HTTP/1.1 200 OK\r\n").ok()?;
             while write!(out, "A: {}\r\n", "x".repeat(1000)).is_ok() {}

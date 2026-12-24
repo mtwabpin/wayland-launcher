@@ -1,4 +1,5 @@
 //! Where a run writes. Not every run has an entry in the log: a timer makes one with its first output, and a search never does.
+use crate::page::Open;
 use crate::process::Wake;
 use launcher_core::{Block, Engine, Line, Output, Source};
 use std::collections::BTreeMap;
@@ -27,6 +28,7 @@ pub struct Screen {
     log: Option<usize>,
     changed: BTreeMap<usize, Block>,
     shown: Instant,
+    pub page: Option<Open>,
 }
 
 impl Screen {
@@ -35,7 +37,7 @@ impl Screen {
             let wake = wake.clone();
             out.on_stop(move || wake.stop());
         }
-        Screen { target, wake, blocks: vec![], log: None, changed: BTreeMap::new(), shown: Instant::now() }
+        Screen { target, wake, blocks: vec![], log: None, changed: BTreeMap::new(), shown: Instant::now(), page: None }
     }
 
     fn output(&mut self) -> Option<&Output> {
@@ -67,9 +69,7 @@ impl Screen {
     pub fn set(&mut self, number: usize, block: Block) -> Result<(), String> {
         let real = *self.blocks.get(number).ok_or("there is no such block")?;
         self.changed.insert(real, block);
-        if self.shown.elapsed() >= PAUSE {
-            self.flush();
-        }
+        self.soon();
         Ok(())
     }
     /// False: there is no log to write to.
@@ -88,11 +88,28 @@ impl Screen {
         Ok(true)
     }
 
+    /// Something changed. Show it now, or a little later when the last change was just shown.
+    pub fn soon(&mut self) {
+        if self.shown.elapsed() >= PAUSE {
+            self.flush();
+        }
+    }
     /// When changes that wait must be shown.
     pub fn due(&self) -> Option<Instant> {
-        (!self.changed.is_empty()).then(|| self.shown + PAUSE)
+        let waits = !self.changed.is_empty() || self.page.as_ref().is_some_and(Open::changed);
+        waits.then(|| self.shown + PAUSE)
+    }
+    /// Another place for what comes next.
+    pub fn write_to(&mut self, target: Target) {
+        self.flush();
+        (self.target, self.log) = (target, None);
+        self.blocks.clear();
     }
     pub fn flush(&mut self) {
+        if let Some(page) = self.page.as_mut().filter(|p| p.changed()) {
+            page.flush();
+            self.shown = Instant::now();
+        }
         if self.changed.is_empty() {
             return; // Without this a run that shows nothing would make an entry.
         }
@@ -118,6 +135,8 @@ impl Screen {
             && let (Some(engine), Some(out)) = (engine.upgrade(), made.take())
         {
             engine.finish(&out, error.map_or(Ok(()), Err));
+            self.log = None;
+            self.blocks.clear();
         }
     }
 }

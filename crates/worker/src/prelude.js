@@ -20,6 +20,17 @@
     };
   }
 
+  const events = ["tab", "button", "row", "check", "select", "change", "submit", "key", "tick", "closed"];
+  page.open = p => {
+    const { on, ...rest } = Object(p);
+    if (on) {
+      const other = Object.keys(on).find(name => !events.includes(name));
+      if (other) throw new Error(`page.open: there is no event “${other}”. There are: ${events.join(", ")}`);
+      handlers.page = { ...on };
+    }
+    return call("page.open", [rest]);
+  };
+
   g.print = (...values) => call("log", [values.map(String).join("\t")]);
   g.console = { log: g.print, info: g.print, warn: g.print, error: g.print };
   g.json = { encode: value => JSON.stringify(value) ?? "null", decode: text => JSON.parse(text) };
@@ -47,6 +58,7 @@
   return (kind, name, args) => {
     const f = Object.hasOwn(handlers[kind], name) && handlers[kind][name];
     if (f) return f(...JSON.parse(args));
+    if (kind === "page") return;
     throw `no handler for the ${kind} “${name}”`;
   };
 }

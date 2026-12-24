@@ -1,0 +1,134 @@
+# Plugins
+A plugin adds commands, search results, timers and pages. It is a folder with a `plugin.toml` and a main file in Lua 5.4 or JavaScript
+(QuickJS). Both languages have the same functions. Each run is a process of its own in a sandbox: no files, no internet, no programs, except
+through the functions below, and only what the user agreed to.
+
+    plugin new hello          make a plugin to start from (“plugin new hello js” for JavaScript)
+    plugin add ~/code/hello   use a folder from somewhere else
+    plugin                    what is installed. Also: info, allow, deny, enable, disable, set, log, remove, reload
+
+Save a file and the next run uses it. A mistake that stops the plugin from loading shows up in the log.
+
+## plugin.toml
+```toml
+id = "rain"                   # also the name of its folder. Never change it: the stored data belongs to it
+name = "Rain"
+version = "1.0.0"
+api = 1
+main = "main.lua"             # or main.js
+about = "Rain in the next hours"
+events = ["opened"]           # start, opened, closed
+
+[[command]]
+name = "rain"
+usage = "[<city>]"
+about = "Rain in the next hours"
+
+[[timer]]
+name = "refresh"
+every = "30m"                 # or at = "08:00". Once a minute at most
+
+[search]                      # results while the user types
+prefix = "r"                  # only after “r ”. Without a prefix it needs why = "...", and the user is asked
+min = 2                       # letters
+
+[[setting]]                   # settings.city in the code, “plugin set rain city Utrecht” for the user
+name = "city"
+default = "Amsterdam"         # text, a number, or true and false. Also: label, about, choices = ["a", "b"]
+
+[permissions]                 # ask only for what you need. The user reads the reason
+internet = { hosts = ["api.example.org", "*.example.net"], why = "Gets the forecast" }
+notify = { why = "Tells you when it starts to rain" }
+copy = { why = "..." }        # put text on the clipboard. Nothing can read it
+open = { why = "..." }        # open web pages in the browser
+files = { write = true, why = "..." }              # only in folders the user chooses
+exec = { programs = ["ffmpeg"], why = "..." }      # see below
+```
+
+## Code
+```lua
+command("rain", function(args, call)          -- call.rest is the text after the command, call.input what came through a pipe
+  local w = http.json("https://api.example.org/rain?city=" .. (args[1] or settings.city), { cache = "30m" })
+  out.text { "Rain at ", { text = w.start, tone = "accent", bold = true } }
+end)
+timer("refresh", function() log("checked") end)
+on("opened", function() end)
+search(function(text) return { { title = "Rain in " .. text, run = { "rain", text } } } end)
+```
+```js
+command("rain", (args, call) => {
+  const w = http.json(`https://api.example.org/rain?city=${args[0] ?? settings.city}`, { cache: "30m" });
+  out.text(["Rain at ", { text: w.start, tone: "accent", bold: true }]);
+});
+timer("refresh", () => log("checked"));
+on("opened", () => {});
+search(text => [{ title: "Rain in " + text, run: ["rain", text] }]);
+```
+Calls wait for their answer; there is nothing to `await`. Lua counts from 1 and JavaScript from 0. A failed call raises an error; catch it with
+`pcall` or `try`. Tones: normal, dim, accent, good, warn, error, info.
+
+| Function | |
+|---|---|
+| `log(text, tone)`, `print(...)` | Lines in the log. From a search they go to `plugin log` |
+| `out.text(text, tone)`, `out.big(text)`, `out.progress(0.5, label)`, `out.table(head, rows)`, `out.list(rows)` | A block in the log. Each returns something with `set(...)`, which changes the block later |
+| `store.get(key)`, `store.set(key, value)`, `store.remove(key)`, `store.keys(start)` | Its own data, 5 MB. Values are anything JSON can hold |
+| `store.add(list, value)`, `store.all(list)` | A list in the store. `add` returns the key; `all` returns `{ key, value }` in order |
+| `json.encode(value)`, `json.decode(text)` | In Lua, `null` stands for an empty place in a list |
+| `time.now()`, `time.format(at, "%H:%M", zone)`, `time.parts(at, zone)`, `time.from(parts, zone)`, `time.parse(text, zone)` | Seconds since 1970. Without a zone it is the user's time |
+| `http.get(url, options)`, `http.json(url, options)`, `http.post(url, body, options)`, `http.request(options)` | Only https, only the hosts in the manifest. Options: `headers`, `cache = "30m"`, `timeout` in seconds; `request` also `url`, `method`, `body`. Returns `{ status, ok, headers, body }`, `http.json` the content |
+| `files.folders()`, `files.list(path)`, `files.read(path)`, `files.write(path, text)` | Paths are inside the first chosen folder, or whole ones inside any of them |
+| `exec(program, args, { input, folder, timeout })` | Returns `{ ok, code, out, err }` |
+| `copy(text)`, `open(url)`, `notify(title, text)` | |
+| `require("name")` | `name.lua` or `name.js` beside the main file. JavaScript modules set `exports` |
+
+**Rows** in `out.list` and search results: `title`, `subtitle`, and one of `run = { "command", "argument" }` (its own commands), `copy`, `open` or
+`data`, which goes to `on("activate", f)`. `more = { ... }` are further actions. Search results also take `score`, 0 to 900.
+
+## Pages
+```lua
+local function show()
+  local rows = {}
+  for i, t in ipairs(store.all("todo")) do rows[i] = { id = t.key, title = t.value.text, check = t.value.done } end
+  page.open {
+    title = "Todo",
+    cards = {
+      { id = "list", list = rows, search = true, empty = "Nothing to do" },
+      { id = "new", form = { { id = "text", label = "New", text = "" } }, submit = "Add" },
+    },
+    on = {
+      check = function(key, on) local t = store.get(key) t.done = on store.set(key, t) show() end,
+      submit = function(values) store.add("todo", { text = values.text }) show() end,
+    },
+  }
+end
+command("todo", show)
+```
+The plugin keeps running while its page is open, so variables stay. `page.open` again replaces the page, `page.card(id, card)` changes one card,
+`page.close()` closes it. A page opens only from a command, a result or another page. It has `title`, `tabs`, `tab`, `columns` (1 or 2), `cards`,
+`buttons = { { id, label, tone } }`, `keys = { { key = "space", label = "Pause" } }` and `every`, the seconds between ticks.
+
+| Card | With |
+|---|---|
+| `text = ...` | `tone` |
+| `stat = 12`, `progress = 0.5` | `label` |
+| `list = rows` | `search`, `empty`. A row is text or `{ id, title, subtitle, note, check, buttons }` |
+| `table = rows` | `head`, `sort` |
+| `chart = "line"`, `"bars"` or `"dots"` | `series = { 1, 2 }` or `{ { name, values } }`, `labels`, `unit`, `selected` |
+| `form = fields` | `submit`. A field has `id`, `label`, `help` and its value: `text` (`hint`, `lines`), `choice` (`options`), `switch`, `date`, `slider` (`min`, `max`, `step`) |
+| `code = ...` | `language` |
+| `grid = ...` | Text in fixed squares, for games and clocks |
+| `image = "a.png"`, `shader = "a.frag"` | A file beside the main one. Shaders take `params = { rain = 0.5 }` |
+
+Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `row(row, button, card)`, `check(row, on, card)`, `select(index, card)`,
+`change(field, value, card)`, `submit(values, card)`, `tab(number)`, `key(name)`, `tick()` (only while the window is visible) and `closed()`.
+
+## Limits
+- A run may use 5 seconds of processor time and 64 MB of memory, and take 2 minutes in all. A search has 150 ms and 1.5 seconds.
+- 50 requests and 20 MB from the web and files, 5 notifications, 3 links and 100 programs in one run. An answer or file has 4 MB at most.
+- After 5 failures in a row on its own (timers, events, searches) a plugin is paused. No internet doesn't count.
+
+## Permissions
+Nothing runs before the user agreed. An update that wants more asks again. `plugin info <plugin>` shows what is on, `plugin deny` switches it off.
+
+**`exec` leaves the sandbox.** The program has all of the user's rights, so agree only if you trust the plugin; it is off until you switch it on
+yourself. If such a program starts other programs, those can keep running when the launcher itself is killed by force.

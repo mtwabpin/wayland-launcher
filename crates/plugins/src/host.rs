@@ -1,17 +1,23 @@
 //! What all runs share: the plugins that are there, what the user decided about them, and the parts that do things for them.
 use crate::db::{Choice, Db};
+use crate::ask::{self, Question};
 use crate::http::Http;
 use crate::manifest::{self, Manifest};
 use crate::process::{Spawner, Wake};
+use crate::page::Message;
 use crate::run::{Limits, Run};
-use launcher_core::{Engine, Event};
+use launcher_core::{Engine, Event, PageEvent};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
 /// How many failed runs in a row pause a plugin.
 const TRIES: u32 = 5;
+/// Pages that are open at the same time. The window shows one; more can only be left over.
+const PAGES: usize = 8;
 
 /// A plugin that is loaded. A changed plugin.toml makes a new one.
 pub struct Plugin {
@@ -23,6 +29,12 @@ pub struct Plugin {
     pub manifest: Option<Manifest>,
     pub error: String,
     choice: Mutex<Choice>,
+}
+
+enum Page {
+    /// Leads to the worker that shows it.
+    Plugin(String, Sender<Message>),
+    Question(Question),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +91,8 @@ pub struct Host {
     plugins: RwLock<BTreeMap<String, Arc<Plugin>>>,
     /// Workers that have already read their plugin's main file and wait for a search.
     waiting: Mutex<Vec<Run>>,
+    pages: Mutex<BTreeMap<u64, Page>>,
+    last_page: AtomicU64,
     /// Runs that are under way, by plugin.
     active: Mutex<Vec<(String, Weak<Wake>)>>,
     /// Wakes the thread behind timers and events: something changed.
@@ -89,7 +103,7 @@ impl Host {
     pub fn new(folder: PathBuf, own: Vec<PathBuf>, db: Db, http: Http, worker: &Path, work: Duration) -> Result<Host, String> {
         Ok(Host {
             folder, own, db, http, work, spawner: Spawner::new(worker), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(),
-            active: Mutex::default(), bell: Wake::new()?,
+            pages: Mutex::default(), last_page: AtomicU64::new(0), active: Mutex::default(), bell: Wake::new()?,
         })
     }
 
@@ -118,6 +132,11 @@ impl Host {
     pub fn by_command(&self, name: &str) -> Option<Arc<Plugin>> {
         let has = |p: &&Arc<Plugin>| p.manifest.as_ref().is_some_and(|m| m.commands.iter().any(|c| c.name == name));
         self.plugins.read().unwrap().values().find(has).cloned()
+    }
+
+    /// Folders that no plugin may get: the launcher's own, and those of plugins.
+    pub fn taken(&self) -> Vec<PathBuf> {
+        self.own.iter().cloned().chain(self.plugins().iter().map(|p| p.folder.clone())).collect()
     }
 
     /// Read all plugin folders again.
@@ -217,6 +236,46 @@ impl Host {
     pub fn stop(&self, plugin: &str) {
         let active = self.active.lock().unwrap();
         active.iter().filter(|(id, _)| id == plugin).filter_map(|(_, w)| w.upgrade()).for_each(|w| w.stop());
+        // Without its sender a page closes.
+        self.pages.lock().unwrap().retain(|_, p| !matches!(p, Page::Plugin(id, _) if id == plugin));
+    }
+
+    // ---------- pages ----------
+
+    fn add_page(&self, page: Page) -> u64 {
+        let id = self.last_page.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut all = self.pages.lock().unwrap();
+        while all.len() >= PAGES {
+            all.pop_first();
+        }
+        all.insert(id, page);
+        id
+    }
+    pub fn open_page(&self, plugin: &str) -> (u64, Receiver<Message>) {
+        let (tx, rx) = mpsc::channel();
+        (self.add_page(Page::Plugin(plugin.into(), tx)), rx)
+    }
+    pub fn ask(&self, question: Question) -> u64 {
+        self.add_page(Page::Question(question))
+    }
+    pub fn forget_page(&self, id: u64) {
+        self.pages.lock().unwrap().remove(&id);
+    }
+    pub fn page_event(&self, id: u64, event: PageEvent) {
+        let question = match self.pages.lock().unwrap().get(&id) {
+            Some(Page::Plugin(_, events)) => return drop(events.send(Message::Event(event))),
+            Some(Page::Question(q)) => q.clone(),
+            None => return,
+        };
+        ask::event(self, id, &question, event);
+    }
+    /// The window is there again.
+    pub fn shown(&self) {
+        for page in self.pages.lock().unwrap().values() {
+            if let Page::Plugin(_, events) = page {
+                let _ = events.send(Message::Shown);
+            }
+        }
     }
 
     // ---------- workers that wait ----------

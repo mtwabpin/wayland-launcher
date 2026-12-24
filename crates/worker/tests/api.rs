@@ -31,7 +31,7 @@ const CASES: &[(&str, &str, Want)] = &[
     ("out.list({ 'plain', { title = 'row', subtitle = 'x' } })", "out.list(['plain', { title: 'row', subtitle: 'x' }])", Text("plain\nrow")),
     ("out.text('x', 'loud')", "out.text('x', 'loud')", Error("a tone is")),
     ("out.table({ 'x' }, { 1 })", "out.table(['x'], [1])", Error("the rows must be a list")),
-    ("out.list({ { titel = 'x' } })", "out.list([{ titel: 'x' }])", Error("unknown field `titel`")),
+    ("out.list({ { titel = 'x' } })", "out.list([{ titel: 'x' }])", Error("“titel” isn't known here. Known are: title, subtitle")),
     ("out.progress('much')", "out.progress('much')", Error("the value must be a number")),
     ("for i = 1, 201 do out.big(i) end", "for (let i = 0; i < 201; i++) out.big(i)", Error("can make 200 blocks")),
     // Storage
@@ -72,6 +72,7 @@ const CASES: &[(&str, &str, Want)] = &[
     ("return http.get('http://api.example.org/empty').body", "return http.get('http://api.example.org/empty').body", Text("")),
     ("http.get('http://api.example.org/cut')", "http.get('http://api.example.org/cut')", Error("in the middle of the answer")),
     ("http.get('http://api.example.org/cut-chunk')", "http.get('http://api.example.org/cut-chunk')", Error("in the middle of the answer")),
+    ("http.get('http://api.example.org/endless-chunk')", "http.get('http://api.example.org/endless-chunk')", Error("makes no sense")),
     ("http.get('http://api.example.org/headers')", "http.get('http://api.example.org/headers')", Error("too many headers")),
     ("http.get('http://api.example.org/packed')", "http.get('http://api.example.org/packed')", Error("compressed answer")),
     ("local r = http.request({ url = 'http://api.example.org/json', method = 'HEAD' }) return r.status .. r.body .. r.headers['content-type']",
@@ -97,7 +98,7 @@ const CASES: &[(&str, &str, Want)] = &[
     ("http.json('http://api.example.org/nothing')", "http.json('http://api.example.org/nothing')", Error("the answer was 404")),
     ("http.get('http://api.example.org/json', { headers = { Host = 'x' } })", "http.get('http://api.example.org/json', { headers: { Host: 'x' } })", Error("not allowed: the header Host")),
     ("http.get('http://api.example.org/json', { headers = { a = 'x\\r\\nb: c' } })", "http.get('http://api.example.org/json', { headers: { a: 'x\\r\\nb: c' } })", Error("api.example.org: ")),
-    ("http.get('http://api.example.org/json', { cash = '1h' })", "http.get('http://api.example.org/json', { cash: '1h' })", Error("unknown field `cash`")),
+    ("http.get('http://api.example.org/json', { cash = '1h' })", "http.get('http://api.example.org/json', { cash: '1h' })", Error("“cash” isn't known here")),
     ("for i = 1, 51 do http.get('http://api.example.org/json') end", "for (let i = 0; i < 51; i++) http.get('http://api.example.org/json')", Error("more than 50 requests")),
     // Files
     ("files.write('a.txt', 'hi') return files.read('a.txt') .. files.list()[1].name", "files.write('a.txt', 'hi'); return files.read('a.txt') + files.list()[0].name", Text("hia.txt")),
@@ -329,6 +330,6 @@ fn managing() {
     }
     // A broken manifest says where, and doesn't hide the others.
     std::fs::write(l.dir.join("launcher/plugins/hello-lua/plugin.toml"), "id = \"hello-lua\"\nnam = 1").unwrap();
-    assert!(l.text("plugin reload").contains("plugin.toml, line 2: unknown field `nam`"));
+    assert!(l.text("plugin reload").contains("plugin.toml, line 2: “nam” isn't known here. Known are: id, name"));
     assert!(l.error("plugin info hello-lua").contains("line 2"));
 }

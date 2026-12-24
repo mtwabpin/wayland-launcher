@@ -31,6 +31,38 @@ for _, kind in ipairs { "text", "big", "table", "list", "progress" } do
   out[kind] = add
 end
 
+-- The launcher counts tabs and values from 0, Lua from 1.
+local events = { "tab", "button", "row", "check", "select", "change", "submit", "key", "tick", "closed" }
+local function with(t, key, value)
+  local copy = {}
+  for k, v in pairs(t) do copy[k] = v end
+  if key then copy[key] = value end
+  return copy
+end
+local function count(t, key)
+  if type(t) == "table" and type(t[key]) == "number" then return with(t, key, t[key] - 1) end
+  return t
+end
+
+function page.open(p)
+  if type(p) ~= "table" then error("page.open: this needs a table", 2) end
+  if type(p.on) == "table" then
+    local on = with(p.on)
+    handlers.page = {}
+    for _, name in ipairs(events) do handlers.page[name], on[name] = on[name], nil end
+    local other = next(on)
+    if other then error("page.open: there is no event “" .. tostring(other) .. "”. There are: " .. table.concat(events, ", "), 2) end
+  end
+  p = count(with(p, "on", nil), "tab")
+  if type(p.cards) == "table" then
+    local cards = {}
+    for i, card in ipairs(p.cards) do cards[i] = count(card, "selected") end
+    p.cards = cards
+  end
+  return call("page.open", p)
+end
+function page.card(id, card) return call("page.card", id, count(card, "selected")) end
+
 function print(...)
   local parts = table.pack(...)
   for i = 1, parts.n do parts[i] = tostring(parts[i]) end
@@ -76,6 +108,10 @@ end
 
 return function(kind, name, ...)
   local f = handlers[kind][name]
+  if kind == "page" then
+    if not f then return end
+    if name == "tab" or name == "select" then return f((...) + 1, select(2, ...)) end
+  end
   if f then return f(...) end
   error("no handler for the " .. kind .. " “" .. name .. "”", 0)
 end
