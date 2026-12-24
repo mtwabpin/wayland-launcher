@@ -140,8 +140,12 @@ impl Background {
     fn run(&self, job: &Job) {
         let host = &self.host;
         let Some(plugin) = host.plugin(&job.plugin) else { return };
-        let (Ok(manifest), Ok(wake), Ok(place)) = (plugin.ready(), Wake::new(), host.place(For::Later)) else { return };
         let began = time::now() as i64;
+        if host.unfit(&plugin).is_some() {
+            host.reload(); // The log says it once, and it doesn't count as a failure of the plugin.
+            return self.ended(job, began, false);
+        }
+        let (Ok(manifest), Ok(wake), Ok(place)) = (plugin.ready(), Wake::new(), host.place(For::Later)) else { return };
         let why = match job.kind {
             "timer" => manifest.timers.iter().find(|t| t.name == job.name).map(|t| t.when.to_string()).unwrap_or_default(),
             "event" => crate::manifest::EVENTS.iter().find(|e| e.0 == job.name).map(|e| e.1.to_string()).unwrap_or_default(),
@@ -196,7 +200,7 @@ impl Background {
             match p.status() {
                 Status::On => self.jobs.lock().unwrap().add(Job { plugin: p.id.clone(), kind: "check", name: String::new() }),
                 // Without a plugin.toml somebody is still copying it.
-                Status::Broken(e) if p.folder.join("plugin.toml").exists() => tell(&self.host, p, "it was saved", format!("{}: {e}", p.name())),
+                Status::Broken(e) if self.host.trouble(p).is_none() && p.folder.join("plugin.toml").exists() => tell(&self.host, p, "it was saved", format!("{}: {e}", p.name())),
                 _ => {}
             }
         }

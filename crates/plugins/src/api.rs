@@ -309,6 +309,10 @@ fn file(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
         if write && !run.plugin.manifest.as_ref().and_then(|m| m.permissions.files.as_ref()).is_some_and(|f| f.write) {
             return Err("not allowed: [permissions.files] in plugin.toml has no write = true".into());
         }
+        // A page can be open for long, and the user makes a link meanwhile.
+        if write && let Some(why) = run.host.unfit(&run.plugin) {
+            return Err(format!("not allowed: {why}"));
+        }
         let path = if a.name == "files.list" && a.get(0).is_none() { String::new() } else { a.text(0, "path")? };
         Ok((path, run.plugin.choice().folders, if write { a.text(1, "text")? } else { String::new() }))
     };

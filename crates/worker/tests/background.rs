@@ -120,7 +120,7 @@ fn saving() {
         std::fs::rename(away.join(".plugin.toml.tmp"), away.join("plugin.toml")).unwrap();
     };
     save(&toml.replace("[[command]]", "[[comand]]"));
-    assert!(matches!(by_itself(&l).1.state, State::Failed(t) if t.contains("plugin.toml, line 8: “comand” isn't known here")));
+    assert!(by_itself(&l).1.text().contains("Work can't be used: plugin.toml, line 8: “comand” isn't known here"));
     let more = toml.clone() + "[[command]]\nname = 'more'\n[permissions.exec]\nprograms = ['sleep']\nwhy = 'x'\n";
     save(&more);
     std::thread::sleep(Duration::from_millis(300));

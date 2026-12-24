@@ -156,18 +156,27 @@ asks again. The id and the folder can't change: remove the plugin and add it aga
 end. `plugin info <plugin>` shows what is on, `plugin deny` switches it off.
 
 **`files`** works only in the folders that the user chose for this plugin, and never through a link that leads out of them. Refused is, for all:
-- a folder whose real path has a part that begins with a dot, such as ~/.ssh or ~/.config, and one with files of the launcher or of a plugin.
-  Inside a chosen folder such names aren't there: `files.list` leaves them out, and reading or writing one is an error
+- the home folder itself and everything above it, also for reading only, because the launcher's own files are in there. The same goes for every
+  other folder that holds files of the launcher or of a plugin, or lies in one that does
+- a folder whose real path has a part that begins with a dot, such as ~/.ssh or ~/.config. Inside a chosen folder such names aren't there:
+  `files.list` leaves them out, and reading or writing one is an error
 
 and for a plugin with `write = true`:
-- the home folder itself and everything above it
 - a folder in `PATH` and the folders for settings, data and caches (`XDG_CONFIG_HOME` and so on), and any folder inside or around these
 - a folder that one of the user's settings leads to: a link in the home whose name begins with a dot, a link in ~/.config or in
-  ~/.config/systemd/user, or /etc/nixos
+  ~/.config/systemd/user, /etc/nixos or a link in there
 - writing a file that is a program or ends in .desktop. New files are never programs. A FAT disk marks every file as one, so nothing can be
   written there
 
-These rules are looked at before each run, so a folder can also stop working later.
+These rules are looked at before each run and each time that it writes, so a folder can also stop working later. The user then reads in the log
+which folder it was, why, and how to give another one.
+
+What the launcher doesn't notice:
+- a folder with programs that only your shell adds to `PATH`. Programs in there are safe, but not a script that loads a file from beside it
+- reading a folder with settings whose name has no dot. Only writing there is refused
+- one folder that is mounted at two places. If a plugin may write to the one, don't keep the code of another plugin in the other
+- a folder that was deleted and made again, on a disk that keeps no creation times. It can get the number of the old one, and with it what the
+  user allowed the old one
 
 **`exec` leaves the sandbox.** The program has all of the user's rights, so agree only if you trust the plugin; it is off until you switch it on
 yourself. Programs that it starts end with it. Those that make a session of their own can go on, and others when the launcher is killed by force.

@@ -1,6 +1,7 @@
 //! Everything the launcher remembers about plugins, in one SQLite file: what the user agreed to, settings, the plugins' own data,
 //! saved answers from the web, when timers ran, and a short log for each plugin.
 use crate::manifest::Permissions;
+use launcher_core::EntryId;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,6 +18,7 @@ const LOG_LINES: usize = 500;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Choice {
+    /// Not switched off. Without `agreed` it means that the plugin was on until something ended that.
     pub on: bool,
     /// What the plugin asked for when the user agreed. None: the user hasn't been asked yet.
     pub agreed: Option<Permissions>,
@@ -74,6 +76,7 @@ impl Db {
              CREATE TABLE IF NOT EXISTS cache (plugin TEXT, key TEXT, at INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (plugin, key));
              CREATE TABLE IF NOT EXISTS timer (plugin TEXT, name TEXT, last INTEGER NOT NULL, PRIMARY KEY (plugin, name)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS log (n INTEGER PRIMARY KEY, plugin TEXT NOT NULL, at INTEGER NOT NULL, line TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS told (plugin TEXT PRIMARY KEY, entry INTEGER NOT NULL) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS log_plugin ON log (plugin, n);",
         )
         .map_err(text)?;
@@ -91,12 +94,27 @@ impl Db {
 
     pub fn choice(&self, plugin: &str) -> Choice {
         let saved = self.lock().query_row("SELECT value FROM choice WHERE plugin = ?1", [plugin], |r| r.get::<_, String>(0));
-        // Something unreadable means: ask again.
-        saved.ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        // Something unreadable means: ask again, and say so.
+        saved.ok().map(|s| serde_json::from_str(&s).unwrap_or(Choice { on: true, ..Choice::default() })).unwrap_or_default()
     }
     pub fn choose(&self, plugin: &str, choice: &Choice) -> Result<(), String> {
         let value = serde_json::to_string(choice).map_err(|e| e.to_string())?;
         self.lock().execute("INSERT OR REPLACE INTO choice VALUES (?1, ?2)", [plugin, &value]).map_err(text).map(drop)
+    }
+
+    /// The entry of the launcher's log that says why a plugin doesn't work.
+    pub fn told(&self) -> Vec<(String, EntryId)> {
+        let db = self.lock();
+        let Ok(mut q) = db.prepare("SELECT plugin, entry FROM told") else { return vec![] };
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)));
+        rows.map(|r| r.flatten().collect()).unwrap_or_default()
+    }
+    /// Lost, it only means that the log says it twice.
+    pub fn tell(&self, plugin: &str, entry: Option<EntryId>) {
+        let _ = match entry {
+            Some(e) => self.lock().execute("INSERT OR REPLACE INTO told VALUES (?1, ?2)", params![plugin, e]),
+            None => self.lock().execute("DELETE FROM told WHERE plugin = ?1", [plugin]),
+        };
     }
 
     /// The places of all plugins that the user agreed to, by id.
