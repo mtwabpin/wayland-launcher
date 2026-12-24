@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Builds the programs of this checkout and puts them into its folder drops/build:
+#   tools/build                          run it inside the dev shell. --fresh as the first word compiles all our own crates again
+#   tools/build test -p launcher-ui      runs cargo with these words instead
+#
+# All checkouts share one target folder, so that GPUI is compiled only once. But cargo tells old from new by the times of the files, and takes
+# the build of another checkout for ours when it is newer: that is how drop-1 got a window that wasn't in its tag. So one build runs at a time
+# here, and after a build of another checkout our own crates count as changed. Never call cargo directly on the shared folder.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")/.."; here=$(pwd -P)
+target=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/target
+export CARGO_TARGET_DIR=$target; mkdir -p "$target"
+exec 9> "$target/.checkout.lock"
+flock -n 9 || { echo "tools/build: waiting for the build of another checkout" >&2; flock 9; }
+fresh=false; if [[ ${1:-} == --fresh ]]; then fresh=true; shift; fi
+if $fresh || [[ $(cat "$target/.checkout" 2> /dev/null) != "$here" ]]; then find crates -name '*.rs' -exec touch {} +; fi
+echo "$here" > "$target/.checkout"
+if (($#)); then cargo "$@" 9>&-; exit; fi
+
+cargo build -p launcher-cli -p launcher-ui 9>&-
+mkdir -p drops/build
+for p in launcher launcher-ui; do cp "$target/debug/$p" "drops/build/$p.new"; mv "drops/build/$p.new" "drops/build/$p"; done

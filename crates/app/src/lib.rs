@@ -4,7 +4,19 @@ use std::sync::Arc;
 
 /// Things the window can't do itself: `Event::Notify` and `Event::Open`.
 pub fn outside(event: &Event) {
-    let _ = event; // The desktop track fills this in.
+    match event {
+        Event::Open { url, activation } => {
+            // Finding the browser reads files, so it must not hold up the window.
+            let (url, token) = (url.clone(), activation.token.clone());
+            std::thread::spawn(move || {
+                if let Err(why) = launcher_apps::open_url(&url, token.as_deref()) {
+                    eprintln!("{why}");
+                }
+            });
+        }
+        Event::Notify { .. } => {} // The desktop track fills this in.
+        _ => {}
+    }
 }
 
 /// Start the launcher and its socket. `Error::Running` when there is one in this Wayland session already: say so and end.

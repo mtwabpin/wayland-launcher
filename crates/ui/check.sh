@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Does the window work? Drives it with real keys in a throwaway compositor and says ok or FAIL for each point.
-#   crates/ui/check.sh [folder for screenshots]      after `cargo build -p launcher-cli -p launcher-ui`
+#   crates/ui/check.sh [folder for screenshots]      after `tools/build`
 # UI_BIN: a folder with other programs to test.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
-: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-${CARGO_TARGET_DIR:-$root/target}/debug}
+: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}
 
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true
