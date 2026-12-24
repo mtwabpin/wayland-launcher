@@ -1,0 +1,217 @@
+//! Starting a program so that it has nothing to do with the launcher any more: own session, own parent, no open files or signals of ours.
+use crate::env::Env;
+use std::ffi::{CString, OsStr, OsString, c_char, c_uint};
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::ptr::null;
+
+/// What to run. `program` is a full path, `args` starts with the program's own name as it was written.
+pub struct Start<'a> {
+    pub program: &'a Path,
+    pub args: &'a [String],
+    pub dir: &'a Path,
+    pub env: Env,
+}
+
+/// Set by the start of the launcher itself. A program that got them would use up a token of ours, report to our service, or join our socket.
+const OURS: &[&str] = &[
+    "XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID", "GIO_LAUNCHED_DESKTOP_FILE", "GIO_LAUNCHED_DESKTOP_FILE_PID", "WAYLAND_SOCKET",
+    "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "MANAGERPID", "MANAGERPIDFDID", "NOTIFY_SOCKET", "LISTEN_FDS", "LISTEN_FDNAMES",
+    "LISTEN_PID", "LISTEN_PIDFDID", "WATCHDOG_PID", "WATCHDOG_USEC", "MEMORY_PRESSURE_WATCH", "MEMORY_PRESSURE_WRITE", "CREDENTIALS_DIRECTORY",
+    "RUNTIME_DIRECTORY", "STATE_DIRECTORY", "CACHE_DIRECTORY", "LOGS_DIRECTORY", "CONFIGURATION_DIRECTORY", "RUST_LOG", "RUST_BACKTRACE",
+    "OLDPWD", "SHLVL", "_",
+];
+
+/// The environment for a program: the launcher's, without what is only meant for the launcher.
+///
+/// A package that must change a variable for the launcher, such as LD_LIBRARY_PATH, keeps the old value in LAUNCHER_ORIG_LD_LIBRARY_PATH (empty: it
+/// wasn't set). It is put back here. In a development shell nobody does that, so there the libraries of the shell are left out.
+pub fn environment(ours: &Env, dir: &Path, token: Option<&str>) -> Env {
+    let all = &ours.0;
+    let prefix = format!("{}_ORIG_", launcher_core::NAME.to_uppercase());
+    fn after<'a>(prefix: &str, name: &'a OsStr) -> Option<&'a OsStr> {
+        name.as_bytes().strip_prefix(prefix.as_bytes()).map(OsStr::from_bytes)
+    }
+    let dev_shell = all.iter().any(|(n, _)| n == "IN_NIX_SHELL");
+    let drop = |name: &OsStr| {
+        OURS.iter().any(|o| name == *o)
+            || name.as_bytes().ends_with(b"_LAUNCH_TOKEN")
+            || (dev_shell && (name == "LD_LIBRARY_PATH" || name == "LD_PRELOAD"))
+            || name == "PWD"
+            || all.iter().any(|(n, _)| after(&prefix, n) == Some(name))
+    };
+    let mut out: Vec<(OsString, OsString)> = all.iter().filter(|(n, _)| !drop(n) && after(&prefix, n).is_none()).cloned().collect();
+    out.extend(all.iter().filter_map(|(n, v)| Some((after(&prefix, n)?.to_owned(), v.clone())).filter(|_| !v.is_empty())));
+    out.push(("PWD".into(), dir.into()));
+    // A token with odd characters isn't one from a compositor.
+    if let Some(token) = token.filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic())) {
+        out.extend(["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"].map(|n| (n.into(), token.into())));
+    }
+    Env(out)
+}
+
+#[derive(Debug)]
+pub enum Failed {
+    /// The working folder can't be used.
+    Folder(io::Error),
+    /// The system refused to run the program.
+    Program(io::Error),
+}
+
+/// Runs the program and returns when it is running, with its process id. It is nobody's child here, so there is nothing to wait for later.
+pub fn detached(start: &Start) -> Result<i32, Failed> {
+    let other = |e| Failed::Program(e);
+    let c = |s: &OsStr| CString::new(s.as_bytes()).map_err(|e| other(e.into()));
+    // Everything that needs memory comes before the fork: another thread may hold the lock of the allocator at that moment.
+    let program = c(start.program.as_os_str())?;
+    let args = start.args.iter().map(|a| c(a.as_ref())).collect::<Result<Vec<_>, _>>()?;
+    let env = start.env.0.iter().map(|(name, value)| c(&[name.as_os_str(), value].join(OsStr::new("=")))).collect::<Result<Vec<_>, _>>()?;
+    let dir = c(start.dir.as_os_str())?;
+    let list = |all: &[CString]| -> Vec<*const c_char> { all.iter().map(|a| a.as_ptr()).chain([null()]).collect() };
+    let (argv, envp) = (list(&args), list(&env));
+    let (mut answer, tell) = pipe().map_err(other)?;
+
+    // SAFETY: the child only calls functions that are safe after a fork, and uses only memory prepared above.
+    let middle = unsafe { libc::fork() };
+    if middle == 0 {
+        unsafe { child(tell.as_raw_fd(), &program, &argv, &envp, &dir) }
+    }
+    let error = io::Error::last_os_error();
+    drop(tell);
+    if middle < 0 {
+        return Err(other(error));
+    }
+    let mut status = 0;
+    // SAFETY: waits for exactly the process forked above, which ends at once.
+    while unsafe { libc::waitpid(middle, &mut status, 0) } < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {}
+    // The pipe closes by itself when the program takes over. Until then come the process id and, if it fails, the step and the error.
+    let mut said = vec![];
+    answer.read_to_end(&mut said).map_err(other)?;
+    let numbers: Vec<i32> = said.chunks_exact(4).map(|b| i32::from_ne_bytes(b.try_into().expect("four bytes"))).collect();
+    match numbers[..] {
+        [pid] => Ok(pid),
+        [.., step, error] => Err(if step == FOLDER { Failed::Folder } else { Failed::Program }(io::Error::from_raw_os_error(error))),
+        _ => Err(other(io::Error::other("it ended before it started"))),
+    }
+}
+
+const FOLDER: i32 = 1;
+const PROGRAM: i32 = 2;
+
+/// The child forks once more and ends, so that the program belongs to the system and not to us.
+unsafe fn child(tell: RawFd, program: &CString, argv: &[*const c_char], envp: &[*const c_char], dir: &CString) -> ! {
+    unsafe {
+        let say = |numbers: &[i32]| {
+            libc::write(tell, numbers.as_ptr().cast(), size_of_val(numbers));
+        };
+        let errno = || *libc::__errno_location();
+        match libc::fork() {
+            0 => {}
+            -1 => {
+                say(&[0, PROGRAM, errno()]);
+                libc::_exit(1)
+            }
+            _ => libc::_exit(0),
+        }
+        libc::setsid();
+        say(&[libc::getpid()]);
+        // Signals: nothing blocked, nothing ignored. Rust ignores SIGPIPE, and that would be inherited.
+        for signal in 1..=64 {
+            libc::signal(signal, libc::SIG_DFL);
+        }
+        let mut none = std::mem::zeroed();
+        libc::sigemptyset(&mut none);
+        libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+        let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
+        for fd in 0..3 {
+            libc::dup2(null, fd);
+        }
+        // Everything else closes when the program takes over, and not earlier: `tell` is among them.
+        libc::syscall(libc::SYS_close_range, 3 as c_uint, c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC);
+        if libc::chdir(dir.as_ptr()) != 0 {
+            say(&[FOLDER, errno()]);
+            libc::_exit(1);
+        }
+        libc::execve(program.as_ptr(), argv.as_ptr(), envp.as_ptr());
+        say(&[PROGRAM, errno()]);
+        libc::_exit(1)
+    }
+}
+
+fn pipe() -> io::Result<(std::fs::File, OwnedFd)> {
+    let mut fds = [0; 2];
+    // SAFETY: room for two descriptors, which belong to nobody else afterwards.
+    unsafe {
+        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((std::fs::File::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])))
+    }
+}
+
+/// Terminals and what they want before the command, in the order we look for them.
+const TERMINALS: &[(&str, &[&str])] = &[
+    ("xdg-terminal-exec", &[]), ("ghostty", &["-e"]), ("kitty", &[]), ("foot", &[]), ("alacritty", &["-e"]), ("wezterm", &["start", "--"]),
+    ("konsole", &["-e"]), ("ptyxis", &["--"]), ("kgx", &["--"]), ("gnome-terminal", &["--"]), ("xfce4-terminal", &["-x"]), ("xterm", &["-e"]),
+];
+
+/// The terminal's program and the arguments before the command. `wanted` comes from the settings: a name we know is enough there.
+pub fn terminal(wanted: &[String], path: &[PathBuf]) -> Result<(PathBuf, Vec<String>), String> {
+    let known = |name: &str| TERMINALS.iter().find(|t| t.0 == name).map(|t| t.1).unwrap_or_default();
+    let with = |program: &str, args: &[&str]| std::iter::once(program).chain(args.iter().copied()).map(String::from).collect();
+    if let Some(name) = wanted.first() {
+        let file = crate::exec::find(name, path).map_err(|_| format!("the terminal from the settings, {name}, isn't installed"))?;
+        let base = Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        return Ok((file, if wanted.len() == 1 { with(name, known(base)) } else { wanted.to_vec() }));
+    }
+    let found = TERMINALS.iter().find_map(|(name, args)| Some((crate::exec::find(name, path).ok()?, with(name, args))));
+    found.ok_or_else(|| "it needs a terminal and none was found. Set one with `terminal` in the settings".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(list: &[(&str, &str)]) -> Env {
+        Env(list.iter().map(|(n, v)| (n.into(), v.into())).collect())
+    }
+
+    #[test]
+    fn passes_on_only_what_is_not_ours() {
+        let ours = env(&[
+            ("HOME", "/h"), ("LANG", ""), ("XDG_ACTIVATION_TOKEN", "old"), ("DESKTOP_STARTUP_ID", "old"), ("NOTIFY_SOCKET", "/n"), ("X_LAUNCH_TOKEN", "t"),
+            ("LD_LIBRARY_PATH", "/ours"), ("LAUNCHER_ORIG_LD_LIBRARY_PATH", "/theirs"), ("GDK_BACKEND", "ours"), ("LAUNCHER_ORIG_GDK_BACKEND", ""),
+            ("LD_PRELOAD", "/theirs.so"), ("PWD", "/ours"),
+        ]);
+        let mut got = environment(&ours, Path::new("/h"), Some("new")).0;
+        got.sort();
+        let mut want = env(&[
+            ("HOME", "/h"), ("LANG", ""), ("LD_LIBRARY_PATH", "/theirs"), ("LD_PRELOAD", "/theirs.so"), ("PWD", "/h"), ("XDG_ACTIVATION_TOKEN", "new"),
+            ("DESKTOP_STARTUP_ID", "new"),
+        ]).0;
+        want.sort();
+        assert_eq!(got, want);
+        for bad in [None, Some(""), Some("a b"), Some("a\nb"), Some("\u{e9}")] {
+            assert_eq!(environment(&env(&[]), Path::new("/"), bad).0, env(&[("PWD", "/")]).0);
+        }
+        let shell = env(&[("IN_NIX_SHELL", "impure"), ("LD_LIBRARY_PATH", "/shell")]);
+        assert_eq!(environment(&shell, Path::new("/"), None).0, env(&[("IN_NIX_SHELL", "impure"), ("PWD", "/")]).0);
+    }
+
+    #[test]
+    fn chooses_a_terminal() {
+        let t = crate::testing::Folder::new("terminal");
+        let path = [t.path("a"), t.path("b")];
+        assert!(terminal(&[], &path).is_err());
+        let (kitty, foot) = (t.script("b/kitty", ""), t.script("a/foot", ""));
+        t.file("a/xdg-terminal-exec", "not a program");
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(terminal(&[], &path).unwrap(), (kitty, list(&["kitty"])));
+        assert_eq!(terminal(&list(&["foot", "-a", "x"]), &path).unwrap(), (foot, list(&["foot", "-a", "x"])));
+        let alacritty = t.script("c/alacritty", "").display().to_string();
+        assert_eq!(terminal(std::slice::from_ref(&alacritty), &path).unwrap().1, list(&[&alacritty, "-e"]));
+        assert!(terminal(&list(&["alacritty"]), &path).unwrap_err().contains("alacritty"));
+    }
+}

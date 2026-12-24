@@ -8,6 +8,7 @@ pub mod item;
 pub mod page;
 pub mod paths;
 pub mod provider;
+pub mod server;
 pub mod store;
 pub mod theme;
 
