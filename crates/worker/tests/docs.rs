@@ -16,7 +16,7 @@ fn blocks(kind: &str) -> Vec<&'static str> {
 fn the_examples_work() {
     let (toml, lua, js) = (blocks("toml"), blocks("lua"), blocks("js"));
     assert_eq!((toml.len(), lua.len(), js.len()), (1, 2, 1));
-    let l = Launcher::new(folder(), Http::default());
+    let l = Launcher::bare(folder(), Http::default());
     let own = l.dir.join("launcher/plugins/rain");
     std::fs::create_dir_all(&own).unwrap();
     for (main, code) in [("main.lua", lua[0]), ("main.js", js[0])] {

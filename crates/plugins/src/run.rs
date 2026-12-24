@@ -1,6 +1,6 @@
 //! One run of a plugin: its worker, the clock, the limits, and the answers to what it asks.
 use crate::api;
-use crate::host::{Host, Plugin};
+use crate::host::{Host, Plugin, stamp};
 use crate::places::Place;
 use crate::process::{End, MEMORY, Wake, Worker};
 use crate::screen::{Screen, Target};
@@ -26,6 +26,8 @@ pub struct Limits {
 impl Limits {
     /// For what nobody waits for: these stand in line.
     pub const LATER: Duration = Duration::from_secs(60);
+    /// How long a worker may take to get ready for a search.
+    pub const PREPARE: Duration = Duration::from_secs(3);
     pub const SEARCH: Limits = Limits { work: Duration::from_millis(150), total: Duration::from_millis(1500), bytes: 1 << 20, calls: 1000 };
 }
 
@@ -34,6 +36,13 @@ const GRACE: Duration = Duration::from_millis(50);
 
 /// A worker that lets the launcher wait this many times as long without using its time isn't busy but stuck.
 const PATIENCE: u32 = 5;
+
+/// The processor time that this thread has used.
+fn ours() -> Duration {
+    let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}
 
 /// Why a run ended without a result.
 #[derive(Debug, Clone, PartialEq)]
@@ -108,16 +117,27 @@ pub struct Used {
 
 impl Run {
     /// Start a worker and let it read the plugin's main file.
-    pub fn new(host: &Arc<Host>, plugin: &Arc<Plugin>, target: Target, wake: Arc<Wake>, place: Place) -> Result<Run, Stop> {
+    pub fn new(host: &Arc<Host>, plugin: &Arc<Plugin>, target: Target, wake: Arc<Wake>, place: Place, limits: Limits) -> Result<Run, Stop> {
+        // First, so that nobody can switch it off unnoticed while its worker starts.
+        host.watch(&plugin.id, &wake);
         let main = plugin.manifest.as_ref().map_or("", |m| &m.main);
         let lang = if main.ends_with(".js") { "js" } else { "lua" };
         let source = api::source(plugin, main).map_err(Stop::Error)?;
+        // The only place that starts a worker.
+        let off = || if host.off() { Err(Stop::NoStart(crate::OFF.into())) } else { Ok(()) };
+        off()?;
         let mut worker = host.spawner.spawn(lang).map_err(Stop::NoStart)?;
         worker.wait_ready(&wake).map_err(Stop::Worker)?;
-        host.watch(&plugin.id, &wake);
+        if plugin.ready().is_err() {
+            return Err(Stop::Worker(End::Stopped));
+        }
+        // After its code was read: the list of plugins may not know yet that there is another folder.
+        if stamp(&plugin.folder) != plugin.stamp {
+            return Err(Stop::NoStart("its folder was exchanged. Try again".into()));
+        }
+        off()?; // Switched off before this run was in the list of those to stop.
         let (screen, end) = (Screen::new(target, wake.clone()), Instant::now());
         let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, activation: Activation::default(), worker, _place: place, asked: false, used: Used::default(), end, total: Duration::ZERO };
-        let limits = host.limits();
         let start = Start { file: main.into(), source, settings: host.settings(plugin), ms: limits.work.as_millis() as u64 };
         run.send(wire::START, &serde_json::to_vec(&start).expect("JSON"), limits)?;
         Ok(run)
@@ -134,12 +154,14 @@ impl Run {
 
     fn send(&mut self, kind: u8, body: &[u8], limits: Limits) -> Result<Value, Stop> {
         (self.end, self.total) = (Instant::now() + limits.total, limits.total);
-        let (before, mut waited) = (self.worker.used(), Duration::ZERO);
+        // What the launcher does for the plugin counts as the plugin's work, or a loop of large questions would be free.
+        let used = |w: &Worker| w.used() + ours();
+        let (before, mut waited) = (used(&self.worker), Duration::ZERO);
         let (mut bytes, mut calls) = (0, 0);
         self.worker.write(kind, &[body], Instant::now() + limits.work * PATIENCE, &self.wake).map_err(Stop::Worker)?;
         loop {
             let start = Instant::now();
-            let work = (limits.work + GRACE).saturating_sub(self.worker.used().saturating_sub(before));
+            let work = (limits.work + GRACE).saturating_sub(used(&self.worker).saturating_sub(before));
             let patience = (limits.work * PATIENCE).saturating_sub(waited);
             if work.is_zero() || patience.is_zero() {
                 return Err(Stop::TimeLimit(limits.work));

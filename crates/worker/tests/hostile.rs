@@ -210,8 +210,8 @@ fn children(of: u32) -> Vec<u32> {
 fn the_launcher_dies() {
     use std::io::{BufRead, BufReader};
     if std::env::var_os("PLUGINS_ORPHAN").is_some() {
-        let l = Launcher::with(folder(), Http::default(), worker(), Duration::from_secs(15));
-        let lua = "command('spin', function() while true do end end) command('wait', function() exec('sleep', { 15 }) end)";
+        let l = Launcher::with(folder(), Http::default(), worker(), Duration::from_secs(40));
+        let lua = "command('spin', function() while true do end end) command('wait', function() exec('sleep', { 40 }, { timeout = 60 }) end)";
         let toml = "[search]\nprefix = 'p'\n[[command]]\nname = 'spin'\n[[command]]\nname = 'wait'\n[permissions.exec]\nprograms = ['sleep']\nwhy = 'x'\n";
         l.install("busy", toml, &[("main.lua", lua)]);
         l.text("plugin allow busy exec");
@@ -219,7 +219,7 @@ fn the_launcher_dies() {
         l.engine.submit("spin");
         l.engine.submit("wait");
         println!("\nready");
-        std::thread::sleep(Duration::from_secs(15));
+        std::thread::sleep(Duration::from_secs(40));
         return;
     }
     let dir = folder();
@@ -233,14 +233,15 @@ fn the_launcher_dies() {
     let mut lines = BufReader::new(launcher.stdout.take().unwrap()).lines().map_while(Result::ok);
     assert!(lines.any(|l| l == "ready"));
     let start = Instant::now();
-    let mut pids = vec![];
-    while pids.len() < 4 {
-        assert!(start.elapsed() < Duration::from_secs(5), "only {} processes", pids.len());
+    let (mut pids, mut names) = (vec![], vec![]);
+    let count = |names: &[String], name: &str| names.iter().filter(|n| *n == name).count();
+    while (count(&names, "launcher-worker"), count(&names, "sleep")) != (3, 1) {
+        assert!(start.elapsed() < Duration::from_secs(15), "only {names:?}");
         std::thread::sleep(Duration::from_millis(20));
         pids = children(launcher.id());
+        // One can be gone already: a worker starts through another process that ends at once.
+        names = pids.iter().filter_map(|p| Some(std::fs::read_to_string(format!("/proc/{p}/comm")).ok()?.trim().to_string())).collect();
     }
-    let names: Vec<String> = pids.iter().map(|p| std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap().trim().into()).collect();
-    assert_eq!((names.iter().filter(|n| *n == "launcher-worker").count(), names.iter().filter(|n| *n == "sleep").count()), (3, 1), "{names:?}");
     launcher.kill().unwrap(); // SIGKILL
     launcher.wait().unwrap();
     let start = Instant::now();

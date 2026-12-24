@@ -110,7 +110,7 @@ fn svg(bytes: &[u8], room: Room) -> Option<RgbaImage> {
     RgbaImage::from_raw(width, height, straight.collect())
 }
 
-fn bitmap(bytes: &[u8], room: Room) -> Option<RgbaImage> {
+pub(crate) fn bitmap(bytes: &[u8], room: Room) -> Option<RgbaImage> {
     let most = if let Room::Square(_) = room { 4096 } else { 8192 };
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = Limits::default();

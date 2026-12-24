@@ -7,7 +7,6 @@ use launcher_plugins::Http;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// What was asked for, and what to answer: None is a server with a problem.
@@ -50,20 +49,15 @@ impl Bank {
 fn launcher() -> (Launcher, Bank) {
     let (bank, at) = Bank::open();
     let l = Launcher::new(folder(), Http::with_server(at));
-    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/currency");
-    let to = l.dir.join("launcher/plugins/currency");
-    std::fs::create_dir_all(&to).unwrap();
-    for name in ["plugin.toml", "main.lua"] {
-        std::fs::copy(from.join(name), to.join(name)).unwrap();
-    }
-    l.text("plugin reload");
+    l.text("plugin add currency");
     (l, bank)
 }
 
 #[test]
 fn converts() {
     let (l, bank) = launcher();
-    assert!(l.error("currency 20 usd to eur").contains("plugin allow currency"));
+    assert!(l.asks("currency"));
+    l.error("currency 20 usd to eur"); // Before the user agrees, it has no commands.
     l.engine.opened();
     l.engine.closed();
     assert_eq!(bank.asked(), [""; 0]);

@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{Error, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 /// The longest file a plugin can read.
@@ -46,23 +46,33 @@ fn place<'a>(folders: &[PathBuf], path: &'a str) -> Result<(File, &'a Path), Str
         (first, path)
     };
     let rest = if rest.as_os_str().is_empty() { Path::new(".") } else { rest };
-    Ok((File::open(folder).map_err(|e| format!("{}: {e}", folder.display()))?, rest))
+    // Only a folder: opening a named pipe would wait for its other end.
+    let open = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(folder);
+    Ok((open.map_err(|e| format!("{}: {e}", folder.display()))?, rest))
 }
 
 pub fn read(folders: &[PathBuf], path: &str) -> Result<String, String> {
-    read_all(folders, path).map(|data| String::from_utf8(data).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+    read_all(folders, path, LIMIT).map(|data| String::from_utf8(data).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
-fn read_all(folders: &[PathBuf], path: &str) -> Result<Vec<u8>, String> {
+/// A plugin's own plugin.toml. Like any of its files it can be a link, a pipe, or without end.
+pub fn read_manifest(folder: &Path) -> Result<String, String> {
+    let name = "plugin.toml";
+    let data = read_all(&[folder.into()], name, 100 << 10)?;
+    String::from_utf8(data).map_err(|_| format!("{name} isn't UTF-8 text"))
+}
+
+fn read_all(folders: &[PathBuf], path: &str, limit: usize) -> Result<Vec<u8>, String> {
     let (folder, rest) = place(folders, path)?;
     let file = open_beneath(&folder, rest, libc::O_RDONLY, 0)?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err(format!("{path}: not a regular file"));
     }
     let mut data = Vec::new();
-    file.take(LIMIT as u64 + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-    if data.len() > LIMIT {
-        return Err(format!("{path}: larger than {} MB", LIMIT >> 20));
+    file.take(limit as u64 + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    if data.len() > limit {
+        let size = if limit < 1 << 20 { format!("{} KB", limit >> 10) } else { format!("{} MB", limit >> 20) };
+        return Err(format!("{path}: larger than {size}"));
     }
     Ok(data)
 }
@@ -135,7 +145,7 @@ pub fn picture(folder: &Path, name: &str) -> Result<Vec<u8>, String> {
     if !["png", "jpg", "jpeg", "webp", "gif"].contains(&ending.as_str()) {
         return Err(format!("{name}: a picture is a png, jpg, webp or gif file"));
     }
-    read_all(&[folder.into()], name)
+    read_all(&[folder.into()], name, LIMIT)
 }
 
 /// Can the user give this folder to a plugin? Not one that holds the launcher's own files or lies in them: with those a plugin could

@@ -6,14 +6,59 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **Power off, restart and log out ask first**, and a second Enter within 30 seconds does it. Lock and suspend run at once, because nothing is lost by them.
 - **The confirmed form ("poweroff now") isn't kept in the history**, so Up and Enter can't switch the computer off.
 - **A line that starts with a space isn't kept**, neither in the history nor in the log on disk, as in most shells: for lines with something private in them.
-- **The clipboard history is off by default**: most desktop shells keep one, and a second one only doubles the copies of private text. It stays in memory.
+- **The clipboard history is off by default**: most desktop shells keep one, and a second one only doubles the copies of private text.
+- **It stays in memory, and shows only after the word `clipboard`**, never in the log, because the log is on the disk. Copies that a password
+  manager has marked aren't even read. One that sets no mark can't be told from other text.
 - **The confirmation of `logout` warns about unsaved work**: ending the session through logind works with every compositor, but programs can't ask.
 - **Only the centred panel** for now. The side and full-screen styles of the mockup stay possible later, as the plan says.
 - **Pinned apps are the most used ones** until the user pins some. In the mockup they are fixed.
 - **Descriptions count in the search only from four letters on**, and after names: otherwise "the" finds nearly every command.
-- **Keys are safe from about 20 ms after the launcher key.** Before that the compositor is still starting `launcher toggle`, and no program can catch them.
+- **Keys typed in the first moment after the launcher key can still reach the program below.** The compositor first has to start `launcher toggle`:
+  usually about 13 ms, but 60 ms were seen on a very busy computer. No program can catch them. From the moment the launcher knows, none is lost.
+- **The launcher key stays `spawn launcher toggle`.** Umbriel can also report a key to a running program, through the desktop portal, which would
+  close that gap. But it wants a first approval by a person at the keyboard, so it wasn't tried yet, and may come later as an option.
+- **While Super is still down from opening, the compositor's shortcuts are off for at most 0.6 s** (from drop 3), so that quick typing can't close
+  a window. In that time the launcher key itself counts as a letter, because Umbriel doesn't tell which key it is.
+- **Plugins are off until their sandbox is closed** (setting `plugins`). A review found ways out of it, and a warning protects nobody. They come
+  back when each of those is closed and tested, and the reviewer has tried again.
+- **Official plugins lie beside the launcher, switched off** (from drop 3). `plugin add todo` switches one on and asks for its permissions: nothing
+  runs or shows up in the search that the user didn't choose, and an update of the launcher updates them.
+- **A plugin may ask for "any website"**, with a plain warning. The feed reader needs it, because the user adds the addresses. Computers in the
+  user's own network stay out of reach.
+- **The question for permissions ignores keys and clicks for its first half second and has nothing focused**, so that nobody agrees by typing on
+  or by a double click. Enter alone never agrees.
+- **A plugin's page can't name a file or an address to show.** It hands over the bytes of a picture, or the text of a shader. A path would let it
+  show files it may not read.
+- **The log works by keyboard:** Down from the empty prompt goes into it, Enter takes a line back, Tab reaches what is in an entry, Ctrl+C copies or
+  stops, Del removes, Esc goes back.
+- **The right arrow at the end of the line, or the right mouse button, lists what else can be done** with a result.
+- **The currency plugin fetches all rates at once** and calculates here, so that the service doesn't learn what is converted. The rates are
+  Frankfurter's blend of many central banks: about 200 currencies instead of the European Central Bank's 30.
+- **The weather doesn't show up while typing**, only as a command: otherwise the plugin would see everything that is typed.
+- **“poweroff”, “reboot” and “logout” always ask first,** also when “poweroff now” is typed as a whole: one rule without exceptions, and it costs one Enter.
+- **GPUI is a fixed package and goes into the cache,** so a new version compiles in minutes. The public build may take 180 minutes, because GPUI is lost
+  when the job ends before it is uploaded.
+- **Enter on a sum keeps the answer in the log, as in the mockup.** Copying is the first of the other actions: the row says so, and nothing
+  disappears unannounced.
+- **A mistake in the settings file never switches plugins on:** if the file can't be read, or its words about plugins are broken, they are off.
+- **The web row can be chosen only after it was on the screen for a moment** (0.25 s), so that keys typed in a hurry don't reach it.
+- **Moving in the wallpaper gallery only looks, Enter uses it:** each new wallpaper is seen by everybody in the room. In the mockup a click is enough.
+- **Only shaders that use the pointer get it.** With all others, clicks go past the wallpaper to the compositor, as on an empty desktop.
+- **"Animate" switched off stays off after a restart**, until the user switches it on again. Pauses for other reasons don't last.
+- **An image made on the wallpaper page shows up in the log**, and the page closes for it: that is where all results are.
+- **What a plugin has stored stays when its folder disappears and comes back at the same place**, but it has to ask for its permissions again: a disk
+  that wasn't mounted shouldn't cost anybody their notes. A plugin from any other folder gets nothing.
+- **A plugin whose folder is a link into the Nix store asks again when a new configuration gives it another folder.** Its data stays. A list of
+  permissions in the settings may come later, if somebody needs it.
+- **A plugin that nobody agreed to has no commands**, because their names could be those of apps. `plugin add` asks.
 
 ## How it is built
+- **At most 14 plugin workers at once, 64 MB each**, with separate places for commands, searches and timers: timers that hang can't block a command.
+- **A result says how sure Enter has to be** (`Item::choice`): chosen by itself, only by hand, or only after a quarter of a second on the
+  screen. A word in the description of a command is no reason to run it, and what can't be undone must not happen to somebody who types
+  ahead. A plugin can't say this about its own results.
+- **Pages carry the bytes of a picture, not its path:** a path could point to another file by the time the window opens it.
+- **The branch `release` is moved by hand**, after a version was tested and is in the cache.
 - **The wallpaper stays when the launcher ends**, and the next one finds it again: it isn't part of the window.
 - **Systemd stops only the launcher itself** (`KillMode=process`), so that an app always survives a restart, even if it got no scope of its own.
 - **An address that would become part of a shell line is refused**, not put in quotes: the line may have quotes of its own, which would cancel ours.
@@ -22,4 +67,3 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **No change to GPUI.** Opening takes about 70 ms in a release build, so sharing its pipelines between windows isn't needed.
 - **`tools/build` instead of cargo in the shared folder:** cargo mixed up two checkouts, and drop 1 got the wrong window.
 - **The cache also holds the compiled GPUI** (493 MB of 5 GB), so that a build on GitHub takes minutes and not an hour.
-- **A branch `release`** for users, moved only when a version is in the cache: whoever follows `main` would compile GPUI.

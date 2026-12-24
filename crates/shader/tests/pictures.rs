@@ -114,6 +114,7 @@ fn the_guess_of_the_cost_is_about_right() {
     let (params, values) = (BTreeMap::new(), BTreeMap::new());
     let frame = launcher_shader::Frame {
         width: 1920, height: 1080, time: START, date: launcher_shader::date(Some(9.0)), scale: 1.0, look: &o.look, params: &params, values: &values, photo: None,
+        pointer: Default::default(),
     };
     let guess = s.renderer.cost(&shader, &frame).unwrap();
     let canvas = launcher_shader::Canvas::new(&s.renderer, 1920, 1080).unwrap();
@@ -124,4 +125,11 @@ fn the_guess_of_the_cost_is_about_right() {
     eprintln!("guess {guess:.1} ms, real {real:.1} ms");
     assert!(guess > real / 8.0 && guess < 400.0, "guess {guess:.1} ms, real {real:.1} ms");
     canvas.delete(&s.renderer);
+}
+
+#[test]
+fn an_image_has_no_pointer_over_it() {
+    let Some(s) = studio() else { return };
+    let text = "void mainImage(out vec4 c, in vec2 p) { c = vec4(pointer.x < 0., pointerAge > 50., iMouse == vec4(0) && pressed == 0., 1); }";
+    assert_eq!(pixels(&s, text, &order("", (2, 2))).unwrap()[..4], [255; 4]);
 }

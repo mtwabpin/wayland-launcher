@@ -2,7 +2,9 @@
 //!   ? text   search and list the results
 //!   ! text   search and press Enter on the first result
 //!   > line   run a line and show its log entry
+//!
 //! Only inside tools/nested and with buses of your own: it controls whatever it finds. crates/desktop/check.sh uses it.
+use launcher_core::config::Config;
 use launcher_core::{Activation, Block, Engine, Event, Item, Line, Source, State, store::Memory};
 use std::io::Write;
 use std::sync::Arc;
@@ -14,7 +16,8 @@ fn main() {
     let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
     assert!(!runtime.is_empty() && !runtime.starts_with("/run/user"), "this is the user's own session");
 
-    let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), launcher_desktop::providers(Box::new(|_| None)));
+    let config = Config { clipboard: true, ..Default::default() };
+    let (engine, events) = Engine::new(config, Arc::new(Memory::default()), launcher_desktop::providers(Box::new(|_| None)));
     for step in std::io::stdin().lines() {
         let step = step.unwrap();
         let (what, text) = step.split_once(' ').unwrap_or((&step, ""));
@@ -22,7 +25,7 @@ fn main() {
             "?" | "!" => {
                 let number = engine.search(text);
                 let items = loop {
-                    if let Event::Results { search, items, .. } = events.recv_blocking().unwrap() && search == number {
+                    if let Event::Results { search, items, whole: true } = events.recv_blocking().unwrap() && search == number {
                         break items;
                     }
                 };

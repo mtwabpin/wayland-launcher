@@ -1,0 +1,395 @@
+//! How a page looks. Forms are in form.rs, and pictures, charts and grids in graphic.rs.
+use super::Open;
+use super::state::{Did, LONG, PERMISSIONS, State, Stop};
+use crate::home::text;
+use crate::look::{Look, MONO, icon};
+use crate::panel::{Panel, hints};
+use gpui_kit::{prelude::*, *};
+use launcher_core::Tone;
+use launcher_core::page::{Body, Button};
+use std::ops::Range;
+
+const ROW: f32 = 46.;
+/// Of a table.
+const LINE: f32 = 30.;
+/// How many rows of a long list or table are visible at once.
+const VISIBLE: usize = 9;
+/// Below this width the two columns are one.
+const NARROW: f32 = 640.;
+
+impl Panel {
+    /// Everything inside the panel while a page is open.
+    pub fn page_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (look, wide) = (Look::of(cx), f32::from(self.room().width) - 38.);
+        let Some(open) = &mut self.page else { return div().into_any_element() };
+        open.state.seen();
+        let two = open.state.page.columns == 2 && wide >= NARROW;
+        let width = if two { (wide - 18.) / 2. } else { wide };
+        for (card, shown) in open.state.page.cards.iter().zip(&open.state.shown) {
+            if shown.len() > LONG {
+                open.lists.entry(card.id.clone()).or_insert_with(UniformListScrollHandle::new);
+            } else {
+                open.lists.remove(&card.id);
+            }
+            if let Body::Gallery { .. } = card.body {
+                open.state.across.insert(card.id.clone(), super::graphic::across(width));
+            }
+        }
+        self.page_shaders(width, super::graphic::shader_height(width), window, cx);
+        let Some(open) = &self.page else { return div().into_any_element() };
+        let column = |side: Option<u8>, cx: &mut Context<Self>| {
+            let all = open.state.page.cards.iter().enumerate().filter(|(_, c)| side.is_none_or(|s| open.state.column(c) == s));
+            let all: Vec<_> = all.map(|(i, _)| self.page_card(open, i, width, &look, cx)).collect();
+            div().flex_1().min_w_0().flex().flex_col().gap(px(18.)).children(all)
+        };
+        let columns: Vec<_> = if two { vec![column(Some(0), cx), column(Some(1), cx)] } else { vec![column(None, cx)] };
+        let content = div().flex().gap(px(18.)).children(columns);
+        let body = div().id("page").min_h_0().overflow_y_scroll().track_scroll(&open.scroll).px(px(18.)).pt(px(12.)).pb(px(18.)).child(content);
+        let buttons = &open.state.page.buttons;
+        let row = (!buttons.is_empty()).then(|| {
+            let one = |(i, b): (usize, &Button)| self.page_button(open, Stop::Button(i), &b.label, b.tone, false, &look, cx);
+            let all: Vec<_> = buttons.iter().enumerate().map(one).collect();
+            div().flex_none().flex().flex_wrap().gap(px(8.)).px(px(18.)).py(px(12.)).border_t_1().border_color(look.line).children(all)
+        });
+        div()
+            .track_focus(&open.focus)
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .child(self.page_head(open, &look, cx))
+            .child(body)
+            .children(row)
+            .child(foot(&open.state, &look))
+            .into_any_element()
+    }
+
+    fn page_head(&self, open: &Open, look: &Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let page = &open.state.page;
+        let (hover, ours) = (look.hover, page.by == PERMISSIONS);
+        let tabs = page.tabs.iter().enumerate().map(|(i, t)| {
+            let on = i == page.tab;
+            div()
+                .id(("tab", i))
+                .h(px(44.))
+                .px(px(14.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .rounded(px(10.))
+                .cursor_pointer()
+                .text_color(if on { look.fg } else { look.dim })
+                .map(|t| if on { t.bg(look.surface).font_weight(FontWeight::MEDIUM) } else { t.hover(move |t| t.bg(hover)) })
+                .child(t.clone())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(open) = &mut this.page {
+                        let did = open.state.tab(i);
+                        this.page_did(did, window, cx);
+                    }
+                }))
+        });
+        let tabs: Vec<_> = tabs.collect();
+        let back = div()
+            .id("back")
+            .size(px(44.))
+            .ml(px(-10.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(px(10.))
+            .cursor_pointer()
+            .hover(move |b| b.bg(hover))
+            .child(svg().path(icon("back")).size(px(20.)).text_color(look.fg))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.page_did(Did::Close, window, cx);
+            }));
+        // Who made this page. Only the launcher writes here, and only its own question has the colour.
+        let by = div().flex_none().text_size(px(13.)).child(page.by.clone()).map(|b| match ours {
+            true => b.px(px(8.)).py(px(2.)).rounded(px(6.)).bg(look.accent).text_color(look.bg),
+            false => b.text_color(look.dim),
+        });
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(12.))
+            .px(px(18.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(if ours { look.accent } else { look.line })
+            .child(back)
+            .child(div().min_w_0().truncate().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(page.title.clone()))
+            .child(by)
+            .child(div().id("tabs").flex().flex_1().min_w_0().justify_end().gap(px(4.)).overflow_x_scroll().children(tabs))
+    }
+
+    /// `width` is what the card has, for things that have to fit.
+    fn page_card(&self, open: &Open, c: usize, width: f32, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let card = &open.state.page.cards[c];
+        let dim = |t: String| div().text_color(look.dim).child(t);
+        let body = match &card.body {
+            Body::Text(lines) => div().children(lines.iter().map(|l| div().child(text(l, look)))).into_any_element(),
+            Body::Stat { value, label, tone } => div()
+                .child(div().font_family(MONO).text_size(px(40.)).line_height(relative(1.15)).text_color(look.tone(*tone)).child(value.clone()))
+                .child(dim(label.clone()))
+                .into_any_element(),
+            Body::Progress { value, label } => {
+                let part = if value.is_finite() { value.clamp(0., 1.) } else { 0. };
+                let bar = div().h_full().w(relative(part)).rounded(px(4.)).bg(look.accent);
+                div()
+                    .when(!label.is_empty(), |d| d.child(div().mb(px(6.)).child(label.clone())))
+                    .child(div().h(px(8.)).rounded(px(4.)).bg(look.surface).child(bar))
+                    .into_any_element()
+            }
+            Body::Code { text, language } => {
+                let bg = look.bg;
+                // A little darker than the background, and in a light theme a little lighter.
+                let bg = Hsla { l: if bg.l > 0.5 { bg.l * 0.7 + 0.3 } else { bg.l * 0.8 }, ..bg };
+                let lines = text.replace('\t', "  ");
+                let lines = lines.lines().map(|l| div().child(if l.is_empty() { " ".to_string() } else { l.to_string() }));
+                let code = div().id(("code", c)).p(px(14.)).rounded(px(10.)).bg(bg).overflow_x_scroll().whitespace_nowrap().font_family(MONO);
+                let code = code.text_size(px(14.)).line_height(relative(1.55)).children(lines);
+                let language = (!language.is_empty()).then(|| dim(language.clone()).mt(px(4.)).text_size(px(13.)));
+                div().child(code).children(language).into_any_element()
+            }
+            Body::List { .. } => self.page_list(open, c, look, cx).into_any_element(),
+            Body::Table { .. } => self.page_table(open, c, look, cx).into_any_element(),
+            Body::Form { submit, fields } => {
+                let all: Vec<_> = (0..fields.len()).map(|f| self.page_field(open, c, f, look, cx)).collect();
+                let button = (!submit.is_empty()).then(|| self.page_button(open, Stop::Submit(c), submit, Tone::Accent, false, look, cx));
+                div().flex().flex_col().gap(px(12.)).children(all).children(button.map(|b| div().flex().child(b))).into_any_element()
+            }
+            Body::Image(_) | Body::Gallery { .. } | Body::Chart { .. } | Body::Grid(_) | Body::Shader { .. } => {
+                self.page_graphic(open, c, width, look, cx)
+            }
+        };
+        let title = (!card.title.is_empty()).then(|| div().mb(px(6.)).text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(card.title.clone()));
+        div().children(title).child(body).into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn page_button(&self, open: &Open, stop: Stop, label: &str, tone: Tone, small: bool, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let (hover, main) = (look.hover, tone == Tone::Accent && !small);
+        let radius = if small { 8. } else { 10. };
+        let button = div()
+            .id(name(stop))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(if small { 32. } else { 44. }))
+            .px(px(if small { 10. } else { 16. }))
+            .rounded(px(radius))
+            .border_1()
+            .cursor_pointer()
+            .font_weight(FontWeight::MEDIUM)
+            .when(small, |b| b.text_size(px(13.)))
+            .map(|b| match main {
+                true => b.bg(look.accent).border_color(look.accent).text_color(look.bg),
+                false => b.border_color(look.fg.opacity(0.28)).text_color(look.tone(tone)).hover(move |b| b.bg(hover)),
+            })
+            .child(label.to_string())
+            .children(ring(open, stop, radius, look))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation(); // The row below it is something else.
+                this.page_click(stop, |s| s.activate(stop), window, cx);
+            }));
+        button.into_any_element()
+    }
+
+    fn page_list(&self, open: &Open, c: usize, look: &Look, cx: &mut Context<Self>) -> Div {
+        let (Body::List { search, empty, .. }, shown) = (&open.state.page.cards[c].body, open.state.shown[c].len()) else { return div() };
+        let nothing = if open.state.text(Stop::Search(c)).trim().is_empty() { empty.clone() } else { "Nothing found.".into() };
+        div()
+            .when(*search, |d| d.child(div().mb(px(8.)).child(self.page_text(open, Stop::Search(c), look))))
+            .when(shown == 0, |d| d.child(div().text_color(look.dim).child(nothing)))
+            .when(shown > 0, |d| {
+                let row = move |this: &mut Self, range: Range<usize>, _: &mut Window, cx: &mut Context<Self>| {
+                    range.filter_map(|i| this.page_row(c, i, cx)).collect::<Vec<_>>()
+                };
+                d.child(div().mx(px(-10.)).child(long(open, c, uniform_list(("list", c), shown, cx.processor(row)), shown, ROW)))
+            })
+    }
+
+    fn page_row(&self, c: usize, at: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (open, look) = (self.page.as_ref()?, Look::of(cx));
+        let (Body::List { rows, .. }, r) = (&open.state.page.cards.get(c)?.body, *open.state.shown.get(c)?.get(at)?) else { return None };
+        let (row, stop) = (rows.get(r)?, Stop::Row(c, r));
+        let (chosen, done, hover) = (open.state.focus == Some(stop), row.check == Some(true), look.hover);
+        let buttons = row.buttons.iter().enumerate();
+        let buttons = buttons.map(|(b, button)| self.page_button(open, Stop::RowButton(c, r, b), &button.label, button.tone, true, &look, cx));
+        let buttons: Vec<_> = buttons.collect();
+        let title = div().min_w_0().truncate().child(row.title.clone()).map(|t| match done {
+            true => t.line_through().text_color(look.dim),
+            false => t.font_weight(if row.check.is_some() { FontWeight::NORMAL } else { FontWeight::MEDIUM }),
+        });
+        let subtitle = div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(look.dim).child(row.subtitle.clone());
+        let element = div()
+            .id(name(stop))
+            .relative()
+            .h(px(ROW))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .px(px(10.))
+            .rounded(px(10.))
+            .cursor_pointer()
+            .map(|r| if chosen { r.bg(look.surface).child(reveal(open)) } else { r.hover(move |r| r.bg(hover)) })
+            .children(row.check.map(|on| tick(on, &look)))
+            .child(div().flex_1().min_w_0().flex().items_baseline().gap(px(10.)).child(title).child(subtitle))
+            .child(div().flex_none().text_size(px(13.)).text_color(look.dim).child(row.note.clone()))
+            .children(buttons)
+            // On a row with a box, a click means the box.
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let act = |s: &mut State| match s.check(c, r) {
+                    Did::Nothing => s.activate(stop),
+                    did => did,
+                };
+                this.page_click(stop, act, window, cx)
+            }));
+        Some(element.into_any_element())
+    }
+
+    fn page_table(&self, open: &Open, c: usize, look: &Look, cx: &mut Context<Self>) -> Div {
+        let card = &open.state.page.cards[c];
+        let Body::Table { head, rows, sort } = &card.body else { return div() };
+        let (wide, shown) = (widths(head, rows), open.state.shown[c].len());
+        let sorted = open.state.sort.get(&card.id).copied();
+        let heads = head.iter().enumerate().map(|(n, h)| {
+            let arrow = sorted.filter(|s| s.0 == n).map(|s| if s.1 { " ↓" } else { " ↑" }).unwrap_or_default();
+            let stop = Stop::Head(c, n);
+            let head = div().relative().child(div().truncate().child(format!("{h}{arrow}"))).children(ring(open, stop, 4., look));
+            grow(head, wide[n]).id(name(stop)).when(*sort, |d| {
+                d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.page_click(stop, |s| s.activate(stop), window, cx)))
+            })
+        });
+        let heads: Vec<_> = heads.collect();
+        let lines = move |this: &mut Self, range: Range<usize>, _: &mut Window, cx: &mut Context<Self>| {
+            let look = Look::of(cx);
+            let Some(open) = &this.page else { return vec![] };
+            let Some(Body::Table { head, rows, .. }) = open.state.page.cards.get(c).map(|c| &c.body) else { return vec![] };
+            let wide = widths(head, rows);
+            let line = |i: usize| {
+                let row = rows.get(*open.state.shown.get(c)?.get(i)?)?;
+                let cells = wide.iter().enumerate().map(|(n, w)| grow(div().truncate().child(row.get(n).cloned().unwrap_or_default()), *w));
+                let here = open.state.focus == Some(Stop::Line(c, i));
+                let line = div().h(px(LINE)).w_full().relative().flex().items_center().gap(px(16.)).border_t_1().border_color(look.hover);
+                Some(line.children(cells).when(here, |l| l.bg(look.surface).child(reveal(open))).into_any_element())
+            };
+            range.filter_map(line).collect::<Vec<_>>()
+        };
+        div()
+            .text_size(px(14.))
+            .when(!head.is_empty(), |d| d.child(div().h(px(LINE)).flex().items_center().gap(px(16.)).text_color(look.dim).children(heads)))
+            .when(shown > 0, |d| d.child(long(open, c, uniform_list(("table", c), shown, cx.processor(lines)), shown, LINE)))
+    }
+}
+
+/// What the Kit calls an element.
+pub fn name(stop: Stop) -> SharedString {
+    format!("{stop:?}").into()
+}
+
+/// Around what has the focus.
+pub fn ring(open: &Open, stop: Stop, radius: f32, look: &Look) -> Option<impl IntoElement + use<>> {
+    let ring = || div().absolute().inset(px(-4.)).rounded(px(radius + 3.)).border_2().border_color(look.accent).child(reveal(open));
+    (open.state.focus == Some(stop)).then(ring)
+}
+
+/// Lies over what has the focus, and scrolls the page until all of it can be seen.
+pub fn reveal(open: &Open) -> impl IntoElement + use<> {
+    let (scroll, wanted) = (open.scroll.clone(), open.reveal.clone());
+    let look = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+        let view = scroll.bounds();
+        if !wanted.get() || view.size.height == px(0.) {
+            return;
+        }
+        wanted.set(false);
+        let (above, below) = (view.top() + px(12.) - bounds.top(), bounds.bottom() + px(12.) - view.bottom());
+        let by = match (above > px(0.), below > px(0.)) {
+            (true, _) => above,
+            (_, true) => -below.min(-above),
+            _ => return,
+        };
+        scroll.set_offset(point(px(0.), (scroll.offset().y + by).min(px(0.))));
+        window.on_next_frame(|window, _| window.refresh());
+    };
+    canvas(look, |_, _, _, _| {}).absolute().inset_0()
+}
+
+fn tick(on: bool, look: &Look) -> Div {
+    let tick = div().size(px(20.)).flex().flex_none().items_center().justify_center().rounded(px(5.)).border_1();
+    match on {
+        true => tick.bg(look.accent).border_color(look.accent).child(svg().path(icon("check")).size(px(16.)).text_color(look.bg)),
+        false => tick.border_color(look.dim),
+    }
+}
+
+/// All rows below each other, or a part that scrolls when there are many.
+fn long(open: &Open, c: usize, list: UniformList, rows: usize, height: f32) -> UniformList {
+    match open.lists.get(&open.state.page.cards[c].id) {
+        Some(handle) => list.track_scroll(handle).h(px(VISIBLE as f32 * height)),
+        None => list.h(px(rows as f32 * height)),
+    }
+}
+
+/// How much room each column of a table gets, by its longest text.
+fn widths(head: &[String], rows: &[Vec<String>]) -> Vec<f32> {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0).max(head.len());
+    let length = |c: usize| rows.iter().take(50).filter_map(|r| r.get(c)).chain(head.get(c)).map(|t| t.chars().count()).max();
+    (0..columns).map(|c| length(c).unwrap_or(0).clamp(3, 40) as f32).collect()
+}
+fn grow(mut cell: Div, part: f32) -> Div {
+    cell.style().flex_grow = Some(part);
+    cell.style().flex_shrink = Some(1.);
+    cell.flex_basis(px(0.)).min_w_0()
+}
+
+fn foot(state: &State, look: &Look) -> impl IntoElement + use<> {
+    let page = &state.page;
+    // While something is typed, a letter is a letter.
+    let typing = state.focus.is_some_and(|s| state.typing(s).is_some());
+    let named: Vec<(String, &str)> =
+        page.keys.iter().filter(|k| !typing || k.0.starts_with("ctrl-")).map(|(k, t)| (key_name(k), t.as_str())).collect();
+    let mut all = vec![("Esc", "back to the prompt")];
+    all.extend(state.hint());
+    all.extend(named.iter().map(|(k, t)| (k.as_str(), *t)));
+    if state.groups() > 1 {
+        all.push(("Tab", "next"));
+    }
+    if page.tabs.len() > 1 {
+        all.push(("Ctrl Tab", "next tab"));
+    }
+    hints(&all, look).flex_wrap()
+}
+
+/// "ctrl-r" as people write it.
+fn key_name(key: &str) -> String {
+    let one = |part: &str| match part {
+        "left" => "←".to_string(),
+        "right" => "→".into(),
+        "up" => "↑".into(),
+        "down" => "↓".into(),
+        other => {
+            let mut letters = other.chars();
+            letters.next().map(|c| c.to_uppercase().collect::<String>() + letters.as_str()).unwrap_or_default()
+        }
+    };
+    match key.split_once('-') {
+        Some((a, b)) if !a.is_empty() && !b.is_empty() => format!("{} {}", one(a), one(b)),
+        _ => one(key),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_and_columns() {
+        assert_eq!(["space", "ctrl-r", "left", "n", "-"].map(key_name), ["Space", "Ctrl R", "←", "N", "-"]);
+        let rows = vec![vec!["a".to_string(), "x".repeat(99)], vec!["abcd".into()]];
+        assert_eq!(widths(&["Name".into()], &rows), [4., 40.]);
+    }
+}

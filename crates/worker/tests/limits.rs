@@ -63,7 +63,7 @@ fn many_plugins_at_once() {
         let mut most = 0;
         let mut items = l.wait(|e| {
             most = most.max(workers());
-            if let Event::Results { search, items } = e && *search == n && items.len() == 8 { Some(items.clone()) } else { None }
+            if let Event::Results { search, items, .. } = e && *search == n && items.len() == 8 { Some(items.clone()) } else { None }
         });
         items.sort_by(|a, b| a.title.cmp(&b.title));
         assert_eq!(items[7].title, format!("{text}7"));
@@ -88,6 +88,68 @@ fn many_plugins_at_once() {
         l.engine.submit(&format!("show {i}"));
         pages.push(l.wait(|e| if let Event::Page(p) = e { Some(p.id) } else { None }));
     }
-    assert_eq!(l.wait(|e| if let Event::ClosePage { page, .. } = e { Some(*page) } else { None }), pages[0]);
+    let closed = |e: &Event| matches!(e, Event::ClosePage { page, .. } if *page == pages[0]);
+    if !l.others.lock().unwrap().iter().any(closed) {
+        l.wait(|e| closed(e).then_some(()));
+    }
     becomes(4);
+    l.text("plugin disable cmd");
+
+    // A search plugin that never gets ready has one worker, and not one for each key. None is left when the window goes away.
+    for i in 0..8 {
+        l.text(&format!("plugin disable s{i}"));
+    }
+    l.install("stuck", &("[search]\nwhy = 'x'\n".to_string() + web), &[("main.lua", &format!("{hang} search(function(t) return {{ t }} end)"))]);
+    l.text("plugin allow stuck");
+    l.engine.opened();
+    let mut most = 0;
+    for i in 1..=10 {
+        l.engine.search(&"abcdefghij"[..i]);
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(5));
+            most = most.max(workers());
+        }
+    }
+    assert!((1..=2).contains(&most), "{most}");
+    l.engine.closed();
+    l.engine.search("");
+    becomes(0);
+    drop(l);
+    large_answers(at);
+}
+
+/// What a plugin asks for costs its own memory and time, not the launcher's.
+fn large_answers(at: std::net::SocketAddr) {
+    let l = Launcher::with(folder(), Http::with_server(at), common::worker(), Duration::from_millis(500));
+    let lua = "command('text', function() for i = 1, 14 do pcall(out.text, string.rep('\\n', 280000)) end return 'done' end)
+        command('objects', function() http.json('https://api.example.org/objects') end)
+        command('fill', function() for i = 1, 4000 do store.set(i .. string.rep('k', 150), string.rep('v', 900)) end end)
+        command('keys', function() while true do store.keys() end end)
+        command('page', function()
+          local cards = {}
+          for i = 1, 50 do cards[i] = { shader = 'a.frag' } end
+          while true do pcall(page.open, { title = 'x', cards = cards }) end
+        end)";
+    let toml: String = ["text", "objects", "fill", "keys", "page"].map(|c| format!("[[command]]\nname = '{c}'\n")).concat();
+    let shader = format!("void mainImage{}", "/".repeat(1000 << 10));
+    l.install("large", &(toml + "[permissions.internet]\nhosts = ['api.example.org']\nwhy = 'x'\n"), &[("main.lua", lua), ("a.frag", &shader)]);
+    l.text("plugin allow large");
+    std::fs::write("/proc/self/clear_refs", "5").unwrap(); // Forgets the peak so far.
+    let memory = |what: &str| {
+        let s = std::fs::read_to_string("/proc/self/status").unwrap();
+        s.lines().find_map(|l| l.strip_prefix(what)?.trim().strip_suffix(" kB")?.parse::<u64>().ok()).unwrap() >> 10
+    };
+    let before = memory("VmHWM:");
+    let peak = || memory("VmHWM:") - before;
+    l.run("text");
+    assert!(peak() < 150, "text: {} MB", peak());
+    l.run("objects");
+    assert!(peak() < 150, "objects: {} MB", peak());
+    for _ in 0..3 {
+        l.run("fill"); // It may take longer than one run has.
+    }
+    for line in ["keys", "page"] {
+        assert!(l.error(line).contains("longer than 500 ms"), "{line}");
+        assert!(peak() < 150, "{line}: {} MB", peak());
+    }
 }

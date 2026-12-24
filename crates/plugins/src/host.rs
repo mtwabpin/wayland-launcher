@@ -1,6 +1,7 @@
 //! What all runs share: the plugins that are there, what the user decided about them, and the parts that do things for them.
 use crate::db::{Choice, Db};
 use crate::ask::{self, Question};
+use crate::files;
 use crate::http::Http;
 use crate::manifest::{self, Manifest};
 use crate::page::Message;
@@ -10,7 +11,7 @@ use crate::run::{Limits, Run, Stop};
 use launcher_core::{Engine, Event, PageEvent};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
@@ -24,8 +25,10 @@ const PAGES: usize = 4;
 pub struct Plugin {
     pub id: String,
     pub folder: PathBuf,
-    /// Outside the launcher's own folder: somebody is working on it.
-    pub linked: bool,
+    /// Where the user added it: a folder, the name of one that comes with the launcher, or nothing for the launcher's own folder.
+    pub place: PathBuf,
+    /// Which folder this is, whatever lies there later.
+    pub stamp: String,
     /// None: plugin.toml can't be used, and `error` says why.
     pub manifest: Option<Manifest>,
     pub error: String,
@@ -48,12 +51,33 @@ pub enum Status {
     Broken(String),
 }
 
+/// Another folder at the same place has another number, or was made at another time.
+pub fn stamp(folder: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(m) = folder.metadata() else { return String::new() };
+    let made = m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).unwrap_or_default();
+    format!("{}-{}", m.ino(), made.as_nanos())
+}
+
+/// Names that would look like the launcher itself.
+const RESERVED: [&str; 4] = [launcher_core::NAME, "plugin", "plugins", "permissions"];
+
 impl Plugin {
     pub fn name(&self) -> &str {
         self.manifest.as_ref().map_or(&self.id, |m| &m.name)
     }
     pub fn choice(&self) -> Choice {
         self.choice.lock().unwrap().clone()
+    }
+    /// Its folder was gone in between, but not what it stored.
+    pub fn leftover(&self) -> Option<String> {
+        let c = self.choice.lock().unwrap();
+        let old = c.agreed.is_none() && c.place.is_some();
+        old.then(|| format!("What an earlier “{0}” stored is still there. If you agree, the plugin that is in {1} now can read it. “plugin forget {0} yes” deletes it", self.id, self.folder.display()))
+    }
+    /// Do its commands count? Nobody gets a word of the prompt, which can be the name of an app, before the user agreed.
+    pub fn speaks(&self) -> bool {
+        self.manifest.is_some() && self.choice().agreed.is_some() && self.status() != Status::Off
     }
     pub fn status(&self) -> Status {
         let Some(m) = &self.manifest else { return Status::Broken(self.error.clone()) };
@@ -90,15 +114,21 @@ pub struct Host {
     pub http: Http,
     pub spawner: Spawner,
     places: Arc<Places>,
+    /// The setting `plugins` is off: nothing is read and no worker starts. So it is until the settings say something else.
+    off: AtomicBool,
     work: Duration,
     pub engine: OnceLock<Weak<Engine>>,
     plugins: RwLock<BTreeMap<String, Arc<Plugin>>>,
     /// Workers that have already read their plugin's main file and wait for a search.
     waiting: Mutex<Vec<Run>>,
+    /// And those that are reading it.
+    preparing: Mutex<Vec<(String, Arc<Wake>)>>,
     pages: Mutex<BTreeMap<u64, Page>>,
     last_page: AtomicU64,
     /// Runs that are under way, by plugin.
     active: Mutex<Vec<(String, Weak<Wake>)>>,
+    /// Held while the list of plugins or a decision of the user changes.
+    changing: Mutex<()>,
     /// Wakes the thread behind timers and events: something changed.
     pub bell: Arc<Wake>,
 }
@@ -106,8 +136,8 @@ pub struct Host {
 impl Host {
     pub fn new(folder: PathBuf, shipped: Option<PathBuf>, own: Vec<PathBuf>, db: Db, http: Http, worker: &Path, work: Duration) -> Result<Host, String> {
         Ok(Host {
-            folder, shipped, own, db, http, work, spawner: Spawner::new(worker), places: Arc::default(), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(),
-            pages: Mutex::default(), last_page: AtomicU64::new(0), active: Mutex::default(), bell: Wake::new()?,
+            folder, shipped, own, db, http, work, spawner: Spawner::new(worker), places: Arc::default(), off: AtomicBool::new(true), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(), preparing: Mutex::default(),
+            pages: Mutex::default(), last_page: AtomicU64::new(0), active: Mutex::default(), changing: Mutex::default(), bell: Wake::new()?,
         })
     }
 
@@ -134,7 +164,7 @@ impl Host {
         self.plugins.read().unwrap().get(id).cloned()
     }
     pub fn by_command(&self, name: &str) -> Option<Arc<Plugin>> {
-        let has = |p: &&Arc<Plugin>| p.manifest.as_ref().is_some_and(|m| m.commands.iter().any(|c| c.name == name));
+        let has = |p: &&Arc<Plugin>| p.speaks() && p.manifest.as_ref().is_some_and(|m| m.commands.iter().any(|c| c.name == name));
         self.plugins.read().unwrap().values().find(has).cloned()
     }
 
@@ -143,41 +173,88 @@ impl Host {
         let folder = self.shipped.as_ref()?.join(name);
         (manifest::is_word(name) && folder.join("plugin.toml").is_file()).then_some(folder)
     }
+    /// One that the user hasn't added, by its exact name.
+    pub fn offer(&self, name: &str) -> Option<Plugin> {
+        if self.off() {
+            return None;
+        }
+        let folder = self.official(name).filter(|_| self.plugin(name).is_none())?;
+        Some(self.read(folder, name.into(), name)).filter(|p| p.manifest.is_some())
+    }
     /// Those that the user hasn't added.
     pub fn available(&self) -> Vec<Plugin> {
         let Some(all) = self.shipped.as_ref().and_then(|s| std::fs::read_dir(s).ok()) else { return vec![] };
-        let mut all: Vec<Plugin> = all.flatten().filter_map(|e| self.official(&e.file_name().to_string_lossy())).map(|f| self.read(f, true)).collect();
-        all.retain(|p| p.manifest.is_some() && self.plugin(&p.id).is_none());
+        let mut all: Vec<Plugin> = all.flatten().filter_map(|e| self.offer(&e.file_name().to_string_lossy())).collect();
         all.sort_by(|a, b| a.id.cmp(&b.id));
         all
     }
 
+    /// Why a new plugin can't have this id.
+    pub fn reserved(&self, id: &str) -> Option<String> {
+        if RESERVED.contains(&id) {
+            return Some(format!("the id “{id}” can't be used. Give the plugin another one"));
+        }
+        self.official(id).map(|_| format!("“{id}” is a plugin that comes with the launcher. Give yours another id"))
+    }
+    /// A plugin with such a name could speak for somebody else, in a notification for example.
+    fn borrowed(&self, name: &str) -> bool {
+        let name = name.trim().to_lowercase().replace(' ', "-");
+        RESERVED.contains(&name.as_str()) || self.official(&name).is_some()
+    }
+
+    /// Why a plugin can't lie here: another one may use this folder, and could change it.
+    pub fn within_reach(&self, folder: &Path) -> Option<String> {
+        self.plugins().iter().find_map(|p| {
+            let given = p.choice().folders.into_iter().find(|f| folder.starts_with(f) || f.starts_with(folder))?;
+            Some(format!("{} may use {}, so it could change this plugin. Choose another folder, or type “plugin deny {} files” first", p.name(), given.display(), p.id))
+        })
+    }
+
     /// Folders that no plugin may get: the launcher's own, and those of plugins.
     pub fn taken(&self) -> Vec<PathBuf> {
-        self.own.iter().cloned().chain(self.plugins().iter().map(|p| p.folder.clone())).collect()
+        self.own.iter().chain(&self.shipped).cloned().chain(self.plugins().iter().map(|p| p.folder.clone())).collect()
     }
 
     /// Read all plugin folders again.
     pub fn reload(&self) {
-        let mut all = BTreeMap::new();
-        let mut folders: Vec<(PathBuf, bool)> = std::fs::read_dir(&self.folder)
-            .map(|d| d.flatten().map(|e| (e.path(), false)).filter(|(p, _)| p.is_dir()).collect())
-            .unwrap_or_default();
-        folders.sort();
-        // One that came with the launcher is remembered by its name, because its folder moves with every update.
-        let whole = |p: PathBuf| self.shipped.as_ref().map_or(p.clone(), |s| s.join(p));
-        folders.extend(self.db.linked().into_iter().map(|p| (whole(p), true)));
-        for (folder, linked) in folders {
-            let mut p = Arc::new(self.read(folder, linked));
-            // The same one goes on, with its runs. One that changed or is gone stops.
-            if let Some(old) = self.plugin(&p.id)
-                && (&old.folder, &old.manifest, &old.error) == (&p.folder, &p.manifest, &p.error)
-            {
-                p = old;
-            }
-            // The first one wins: the installed ones come before those that are linked.
-            all.entry(p.id.clone()).or_insert(p);
+        let _changing = self.changing.lock().unwrap();
+        if self.off() {
+            return self.replace(BTreeMap::new());
         }
+        self.end_rights();
+        let mut found = vec![];
+        for (place, id) in self.db.linked() {
+            // One that came with the launcher is remembered by its name, because its folder moves with every update. A launcher without
+            // such a folder must not look for that name wherever it was started.
+            let whole = self.shipped.as_ref().map(|s| s.join(&place)).or_else(|| place.is_absolute().then(|| place.clone()));
+            let Some(folder) = whole else { continue };
+            let p = self.read(folder, place.clone(), &id);
+            if id.is_empty() && p.manifest.is_some() {
+                let _ = self.db.link(&place, &p.id); // Added before the id was kept.
+            }
+            found.push(p);
+        }
+        let mut folders: Vec<PathBuf> = std::fs::read_dir(&self.folder).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
+        folders.sort();
+        found.extend(folders.into_iter().map(|f| self.read(f, PathBuf::new(), "")));
+        // Two never share an id, or one could use what the user gave to the other. The one that the user agreed to stays.
+        found.sort_by_key(|p| !p.choice.lock().unwrap().agreed.is_some());
+        let mut all = BTreeMap::<String, Arc<Plugin>>::new();
+        for mut p in found {
+            if let Some(first) = all.get(&p.id) {
+                let error = format!("there is another plugin with the id “{}”, in {}", p.id, first.folder.display());
+                let free = (2..).map(|n| format!("{}-{n}", p.id)).find(|id| !all.contains_key(id) && self.db.choice(id) == Choice::default());
+                p = Plugin { id: free.expect("one of them is free"), manifest: None, error, choice: Mutex::default(), ..p };
+            }
+            // The same one goes on, with its runs. One that changed or is gone stops.
+            let old = self.plugin(&p.id).filter(|o| o.stamp == p.stamp && o.choice() == p.choice() && (&o.folder, &o.place, &o.manifest, &o.error) == (&p.folder, &p.place, &p.manifest, &p.error));
+            all.insert(p.id.clone(), old.unwrap_or_else(|| Arc::new(p)));
+        }
+        self.replace(all);
+    }
+
+    /// The new list. What is no longer in it stops.
+    fn replace(&self, all: BTreeMap<String, Arc<Plugin>>) {
         let old = std::mem::replace(&mut *self.plugins.write().unwrap(), all);
         for (id, p) in old {
             if self.plugin(&id).is_none_or(|new| !Arc::ptr_eq(&new, &p)) {
@@ -188,26 +265,86 @@ impl Host {
         self.bell.ring();
     }
 
-    fn read(&self, folder: PathBuf, linked: bool) -> Plugin {
+    pub fn off(&self) -> bool {
+        self.off.load(Ordering::SeqCst)
+    }
+    /// Switched off, everything stops at once and the list is empty. True: they are on from now.
+    pub fn switch(&self, on: bool) -> bool {
+        let new = self.off.swap(!on, Ordering::SeqCst) == on;
+        if new {
+            self.reload();
+            if let Some(e) = self.engine().upgrade() {
+                e.refresh_commands();
+            }
+        }
+        new && on
+    }
+
+    /// Delete everything about a plugin. `reload` finds it again, as a new one, if it is still there.
+    pub fn forget(&self, id: &str) -> Result<(), String> {
+        let _changing = self.changing.lock().unwrap();
+        self.plugins.write().unwrap().remove(id);
+        self.stop(id);
+        self.db.forget(id)
+    }
+
+    /// Whoever deletes a plugin's folder is done with it, or has exchanged it. If there is one again, it has to ask.
+    fn end_rights(&self) {
+        for (id, place) in self.db.places() {
+            let folder = if place.as_os_str().is_empty() { self.folder.join(&id) } else { place };
+            // Those that come with the launcher have only a name, and stay.
+            let old = self.db.choice(&id);
+            if folder.is_absolute() && stamp(&folder) != old.folder {
+                let _ = self.db.choose(&id, &Choice { place: old.place, ..Choice::default() });
+            }
+        }
+    }
+
+    /// `id`: the one it had when the user added it. Empty: the name of its folder.
+    fn read(&self, folder: PathBuf, place: PathBuf, id: &str) -> Plugin {
         let base = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let file = folder.join("plugin.toml");
-        let read = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display())).and_then(|t| manifest::parse(&t));
-        let read = read.and_then(|m| {
-            // Its data belongs to the id, so an installed folder can't take the place of another plugin.
-            if !linked && m.id != base { Err(format!("its folder must have the name of its id, “{}”", m.id)) } else { Ok(m) }
+        let (own, stamp) = (place.as_os_str().is_empty(), stamp(&folder));
+        let mut read = files::read_manifest(&folder).and_then(|t| manifest::parse(&t));
+        if let Ok(m) = &mut read && self.official(&place.to_string_lossy()).is_none() && self.borrowed(&m.name) {
+            m.name = m.id.clone();
+        }
+        // What it may do and has stored belongs to its id. So the id can't change, and nobody else can have it.
+        let read = read.and_then(|m| match id {
+            "" if own && m.id != base => Err(format!("its folder must have the name of its id, “{}”", m.id)),
+            "" => Ok(m),
+            id if m.id != id => Err(format!("its id is “{}” now and was “{id}” when you added it. If this is right, remove it and add it again", m.id)),
+            _ => Ok(m),
         });
-        let (id, manifest, error) = match read {
-            Ok(m) => (m.id.clone(), Some(m), String::new()),
-            Err(e) => (launcher_core::entry::clean(&base), None, e),
+        let id = match &read {
+            Ok(m) => m.id.clone(),
+            Err(_) => launcher_core::entry::clean(if id.is_empty() { &base } else { id }),
         };
-        Plugin { choice: Mutex::new(self.db.choice(&id)), id, folder, linked, manifest, error }
+        let mut choice = self.db.choice(&id);
+        let read = read.and_then(|m| match &choice.place {
+            Some(p) if *p != place => Err(format!("an earlier plugin “{id}” left its data here. Type “plugin forget {id} yes” to delete that first")),
+            None if own => self.reserved(&id).map_or(Ok(m), Err),
+            _ => Ok(m),
+        });
+        if choice.place.as_ref() != Some(&place) {
+            choice = Choice::default();
+        }
+        let (manifest, error) = read.map_or_else(|e| (None, e), |m| (Some(m), String::new()));
+        Plugin { choice: Mutex::new(choice), id, folder, place, stamp, manifest, error }
     }
 
     /// Change what the user decided about a plugin. Takes effect at once, also for runs that are under way.
     pub fn decide(&self, plugin: &Plugin, change: impl FnOnce(&mut Choice)) -> Result<(), String> {
+        let _changing = self.changing.lock().unwrap();
+        // The last run of a plugin that is gone must not write its permissions back.
+        if self.plugin(&plugin.id).is_none_or(|p| !std::ptr::eq(Arc::as_ptr(&p), plugin)) {
+            return Err(format!("{} changed in this moment. Try again", plugin.name()));
+        }
         let mut choice = plugin.choice.lock().unwrap();
         let mut new = choice.clone();
         change(&mut new);
+        if new.agreed.is_some() {
+            (new.place, new.folder) = (Some(plugin.place.clone()), plugin.stamp.clone());
+        }
         self.db.choose(&plugin.id, &new)?;
         *choice = new;
         drop(choice);
@@ -325,6 +462,22 @@ impl Host {
         let i = all.iter().position(|r| r.plugin.id == plugin)?;
         Some(all.swap_remove(i))
     }
+    /// None: this plugin has a worker for the next search, or will have one in a moment.
+    pub fn prepare(&self, plugin: &str) -> Option<Preparing<'_>> {
+        let mut all = self.preparing.lock().unwrap();
+        if all.iter().any(|(id, _)| id == plugin) || self.waiting.lock().unwrap().iter().any(|r| r.plugin.id == plugin) {
+            return None;
+        }
+        let wake = Wake::new().ok()?;
+        all.push((plugin.into(), wake.clone()));
+        Some(Preparing { host: self, wake })
+    }
+    pub fn prepares(&self, plugin: &str) -> bool {
+        self.preparing.lock().unwrap().iter().any(|(id, _)| id == plugin)
+    }
+    pub fn stop_preparing(&self) {
+        self.preparing.lock().unwrap().iter().for_each(|(_, w)| w.stop());
+    }
     pub fn park(&self, run: Run) {
         let mut all = self.waiting.lock().unwrap();
         if !all.iter().any(|r| r.plugin.id == run.plugin.id) {
@@ -340,5 +493,15 @@ impl Host {
             gone
         };
         drop(gone); // Ends the processes, without holding the lock.
+    }
+}
+
+pub struct Preparing<'a> {
+    host: &'a Host,
+    pub wake: Arc<Wake>,
+}
+impl Drop for Preparing<'_> {
+    fn drop(&mut self) {
+        self.host.preparing.lock().unwrap().retain(|(_, w)| !Arc::ptr_eq(w, &self.wake));
     }
 }

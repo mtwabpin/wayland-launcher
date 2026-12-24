@@ -152,7 +152,8 @@ impl Background {
             "check" => Target::Nowhere,
             _ => Target::Later { engine: host.engine(), input: plugin.name().into(), source, made: None },
         };
-        let mut run = match Run::new(host, &plugin, target, wake, place) {
+        let limits = Limits { total: Limits::LATER, ..host.limits() };
+        let mut run = match Run::new(host, &plugin, target, wake, place, limits) {
             Ok(run) => run,
             Err(stop) if job.kind == "check" => return stop.describe(plugin.name()).into_iter().for_each(|line| tell(host, &plugin, &why, line)),
             Err(stop) => {
@@ -163,7 +164,7 @@ impl Background {
         if job.kind == "check" {
             return;
         }
-        let result = run.event(job.kind, &job.name, vec![], Limits { total: Limits::LATER, ..host.limits() }).map(drop);
+        let result = run.event(job.kind, &job.name, vec![], limits).map(drop);
         self.ended(job, began, result.is_err() && run.used.offline);
         let told = unattended(host, &plugin, &why, &result, run.used.offline);
         // In the entry that it made itself every error is shown.
@@ -227,7 +228,7 @@ pub fn unattended(host: &Host, plugin: &Plugin, why: &str, result: &Result<(), S
 pub fn tell(host: &Host, plugin: &Plugin, why: &str, line: String) {
     if let Some(engine) = host.engine().upgrade() {
         let out = engine.entry(plugin.name(), Source::Plugin { id: plugin.id.clone(), why: why.into() });
-        engine.finish(&out, Err(line));
+        engine.finish(&out, Err(crate::plugins::sentence(line)));
     }
 }
 

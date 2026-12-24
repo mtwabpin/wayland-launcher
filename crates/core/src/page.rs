@@ -42,6 +42,9 @@ pub enum Body {
     Progress { value: f32, label: String },
     #[serde(skip)]
     Image(Picture),
+    /// Pictures side by side, to choose one. Moving on it sends `Select`, and Enter sends `Row` with the id of the tile.
+    #[serde(skip)]
+    Gallery { tiles: Vec<Tile>, selected: Option<usize> },
     Code { text: String, language: String },
     List { rows: Vec<Row>, search: bool, empty: String },
     Table { head: Vec<String>, rows: Vec<Vec<String>>, sort: bool },
@@ -60,6 +63,16 @@ impl std::fmt::Debug for Picture {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "Picture({} bytes)", self.0.len())
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tile {
+    pub id: String,
+    pub title: String,
+    /// None: not there yet.
+    pub picture: Option<Picture>,
+    /// "In use"
+    pub note: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

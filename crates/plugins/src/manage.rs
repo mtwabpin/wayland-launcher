@@ -12,7 +12,7 @@ pub const COMMAND: &str = "plugin";
 pub fn info() -> CommandInfo {
     CommandInfo {
         name: COMMAND.into(),
-        usage: "[list | info | allow | deny | enable | disable | set | log | new | add | remove | reload] [<plugin>]".into(),
+        usage: "[list | info | allow | deny | enable | disable | set | log | new | add | remove | forget | reload] [<plugin>]".into(),
         about: "Installed plugins and what they may do".into(),
     }
 }
@@ -27,7 +27,10 @@ pub fn run(host: &Arc<Host>, call: &Call, out: &Output) -> Result<(), String> {
     let more = rest.get(1..).unwrap_or_default();
     match what {
         "list" => list(host, out),
-        "info" => show(host, &*find()?, out),
+        "info" => match rest.first().and_then(|id| host.offer(id)) {
+            Some(p) => show(host, &p, out),
+            None => show(host, &*find()?, out),
+        },
         "allow" => allow(host, &*find()?, more, out),
         "deny" => deny(host, &*find()?, more, out),
         "enable" | "disable" => {
@@ -60,6 +63,7 @@ pub fn run(host: &Arc<Host>, call: &Call, out: &Output) -> Result<(), String> {
         "new" => new(host, rest, out),
         "add" => add(host, rest, out),
         "remove" => remove(host, &*find()?, more, out),
+        "forget" => forget(host, rest, out),
         "reload" => {
             host.reload();
             refresh(host);
@@ -125,9 +129,7 @@ fn show(host: &Host, p: &Plugin, out: &Output) -> Result<(), String> {
         Line(vec![Span { bold: true, ..span(&m.name, Tone::Normal) }, span(format!("  {}  {}", m.version, state(p)), Tone::Dim)]),
         Line::plain(&m.about),
     ];
-    for c in &m.commands {
-        l.push(Line(vec![span(format!("{} {}", c.name, c.usage), Tone::Accent), span(format!("  {}", c.about), Tone::Dim)]));
-    }
+    l.extend(words(m));
     l.extend(m.timers.iter().map(|t| Line::toned(&format!("Runs {}", t.when), Tone::Dim)));
     let wants = m.permissions.wants();
     if wants.is_empty() {
@@ -136,7 +138,7 @@ fn show(host: &Host, p: &Plugin, out: &Output) -> Result<(), String> {
     for w in wants {
         let on = choice.on && choice.allowed.contains(w.id) && choice.agreed.is_some();
         let mark = if on { span("allowed  ", Tone::Good) } else { span("not allowed  ", Tone::Warn) };
-        l.push(Line(vec![span(format!("{}  ", w.title), Tone::Normal), mark, span(format!("{}. Its reason: {}", w.detail, w.why), Tone::Dim)]));
+        l.push(Line(vec![span(format!("{}  ", w.title), Tone::Normal), mark, span(w.text(), Tone::Dim)]));
         l.extend(w.warning.map(|t| Line::toned(&format!("  {t}"), Tone::Error)));
         if w.id == "files" {
             l.extend(choice.folders.iter().map(|f| Line::toned(&format!("  {}", f.display()), Tone::Dim)));
@@ -150,12 +152,24 @@ fn show(host: &Host, p: &Plugin, out: &Output) -> Result<(), String> {
     }
     l.push(Line::toned(&p.folder.display().to_string(), Tone::Dim));
     match p.status() {
-        Status::Asks(_) => l.push(Line::toned(&hint(p, m), Tone::Accent)),
+        Status::Asks(_) if host.plugin(&p.id).is_none() => {
+            l.push(Line::toned(&format!("It comes with {} and isn't added yet. Type “plugin add {}”", launcher_core::NAME, p.id), Tone::Accent));
+        }
+        Status::Asks(_) => {
+            l.extend(p.leftover().map(|t| Line::toned(&t, Tone::Warn)));
+            l.push(Line::toned(&hint(p, m), Tone::Accent));
+        }
         Status::Off | Status::Paused => l.push(Line::toned(&format!("Type “plugin enable {}” to switch it on", p.id), Tone::Accent)),
         _ => {}
     }
     out.block(Block::Text(l));
     Ok(())
+}
+
+/// The words that the prompt hands to this plugin.
+pub fn words(m: &manifest::Manifest) -> Vec<Line> {
+    let command = |c: &manifest::Command| Line(vec![span(format!("{} {}", c.name, c.usage), Tone::Accent), span(format!("  {}", c.about), Tone::Dim)]);
+    m.commands.iter().map(command).collect()
 }
 
 fn hint(p: &Plugin, m: &manifest::Manifest) -> String {
@@ -188,9 +202,15 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
         let names = if names.is_empty() { "nothing".into() } else { names.join(", ") };
         return Err(format!("{} doesn't ask for “{}”. It asks for: {names}", p.name(), clean(bad)));
     }
+    let leftover = p.leftover();
     host.decide(p, |c| {
-        if c.agreed.is_none() {
-            c.allowed.clear();
+        match &c.agreed {
+            None => c.allowed.clear(),
+            // What an update added and the user doesn't name here stays off, also when a smaller part of it was on before.
+            Some(old) => {
+                let more = m.permissions.more_than(old);
+                c.allowed.retain(|id| !more.contains(&id.as_str()));
+            }
         }
         (c.on, c.paused, c.failures, c.agreed) = (true, false, 0, Some(m.permissions.clone()));
         c.allowed.extend(ids.iter().map(|id| id.to_string()));
@@ -203,6 +223,11 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
         true => format!("{} is on", p.name()),
         false => format!("{} is on and may use: {}", p.name(), on.join(", ")),
     })];
+    l.extend(leftover.map(|t| Line::toned(&t, Tone::Warn)));
+    // What exactly, because plugin.toml can have changed since the user read it.
+    for w in wants.iter().filter(|w| choice.allowed.contains(w.id)) {
+        l.push(Line::toned(&format!("{}: {}", w.title, w.detail), Tone::Dim));
+    }
     if choice.allowed.contains("files") && choice.folders.is_empty() {
         l.push(Line::toned(&format!("It has no folder yet. Type “plugin allow {} files <folder>”", p.id), Tone::Warn));
     }
@@ -236,6 +261,9 @@ fn set(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), Strin
     let names = || all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ");
     let (name, value) = args.split_first().ok_or_else(|| format!("type “plugin set {} <setting> <value>”. It has: {}", p.id, names()))?;
     let s = all.iter().find(|s| s.name == *name).ok_or_else(|| format!("{} has no setting “{}”. It has: {}", p.name(), clean(name), names()))?;
+    if p.choice().agreed.is_none() {
+        return p.ready().map(drop); // Until then nobody knows whose settings these are.
+    }
     let text = value.join(" ");
     let value = match &s.default {
         Value::Bool(_) => match text.as_str() {
@@ -271,6 +299,9 @@ fn new(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
     if !manifest::is_word(id) {
         return Err("a plugin's id has small letters, digits and -, and starts with a letter: “rain-radar”".into());
     }
+    if let Some(why) = host.reserved(id) {
+        return Err(why);
+    }
     let (js, rest) = match rest {
         ["lua", rest @ ..] => (false, rest),
         ["js" | "javascript", rest @ ..] => (true, rest),
@@ -292,14 +323,20 @@ fn new(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
         return Err(format!("{} exists and isn't empty", folder.display()));
     }
     std::fs::create_dir_all(&folder).map_err(fail)?;
+    if let Some(why) = host.within_reach(&folder.canonicalize().map_err(fail)?) {
+        return Err(why);
+    }
     for (name, text) in templates::files(id, js) {
         std::fs::write(folder.join(name), text).map_err(fail)?;
     }
     if !rest.is_empty() {
-        host.db.link(&folder.canonicalize().map_err(fail)?, true)?;
+        host.db.link(&folder.canonicalize().map_err(fail)?, id)?;
     }
     host.reload();
     let p = host.plugin(id).ok_or("the new plugin can't be read")?;
+    if let Status::Broken(why) = p.status() {
+        return Err(why);
+    }
     // The user made it themselves, and it asks for nothing yet.
     let wants = p.manifest.as_ref().map(|m| m.permissions.clone());
     host.decide(&p, |c| (c.on, c.agreed) = (true, wants))?;
@@ -322,37 +359,63 @@ fn add(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
             (folder.clone(), folder)
         }
     };
-    let text = std::fs::read_to_string(folder.join("plugin.toml")).map_err(|e| format!("{}: {e}", folder.join("plugin.toml").display()))?;
-    let m = manifest::parse(&text)?;
-    if let Some(p) = host.plugin(&m.id) {
-        return Err(format!("there is a plugin “{}” already, in {}", m.id, p.folder.display()));
+    let m = manifest::parse(&files::read_manifest(&folder)?)?;
+    if let Some(p) = host.plugin(&m.id).filter(|p| p.folder == folder && matches!(p.status(), Status::Asks(_))) {
+        ask::show(host, &p, None); // Copied into the launcher's folder, or “Not now” before.
+        return Ok(());
     }
-    host.db.link(&link, true)?;
+    if let Some(p) = host.plugin(&m.id) {
+        return Err(format!("there is a plugin “{}” already, in {}. Type “plugin remove {} yes” if you don't need it any more", m.id, p.folder.display(), m.id));
+    }
+    if link.is_absolute() && let Some(why) = host.reserved(&m.id).or_else(|| host.within_reach(&folder)) {
+        return Err(why);
+    }
+    host.db.link(&link, &m.id)?;
     host.reload();
     refresh(host);
     let p = host.plugin(&m.id).ok_or("the plugin can't be read")?;
     show(host, &p, out)?;
     if matches!(p.status(), Status::Asks(_)) {
-        ask::show(host, &p, None);
+        // Whoever adds “weather” wants to see the weather.
+        let line = p.manifest.iter().flat_map(|m| &m.commands).find(|c| c.name == p.id && host.official(name).is_some());
+        ask::show(host, &p, line.map(|c| c.name.clone()));
     }
+    Ok(())
+}
+
+/// Nothing went wrong, but nothing is done either.
+fn ask_first(out: &Output, text: &str) -> Result<(), String> {
+    out.block(Block::Text(vec![Line::toned(text, Tone::Warn)]));
+    Ok(())
+}
+
+/// Delete what is left of a plugin, so that the next one with this id starts from nothing.
+fn forget(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
+    let id = args.first().ok_or("which plugin? Type “plugin forget <plugin>”")?;
+    if args.get(1) != Some(&"yes") {
+        return ask_first(out, &format!("This deletes everything that “{0}” stored, its settings and what you allowed. Type “plugin forget {0} yes” if you want that", clean(id)));
+    }
+    host.forget(id)?;
+    host.reload();
+    refresh(host);
+    out.text(&format!("Nothing is left of what “{}” stored", clean(id)));
     Ok(())
 }
 
 fn remove(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), String> {
     if args != ["yes"] {
-        let what = if p.linked { "This forgets what it stored; its folder stays." } else { "This deletes its folder and what it stored." };
-        return Err(format!("{what} Type “plugin remove {} yes” if you want that", p.id));
+        let what = if !p.place.as_os_str().is_empty() { "This forgets what it stored; its folder stays." } else { "This deletes its folder and what it stored." };
+        return ask_first(out, &format!("{what} Type “plugin remove {} yes” if you want that", p.id));
     }
-    if p.linked {
-        let name = host.shipped.as_ref().and_then(|s| p.folder.strip_prefix(s).ok());
-        host.db.link(name.unwrap_or(&p.folder), false)?;
+    if !p.place.as_os_str().is_empty() {
+        host.db.unlink(&p.place)?;
     } else {
         // Its own folder and nothing else, even if somebody put a link there.
         let meta = p.folder.symlink_metadata().map_err(|e| e.to_string())?;
         let gone = if meta.is_symlink() { std::fs::remove_file(&p.folder) } else { std::fs::remove_dir_all(&p.folder) };
         gone.map_err(|e| format!("{}: {e}", p.folder.display()))?;
     }
-    host.db.forget(&p.id)?;
+    host.forget(&p.id)?;
     host.reload();
     refresh(host);
     out.text(&format!("{} is gone", p.name()));

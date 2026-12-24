@@ -7,6 +7,7 @@ pub mod export;
 pub mod gallery;
 pub mod guard;
 pub mod header;
+mod page;
 pub mod photo;
 pub mod preview;
 pub mod provider;
@@ -20,7 +21,7 @@ pub use gallery::{Gallery, Source};
 pub use header::{Header, Param};
 pub use preview::{Preview, Scene, Shot};
 pub use provider::Shaders;
-pub use renderer::{Canvas, Frame, Part, Photo, Renderer, Shader};
+pub use renderer::{Canvas, Frame, Part, Photo, Pointer, Renderer, Shader};
 pub use saved::{Choice, Saved};
 
 use launcher_core::theme::Theme;

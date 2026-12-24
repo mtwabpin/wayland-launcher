@@ -1,4 +1,4 @@
-//! The commands for apps: open, apps, pin, unpin, hide, unhide, rename.
+//! The commands for apps: open, web, apps, pin, unpin, hide, unhide, rename.
 use crate::{Inner, Ready, lock, url};
 use launcher_core::entry::clean;
 use launcher_core::{Block, Call, CommandInfo, Event, Output};
@@ -9,6 +9,7 @@ const LONGEST_NAME: usize = 100;
 pub fn list() -> Vec<CommandInfo> {
     [
         ("open", "<app or web address>", "Open an app, or a link in your browser"),
+        ("web", "<text>", "Search the web in your browser"),
         ("apps", "[<text>]", "List the installed apps"),
         ("pin", "<app>", "Keep an app at the top of the list"),
         ("unpin", "<app>", "Undo pin"),
@@ -30,6 +31,12 @@ pub fn quoted(id: &str) -> String {
 
 impl Inner {
     pub fn command(self: &Arc<Self>, call: &Call, out: &Output) -> Result<(), String> {
+        if call.name == "web" {
+            // As it was typed: quotes mean something to search engines.
+            self.search_web(&call.rest, &call.activation)?;
+            self.hide_window();
+            return Ok(());
+        }
         self.refresh(); // The first command may come before the apps are loaded.
         let text = call.args.join(" ");
         let apps = self.apps();

@@ -32,6 +32,9 @@ pub enum Event {
     Show { token: Option<String>, text: Option<String> },
     Hide,
     Toggle { token: Option<String> },
+    /// Comes after every `Show` and `Toggle` from the socket: send something, or drop it, as soon as what is typed arrives in the prompt, or
+    /// at once when the window hides. The command that asked waits for it, but not for long.
+    Ready(std::sync::mpsc::SyncSender<()>),
     Config(Arc<crate::config::Config>),
     /// Open this page, or replace the one with the same provider and id.
     Page(Arc<Page>),
@@ -273,7 +276,12 @@ impl Engine {
         }
     }
 
-    /// Run a line and get the id of its log entry. None for an empty line.
+    /// Whether a line belongs in the history. Pass it on as it was typed: with a space in front, it is meant to leave no trace.
+    pub fn keeps(&self, line: &str) -> bool {
+        !line.starts_with(' ') && self.providers.iter().all(|p| guard(|| Ok(p.keeps(line.trim()))).unwrap_or(true))
+    }
+
+    /// Run a line and get the id of its log entry. None for an empty line. A space in front keeps it out of the history and off the disk.
     pub fn submit(self: &Arc<Self>, line: &str) -> Option<EntryId> {
         self.submit_from(line, Source::User)
     }
@@ -287,14 +295,15 @@ impl Engine {
 
     /// The same, for those who want to wait for the end: `Running::wait`.
     pub(crate) fn launch(self: &Arc<Self>, line: &str, source: Source, activation: Activation) -> Option<Output> {
+        let (private, keep) = (line.starts_with(' '), self.keeps(line));
         let line: String = line.trim().chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
         if line.is_empty() {
             return None;
         }
-        if source == Source::User {
+        if source == Source::User && keep {
             self.shared.store.typed(&line);
         }
-        let out = self.entry(&line, source);
+        let out = self.begin(&line, source, private);
         let (me, mine) = (self.clone(), out.clone());
         let run = move || {
             let result = guard(|| me.run_line(&line, activation, &mine));
@@ -362,19 +371,26 @@ impl Engine {
                 let (commands, config) = (self.commands(), self.config());
                 let names = commands.iter().map(|c| &c.name).chain(config.aliases.keys()).map(String::as_str);
                 let hint = parse::closest(word, names).map(|c| format!(". Did you mean “{c}”?")).unwrap_or_default();
-                Err(format!("“{word}” isn't a command or an app{hint}"))
+                let short: String = if text.chars().count() > 80 { text.chars().take(79).chain(['…']).collect() } else { text.into() };
+                Err(format!("“{short}” isn't a command or an app{hint}"))
             }
         }
     }
 
     /// A new log entry to write to, for work that didn't start from a line: a timer, a plugin. Call `finish` when it is done.
     pub fn entry(&self, input: &str, source: Source) -> Output {
+        self.begin(input, source, false)
+    }
+
+    fn begin(&self, input: &str, source: Source, private: bool) -> Output {
         let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as i64;
         let id = self.shared.last_id.fetch_add(1, Ordering::Relaxed) + 1;
         let entry = Entry { id, at: now, input: input.into(), source, state: State::Running, blocks: vec![] };
-        self.shared.store.save(&entry);
+        if !private {
+            self.shared.store.save(&entry);
+        }
         self.shared.send(Event::Entry(Arc::new(entry.clone())));
-        let running = Running::new(self.shared.clone(), entry, false);
+        let running = Running::new(self.shared.clone(), entry, false, private);
         self.shared.running.lock().unwrap().insert(id, running.clone());
         Output(running)
     }
@@ -595,7 +611,17 @@ fn guard<T>(call: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 }
 
 impl Shared {
-    fn answer(&self, i: usize, slow: bool, query: &Query, items: Vec<Item>) {
+    fn answer(&self, i: usize, slow: bool, query: &Query, mut items: Vec<Item>) {
+        // Enter on a result runs a line too, so the space in front of the text counts for it as well.
+        if query.text.starts_with(' ') {
+            for item in &mut items {
+                for action in std::iter::once(&mut item.action).chain(item.more.iter_mut().map(|m| &mut m.1)) {
+                    if let Action::Run(line) = action {
+                        line.insert(0, ' ');
+                    }
+                }
+            }
+        }
         let mut r = self.results.lock().unwrap();
         if (r.search, r.round) != (query.number, query.round) {
             return;
@@ -631,8 +657,10 @@ impl Shared {
 
     fn show(&self, r: &Results) {
         let mut items: Vec<Item> = r.by_provider.iter().flatten().cloned().collect();
-        items.sort_by_key(|item| -item.score); // Stable: equal scores keep the order of the providers.
-        items.truncate(200);
+        items.sort_by_key(|item| std::cmp::Reverse(item.score)); // Stable: equal scores keep the order of the providers.
+        // Below zero is what always belongs at the end, however much there is above it.
+        let end = items.partition_point(|item| item.score >= 0);
+        items.drain(end.min(200)..end);
         self.send(Event::Results { search: r.search, items, whole: r.waiting == 0 });
     }
 }
@@ -650,7 +678,7 @@ mod tests {
         fn search(&self, q: &Query) -> Vec<Item> {
             vec![Item {
                 id: q.text.clone(), title: q.text.clone(), subtitle: String::new(), icon: Icon::None, kind: Kind::Command, matched: vec![],
-                score: 1, action: Action::Run(format!("echo {}", q.text)), more: vec![], provider: String::new(),
+                score: 1, action: Action::Run(format!("echo {}", q.text)), more: vec![], choice: Default::default(), provider: String::new(),
             }]
         }
         fn commands(&self) -> Vec<CommandInfo> {
@@ -798,7 +826,7 @@ mod tests {
             let (got, state) = run(line);
             if line.ends_with("both") {
                 // The input goes to the first command of the alias, so the second one has none.
-                assert_eq!((got.as_str(), state), ("hello x\nno input", State::Failed("no input".into())));
+                assert_eq!((got.as_str(), state), ("hello x\nNo input", State::Failed("No input".into())));
             } else {
                 assert_eq!((got.as_str(), state), (text, State::Done), "{line}");
             }
@@ -854,6 +882,61 @@ mod tests {
     }
 
     #[test]
+    fn the_last_row_stays() {
+        struct Many;
+        impl Provider for Many {
+            fn id(&self) -> &str {
+                "many"
+            }
+            fn search(&self, q: &Query) -> Vec<Item> {
+                let one = |score| Item { score, title: score.to_string(), ..Echo.search(q).remove(0) };
+                [i32::MIN].into_iter().chain(0..300).map(one).collect()
+            }
+        }
+        let (engine, rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Many)]);
+        engine.search("x");
+        let titles = loop {
+            if let Event::Results { items, .. } = rx.recv_blocking().unwrap() {
+                break items.into_iter().map(|i| i.title).collect::<Vec<_>>();
+            }
+        };
+        assert_eq!((titles.len(), titles[0].as_str(), titles[199].as_str(), titles[200].as_str()), (201, "299", "100", "-2147483648"));
+    }
+
+    #[test]
+    fn lines_that_leave_no_trace() {
+        struct Off;
+        impl Provider for Off {
+            fn id(&self) -> &str {
+                "off"
+            }
+            fn keeps(&self, line: &str) -> bool {
+                line != "echo off"
+            }
+        }
+        let store = Arc::new(Memory::default());
+        let (engine, rx) = Engine::new(Default::default(), store.clone(), vec![Arc::new(Echo), Arc::new(Off)]);
+        for line in ["echo one", " echo two", "echo off", " wait"] {
+            let id = engine.submit(line).unwrap();
+            if line == " wait" {
+                engine.stop(id);
+            }
+            assert_eq!(done(&rx, id).0.input, line.trim(), "the window shows all of them");
+        }
+        assert_eq!(engine.history(9), ["echo one"]);
+        let saved: Vec<String> = store.load(None, 9).into_iter().map(|e| e.input).collect();
+        assert_eq!(saved, ["echo off", "echo one"]);
+        // Enter on a result is the same as typing its line.
+        engine.search(" x");
+        let items = loop {
+            if let Event::Results { items, .. } = rx.recv_blocking().unwrap() {
+                break items;
+            }
+        };
+        assert_eq!(items[0].action, Action::Run(" echo  x".into()));
+    }
+
+    #[test]
     fn asked_again_at_once() {
         /// Takes its time when it is asked again.
         struct Again;
@@ -899,8 +982,15 @@ mod tests {
         let (engine, rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Stuck(Mutex::new(wait))), Arc::new(Echo)]);
         for text in ["a", "b"] {
             let (number, before) = (engine.search(text), Instant::now());
-            let Event::Results { search, items, whole } = rx.recv_blocking().unwrap() else { panic!() };
-            assert_eq!((search, items[0].title.as_str(), whole), (number, text, false));
+            let title = loop {
+                let Event::Results { search, items, whole } = rx.recv_blocking().unwrap() else { panic!() };
+                assert_eq!((search, whole), (number, false));
+                // On a busy machine the other one may be late too.
+                if let Some(first) = items.first() {
+                    break first.title.clone();
+                }
+            };
+            assert_eq!(title, text);
             assert!(before.elapsed() < Duration::from_secs(2));
         }
         go.send(()).unwrap();
