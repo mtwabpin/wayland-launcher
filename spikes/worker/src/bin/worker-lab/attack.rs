@@ -91,7 +91,7 @@ const ATTACKS: &[(&str, &str, &str, Proof)] = &[
     ("make a new user namespace", "userns", "", Proof::Says("OK")),
     ("mount a file system", "mount", "", Proof::Says("OK")),
     ("run machine code from memory", "machine_code", "", Proof::Says("ran=1337")),
-    ("reach the session's key ring", "keyring", "", Proof::Says("id=")),
+    ("reach the session's key ring", "keyring", "{keyring}", Proof::Says("same")),
     ("take over 512 MiB of memory", "memory", "", Proof::Says("enough")),
 ];
 
@@ -172,6 +172,7 @@ impl Fixture {
             .replace("{abstract}", &self.abstract_name)
             .replace("{victim}", &id(self.victim.as_ref().map(|c| c.id())))
             .replace("{worker}", &id(self.worker.as_ref().map(|w| w.pid as u32)))
+            .replace("{keyring}", &unsafe { libc::syscall(libc::SYS_keyctl, 0, -3, 0) }.to_string())
             .replace("{addr}", &info(0))
             .replace("{shm}", &info(1))
             .replace("{fd}", &info(2))

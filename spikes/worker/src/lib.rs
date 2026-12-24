@@ -20,7 +20,7 @@ pub fn now_ns() -> u64 {
 
 /// The sandbox layers. The normal worker always uses `ALL` and has no way to ask for less.
 pub mod layer {
-    /// Empty environment, and every descriptor closed except the socket.
+    /// Empty environment, own key ring, and every descriptor closed except the socket.
     pub const CLEAN: u32 = 1;
     /// Own user namespace, all capabilities dropped.
     pub const USER: u32 = 2;
@@ -32,16 +32,7 @@ pub mod layer {
     pub const ROOT: u32 = 16;
     pub const LANDLOCK: u32 = 32;
     pub const SECCOMP: u32 = 64;
+    /// System limits on memory, processor time, files and processes. No new executable memory.
     pub const RLIMIT: u32 = 128;
     pub const ALL: u32 = 255;
-    pub const NAMES: [(u32, &str); 8] = [
-        (CLEAN, "clean"),
-        (USER, "user"),
-        (NET, "net"),
-        (PID, "pid"),
-        (ROOT, "root"),
-        (LANDLOCK, "landlock"),
-        (SECCOMP, "seccomp"),
-        (RLIMIT, "rlimit"),
-    ];
 }

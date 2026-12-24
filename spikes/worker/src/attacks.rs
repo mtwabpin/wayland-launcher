@@ -269,8 +269,9 @@ fn attack(name: &str, a: &[&str]) -> R {
             Ok(format!("ran={}", f()))
         }
         "keyring" => {
-            // Only asks for the number of the session's key ring.
-            call!("keyctl", SYS_keyctl, 0, -3, 0).map(|id| format!("id={id}"))
+            // Only asks for the number of the session's key ring and compares it with the launcher's.
+            let id = call!("keyctl", SYS_keyctl, 0, -3, 0)?;
+            if id == num(a, 0)? { Ok("same key ring".into()) } else { Err("another key ring".into()) }
         }
 
         // Resources. The host caps the unprotected runs at 1 GiB of address space.

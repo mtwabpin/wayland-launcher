@@ -60,6 +60,9 @@ pub fn enter(layers: u32, host_ns: &[u64], lim: &Limits) -> Result<[u64; 5], Str
         if unsafe { !(*environ()).is_null() } {
             return Err("the environment is not empty".into());
         }
+        // A new, empty key ring instead of the session's.
+        let join = libc::KEYCTL_JOIN_SESSION_KEYRING;
+        ok(unsafe { libc::syscall(libc::SYS_keyctl, join, 0) } as i32, "key ring")?;
     }
     // Two links plus one per thread.
     if stat(c"/proc/self/task")?.st_nlink != 3 {
@@ -154,7 +157,10 @@ fn limits(l: &Limits) -> Result<(), String> {
     rlimit(libc::RLIMIT_FSIZE, 0)?;
     rlimit(libc::RLIMIT_CORE, 0)?;
     rlimit(libc::RLIMIT_MEMLOCK, 0)?;
-    rlimit(libc::RLIMIT_MSGQUEUE, 0)
+    rlimit(libc::RLIMIT_MSGQUEUE, 0)?;
+    // Memory can never become executable, also without seccomp.
+    let deny = libc::PR_MDWE_REFUSE_EXEC_GAIN;
+    ok(unsafe { libc::prctl(libc::PR_SET_MDWE, deny as libc::c_ulong, 0, 0, 0) }, "mdwe")
 }
 
 /// No file access, no TCP, no signals or abstract sockets out of the sandbox. No exceptions are added.

@@ -62,7 +62,7 @@ const SCRIPTS: &[(&str, &str, &str, Check)] = &[
      "return string.find(string.rep('a', 200000), '.-.-.-.-b')",
      "'a'.repeat(4e6).indexOf('a'.repeat(2e6) + 'b')", |r| r.end == End::Killed),
     ("memory: one big string",
-     "local s = 'x' while true do s = s .. s end", "let s = [1]; while (true) s = s.concat(s)",
+     "local s = 'x' while true do s = s .. s end", "let s = 'x'; while (true) s = s.repeat(2)",
      |r| failed(r, "memory") && r.peak_kib < 100 << 10),
     ("memory: many small objects",
      "local t = {} while true do t[#t + 1] = {} end", "const t = []; while (true) t.push({})",
