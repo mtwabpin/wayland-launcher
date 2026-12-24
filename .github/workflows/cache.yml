@@ -1,0 +1,80 @@
+# Builds the flake's default package and puts it in the public Cachix cache, so that nobody else has to compile GPUI.
+# Runs on pushes to main and by hand, never for pull requests, so a fork gets no secrets. Skipped while the repository is
+# private. Stops in the first step, before it builds anything, while the token or the cache is missing.
+name: cache
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time. A newer push waits, so a long build is never thrown away.
+concurrency:
+  group: cache
+  cancel-in-progress: false
+
+env:
+  CACHE: mtwabpin
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  cache:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120 # GPUI took 23 minutes with 4 threads of a Ryzen 5 4600H
+    steps:
+      - name: Check that the token and the cache exist
+        env:
+          HAS_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN != '' }} # only true or false, never the token
+        run: |
+          [[ $HAS_TOKEN == true ]] || { echo "::error::The repository secret CACHIX_AUTH_TOKEN is not set."; exit 1; }
+          curl -sSfo /dev/null --retry 3 "https://$CACHE.cachix.org/nix-cache-info" ||
+            { echo "::error::There is no public cache at https://$CACHE.cachix.org"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          enable_kvm: false
+          set_as_trusted_user: false
+
+      - name: Look it up in the cache
+        id: find
+        run: |
+          out=$(nix eval --raw .#default.outPath)
+          hash=${out#/nix/store/}
+          if curl -sfo /dev/null "https://$CACHE.cachix.org/${hash%%-*}.narinfo"; then
+            echo "The cache has $out already."
+          else
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build it
+        if: steps.find.outputs.missing
+        run: |
+          nix build --print-build-logs --out-link "$RUNNER_TEMP/package" .#default
+          echo "Not from cache.nixos.org, so this is what will be pushed:"
+          nix path-info --recursive --size --human-readable --sigs "$RUNNER_TEMP/package" | grep -v 'cache\.nixos\.org-1:'
+          # Cachix from the nixpkgs in flake.lock, fetched before any step has the token.
+          nix build --inputs-from . --out-link "$RUNNER_TEMP/cachix" nixpkgs#cachix.bin
+
+      # `cachix push` uploads what the package needs at run time, minus what cache.nixos.org has: only our own programs are left.
+      # Other projects share the 5 GB of this cache. When they are full, Cachix drops what was not used for longest, except pins:
+      # the last 3 versions stay.
+      - name: Push it
+        if: steps.find.outputs.missing
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          cachix=$RUNNER_TEMP/cachix-bin/bin/cachix
+          "$cachix" push "$CACHE" "$RUNNER_TEMP/package"
+          "$cachix" pin "$CACHE" wayland-launcher "$RUNNER_TEMP/package" --keep-revisions 3 ||
+            echo "::warning::It is in the cache, but could not be pinned."
