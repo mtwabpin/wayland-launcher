@@ -13,6 +13,8 @@ pub const SMALL: f64 = 16384.0;
 /// Words of the whole shader when each call is replaced by what it calls and short loops by their turns, as drivers do. The compiler needs
 /// about 2.5 KB for each.
 const SIZE: f64 = 120_000.0;
+/// How much more of the compiler's memory a number of an array or a matrix takes than a word.
+const PARTS: f64 = 4.0;
 /// Loops that a driver may write out: up to this many turns, when they are small altogether, or when they use an array.
 const SHORT: f64 = 65.0;
 const WRITTEN_OUT: f64 = 2000.0;
@@ -531,8 +533,11 @@ impl Check<'_, '_> {
         let mut w = Work { steps: 1.0, size: 1.0, index: next == "[" };
         if is_name(text) && next == "(" && self.code.functions.get(by).is_none_or(|f| f.from != i) {
             match text {
-                _ if text.starts_with("texture") || text.starts_with("texel") => w.steps += 24.0,
+                _ if text.starts_with("texture") || text.starts_with("texel") => (w.steps, w.size) = (25.0, 25.0),
                 "inverse" | "determinant" => parts += 100.0,
+                // Drivers without an instruction for these work them out.
+                "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "pow" | "exp" | "exp2"
+                | "log" | "log2" => (w.steps, w.size) = (4.0, 25.0),
                 _ => match numbers(text) {
                     Some(n) => parts += n,
                     None => w.steps += 3.0,
@@ -540,7 +545,7 @@ impl Check<'_, '_> {
             }
             w += self.call(text, by)?;
         }
-        w += Work { steps: parts, size: parts, index: false };
+        w += Work { steps: parts, size: PARTS * parts, index: false };
         Ok(w)
     }
 }
@@ -686,7 +691,7 @@ mod tests {
         refused(&body(&format!("float a[32]; {} a[i] += a[i] * p.x;", nest(4))), "too large");
         assert!(guard(&body(&format!("float a[32]; {} a[i] += a[i] * p.x;", nest(2)))).is_ok());
         assert!(guard(&body(&format!("float a; {} a += a * p.x;", nest(4)))).is_ok());
-        refused(&body(&format!("mat4 m; {}", "m = m * m;".repeat(5000))), "too large");
+        refused(&body(&format!("mat4 m; {}", "m = m * m;".repeat(2000))), "too large");
         for s in ["for (int i = 0)", "while true {}", "for (int i = 0; bool b = true;) {}", "do {} if (true);", "for (int i = 0; i < 9) {}"] {
             assert!(guard(&body(s)).is_err(), "{s}");
         }

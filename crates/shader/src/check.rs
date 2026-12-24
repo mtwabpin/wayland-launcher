@@ -10,7 +10,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 /// For `Renderer::compile`: whether to do this. Only the program that draws can, because it starts itself again.
@@ -91,7 +91,7 @@ pub fn answer(memory: u64) -> String {
     for (what, most) in [(Resource::Data, memory << 20), (Resource::Cpu, SECONDS), (Resource::Core, 0)] {
         let _ = setrlimit(what, Rlimit { current: Some(most), maximum: Some(most) });
     }
-    let result = (|| {
+    let result: Result<(), String> = (|| {
         let (name, text) = serde_json::from_reader(std::io::stdin().lock()).map_err(|e| e.to_string())?;
         let (studio, look, none) = (Studio::new()?, Look::from(&Theme::default()), BTreeMap::new());
         let r = &studio.renderer;

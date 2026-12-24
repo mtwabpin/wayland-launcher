@@ -1,6 +1,7 @@
 //! A shader of the user's is tried in a process with a limit for its memory, before the wallpaper itself compiles it.
 //!   cargo test -p launcher-wallpaper --test try -- --ignored --nocapture      a table: how much memory for how much text
 use launcher_shader::check::{Tried, alone};
+use launcher_shader::gallery::BUILTIN;
 use launcher_shader::guard::guard;
 use launcher_shader::{Source, Studio};
 use std::path::Path;
@@ -43,7 +44,12 @@ fn code(kind: &str, n: u32) -> String {
         "loops" => vectors("while (c.x > #) c = c * 0.9 - c.wzyx;"),
         "matrices" => matrices("m = m * m;"),
         "inverse" => matrices("m = inverse(m);"),
-        "arrays" => format!("void mainImage(out vec4 c, in vec2 p) {{ float a[4000], b[4000]; a[int(p.x)] = p.y; {} c = vec4(b[int(p.y)]); }}", many("b = a; a[int(p.y)] = #;")),
+        "counted" => vectors("{ int i = 0; while (i < 32) { c = c * # + c.wzyx; i++; } }"),
+        "textures" => vectors("c += texture(photo, c.xy * #);"),
+        "pow" => vectors("c = pow(c, c.wzyx * #);"),
+        "plain" => vectors("c = c.wzyx * c.x - normalize(c.yzwx + #);"),
+        "arrays" => format!("void mainImage(out vec4 c, in vec2 p) {{ float a[400], b[400]; a[int(p.x)] = p.y; {} c = vec4(b[int(p.y)]); }}", many("b = a; a[int(p.y)] = #;")),
+        "big arrays" => format!("void mainImage(out vec4 c, in vec2 p) {{ float a[4000], b[4000]; a[int(p.x)] = p.y; {} c = vec4(b[int(p.y)]); }}", many("b = a; a[int(p.y)] = #;")),
         "nests" => format!(
             "void mainImage(out vec4 c, in vec2 p) {{ float a[32]; {} c = vec4(a[int(p.y)]); }}",
             many("for (int i = 0; i < 32; i++) for (int j = 0; j < 32; j++) a[i] += a[j] * #;")
@@ -70,20 +76,32 @@ fn a_shader_that_needs_too_much_stops_only_its_own_process() {
 #[ignore = "for people: it prints a table"]
 fn table() {
     quiet();
-    println!("{:<12} {:>7} {:>8} {:>8} {:>8}", "", "times", "words", "MB", "KB/word");
+    let print = |kind: &str, n: u32, text: &str, empty: f64| {
+        let words = guard(text).map_or_else(|e| e, |g| format!("{:.0}", g.size));
+        let start = std::time::Instant::now();
+        match attempt(text, 450) {
+            Ok(Tried::Fine(kb)) => {
+                let each = (kb as f64 - empty) / words.parse::<f64>().unwrap();
+                println!("{kind:<12} {n:>6} {words:>8} {:>6} {each:>8.2} {:>6.1}", kb / 1024, start.elapsed().as_secs_f64());
+            }
+            Ok(Tried::TooMuch(why)) => println!("{kind:<12} {n:>6} {words:>8} {why:.60} {:.1}", start.elapsed().as_secs_f64()),
+            Err(e) => println!("{kind:<12} {n:>6} {e:.90}"),
+        }
+    };
+    println!("{:<12} {:>6} {:>8} {:>6} {:>8} {:>6}", "", "times", "words", "MB", "KB/word", "s");
     let Ok(Tried::Fine(empty)) = attempt(&code("tree", 0), 450) else { panic!("the empty one") };
     println!("without any: {} MB", empty / 1024);
+    for (name, text) in BUILTIN {
+        print(name, 1, text, empty as f64);
+    }
     for (kind, times) in [
-        ("tree", &[9, 10, 11, 12][..]), ("sines", &[1000, 4000]), ("branches", &[1000, 4000]), ("short loops", &[200, 1000]), ("loops", &[500, 2500]),
-        ("matrices", &[200, 1000]), ("inverse", &[20, 100]), ("arrays", &[5, 20]), ("nests", &[1, 4]),
+        ("tree", &[10, 12][..]), ("plain", &[500, 2000]), ("sines", &[300, 1000]), ("pow", &[300, 1000]), ("textures", &[300, 1000]), ("branches", &[1000, 4000]),
+        ("short loops", &[50, 180]), ("counted", &[50, 100]), ("loops", &[50, 100]), ("matrices", &[200, 700]), ("inverse", &[20, 100]),
+        ("arrays", &[1, 4, 16]), ("big arrays", &[1, 2]), ("nests", &[1, 4]),
     ] {
         for &n in times {
-            let text = code(kind, n);
-            let words = guard(&text).map_or(f64::NAN, |g| g.size);
-            match attempt(&text, 450) {
-                Ok(Tried::Fine(kb)) => println!("{kind:<12} {n:>7} {words:>8.0} {:>8} {:>8.2}", kb / 1024, (kb as f64 - empty as f64) / words),
-                other => println!("{kind:<12} {n:>7} {words:>8.0} {other:?}"),
-            }
+            print(kind, n, &code(kind, n), empty as f64);
         }
     }
+
 }

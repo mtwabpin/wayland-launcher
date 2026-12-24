@@ -106,8 +106,12 @@ fn mistakes_are_reported_and_the_next_one_works() {
     let e = problem(scene("\nvoid mainImage(out vec4 c, in vec2 p) { c = oops; }"));
     assert!(e.contains("test:2:"), "{e}");
     let endless = "void mainImage(out vec4 c, in vec2 p) { float x = 0.; while (true) x += sin(x); c = vec4(x); }";
-    let e = problem(Scene { width: 1920, height: 1080, ..scene(endless) });
-    assert!(e.contains("too slow"), "{e}");
+    // It ends when the budget is spent. For a slow card a whole picture of that may still be too much.
+    p.show(&Scene { width: 1920, height: 1080, ..scene(endless) });
+    match wait(&shots) {
+        Shot::Buffers { .. } => assert!(matches!(wait(&shots), Shot::Frame(_))),
+        other => assert!(matches!(&other, Shot::Problem(e) if e.contains("too slow")), "{other:?}"),
+    }
     let e = problem(Scene { text: None, shader: "photo".into(), ..scene("") });
     assert!(e.contains("needs a picture"), "{e}");
     problem(Scene { text: None, shader: "nothing".into(), ..scene("") });
