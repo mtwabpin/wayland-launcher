@@ -228,6 +228,14 @@ impl Worker {
         }
     }
 
+    /// The processor time it has used so far.
+    pub fn used(&self) -> Duration {
+        let (mut clock, mut t) = (0, libc::timespec { tv_sec: 0, tv_nsec: 0 });
+        // The number of a process that ended stays taken until `how_it_died` asks about it.
+        let good = unsafe { libc::clock_getcpuclockid(self.pid, &mut clock) == 0 && libc::clock_gettime(clock, &mut t) == 0 };
+        if good { Duration::new(t.tv_sec as u64, t.tv_nsec as u32) } else { Duration::ZERO }
+    }
+
     /// The next message. None when someone rang `wake` without stopping it. Without a deadline it waits as long as the worker lives.
     pub fn next(&mut self, deadline: Option<Instant>, wake: &Wake) -> Result<Option<(u8, Vec<u8>)>, End> {
         loop {

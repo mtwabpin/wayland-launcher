@@ -111,7 +111,7 @@ fn nothing_gets_out() {
                 continue;
             };
             let clean = line.lines().count() <= 5 && line.len() < 3000 && !line.contains(|c: char| c.is_control() && c != '\n');
-            if !line.contains(words) || !clean || began.elapsed() > Duration::from_millis(1500) {
+            if !line.contains(words) || !clean || began.elapsed() > Duration::from_secs(3) {
                 wrong.push(format!("{lang} {what}: {:?} {line}", began.elapsed()));
             }
         }

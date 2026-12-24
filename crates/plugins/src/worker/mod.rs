@@ -66,9 +66,10 @@ impl Engine {
 #[cfg(feature = "testing")]
 pub type Native = fn(&str, &str) -> String;
 
+/// The processor time of this process, so that waiting and a busy computer don't count as the plugin's own time.
 fn now_ns() -> u64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 
@@ -87,11 +88,8 @@ fn check_time() {
     }
 }
 
-/// Waiting for the host doesn't count as the plugin's own time.
 fn request(body: &[u8]) -> Result<Vec<u8>, String> {
-    let before = now_ns();
     let answer = proto::ask(body);
-    DEADLINE.fetch_add(now_ns() - before, Ordering::Relaxed);
     check_time();
     answer
 }
