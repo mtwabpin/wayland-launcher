@@ -48,7 +48,7 @@ impl Launcher {
     pub fn bare(dir: PathBuf, http: Http) -> Launcher {
         Launcher::beside(None, dir, http, worker(), Duration::from_secs(5))
     }
-    fn beside(shipped: Option<PathBuf>, dir: PathBuf, http: Http, worker: PathBuf, work: Duration) -> Launcher {
+    pub fn beside(shipped: Option<PathBuf>, dir: PathBuf, http: Http, worker: PathBuf, work: Duration) -> Launcher {
         let home = dir.join("launcher");
         let options = Options { folder: home.join("plugins"), shipped, database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
         let plugins = Arc::new(Plugins::new(options).unwrap());

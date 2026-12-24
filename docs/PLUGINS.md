@@ -32,7 +32,7 @@ name = "refresh"
 every = "30m"                 # or at = "08:00". Once a minute at most
 
 [search]                      # results while the user types
-prefix = "r"                  # only after “r ”. Without a prefix it needs why = "...", and the user is asked
+prefix = "r"                  # only after “r ”. Without a prefix it sees everything and needs why = "...". The user agrees to either
 min = 2                       # letters
 
 [[setting]]                   # settings.city in the code, “plugin set rain city Utrecht” for the user
@@ -72,7 +72,8 @@ and `coroutine`, but no `os`, `io` or `debug`. Text or a number that a command r
 typed, `args` its words without quotes. Tones: normal, dim, accent, good, warn, error, info.
 
 A failed call raises an error, which ends the run and is shown to the user. Catch it with `pcall` or `try`. In Lua its text starts with the place,
-“main.lua:24: ”, which `text:gsub("^[^:]+:%d+: ", "")` takes away. `error("There is no such city", 0)` shows the user this line and no place.
+“main.lua:24: ”, which `text:gsub("^[^:]+:%d+: ", "")` takes away. `error("There is no such city", 0)` shows the user this line and no
+place, and so does `throw "There is no such city"` in JavaScript, where `e.message` never has the place.
 
 | Function | |
 |---|---|
@@ -142,11 +143,16 @@ Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `r
   and 1.5 seconds.
 - All plugins together: 6 commands and open pages (4 pages at most), 4 timers and events, 4 searches at the same time. One plugin runs one
   timer and one event at a time; the others wait.
-- 50 requests and 20 MB from the web and files, 5 notifications, 3 links and 100 programs in one run. An answer or file has 4 MB at most.
+- 50 requests and 20 MB from the web and files, 5 notifications, 3 links and 100 programs in one run. An answer or file has 4 MB at most,
+  the shaders of a page 256 KB together.
+- 5000 lines or rows in one block, 20,000 in one run, 100 columns, 50,000 tables or objects in one call. What the launcher does for a plugin,
+  such as reading its store, counts as the plugin's processor time.
 - After 5 failures in a row on its own (timers, events, searches) a plugin is paused. No internet doesn't count.
 
 ## Permissions
-Nothing runs before the user agreed. An update that wants more asks again. `plugin info <plugin>` shows what is on, `plugin deny` switches it off.
+A plugin can't have the id of one that comes with the launcher, or lie in a folder that another plugin may use.
+Nothing runs before the user agreed, and until then a plugin's commands don't exist. An update that wants more, or another word for `search`,
+asks again. The id and the folder can't change: remove the plugin and add it again. If its folder disappears, its permissions end. `plugin info <plugin>` shows what is on, `plugin deny` switches it off.
 
 **`exec` leaves the sandbox.** The program has all of the user's rights, so agree only if you trust the plugin; it is off until you switch it on
-yourself. If such a program starts other programs, those can keep running when the launcher itself is killed by force.
+yourself. Programs that it starts end with it. Those that make a session of their own can go on, and others when the launcher is killed by force.

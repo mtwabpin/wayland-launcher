@@ -113,7 +113,10 @@ fn weather() {
 #[test]
 fn feeds() {
     let l = launcher("feeds");
-    assert!(l.error("feeds add news.example.org/json").contains("not a feed"));
+    let e = l.error("feeds add news.example.org/json");
+    assert!(e.starts_with("Feeds: not a feed"), "{e}");
+    assert!(l.error("feeds add nonsense").contains("isn't the address of a website"));
+    assert!(l.error("feeds add http://192.168.1.1/feed").contains("your own network"));
     assert_eq!(l.text("feeds add news.example.org/website"), "Added News");
     let p = open(&l, "feeds");
     assert_eq!((titles(&p), rows(&p)[0].note.as_str()), (vec!["Second".to_string(), "First & best".into()], "new"));
@@ -133,6 +136,7 @@ fn feeds() {
 #[test]
 fn a_plugin_is_found_by_its_name() {
     let l = Launcher::new(folder(), Http::with_server(server().0));
+    assert!(l.text("plugin info weather").contains("Type “plugin add weather”"));
     let found = l.search("weather");
     assert_eq!((found.len(), found[0].title.as_str()), (1, "Add Weather"));
     l.activate(&found[0]);
@@ -175,6 +179,31 @@ fn reminders() {
     l.text("todo Pay 2020-01-31");
     l.text("remind");
     assert_eq!(told().unwrap(), ("Todo: 2 for today".into(), "Pay\nCall".into()));
+}
+
+/// One website sends something that ends the whole program. The others go on, and the plugin isn't paused.
+#[test]
+fn one_bad_website() {
+    let l = Launcher::bare(folder(), Http::with_server(server().0));
+    let from = common::shipped().join("feeds");
+    // Its timer as a command, and a reader that runs until it is stopped.
+    let code = std::fs::read_to_string(from.join("main.js")).unwrap().replace("timer(\"fetch\"", "command(\"fetch\"").replace("fetch(cache = \"10m\")", "fetch(cache = null)");
+    let code = code.replace("const now = feed.parse(text);", "while (settings.bad && feed_.url.includes('bad')); const now = feed.parse(text); log(feed_.url);");
+    let toml = std::fs::read_to_string(from.join("plugin.toml")).unwrap().replace("[[timer]]", "[[command]]").replace("every = \"30m\"\n", "") + "[[setting]]\nname = 'bad'\ndefault = false\n";
+    let to = l.dir.join("launcher/plugins/feeds");
+    std::fs::create_dir_all(&to).unwrap();
+    std::fs::write(to.join("main.js"), code).unwrap();
+    std::fs::write(to.join("plugin.toml"), toml).unwrap();
+    l.text("plugin reload");
+    l.text("plugin allow feeds");
+    for site in ["bad.example.org", "good.example.org"] {
+        l.text(&format!("feeds add {site}/feed"));
+    }
+    l.text("plugin set feeds bad on");
+    assert!(l.error("fetch").contains("longer than"));
+    for _ in 0..2 {
+        assert_eq!(l.text("fetch"), "https://good.example.org/feed");
+    }
 }
 
 /// The real services still answer the way the plugins expect. Needs the internet.

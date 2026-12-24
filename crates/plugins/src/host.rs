@@ -75,6 +75,10 @@ impl Plugin {
         let old = c.agreed.is_none() && c.place.is_some();
         old.then(|| format!("What an earlier “{0}” stored is still there. If you agree, the plugin that is in {1} now can read it. “plugin forget {0} yes” deletes it", self.id, self.folder.display()))
     }
+    /// Do its commands count? Nobody gets a word of the prompt, which can be the name of an app, before the user agreed.
+    pub fn speaks(&self) -> bool {
+        self.manifest.is_some() && self.choice().agreed.is_some() && self.status() != Status::Off
+    }
     pub fn status(&self) -> Status {
         let Some(m) = &self.manifest else { return Status::Broken(self.error.clone()) };
         let choice = self.choice.lock().unwrap();
@@ -110,13 +114,15 @@ pub struct Host {
     pub http: Http,
     pub spawner: Spawner,
     places: Arc<Places>,
-    /// The setting `plugins` was switched off: nothing is read and no worker starts.
+    /// The setting `plugins` is off: nothing is read and no worker starts. So it is until the settings say something else.
     off: AtomicBool,
     work: Duration,
     pub engine: OnceLock<Weak<Engine>>,
     plugins: RwLock<BTreeMap<String, Arc<Plugin>>>,
     /// Workers that have already read their plugin's main file and wait for a search.
     waiting: Mutex<Vec<Run>>,
+    /// And those that are reading it.
+    preparing: Mutex<Vec<(String, Arc<Wake>)>>,
     pages: Mutex<BTreeMap<u64, Page>>,
     last_page: AtomicU64,
     /// Runs that are under way, by plugin.
@@ -130,7 +136,7 @@ pub struct Host {
 impl Host {
     pub fn new(folder: PathBuf, shipped: Option<PathBuf>, own: Vec<PathBuf>, db: Db, http: Http, worker: &Path, work: Duration) -> Result<Host, String> {
         Ok(Host {
-            folder, shipped, own, db, http, work, spawner: Spawner::new(worker), places: Arc::default(), off: AtomicBool::new(false), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(),
+            folder, shipped, own, db, http, work, spawner: Spawner::new(worker), places: Arc::default(), off: AtomicBool::new(true), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(), preparing: Mutex::default(),
             pages: Mutex::default(), last_page: AtomicU64::new(0), active: Mutex::default(), changing: Mutex::default(), bell: Wake::new()?,
         })
     }
@@ -158,7 +164,7 @@ impl Host {
         self.plugins.read().unwrap().get(id).cloned()
     }
     pub fn by_command(&self, name: &str) -> Option<Arc<Plugin>> {
-        let has = |p: &&Arc<Plugin>| p.manifest.as_ref().is_some_and(|m| m.commands.iter().any(|c| c.name == name));
+        let has = |p: &&Arc<Plugin>| p.speaks() && p.manifest.as_ref().is_some_and(|m| m.commands.iter().any(|c| c.name == name));
         self.plugins.read().unwrap().values().find(has).cloned()
     }
 
@@ -169,6 +175,9 @@ impl Host {
     }
     /// One that the user hasn't added, by its exact name.
     pub fn offer(&self, name: &str) -> Option<Plugin> {
+        if self.off() {
+            return None;
+        }
         let folder = self.official(name).filter(|_| self.plugin(name).is_none())?;
         Some(self.read(folder, name.into(), name)).filter(|p| p.manifest.is_some())
     }
@@ -187,10 +196,23 @@ impl Host {
         }
         self.official(id).map(|_| format!("“{id}” is a plugin that comes with the launcher. Give yours another id"))
     }
+    /// A plugin with such a name could speak for somebody else, in a notification for example.
+    fn borrowed(&self, name: &str) -> bool {
+        let name = name.trim().to_lowercase().replace(' ', "-");
+        RESERVED.contains(&name.as_str()) || self.official(&name).is_some()
+    }
+
+    /// Why a plugin can't lie here: another one may use this folder, and could change it.
+    pub fn within_reach(&self, folder: &Path) -> Option<String> {
+        self.plugins().iter().find_map(|p| {
+            let given = p.choice().folders.into_iter().find(|f| folder.starts_with(f) || f.starts_with(folder))?;
+            Some(format!("{} may use {}, so it could change this plugin. Choose another folder, or type “plugin deny {} files” first", p.name(), given.display(), p.id))
+        })
+    }
 
     /// Folders that no plugin may get: the launcher's own, and those of plugins.
     pub fn taken(&self) -> Vec<PathBuf> {
-        self.own.iter().cloned().chain(self.plugins().iter().map(|p| p.folder.clone())).collect()
+        self.own.iter().chain(&self.shipped).cloned().chain(self.plugins().iter().map(|p| p.folder.clone())).collect()
     }
 
     /// Read all plugin folders again.
@@ -246,14 +268,16 @@ impl Host {
     pub fn off(&self) -> bool {
         self.off.load(Ordering::SeqCst)
     }
-    /// Switched off, everything stops at once and the list is empty.
-    pub fn switch(&self, on: bool) {
-        if self.off.swap(!on, Ordering::SeqCst) == on {
+    /// Switched off, everything stops at once and the list is empty. True: they are on from now.
+    pub fn switch(&self, on: bool) -> bool {
+        let new = self.off.swap(!on, Ordering::SeqCst) == on;
+        if new {
             self.reload();
             if let Some(e) = self.engine().upgrade() {
                 e.refresh_commands();
             }
         }
+        new && on
     }
 
     /// Delete everything about a plugin. `reload` finds it again, as a new one, if it is still there.
@@ -280,7 +304,10 @@ impl Host {
     fn read(&self, folder: PathBuf, place: PathBuf, id: &str) -> Plugin {
         let base = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let (own, stamp) = (place.as_os_str().is_empty(), stamp(&folder));
-        let read = files::read_manifest(&folder).and_then(|t| manifest::parse(&t));
+        let mut read = files::read_manifest(&folder).and_then(|t| manifest::parse(&t));
+        if let Ok(m) = &mut read && self.official(&place.to_string_lossy()).is_none() && self.borrowed(&m.name) {
+            m.name = m.id.clone();
+        }
         // What it may do and has stored belongs to its id. So the id can't change, and nobody else can have it.
         let read = read.and_then(|m| match id {
             "" if own && m.id != base => Err(format!("its folder must have the name of its id, “{}”", m.id)),
@@ -435,6 +462,22 @@ impl Host {
         let i = all.iter().position(|r| r.plugin.id == plugin)?;
         Some(all.swap_remove(i))
     }
+    /// None: this plugin has a worker for the next search, or will have one in a moment.
+    pub fn prepare(&self, plugin: &str) -> Option<Preparing<'_>> {
+        let mut all = self.preparing.lock().unwrap();
+        if all.iter().any(|(id, _)| id == plugin) || self.waiting.lock().unwrap().iter().any(|r| r.plugin.id == plugin) {
+            return None;
+        }
+        let wake = Wake::new().ok()?;
+        all.push((plugin.into(), wake.clone()));
+        Some(Preparing { host: self, wake })
+    }
+    pub fn prepares(&self, plugin: &str) -> bool {
+        self.preparing.lock().unwrap().iter().any(|(id, _)| id == plugin)
+    }
+    pub fn stop_preparing(&self) {
+        self.preparing.lock().unwrap().iter().for_each(|(_, w)| w.stop());
+    }
     pub fn park(&self, run: Run) {
         let mut all = self.waiting.lock().unwrap();
         if !all.iter().any(|r| r.plugin.id == run.plugin.id) {
@@ -450,5 +493,15 @@ impl Host {
             gone
         };
         drop(gone); // Ends the processes, without holding the lock.
+    }
+}
+
+pub struct Preparing<'a> {
+    host: &'a Host,
+    pub wake: Arc<Wake>,
+}
+impl Drop for Preparing<'_> {
+    fn drop(&mut self) {
+        self.host.preparing.lock().unwrap().retain(|(_, w)| !Arc::ptr_eq(w, &self.wake));
     }
 }

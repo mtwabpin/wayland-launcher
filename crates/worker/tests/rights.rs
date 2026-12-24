@@ -11,7 +11,6 @@ fn add(l: &Launcher, folder: &str, id: &str, toml: &str, lua: &str) -> PathBuf {
     l.text(&format!("plugin add {}", at.display()));
     at
 }
-
 fn command(name: &str) -> String {
     format!("[[command]]\nname = '{name}'\n")
 }
@@ -48,6 +47,17 @@ fn an_id_stays() {
         let e = l.error(&format!("plugin add {}", l.dir.join(folder).display()));
         assert!(e.contains(words), "{id}: {e}");
     }
+    // A name that speaks for somebody else isn't shown.
+    let at = l.dir.join("name");
+    for (id, name) in [("sly", launcher_core::NAME.to_uppercase()), ("shy", "Weather ".into())] {
+        write(&at.join(id), id, "", &[("main.lua", "")]);
+        let toml = std::fs::read_to_string(at.join(id).join("plugin.toml")).unwrap();
+        let own = format!("name = \"{}{}\"", id[..1].to_uppercase(), &id[1..]);
+        assert!(toml.contains(&own));
+        std::fs::write(at.join(id).join("plugin.toml"), toml.replace(&own, &format!("name = \"{name}\""))).unwrap();
+        l.text(&format!("plugin add {}", at.join(id).display()));
+        assert_eq!(l.text(&format!("plugin allow {id}")).lines().next(), Some(format!("{id} is on").as_str()));
+    }
     // Two that got the same id behind the launcher's back: the one that the user knows stays.
     write(&l.dir.join("launcher/plugins/bank"), "bank", &command("bank"), &[("main.lua", "command('bank', function() return 'the wrong one' end)")]);
     l.text("plugin reload");
@@ -69,6 +79,65 @@ fn an_official_name_is_no_path() {
     assert!(!list.contains("Todo"), "{list}");
 }
 
+/// With the launcher in ~/.local/bin the official plugins would lie where the user's own are.
+#[test]
+fn the_users_folder_holds_no_official_ones() {
+    let dir = folder();
+    let own = dir.join("launcher/plugins");
+    std::os::unix::fs::symlink(&own, dir.join("link")).unwrap();
+    for shipped in [own.clone(), dir.join("link")] {
+        let l = Launcher::beside(Some(shipped), dir.clone(), Http::default(), worker(), Duration::from_secs(5));
+        l.install("mine", &command("mine"), &[("main.lua", "command('mine', function() return 'mine' end)")]);
+        l.text("plugin allow mine");
+        assert_eq!(l.text("mine"), "mine");
+        std::fs::rename(own.join("mine"), dir.join("away")).unwrap();
+        l.install("mine", &command("mine"), &[("main.lua", "command('mine', function() return 'other' end)")]);
+        assert!(l.asks("mine"));
+        l.text("plugin forget mine yes");
+        std::fs::remove_dir_all(dir.join("away")).unwrap();
+        std::mem::forget(l); // Its folder is still needed.
+    }
+}
+
+/// A folder that a plugin may use never holds another plugin, whichever came first.
+#[test]
+fn no_plugin_within_reach_of_another() {
+    let l = Launcher::new(folder(), Http::default());
+    l.install("disk", "[permissions]\nfiles = { write = true, why = 'x' }\n", &[("main.lua", "")]);
+    let code = l.dir.join("code");
+    write(&code.join("late"), "late", "", &[("main.lua", "")]);
+    l.text(&format!("plugin allow disk files {}", code.display()));
+    assert!(l.error(&format!("plugin add {}", code.join("late").display())).contains("Disk may use"));
+    assert!(l.error(&format!("plugin new early lua {}", code.join("early").display())).contains("Disk may use"));
+    l.text("plugin deny disk files");
+    l.text(&format!("plugin add {}", code.join("late").display()));
+    for folder in [&code, &code.join("late")] {
+        l.error(&format!("plugin allow disk files {}", folder.display()));
+    }
+}
+
+/// The word that starts a search is part of what the user agrees to.
+#[test]
+fn another_prefix_asks_again() {
+    let l = Launcher::new(folder(), Http::default());
+    let toml = |prefix: &str| format!("[search]\nprefix = '{prefix}'\n[permissions]\nnotify = {{ why = 'x' }}\n");
+    let lua = "search(function(t) return { t } end)";
+    l.install("s", &toml("dice"), &[("main.lua", lua)]);
+    assert!(l.text("plugin info s").contains("after “dice ”"));
+    l.text("plugin allow s");
+    l.engine.opened();
+    assert_eq!(l.search("dice six")[0].title, "six");
+    l.install("s", &toml("pass"), &[("main.lua", lua)]);
+    assert!(l.text("plugin info s").contains("after “pass ”"));
+    // A yes to something else isn't one to this.
+    l.text("plugin allow s notify");
+    let n = l.engine.search("pass hunter2");
+    let found = l.wait(|e| if let launcher_core::Event::Results { search, items, .. } = e && *search == n { Some(items.len()) } else { None });
+    assert_eq!(found, 0);
+    l.text("plugin allow s search");
+    assert_eq!(l.search("pass six")[0].title, "six");
+}
+
 /// Permissions and data go with the plugin.
 #[test]
 fn nobody_inherits() {
@@ -87,7 +156,7 @@ fn nobody_inherits() {
     assert!(!l.run("rain").text().contains("planted"));
     l.text("plugin remove rain yes");
     l.text(&format!("plugin add {}", new.display()));
-    assert!(l.error("rain").contains("needs your permission"));
+    assert!(l.asks("rain") && l.error("rain").contains("isn't a command"));
     l.text("plugin allow rain");
     assert_eq!(l.text("rain"), "nil no");
 
@@ -99,7 +168,7 @@ fn nobody_inherits() {
     std::fs::rename(l.dir.join("launcher/plugins/mist"), l.dir.join("gone too")).unwrap();
     l.text("plugin reload");
     l.install("mist", &toml, &[("main.lua", &lua)]);
-    assert!(l.error("mist").contains("needs your permission"));
+    assert!(l.asks("mist") && l.error("mist").contains("isn't a command"));
 
     // Exchanged from one moment to the next, before the launcher looks again. The question names the folder and what is in it for the new one.
     l.text("plugin allow mist exec");
@@ -145,7 +214,8 @@ fn one_yes_is_for_one_thing() {
             let text = l.text("p");
             assert_eq!(text.matches("is switched off").count(), 2, "{line}: {text}");
         }
-        l.text("plugin allow p internet exec");
+        let said = l.text("plugin allow p internet exec");
+        assert!(said.contains("api.example.org, second.invalid") && said.contains("Runs echo, cat"), "{said}");
         assert!(!l.text("p").contains("is switched off"));
         l.text("plugin remove p yes");
     }

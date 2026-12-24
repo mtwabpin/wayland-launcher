@@ -134,11 +134,11 @@ impl Db {
 
     // ---------- the plugin's own data ----------
 
-    pub fn get(&self, plugin: &str, key: &str) -> Result<Option<Value>, String> {
+    // Values stay JSON text here: read, a short one can take a hundred times as much memory, and only the plugin needs that.
+    pub fn get(&self, plugin: &str, key: &str) -> Result<Option<String>, String> {
         let db = self.lock();
         let mut q = db.prepare_cached("SELECT value FROM store WHERE plugin = ?1 AND key = ?2").map_err(text)?;
-        let saved = q.query_row([plugin, key], |r| r.get::<_, String>(0)).optional().map_err(text)?;
-        saved.map(|s| serde_json::from_str(&s).map_err(|e| e.to_string())).transpose()
+        q.query_row([plugin, key], |r| r.get(0)).optional().map_err(text)
     }
 
     fn put(db: &Connection, plugin: &str, key: &str, value: &Value) -> Result<(), String> {
@@ -158,10 +158,15 @@ impl Db {
     pub fn add(&self, plugin: &str, list: &str, value: &Value) -> Result<String, String> {
         let db = self.lock();
         let (from, to) = (format!("{list}/"), format!("{list}0")); // "0" comes right after "/".
-        let sql = "SELECT key FROM store WHERE plugin = ?1 AND key > ?2 AND key < ?3 ORDER BY key DESC LIMIT 1";
-        let last = db.query_row(sql, [plugin, &from, &to], |r| r.get::<_, String>(0)).optional().map_err(text)?;
-        let last = last.and_then(|k| k[from.len()..].parse::<u64>().ok()).unwrap_or(0);
-        let key = format!("{from}{:012}", last + 1);
+        // Only keys like ours: after one that the plugin wrote itself the next could be there already.
+        let digits = "[0-9]".repeat(12);
+        let sql = "SELECT SUBSTR(key, LENGTH(?2) + 1) FROM store WHERE plugin = ?1 AND key > ?2 AND key < ?3 AND SUBSTR(key, LENGTH(?2) + 1) GLOB ?4 ORDER BY key DESC LIMIT 1";
+        let last = db.query_row(sql, [plugin, &from, &to, &digits], |r| r.get::<_, String>(0)).optional().map_err(text)?;
+        let next = last.and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) + 1;
+        if next >= 1_000_000_000_000 {
+            return Err(format!("the list “{}” has no number left", launcher_core::entry::clean(list)));
+        }
+        let key = format!("{from}{next:012}");
         Self::put(&db, plugin, &key, value)?;
         Ok(key)
     }
@@ -169,17 +174,20 @@ impl Db {
         let gone = self.lock().execute("DELETE FROM store WHERE plugin = ?1 AND key = ?2", [plugin, key]);
         gone.map(|n| n > 0).map_err(text)
     }
+    pub fn keys(&self, plugin: &str, prefix: &str) -> Result<Vec<String>, String> {
+        let db = self.lock();
+        let sql = "SELECT key FROM store WHERE plugin = ?1 AND SUBSTR(key, 1, LENGTH(?2)) = ?2 ORDER BY key";
+        let mut q = db.prepare_cached(sql).map_err(text)?;
+        let rows = q.query_map([plugin, prefix], |r| r.get(0)).map_err(text)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(text)
+    }
     /// Keys and values whose key starts with `prefix`, in order.
-    pub fn all(&self, plugin: &str, prefix: &str) -> Result<Vec<(String, Value)>, String> {
+    pub fn all(&self, plugin: &str, prefix: &str) -> Result<Vec<(String, String)>, String> {
         let db = self.lock();
         let sql = "SELECT key, value FROM store WHERE plugin = ?1 AND SUBSTR(key, 1, LENGTH(?2)) = ?2 ORDER BY key";
         let mut q = db.prepare_cached(sql).map_err(text)?;
-        let rows = q.query_map([plugin, prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(text)?;
-        let read = |r: rusqlite::Result<(String, String)>| {
-            let (key, value) = r.map_err(text)?;
-            Ok((key, serde_json::from_str(&value).map_err(|e| e.to_string())?))
-        };
-        rows.map(read).collect()
+        let rows = q.query_map([plugin, prefix], |r| Ok((r.get(0)?, r.get(1)?))).map_err(text)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(text)
     }
 
     // ---------- answers from the web ----------
@@ -193,14 +201,14 @@ impl Db {
     /// Best effort: without it the plugin only asks the web again.
     pub fn cache(&self, plugin: &str, key: &str, value: &str) {
         let db = self.lock();
-        if value.len() > CACHE_LIMIT {
+        if key.len() + value.len() > CACHE_LIMIT {
             return;
         }
         let _ = db.execute("INSERT OR REPLACE INTO cache VALUES (?1, ?2, ?3, ?4)", params![plugin, key, now(), value]);
         // The newest ones that fit stay.
         let _ = db.execute(
             "DELETE FROM cache WHERE plugin = ?1 AND rowid NOT IN (SELECT id FROM (SELECT rowid AS id,
-             SUM(LENGTH(CAST(value AS BLOB)) + 200) OVER (ORDER BY at DESC, rowid DESC) AS total FROM cache WHERE plugin = ?1) WHERE total <= ?2)",
+             SUM(LENGTH(CAST(key AS BLOB)) + LENGTH(CAST(value AS BLOB)) + 200) OVER (ORDER BY at DESC, rowid DESC) AS total FROM cache WHERE plugin = ?1) WHERE total <= ?2)",
             params![plugin, CACHE_LIMIT as i64],
         );
     }
@@ -251,14 +259,20 @@ mod tests {
     fn plugins_are_apart_and_limited() {
         let db = Db::open(None).unwrap();
         db.set("a", "x", &json!({"n": 1})).unwrap();
-        assert_eq!(db.get("a", "x").unwrap(), Some(json!({"n": 1})));
+        assert_eq!(db.get("a", "x").unwrap().as_deref(), Some("{\"n\":1}"));
         assert_eq!(db.get("b", "x").unwrap(), None);
         for i in 1..=12 {
             assert_eq!(db.add("a", "todo", &json!(i)).unwrap(), format!("todo/{i:012}"));
         }
         db.set("a", "todos", &json!("not in the list")).unwrap();
         let all = db.all("a", "todo/").unwrap();
-        assert_eq!(all.iter().map(|(_, v)| v.as_i64().unwrap()).collect::<Vec<_>>(), (1..=12).collect::<Vec<_>>());
+        assert_eq!(all.iter().map(|(_, v)| v.parse::<i64>().unwrap()).collect::<Vec<_>>(), (1..=12).collect::<Vec<_>>());
+        for (key, next) in [("odd/9", "odd/000000000001"), ("odd/18446744073709551615", "odd/000000000002"), ("odd/abcdefghijkl", "odd/000000000003")] {
+            db.set("a", key, &json!(0)).unwrap();
+            assert_eq!(db.add("a", "odd", &json!(1)).unwrap(), next);
+        }
+        db.set("a", "odd/999999999999", &json!(0)).unwrap();
+        assert!(db.add("a", "odd", &json!(1)).unwrap_err().contains("no number left"));
         assert!(db.remove("a", "todo/000000000012").unwrap() && !db.remove("b", "x").unwrap());
 
         // Full, but only for this plugin. Replacing a value doesn't count twice.
@@ -279,6 +293,12 @@ mod tests {
         }
         assert!(db.cached("a", "0", 60).is_none() && db.cached("a", "7", 60).is_some() && db.cached("b", "7", 60).is_none());
         assert!(db.cached("a", "7", 0).is_none());
+        // What was asked takes room too.
+        for i in 0..8 {
+            db.cache("a", &format!("{i}{}", "x".repeat(1 << 20)), "{}");
+        }
+        let size: i64 = db.lock().query_row("SELECT SUM(LENGTH(key) + LENGTH(value)) FROM cache", [], |r| r.get(0)).unwrap();
+        assert!(size <= CACHE_LIMIT as i64, "{size}");
         for i in 0..600 {
             db.note("a", &format!("line {i}\x1b[31m"));
         }

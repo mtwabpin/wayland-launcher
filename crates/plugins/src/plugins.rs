@@ -7,7 +7,7 @@ use crate::places::For;
 use crate::process::{End, Wake};
 use crate::run::{Limits, Run, Stop};
 use crate::screen::Target;
-use crate::{api, ask, manage, page, values};
+use crate::{api, ask, files, manage, page, values};
 use launcher_core::config::Config;
 use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, PageEvent, Provider, Query, Source, paths};
 use serde_json::{Value, json};
@@ -65,12 +65,13 @@ impl Drop for Plugins {
 
 impl Plugins {
     pub fn new(options: Options) -> Result<Plugins, String> {
-        crate::files::private_folder(&options.folder)?;
+        files::private_folder(&options.folder)?;
         let mut own = options.own;
         own.push(options.folder.clone());
+        // With the launcher in ~/.local/bin this would be the user's own folder, and whatever lies there would count as official.
+        let shipped = options.shipped.filter(|s| files::check_choice(s, &own).is_ok());
         let db = Db::open(options.database.as_deref())?;
-        let host = Arc::new(Host::new(options.folder, options.shipped, own, db, options.http, &options.worker, options.work)?);
-        host.reload();
+        let host = Arc::new(Host::new(options.folder, shipped, own, db, options.http, &options.worker, options.work)?);
         Ok(Plugins { background: Background::new(host.clone()), host })
     }
 
@@ -78,7 +79,7 @@ impl Plugins {
     fn command(&self, plugin: &Arc<Plugin>, name: &str, args: Vec<Value>, activation: &Activation, out: &Output) -> Result<(), String> {
         plugin.ready()?;
         let wake = Wake::new()?;
-        let run = self.host.place(For::User).and_then(|place| Run::new(&self.host, plugin, Target::Entry(out.clone()), wake, place));
+        let run = self.host.place(For::User).and_then(|place| Run::new(&self.host, plugin, Target::Entry(out.clone()), wake, place, self.host.limits()));
         let result = run.and_then(|mut run| {
             (run.activation, run.asked) = (activation.clone(), true);
             let value = run.event("command", name, args, self.host.limits()).inspect_err(|_| leave(&run))?;
@@ -106,11 +107,13 @@ impl Plugins {
 
     /// The part of the line that this plugin wants to search for.
     fn wanted<'a>(plugin: &Plugin, text: &'a str) -> Option<&'a str> {
-        let search = plugin.ready().ok()?.search.as_ref()?;
+        let manifest = plugin.ready().ok()?;
+        let search = manifest.search.as_ref()?;
+        manifest.permissions.check(&plugin.choice(), "search").ok()?;
         let text = text.trim();
         let rest = if search.prefix.is_empty() {
             // A shell command may hold a password, and isn't a search.
-            plugin.choice().allowed.contains("search").then_some(text).filter(|t| !t.starts_with('$'))?
+            Some(text).filter(|t| !t.starts_with('$'))?
         } else {
             text.strip_prefix(&search.prefix)?.strip_prefix(' ')?.trim_start()
         };
@@ -132,14 +135,28 @@ fn leave(run: &Run) {
 
 /// One search in one plugin.
 fn search_one(host: &Arc<Host>, plugin: &Arc<Plugin>, text: &str, wake: &Arc<Wake>) -> Vec<Item> {
-    let mut offline = false;
-    let result = match host.take_waiting(&plugin.id) {
+    let (mut offline, end) = (false, Instant::now() + Limits::SEARCH.total);
+    let waiting = loop {
+        if let Some(run) = host.take_waiting(&plugin.id) {
+            break Some(run);
+        }
+        // A second worker of the same plugin wouldn't be ready sooner, and would take the place of another one.
+        if !host.prepares(&plugin.id) {
+            break None;
+        }
+        if wake.stopped() || Instant::now() > end {
+            return vec![];
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let result = match waiting {
         Some(mut run) => {
             run.wake = wake.clone();
+            host.watch(&plugin.id, wake);
             Ok(run)
         }
-        None => match host.place_for_search(Instant::now() + Limits::SEARCH.total, wake) {
-            Some(place) => Run::new(host, plugin, Target::Nowhere, wake.clone(), place),
+        None => match host.place_for_search(end, wake) {
+            Some(place) => Run::new(host, plugin, Target::Nowhere, wake.clone(), place, Limits { total: Limits::SEARCH.total, ..host.limits() }),
             None => return vec![],
         },
     };
@@ -174,15 +191,24 @@ fn offer(p: Plugin) -> Item {
 
 /// Have a worker ready for the next key.
 fn prepare(host: &Arc<Host>, plugin: &Arc<Plugin>) {
-    let open = host.engine().upgrade().is_some_and(|e| e.visible());
-    if open && let (Ok(place), Ok(wake)) = (host.place(For::Search), Wake::new()) && let Ok(run) = Run::new(host, plugin, Target::Nowhere, wake, place) {
+    let open = || host.engine().upgrade().is_some_and(|e| e.visible());
+    if !open() {
+        return;
+    }
+    let Some(mine) = host.prepare(&plugin.id) else { return };
+    let limits = Limits { total: Limits::PREPARE, ..host.limits() };
+    if let Ok(place) = host.place(For::Search) && let Ok(run) = Run::new(host, plugin, Target::Nowhere, mine.wake.clone(), place, limits) {
         host.park(run);
+    }
+    drop(mine);
+    if !open() {
+        host.drop_waiting(Some(&plugin.id)); // The window went away in this moment.
     }
 }
 
 /// What the log says when somebody wants a plugin and the setting is off.
 pub const OFF: &str = "Plugins are off: they are experimental, and the sandbox they run in is still being fixed. To try them anyway, put \
-    “plugins = true” into config.toml and restart the launcher, and use only plugins that you wrote or read yourself.";
+    “plugins = true” into config.toml, and use only plugins that you wrote or read yourself.";
 
 /// Takes the place of `Plugins` while the setting `plugins` is off. Nothing of a plugin is read or started: this only answers.
 pub struct Off;
@@ -206,16 +232,15 @@ impl Provider for Plugins {
 
     fn start(&self, engine: Weak<Engine>) {
         let _ = self.host.engine.set(engine);
-        self.background.event("start");
         if let Err(e) = self.background.start() {
-            use std::io::Write;
-            // eprintln! would panic when the log's disk is full.
-            let _ = writeln!(std::io::stderr(), "timers and events of plugins don't work: {e}");
+            launcher_core::complain(format!("timers and events of plugins don't work: {e}"));
         }
     }
 
     fn configure(&self, config: &Arc<Config>) {
-        self.host.switch(config.plugins);
+        if self.host.switch(config.plugins) {
+            self.background.event("start");
+        }
     }
 
     fn slow(&self) -> bool {
@@ -250,9 +275,12 @@ impl Provider for Plugins {
     }
 
     fn commands(&self) -> Vec<CommandInfo> {
+        if self.host.off() {
+            return Off.commands();
+        }
         let mut all = vec![manage::info()];
         for p in self.host.plugins() {
-            if matches!(p.status(), Status::Off | Status::Broken(_)) {
+            if !p.speaks() {
                 continue;
             }
             for c in p.manifest.iter().flat_map(|m| &m.commands) {
@@ -264,6 +292,44 @@ impl Provider for Plugins {
     }
 
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
+        self.answer(call, out).map_err(sentence)
+    }
+
+    /// Enter on a result or a row that a plugin made.
+    fn activate(&self, data: &Value, activation: &Activation) -> Result<After, String> {
+        self.enter(data, activation).map_err(sentence)
+    }
+
+    fn page_event(&self, page: u64, event: PageEvent) {
+        self.host.page_event(page, event);
+    }
+
+    fn opened(&self) {
+        self.host.shown();
+        self.background.event("opened");
+        for p in self.host.plugins() {
+            if p.ready().is_ok_and(|m| m.search.is_some()) {
+                let host = self.host.clone();
+                std::thread::spawn(move || prepare(&host, &p)); // A slow one doesn't hold up the others.
+            }
+        }
+    }
+
+    fn closed(&self) {
+        self.background.event("closed");
+        self.host.stop_preparing();
+        self.host.drop_waiting(None);
+    }
+}
+
+/// Errors are written to follow a name or a place. Alone they begin with a capital letter.
+pub fn sentence(text: String) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+impl Plugins {
+    fn answer(&self, call: &Call, out: &Output) -> Result<(), String> {
         if self.host.off() {
             return Err(OFF.into());
         }
@@ -279,8 +345,7 @@ impl Provider for Plugins {
         self.command(&plugin, &call.name, vec![json!(call.args), more], &call.activation, out)
     }
 
-    /// Enter on a result or a row that a plugin made.
-    fn activate(&self, data: &Value, activation: &Activation) -> Result<After, String> {
+    fn enter(&self, data: &Value, activation: &Activation) -> Result<After, String> {
         if let Some(id) = data["add"].as_str() {
             self.host.engine().upgrade().ok_or("the launcher is ending")?.submit_with(&format!("{} add {id}", manage::COMMAND), activation.clone());
             return Ok(After::Stay);
@@ -315,7 +380,7 @@ impl Provider for Plugins {
         }
         let target = Target::Later { engine: self.host.engine(), input: plugin.name().into(), source: Source::User, made: None };
         let wake = Wake::new()?;
-        let result = self.host.place(For::User).and_then(|place| Run::new(&self.host, &plugin, target, wake, place)).and_then(|mut run| {
+        let result = self.host.place(For::User).and_then(|place| Run::new(&self.host, &plugin, target, wake, place, self.host.limits())).and_then(|mut run| {
             (run.activation, run.asked) = (activation.clone(), true);
             let result = run.event("event", "activate", vec![todo["data"].clone()], self.host.limits());
             run.screen.finish(None);
@@ -329,24 +394,5 @@ impl Provider for Plugins {
             Ok(_) | Err(Stop::Worker(End::Stopped)) => Ok(After::Stay),
             Err(stop) => Err(stop.describe(plugin.name()).unwrap_or_default()),
         }
-    }
-
-    fn page_event(&self, page: u64, event: PageEvent) {
-        self.host.page_event(page, event);
-    }
-
-    fn opened(&self) {
-        self.host.shown();
-        self.background.event("opened");
-        for p in self.host.plugins() {
-            if p.ready().is_ok_and(|m| m.search.is_some()) {
-                prepare(&self.host, &p);
-            }
-        }
-    }
-
-    fn closed(&self) {
-        self.background.event("closed");
-        self.host.drop_waiting(None);
     }
 }

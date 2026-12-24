@@ -91,9 +91,18 @@ struct Piece {
     bold: bool,
 }
 
+/// The lines of one text, or the rows of a table. Each takes far more memory here than in the message.
+pub const LINES: usize = 5000;
+/// The cells of a row.
+const CELLS: usize = 100;
+
 /// Text, or a list of pieces: { "plain", { text = "green", tone = "good", bold = true } }.
 pub fn lines(v: &Value, base: Tone) -> Result<Vec<Line>, String> {
+    let long = || format!("a text can have {LINES} lines at most. Show the part that matters");
     if let Some(text) = plain(v) {
+        if text.lines().nth(LINES).is_some() {
+            return Err(long());
+        }
         let mut all: Vec<Line> = text.lines().map(|l| Line::toned(l, base)).collect();
         if all.is_empty() {
             all.push(Line::plain(""));
@@ -102,7 +111,11 @@ pub fn lines(v: &Value, base: Tone) -> Result<Vec<Line>, String> {
     }
     let wrong = "text must be text, or a list of pieces such as { text = \"good\", tone = \"good\" }";
     let mut all = vec![Line::default()];
-    for piece in list(v).ok_or(wrong)? {
+    let pieces = list(v).ok_or(wrong)?;
+    if pieces.len() > LINES {
+        return Err(long());
+    }
+    for piece in pieces {
         let (text, tone, bold) = match plain(piece) {
             Some(t) => (t, base, false),
             None => {
@@ -113,6 +126,9 @@ pub fn lines(v: &Value, base: Tone) -> Result<Vec<Line>, String> {
         for (i, part) in text.split('\n').enumerate() {
             if i > 0 {
                 all.push(Line::default());
+            }
+            if all.len() > LINES {
+                return Err(long());
             }
             let text = clean(part);
             if !text.is_empty() {
@@ -125,7 +141,7 @@ pub fn lines(v: &Value, base: Tone) -> Result<Vec<Line>, String> {
 
 pub fn cells(v: &Value) -> Option<Vec<String>> {
     let text = |v: &Value| if v.is_null() { Some(String::new()) } else { plain(v).map(|t| clean(&t)) };
-    list(v)?.iter().map(text).collect()
+    list(v).filter(|l| l.len() <= CELLS)?.iter().map(text).collect()
 }
 
 /// A block of the log from the arguments of `out.<kind>`.
@@ -145,8 +161,8 @@ pub fn block(kind: &str, args: &Args, plugin: &Plugin) -> Result<Block, String> 
         "table" => {
             let empty = json!([]);
             let head = cells(args.get(0).unwrap_or(&empty)).ok_or_else(|| wrong("the head must be a list of texts"))?;
-            let rows = args.get(1).and_then(list).and_then(|r| r.iter().map(cells).collect::<Option<Vec<_>>>());
-            Block::Table { head, rows: rows.ok_or_else(|| wrong("the rows must be a list of lists of texts"))? }
+            let rows = args.get(1).and_then(list).filter(|r| r.len() <= LINES).and_then(|r| r.iter().map(cells).collect::<Option<Vec<_>>>());
+            Block::Table { head, rows: rows.ok_or_else(|| wrong(&format!("the rows must be a list of lists of texts, {LINES} rows and {CELLS} columns at most")))? }
         }
         "list" => Block::List(items_of(args.get(0).unwrap_or(&Value::Null), plugin).map_err(|e| wrong(&e))?),
         _ => return Err(format!("there is no block “{}”", clean(kind))),
@@ -206,7 +222,7 @@ fn items(v: &Value, plugin: &str, name: &str, may: &Permissions) -> Result<Vec<I
         };
         let title = clean(&r.title);
         let mut more = vec![];
-        for m in r.more.as_ref().and_then(list).unwrap_or_default() {
+        for m in r.more.as_ref().and_then(list).unwrap_or_default().iter().take(20) {
             let m: Row = object(m)?;
             more.push((clean(&m.title), Action::Activate(action(&m)?.ok_or("each of “more” needs run, copy, open or data")?)));
         }

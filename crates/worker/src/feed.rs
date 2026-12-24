@@ -2,10 +2,15 @@
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{Value, json};
 
-/// How much of a summary is kept.
+/// How much of a summary is kept, and how much of a text is looked at before its tags are gone.
 const SUMMARY: usize = 600;
+const TEXT: usize = 20_000;
 
 pub fn parse(text: &str) -> Result<Value, String> {
+    // They can repeat a text without end, and no feed needs its own.
+    if text.contains("<!ENTITY") {
+        return Err("not a feed: it defines entities".into());
+    }
     let options = ParsingOptions { allow_dtd: true, nodes_limit: 200_000, ..ParsingOptions::default() };
     let document = Document::parse_with_options(text.trim_start_matches('\u{feff}').trim_start(), options).map_err(|e| format!("not a feed: {e}"))?;
     let root = document.root_element();
@@ -14,8 +19,10 @@ pub fn parse(text: &str) -> Result<Value, String> {
         return Err(format!("not a feed: it starts with <{}>", name(root)));
     }
     let channel = if atom { root } else { child(root, "channel").unwrap_or(root) };
-    // In RDF the items lie beside the channel.
-    let items = root.descendants().filter(|n| name(*n) == if atom { "entry" } else { "item" }).take(500).map(item);
+    // In RDF the items lie beside the channel. Those inside another item would be read once for each around them.
+    let beside = Some(root).filter(|r| *r != channel);
+    let all = channel.children().chain(beside.iter().flat_map(|r| r.children()));
+    let items = all.filter(|n| name(*n) == if atom { "entry" } else { "item" }).take(500).map(item);
     Ok(json!({ "title": words(&first(channel, &["title"])), "link": link(channel), "items": items.collect::<Vec<_>>() }))
 }
 
@@ -40,7 +47,16 @@ fn child<'a, 'd>(n: Node<'a, 'd>, wanted: &str) -> Option<Node<'a, 'd>> {
 }
 /// The text of the first of these that has any.
 fn first(n: Node, names: &[&str]) -> String {
-    let text = |c: Node| c.descendants().filter_map(|d| if d.is_text() { d.text() } else { None }).collect::<String>().trim().to_string();
+    let text = |c: Node| {
+        let mut all = String::new();
+        for part in c.descendants().filter(|d| d.is_text()).filter_map(|d| d.text()) {
+            all.push_str(&part[..part.floor_char_boundary(TEXT - all.len())]);
+            if all.len() + 4 > TEXT {
+                break;
+            }
+        }
+        all.trim().to_string()
+    };
     names.iter().filter_map(|w| child(n, w).map(text)).find(|t| !t.is_empty()).unwrap_or_default()
 }
 fn link(n: Node) -> String {
@@ -52,14 +68,16 @@ fn link(n: Node) -> String {
 /// Text without HTML: tags away, and the characters that are written as a word or a number.
 fn words(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
-    let mut rest = html;
+    let (mut rest, mut closes) = (html, true);
     while let Some(i) = rest.find(['<', '&']) {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
         if rest.starts_with('<') {
             // A lone “<” is only a character.
             let tag = rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!');
-            match rest.find('>').filter(|_| tag) {
+            let end = if tag && closes { rest.find('>') } else { None };
+            closes &= !tag || end.is_some(); // Nothing closes after this place, so nobody has to look again.
+            match end {
                 Some(end) => {
                     out.push(' ');
                     rest = &rest[end + 1..];
@@ -114,6 +132,18 @@ mod tests {
 
         let rdf = r##"<rdf:RDF xmlns:rdf="r" xmlns="p"><channel><title>R</title></channel><item><title>x</title></item><item/></rdf:RDF>"##;
         assert_eq!(parse(rdf).unwrap()["items"].as_array().unwrap().len(), 2);
+    }
+
+    /// The longest answer that a website can give, made to be slow. A run has 5 seconds, and this is without optimization.
+    #[test]
+    fn feeds_that_take_long() {
+        let item = |t: &str| format!("<rss><channel><title>x</title>{t}</channel></rss>");
+        let words = "<item><title>".repeat(500) + &"word ".repeat(700_000) + &"</title></item>".repeat(500);
+        for text in [item(&format!("<item><title><![CDATA[{}]]></title></item>", "<a".repeat(1_900_000))), item(&format!("<item><title><![CDATA[{}>]]></title></item>", "< a".repeat(1_300_000))), item(&words)] {
+            let start = std::time::Instant::now();
+            assert_eq!(parse(&text).unwrap()["items"].as_array().unwrap().len(), 1);
+            assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+        }
     }
 
     #[test]
