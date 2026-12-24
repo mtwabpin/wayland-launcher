@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
 # Do pages work? Drives the made-up ones of sample/pages.rs with real keys in a throwaway compositor and says ok or FAIL for each point.
-#   crates/ui/pages.sh [folder for screenshots]      after `tools/build`
+#   crates/ui/pages.sh [folder for screenshots [part...]]      after `tools/build`
+# Without a part all of them run, one after the other. Each has a compositor of its own and needs nothing from the others.
 # UI_BIN: a folder with other programs to test.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}
+parts=(question late todo form charts pictures load shaders themes wallpaper)
+limit=70 # Seconds for one part.
 
-inside() {
-  umbriel msg cheatsheet-close >/dev/null 2>&1 || true
-  # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
-  wtype -s 290000 & sleep 0.2
-  swaybg -c '#5a7a6a' >/dev/null 2>&1 & sleep 0.3
-  memory & local watch=$!
-
+question() {
   # Typing on must never say yes to a plugin.
   start permissions; wtype 'page permissions'; sleep 0.2
   wtype -k Return -k Return -k Down -k Return -k space -k Tab -k Return; sleep 0.2
@@ -33,7 +30,8 @@ inside() {
   say "nor while the window opens with a question" test "$(grep -c '^page Submit' "$log")" = 1
   wtype -k Tab; sleep 0.7; click 505 545; sleep 0.3; shot permissions-click
   say "a click on Allow agrees" test "$(grep -c '^page Submit' "$log")" = 2
-
+}
+late() {
   # A page that comes late leaves the keyboard to the prompt.
   start late; wtype 'slow page todo'; sleep 0.2; wtype -k Return; sleep 0.3; wtype '$ an'; sleep 2; shot late
   wtype oth; sleep 0.2; say "what is typed when a page comes doesn't go to the page" not told
@@ -51,9 +49,8 @@ inside() {
   wtype ' too'; sleep 0.6; say "it doesn't take another page away" told 'String("Ada Lovelace too")'
   wtype -k Escape; sleep 0.4; shot behind-comes; wtype -k Tab; sleep 0.3; wtype -k Down; wtype n; sleep 0.2
   say "but comes when that one is closed" told 'Key("n")'
-
-  start long; page long; sleep 0.5; shot long; wtype n; say "far too much text doesn't hold up the window" until_yes 1 told 'Key("n")'
-
+}
+todo() {
   start todo; page todo; shot todo
   wtype dent; sleep 0.3; shot todo-search
   wtype -k Return; sleep 0.2; say "Enter in the search takes the first one" told 'Row { card: "tasks", row: "call", button: None }'
@@ -72,7 +69,8 @@ inside() {
   click 471 431; sleep 0.2; say "a click ticks a row" told 'Check { card: "tasks", row: "call", on: true }'
   click 906 374; sleep 0.2; say "a click on a button of a row" told 'Row { card: "tasks", row: "milk", button: Some("remove") }'
   click 1432 191; sleep 0.3; say "a click on a tab" told 'Tab(2)'
-
+}
+form() {
   start form; page form; shot form
   wtype -k Tab -k Down; wtype -k Down; wtype -k Tab -k Right; sleep 0.2
   say "right in a choice" told 'field: "size", value: String("Large")'; shot form-choice
@@ -85,13 +83,16 @@ inside() {
   wtype /tmp/x; wtype -k Return; sleep 0.3
   say "all values" told 'Submit .*"loud": Bool(true), "name": String("Ada"), .*"photo": String("/tmp/x")'
   wtype -k Escape; sleep 0.3; wtype fi; sleep 0.3; shot after; say "typing goes to the prompt again" mapped
-
+}
+charts() {
   start charts; page charts; shot charts
   wtype -k Right -k Right; sleep 0.2; say "right in a chart" told 'Select { card: "rain", index: 5 }'; shot charts-selected
   click 879 447; sleep 0.2; say "a click in a chart" told 'Select { card: "rain", index: 10 }'
   click 1002 409; sleep 0.2; shot charts-line; click 1312 299; sleep 0.2; shot charts-clicked; click 879 447
   wtype -k Tab -k Tab -k Tab -k Right -k Return; sleep 0.3; shot charts-sorted
   wtype -k Down; for i in $(seq 14); do wtype -k Down; done; sleep 0.3; shot charts-table
+}
+pictures() {
   start pictures; page pictures; sleep 1; shot pictures
   wtype -k Right; sleep 0.2; say "the next picture" told 'Select { card: "walls", index: 3 }'
   wtype -k Return; sleep 0.2; say "Enter chooses it" told 'Row { card: "walls", row: "t3", button: None }'
@@ -99,30 +100,37 @@ inside() {
   click 510 290; sleep 0.2; say "and another click chooses it" told 'Row { card: "walls", row: "t0", button: None }'
   wtype -k Next -k Next; sleep 0.3; shot pictures-end
   click 473 191; sleep 0.2; say "the arrow at the top closes the page" told Closed
+}
+# Pages that could be a lot of work.
+load() {
   start busy; page "busy pictures"; shot busy
   wheel 999; shot busy-wheel; sleep 0.7; shot busy-later
   say "the wheel scrolls while a page is sent again and again" not bar busy busy-wheel
   say "which doesn't take it back" bar busy-wheel busy-later
   wtype -k Right; sleep 0.3; shot busy-key; say "but a key does" not bar busy-later busy-key
-
+  start long; page long; sleep 0.5; shot long; wtype n; say "far too much text doesn't hold up the window" until_yes 1 told 'Key("n")'
+  start game; page game; shot game
+  wtype -k space; sleep 0.2; say "a game gets its keys" told 'Key("space")'
+  say "and needs no processor time while nothing changes: $(cpu 2) ms in 2 s" test "$(cpu 2)" -lt 5
+}
+shaders() {
   start shaders; page shaders; sleep 2; shot shaders1; sleep 0.5; shot shaders2
   say "a shader moves" not cmp -s "$shots/shaders1.png" "$shots/shaders2.png"
   preview() { pgrep -P $pid -f 'launcher-wallpaper preview'; }
   say "it has a process of its own" preview
   wtype -k Escape; sleep 0.5; say "which ends with the page" not preview
+}
+themes() {
   for theme in gruvbox-light nord rose-pine; do
     export SAMPLE_THEME=$theme
-    start permissions; page permissions; sleep 0.5; wtype -k Tab; sleep 0.2; shot permissions-$theme
-    [[ $theme == gruvbox-light ]] || continue
-    for p in todo form charts pictures; do start $p; page $p; shot $p-light; done
+    start $theme; page permissions; sleep 0.5; wtype -k Tab; sleep 0.2; shot permissions-$theme
   done
-  unset SAMPLE_THEME
-  start game; page game; shot game
-  wtype -k space; sleep 0.2; say "a game gets its keys" told 'Key("space")'
-  say "and needs no processor time while nothing changes: $(cpu 2) ms in 2 s" test "$(cpu 2)" -lt 5
-
+  export SAMPLE_THEME=gruvbox-light
+  for p in todo form charts pictures; do start $p-light; page $p; shot $p-light; done
+}
+wallpaper() {
   # Our own page about the wallpaper, in the real program.
-  kill $pid; wait $pid 2>/dev/null || true; export XDG_DATA_DIRS="$shots/none"
+  export XDG_DATA_DIRS="$shots/none"
   "$bin/launcher-ui" --seconds 30 --show > "$shots/real.log" 2>&1 & pid=$!; until_yes 10 mapped; sleep 0.5
   wtype wallpaper; sleep 0.4; wtype -k Return; sleep 1; wheel 999; shot wallpaper-wheel; sleep 1.5; shot wallpaper-later
   wheel -999; sleep 1.5; shot wallpaper
@@ -131,9 +139,18 @@ inside() {
   wtype -k Right; sleep 1.5; shot wallpaper-next; wtype -k Tab; sleep 0.3; wtype -k Right -k Right; sleep 1; shot wallpaper-slider
   wtype -k Escape; sleep 0.3; wtype wallpaper; sleep 0.4; wtype -k Return; sleep 1; "$bin/launcher" show zebra; sleep 0.5; shot wallpaper-prompt
   "$bin/launcher" quit
-  kill $watch
-  awk '$2 > one[$1] { one[$1] = $2 } $3 > all[$1] { all[$1] = $3 }
-    END { for (n in one) printf "memory of %s: one process up to %d MB, all at once up to %d MB\n", n, one[n] / 1024, all[n] / 1024 }' "$shots/memory"
+}
+
+inside() {
+  part=$1
+  umbriel msg cheatsheet-close >/dev/null 2>&1 || true
+  # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
+  wtype -s $((limit * 1000)) & sleep 0.2
+  swaybg -c '#5a7a6a' >/dev/null 2>&1 & sleep 0.3
+  memory & local watch=$!
+  "$part"
+  stop; kill $watch
+  echo "the end"
 }
 
 # Five times a second: the name, the most that one process has used until now, and what all of that name use at the moment. In KB, and what
@@ -143,7 +160,7 @@ memory() {
     ours | sed 's|.*|/proc/&/status|' | xargs -r awk '
       /^Name:/ { n = $2 } /^VmHWM:/ && $2 > most[n] { most[n] = $2 } /^VmRSS:/ { all[n] += $2 }
       END { for (n in most) print n, most[n], all[n] }' 2>/dev/null || true
-  done > "$shots/memory"
+  done > "$shots/memory-$part"
 }
 # Our programs below this script, and no other launcher on this computer.
 ours() {
@@ -153,10 +170,11 @@ ours() {
 }
 
 start() {
-  if [[ -n ${pid:-} ]]; then kill "$pid"; wait "$pid" 2>/dev/null || true; fi
+  stop
   log="$shots/$1.log"; "$bin/launcher-ui" --seconds 40 --show --sample "$shots/files" > "$log" 2>&1 & pid=$!
   until_yes 10 mapped; sleep 0.5
 }
+stop() { if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; }
 page() { wtype "page $1"; sleep 0.2; wtype -k Return; sleep 0.7; }
 click() { wlrctl pointer move -9999 -9999; wlrctl pointer move $(($1 * 4 / 5)) $(($2 * 4 / 5)); wlrctl pointer click left; } # a pixel of the screenshot
 wheel() { wlrctl pointer move -9999 -9999; wlrctl pointer move 768 400; wlrctl pointer scroll "$1" 0; sleep 0.3; }
@@ -173,15 +191,25 @@ cpu() { # milliseconds of processor time in so many seconds
   b=$(awk '{ s += $1 } END { print s }' /proc/$pid/task/*/schedstat); echo $(((b - a) / 1000000))
 }
 
-if [[ ${1:-} == inside ]]; then inside; echo "the end"; exit; fi
+if [[ ${1:-} == inside ]]; then inside "$2"; exit; fi
 
-export shots; shots=$(realpath -m "${1:-$TMPDIR/ui-pages}"); mkdir -p "$shots/files"
+export shots; shots=$(realpath -m "${1:-$TMPDIR/ui-pages}")
+for part in "${@:2}"; do [[ " ${parts[*]} " == *" $part "* ]] || { echo "no part “$part”, only: ${parts[*]}"; exit 2; }; done
+[[ $# -lt 2 ]] || parts=("${@:2}")
+mkdir -p "$shots/files"
 magick -size 1200x500 gradient:'#d9a441-#3a6ea5' "$shots/files/wide.png"
 magick -size 300x600 plasma:'#8ec07c-#282828' "$shots/files/tall.png"
 cp "$root/crates/ui/samples/too-large.png" "$shots/files/bomb.png" # 20000 x 9000 in 22 KB. Making it needs 3 GB of memory.
 printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$shots/nested.toml"
-"$root/tools/nested" -t 290 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
-grep -v '^the end$' "$shots/said" || true
-grep -q '^the end$' "$shots/said" || { echo "  FAIL  it stopped before the end"; exit 1; }
-echo "screenshots: $shots"
-! grep -q FAIL "$shots/said"
+failed=0
+for part in "${parts[@]}"; do
+  start=$SECONDS said="$shots/said-$part"
+  "$root/tools/nested" -t $limit -c "$shots/nested.toml" -- bash "$self" inside "$part" > "$said" 2>&1 || true
+  echo "$part, $((SECONDS - start)) s"
+  grep -v '^the end$' "$said" || true
+  grep -q '^the end$' "$said" || { echo "  FAIL  it stopped before the end"; failed=1; }
+  ! grep -q '^  FAIL' "$said" || failed=1
+done
+for part in "${parts[@]}"; do cat "$shots/memory-$part" || true; done 2>/dev/null | awk '$2 > one[$1] { one[$1] = $2 } $3 > all[$1] { all[$1] = $3 }
+  END { for (n in one) printf "memory of %s: one process up to %d MB, all at once up to %d MB\n", n, one[n] / 1024, all[n] / 1024 }'
+exit $failed
