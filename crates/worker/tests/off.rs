@@ -1,55 +1,12 @@
 //! What is switched off, or gone, does nothing any more, also when it was in the middle of something. Nothing here depends on how fast the
 //! computer is: the server on the web holds its answers until the launcher has said that the plugin is off.
 mod common;
-use common::{Launcher, folder, write};
+use common::{Launcher, Web, folder, wait, write};
 use launcher_core::State;
 use launcher_plugins::{Http, testing};
-use std::io::{Read, Write};
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering::SeqCst}};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering::SeqCst}};
 
 const ROUNDS: usize = 10;
-
-/// Keeps every request from the beginning, and answers none while it holds.
-#[derive(Default)]
-struct Web {
-    asked: Mutex<Vec<String>>,
-    hold: AtomicBool,
-}
-impl Web {
-    fn start() -> (Arc<Web>, Http) {
-        let (web, listener) = (Arc::new(Web::default()), std::net::TcpListener::bind("127.0.0.1:0").unwrap());
-        let (me, at) = (web.clone(), listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            for mut s in listener.incoming().flatten() {
-                let web = me.clone();
-                std::thread::spawn(move || {
-                    let mut b = [0; 2000];
-                    let n = s.read(&mut b).unwrap_or(0);
-                    let head = String::from_utf8_lossy(&b[..n]).into_owned();
-                    web.asked.lock().unwrap().push(head.split(' ').nth(1).unwrap_or_default().into());
-                    let start = Instant::now();
-                    while web.hold.load(SeqCst) && start.elapsed() < Duration::from_secs(5) {
-                        std::thread::sleep(Duration::from_millis(1));
-                    }
-                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
-                });
-            }
-        });
-        (web, Http::with_server(at))
-    }
-    fn count(&self, path: &str) -> usize {
-        self.asked.lock().unwrap().iter().filter(|p| *p == path).count()
-    }
-}
-
-fn wait(what: &str, done: impl Fn() -> bool) {
-    let start = Instant::now();
-    while !done() {
-        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
 
 const RIGHTS: &str = "[search]\nwhy = 'x'\n[permissions]\ninternet = { hosts = ['api.example.org'], why = 'x' }\n";
 
@@ -84,7 +41,7 @@ fn others(l: &Launcher) {
 /// A search holds on until the user has switched its plugin off. Its end must not start a worker for the next search.
 #[test]
 fn off_is_off() {
-    let (web, http) = Web::start();
+    let (web, http) = Web::start("ok");
     // Each start asks twice. The answer to the first comes when the plugin is off, so the second shows who still works then.
     let code = "for i = 1, 2 do http.get('https://api.example.org/started') end
         search(function(t) if t:find('plugin') then http.get('https://api.example.org/search') end return {} end)";
@@ -111,7 +68,7 @@ fn off_is_off() {
 /// Switched off in the one moment when a search has taken its worker and nobody could stop it.
 #[test]
 fn off_while_a_search_takes_its_worker() {
-    let (web, http) = Web::start();
+    let (web, http) = Web::start("ok");
     let l = launcher("late", "search(function(t) http.get('https://api.example.org/late') return {} end)", http);
     let mut late = vec![];
     for round in 0..ROUNDS {

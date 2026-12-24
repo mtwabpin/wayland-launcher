@@ -484,15 +484,24 @@ pub fn close(host: &Host, id: u64) {
 
 /// Keep the worker of an open page, and hand it what the user does until the page closes.
 pub fn stay(mut run: Run) {
-    let Some(events) = run.screen.page.as_mut().and_then(|p| p.events.take()) else { return };
-    let id = run.screen.page.as_ref().expect("just seen").id;
+    let Some((mut id, mut events)) = run.screen.page.as_mut().and_then(|p| Some((p.id, p.events.take()?))) else { return };
     let (host, plugin) = (run.host.clone(), run.plugin.clone());
     // What it writes to the log from now on isn't part of the command that opened the page.
     run.screen.write_to(Target::Later { engine: host.engine(), input: plugin.name().into(), source: Source::User, made: None });
     let (mut waiting, mut ticked) = (VecDeque::new(), Instant::now());
     let error = loop {
         // Closed by the plugin itself, or by what it did last.
-        let Some(every) = run.screen.page.as_ref().map(|p| p.every) else { return };
+        let Some(page) = run.screen.page.as_mut() else { return };
+        let every = page.every;
+        if let Some(new) = page.events.take() {
+            // It closed the page and opened another one. What the user did on the first is over, but if they closed it, that counts for both.
+            let gone = waiting.drain(..).chain(events.try_iter()).any(|m| matches!(m, Message::Event(PageEvent::Closed)));
+            (id, events) = (page.id, new);
+            if gone {
+                close(&host, id);
+                waiting.push_back(Message::Event(PageEvent::Closed));
+            }
+        }
         if waiting.is_empty() {
             let visible = host.engine().upgrade().is_some_and(|e| e.visible());
             let message = match every.filter(|_| visible) {
