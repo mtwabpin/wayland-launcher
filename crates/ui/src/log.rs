@@ -1,6 +1,6 @@
 //! The log below the prompt: newest entry first, as in the mockup. Every line of output is a row of its own, so that long output stays quick.
 use gpui_kit::{ListAlignment, ListOffset, ListState, Pixels, px};
-use launcher_core::{Block, Entry, EntryId, Line, Source, State};
+use launcher_core::{Block, Entry, EntryId, Item, Line, Source, State};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -87,7 +87,7 @@ impl Log {
         Row::Empty
     }
 
-    fn find(&self, id: EntryId) -> Result<usize, usize> {
+    pub fn find(&self, id: EntryId) -> Result<usize, usize> {
         self.entries.binary_search_by(|e| id.cmp(&e.id))
     }
 
@@ -123,6 +123,23 @@ impl Log {
         self.kept = Some(at);
         self.list.scroll_by(below);
         true
+    }
+
+    /// Scrolls no further than needed to show the start of an entry, or one of its items.
+    pub fn reveal(&mut self, entry: usize, item: Option<usize>) {
+        self.follow = None;
+        let mut row = self.starts[entry];
+        if let Some(n) = item {
+            let is_item = |row: &usize| matches!(self.row(*row), Row::Body(e, part) if matches!(self.entries[e].blocks[part.block], Block::List(_)));
+            row = (row..self.starts[entry + 1]).filter(is_item).nth(n).unwrap_or(row);
+        }
+        let view = self.list.viewport_bounds();
+        let seen = self.list.bounds_for_item(row).is_some_and(|r| r.top() >= view.top() && r.bottom() <= view.bottom());
+        if (entry, item) == (0, None) {
+            self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        } else if !seen {
+            self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
+        }
     }
 
     pub fn entry(&mut self, entry: Entry) {
@@ -194,6 +211,11 @@ impl Log {
 
 fn new_list(rows: usize) -> ListState {
     ListState::new(rows, ListAlignment::Top, px(700.))
+}
+
+/// What can be opened in an entry.
+pub fn items(entry: &Entry) -> impl Iterator<Item = &Item> {
+    entry.blocks.iter().flat_map(|b| if let Block::List(items) = b { items.as_slice() } else { &[] })
 }
 
 fn size(block: &Block) -> usize {

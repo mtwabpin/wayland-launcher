@@ -49,6 +49,8 @@ use xkbcommon::xkb;
 /// time, and once more when it is hidden. If it doesn't, the program ends, which gives everything back, and the next start is a fresh one.
 const ASK: Duration = Duration::from_secs(1);
 const LIMIT: Duration = Duration::from_secs(6);
+/// Nothing can answer while the first window loads the graphics, and without a graphics card that takes long.
+const LIMIT_FIRST: Duration = Duration::from_secs(30);
 /// If no window has taken the keyboard after this time, something is wrong and the user gets it back. The first window also loads the
 /// graphics, which took 2.5 seconds on a busy computer.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -56,7 +58,7 @@ const PATIENCE_FIRST: Duration = Duration::from_secs(15);
 /// The launcher key is usually one together with Super, and the first letters often come before Super is up again. The compositor would take
 /// them for its own shortcuts, and Super+Q may close a window. So as long as Super is still down its shortcuts are off, but not longer than
 /// this: then the launcher key closes the launcher again. We can't do that ourselves, since we never learn which key it is.
-const HELD: Duration = Duration::from_millis(600);
+pub const HELD: Duration = Duration::from_millis(600);
 
 pub enum Found {
     Key(Keystroke),
@@ -70,6 +72,8 @@ enum Order {
     Grab,
     Settle(mpsc::Sender<()>),
     Release,
+    Ready(mpsc::SyncSender<()>),
+    Warm,
 }
 
 /// The other end of the thread. Orders are carried out one after the other.
@@ -124,6 +128,16 @@ impl Keys {
         self.order(Order::Release);
     }
 
+    /// Answers as soon as what is typed comes to us, or at once when nothing is to be shown.
+    pub fn ready(&self, done: mpsc::SyncSender<()>) {
+        self.order(Order::Ready(done));
+    }
+
+    /// The graphics are loaded: from now on a window comes quickly, or something is wrong.
+    pub fn warm(&self) {
+        self.order(Order::Warm);
+    }
+
     /// Super is still down since the launcher was opened, a moment ago.
     pub fn held(&self) -> bool {
         self.held.load(Relaxed)
@@ -158,6 +172,9 @@ struct State {
     inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
     held: Arc<AtomicBool>,
     opened: Instant,
+    /// The compositor has given us the keyboard, and who waits for that.
+    got: bool,
+    waiting: Vec<mpsc::SyncSender<()>>,
     /// Since when we have the keyboard, until the window has it.
     since: Option<Instant>,
     patience: Duration,
@@ -223,6 +240,8 @@ impl State {
             inhibitor: None,
             held: keys.held.clone(),
             opened: Instant::now(),
+            got: false,
+            waiting: vec![],
             since: None,
             patience: PATIENCE_FIRST,
             shown: None,
@@ -251,11 +270,12 @@ impl State {
                     Order::Grab => self.grab(),
                     Order::Release => {
                         self.release();
-                        // Not while it still loads the graphics, which may take long.
-                        if self.shown.take().is_some() && self.asked.is_none() && self.patience != PATIENCE_FIRST {
+                        if self.shown.take().is_some() && self.asked.is_none() {
                             self.ask();
                         }
                     }
+                    Order::Ready(done) => self.waiting.push(done),
+                    Order::Warm => self.patience = PATIENCE,
                     Order::Settle(done) => {
                         // Everything the compositor sent us before it gave the keyboard to the window.
                         queue.roundtrip(self).ok()?;
@@ -271,6 +291,9 @@ impl State {
                     }
                 }
             }
+            if self.got || self.since.is_none() {
+                self.waiting.drain(..).for_each(|done| drop(done.try_send(())));
+            }
             if self.since.is_some_and(|s| s.elapsed() > self.patience) {
                 crate::trace("no window came");
                 self.release();
@@ -282,7 +305,7 @@ impl State {
             if self.answered.swap(false, Relaxed) {
                 self.asked = None;
             }
-            if self.asked.is_some_and(|a| a.elapsed() > LIMIT) {
+            if self.asked.is_some_and(|a| a.elapsed() > if self.patience == PATIENCE { LIMIT } else { LIMIT_FIRST }) {
                 launcher_core::complain("the window hangs, so the program ends to give the keyboard back");
                 crate::leave(1);
             }
@@ -326,8 +349,8 @@ impl State {
         crate::trace("grab");
         self.opened = Instant::now();
         self.since = Some(self.opened);
-        // Nothing can answer while the first window loads the graphics.
-        self.shown = Some(self.opened + if self.patience == PATIENCE_FIRST { PATIENCE_FIRST } else { ASK });
+        self.got = false;
+        self.shown = Some(self.opened + ASK);
         let outputs: Vec<_> = self.outputs.iter().map(|o| (Some(o.name), Some(o.output.clone()))).collect();
         let outputs = if outputs.is_empty() || self.viewporter.is_none() { vec![(None, None)] } else { outputs };
         for (i, (name, output)) in outputs.into_iter().enumerate() {
@@ -482,7 +505,10 @@ impl Dispatch<WlKeyboard, ()> for State {
                 let map = xkb::Keymap::new_from_string(&state.context, text, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS);
                 state.layout = map.map(|m| xkb::State::new(&m));
             }
-            wl_keyboard::Event::Enter { .. } => crate::trace("keyboard"),
+            wl_keyboard::Event::Enter { .. } => {
+                crate::trace("keyboard");
+                state.got = true;
+            }
             wl_keyboard::Event::Leave { .. } => crate::trace("keyboard gone"),
             wl_keyboard::Event::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {
                 if let Some(layout) = &mut state.layout {

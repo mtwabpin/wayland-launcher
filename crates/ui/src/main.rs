@@ -4,6 +4,7 @@ mod icons;
 mod keys;
 mod log;
 mod look;
+mod menu;
 mod page;
 mod panel;
 #[cfg(debug_assertions)]
@@ -112,6 +113,10 @@ fn main() {
     let wanted = Arc::new(AtomicBool::new(args.show));
     if args.show && let Some(keys) = &keys {
         keys.grab();
+        // Whoever started us types as soon as we listen.
+        let (ready, wait) = std::sync::mpsc::sync_channel(1);
+        keys.ready(ready);
+        let _ = wait.recv_timeout(Duration::from_millis(200));
     }
     let (engine, reports) = start(&args);
     let events = on_time(reports, wanted.clone(), keys.clone());
@@ -121,11 +126,12 @@ fn main() {
         gpui_kit::init(cx);
         look::fonts(cx);
         look::apply(&engine.config(), cx);
-        let panel = cx.new(|cx| Panel::new(engine, keyboard, keys, finds.clone(), wanted, cx));
+        let own = keys.clone();
+        let panel = cx.new(|cx| Panel::new(engine, keyboard, own, finds.clone(), wanted, cx));
         if args.show {
             panel::show(&panel, None, cx);
         } else {
-            panel::warm_up(cx);
+            panel::warm_up(keys, cx);
         }
         #[cfg(debug_assertions)]
         if let Some(seconds) = args.hang {
@@ -170,6 +176,10 @@ fn on_time(events: async_channel::Receiver<Event>, wanted: Arc<AtomicBool>, keys
     std::thread::spawn(move || {
         while let Ok(event) = events.recv_blocking() {
             let event = match event {
+                Event::Ready(done) => {
+                    keys.iter().for_each(|k| k.ready(done.clone()));
+                    continue;
+                }
                 Event::Toggle { .. } if wanted.load(Relaxed) => Event::Hide,
                 Event::Toggle { token } => Event::Show { token, text: None },
                 other => other,
