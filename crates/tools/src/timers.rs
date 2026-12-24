@@ -445,7 +445,7 @@ impl Timers {
                 },
                 action: Action::Fill(format!("timer stop {title}")),
                 more: vec![("Stop".into(), Action::Run(format!("timer stop {title}")))],
-                title: capital(&title), icon: Icon::Builtin("command".into()), kind: Kind::Command, matched: vec![], score: 0, provider: String::new(),
+                title: capital(&title), icon: Icon::Builtin("command".into()), kind: Kind::Command, matched: vec![], score: 0, choice: Default::default(), provider: String::new(),
             }
         };
         out.block(Block::List(all.iter().map(item).collect()));

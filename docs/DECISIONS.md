@@ -25,9 +25,22 @@ Choices made while building, one line each with the reason. The big ones (langua
   runs or shows up in the search that the user didn't choose, and an update of the launcher updates them.
 - **A plugin may ask for "any website"**, with a plain warning. The feed reader needs it, because the user adds the addresses. Computers in the
   user's own network stay out of reach.
+- **The question for permissions ignores keys and clicks for its first half second and has nothing focused**, so that nobody agrees by typing on
+  or by a double click. Enter alone never agrees.
+- **A plugin's page can't name a file or an address to show.** It hands over the bytes of a picture, or the text of a shader. A path would let it
+  show files it may not read.
+- **The log works by keyboard:** Down from the empty prompt goes into it, Enter takes a line back, Tab reaches what is in an entry, Ctrl+C copies or
+  stops, Del removes, Esc goes back.
+- **The right arrow at the end of the line, or the right mouse button, lists what else can be done** with a result.
+- **The currency plugin fetches all rates at once** and calculates here, so that the service doesn't learn what is converted. The rates are
+  Frankfurter's blend of many central banks: about 200 currencies instead of the European Central Bank's 30.
+- **The weather doesn't show up while typing**, only as a command: otherwise the plugin would see everything that is typed.
 
 ## How it is built
 - **At most 14 plugin workers at once, 64 MB each**, with separate places for commands, searches and timers: timers that hang can't block a command.
+- **A result says how sure Enter has to be** (`Item::choice`): chosen by itself, only by hand, or only after a quarter of a second on the
+  screen. A word in the description of a command is no reason to run it, and what can't be undone must not happen to somebody who types
+  ahead. A plugin can't say this about its own results.
 - **Pages carry the bytes of a picture, not its path:** a path could point to another file by the time the window opens it.
 - **The branch `release` is moved by hand**, after a version was tested and is in the cache.
 - **The wallpaper stays when the launcher ends**, and the next one finds it again: it isn't part of the window.

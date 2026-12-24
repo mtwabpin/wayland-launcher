@@ -26,6 +26,13 @@ inside() {
   say "Esc closes the page, and says so once" test "$(grep -c '^page Closed' "$log")" = 1
   shot closed; say "and the window stays" mapped
 
+  # The same while the window opens: what is typed early waits for it.
+  wtype 'later page permissions'; sleep 0.2; wtype -k Return; until_yes 3 not mapped
+  for i in $(seq 25); do wtype -k Return -k Tab -k space; sleep 0.05; done; until_yes 3 mapped; sleep 0.3
+  say "nor while the window opens with a question" test "$(grep -c '^page Submit' "$log")" = 1
+  click 505 545; sleep 0.3; shot permissions-click
+  say "a click on Allow agrees" test "$(grep -c '^page Submit' "$log")" = 2
+
   start todo; page todo; shot todo
   wtype dent; sleep 0.3; shot todo-search
   wtype -k Return; sleep 0.2; say "Enter in the search takes the first one" told 'Row { card: "tasks", row: "call", button: None }'
@@ -39,13 +46,15 @@ inside() {
   wtype Bread; sleep 0.5; say "then the field is empty, with the focus" told 'value: String("Bread")'
   wtype -M ctrl -k Tab -m ctrl; sleep 0.3; say "Ctrl Tab" told 'Tab(1)'; shot todo-tab
   wtype -k Tab -k Tab -k Return; sleep 0.2; say "the button of the page" told 'Button("clear")'
+  say "it can hide the window" until_yes 2 not mapped; until_yes 3 mapped; sleep 0.4; shot todo-again
+  wtype -M shift -k Tab -k Tab -m shift; wtype s; sleep 0.5; say "the page is still there, and so is what was typed" told 'String("Breads")'
 
   start form; page form; shot form
   wtype -k Tab -k Down; wtype -k Down; wtype -k Tab -k Right; sleep 0.2
   say "right in a choice" told 'field: "size", value: String("Large")'; shot form-choice
   wtype -k Tab -k Left -k Left -k Left -k Tab -k Right -k Prior -k Tab -k Left; sleep 0.3; shot form-slider
   say "a long choice, a date and a slider" told 'String("Time zone number 30")' 'String("2026-12-25")' 'Number(0.35)'
-  wtype -k Tab -k space -k Tab; sleep 0.3; shot form-end
+  wtype -k Tab -k space -k Tab -k Return; sleep 1.5; shot form-end; say "without dialogs for files the page stays" mapped
   wtype /tmp/x; wtype -k Return; sleep 0.3
   say "all values" told 'Submit .*"loud": Bool(true), "name": String("Ada"), .*"photo": String("/tmp/x")'
   wtype -k Escape; sleep 0.3; wtype fi; sleep 0.3; shot after; say "typing goes to the prompt again" mapped
@@ -57,6 +66,8 @@ inside() {
   start pictures; page pictures; sleep 1; shot pictures
   wtype -k Right; sleep 0.2; say "the next picture" told 'Select { card: "walls", index: 3 }'
   wtype -k Return; sleep 0.2; say "Enter chooses it" told 'Row { card: "walls", row: "t3", button: None }'
+  click 510 290; sleep 0.2; say "a click takes one" told 'Select { card: "walls", index: 0 }'
+  click 510 290; sleep 0.2; say "and another click chooses it" told 'Row { card: "walls", row: "t0", button: None }'
   wtype -k Next -k Next; sleep 0.3; shot pictures-end
   start shaders; page shaders; sleep 2; shot shaders1; sleep 0.5; shot shaders2
   say "a shader moves" not cmp -s "$shots/shaders1.png" "$shots/shaders2.png"
@@ -74,6 +85,7 @@ start() {
   until_yes 10 mapped; sleep 0.5
 }
 page() { wtype "page $1"; sleep 0.2; wtype -k Return; sleep 0.7; }
+click() { wlrctl pointer move -9999 -9999; wlrctl pointer move $(($1 * 4 / 5)) $(($2 * 4 / 5)); wlrctl pointer click left; } # a pixel of the screenshot
 told() { local what; for what in "${@:-.}"; do grep -qE "^page .*$(sed 's/[(){}]/\\&/g' <<< "$what")" "$log" || return 1; done; }
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
 not() { ! "$@"; }
@@ -92,7 +104,7 @@ magick -size 1200x500 gradient:'#d9a441-#3a6ea5' "$shots/files/wide.png"
 magick -size 300x600 plasma:'#8ec07c-#282828' "$shots/files/tall.png"
 magick -size 20000x9000 xc:red "$shots/files/bomb.png"
 printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$shots/nested.toml"
-"$root/tools/nested" -t 120 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
+"$root/tools/nested" -t 170 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
 grep -v '^the end$' "$shots/said" || true
 grep -q '^the end$' "$shots/said" || { echo "  FAIL  it stopped before the end"; exit 1; }
 echo "screenshots: $shots"

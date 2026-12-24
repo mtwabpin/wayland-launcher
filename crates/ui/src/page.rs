@@ -330,8 +330,10 @@ fn make(name: Name, text: String, hint: String, many: bool, window: &mut Window,
             _ => {}
         }
     }
+    let end = text.len();
     if many {
         let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(hint).default_value(text));
+        input.update(cx, |i, cx| i.set_selected_range(end..end, cx));
         let events = cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
             let text = input.read(cx).value();
             heard(this, &name, event, text, cx);
@@ -339,6 +341,7 @@ fn make(name: Name, text: String, hint: String, many: bool, window: &mut Window,
         Text { input: Field::Many(input), _events: events }
     } else {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(text));
+        input.update(cx, |i, cx| i.set_selected_range(end..end, cx));
         let events = cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
             let text = input.read(cx).value();
             heard(this, &name, event, text, cx);

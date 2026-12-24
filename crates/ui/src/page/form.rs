@@ -83,7 +83,7 @@ impl Panel {
                 let track = track.child(self.page_pointer(stop, move |s, x| s.slide(c, f, x), cx));
                 let head = div().flex().justify_between().child(field.label.clone());
                 let head = head.child(div().font_family(MONO).text_color(look.dim).child(short(value)));
-                let track = div().relative().child(track).children(ring(open, stop, 8., &look));
+                let track = div().relative().mt(px(5.)).child(track).children(ring(open, stop, 8., &look));
                 return div().text_size(px(14.)).child(head).child(track).children(about()).into_any_element();
             }
         };
@@ -99,7 +99,9 @@ impl Panel {
                 Textarea::new(input).appearance(false).px_0().h(px(height)).text_size(px(16.)).into_any_element()
             }
         });
-        boxed(open, stop, look).px(px(12.)).min_h(px(44.)).items_center().w_full().children(text).into_any_element()
+        // Several lines bring some space of their own.
+        let side = if open.state.typing(stop) == Some(true) { 2. } else { 12. };
+        boxed(open, stop, look).px(px(side)).min_h(px(44.)).items_center().w_full().children(text).into_any_element()
     }
 }
 

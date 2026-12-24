@@ -49,7 +49,7 @@ impl Panel {
         let row = (!buttons.is_empty()).then(|| {
             let one = |(i, b): (usize, &Button)| self.page_button(open, Stop::Button(i), &b.label, b.tone, false, &look, cx);
             let all: Vec<_> = buttons.iter().enumerate().map(one).collect();
-            div().flex_none().flex().flex_wrap().gap(px(8.)).px(px(18.)).pb(px(14.)).children(all)
+            div().flex_none().flex().flex_wrap().gap(px(8.)).px(px(18.)).py(px(12.)).border_t_1().border_color(look.line).children(all)
         });
         div()
             .track_focus(&open.focus)
@@ -348,7 +348,10 @@ fn grow(mut cell: Div, part: f32) -> Div {
 
 fn foot(state: &State, look: &Look) -> impl IntoElement + use<> {
     let page = &state.page;
-    let named: Vec<(String, &str)> = page.keys.iter().map(|(k, t)| (key_name(k), t.as_str())).collect();
+    // While something is typed, a letter is a letter.
+    let typing = state.focus.is_some_and(|s| state.typing(s).is_some());
+    let named: Vec<(String, &str)> =
+        page.keys.iter().filter(|k| !typing || k.0.starts_with("ctrl-")).map(|(k, t)| (key_name(k), t.as_str())).collect();
     let mut all = vec![("Esc", "back to the prompt")];
     all.extend(state.hint());
     all.extend(named.iter().map(|(k, t)| (k.as_str(), *t)));

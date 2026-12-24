@@ -72,7 +72,7 @@ impl Panel {
         let all = tiles.iter().enumerate().map(|(i, tile)| {
             let on = selected == Some(i);
             let image = open.pictures.get(&picture::tile(card, &tile.id)).and_then(|p| p.image.clone());
-            let image = image.map(|p| img(p).size_full().rounded(px(7.)).object_fit(ObjectFit::Cover));
+            let image = image.map(|p| img(p).w(px(w)).h(px(h)).rounded(px(7.)));
             let title = div().px(px(2.)).flex().gap(px(6.)).child(div().flex_1().min_w_0().truncate().child(tile.title.clone()));
             let note = (!tile.note.is_empty()).then(|| div().flex_none().text_size(px(13.)).text_color(look.accent).child(tile.note.clone()));
             let edge = match (on, focused) {
