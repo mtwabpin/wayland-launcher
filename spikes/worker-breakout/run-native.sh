@@ -18,8 +18,8 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$build/target}"
 
 # --- the real worker, for the attacker-A section --------------------------------------------------
 if [ -z "${WORKER_BIN:-}" ]; then
-  echo "building $root#worker (cached after first time) ..." >&2
-  if out=$(nix build --no-link --print-out-paths --max-jobs 1 --cores "$jobs" "$root#worker" 2>/dev/null); then
+  echo "building $root#spike-worker (cached after first time) ..." >&2
+  if out=$(nix build --no-link --print-out-paths --max-jobs 1 --cores "$jobs" "$root#spike-worker" 2>/dev/null); then
     WORKER_BIN="$out/bin"
   else
     echo "WARN: could not nix-build the worker; attacker-A section will be skipped." >&2

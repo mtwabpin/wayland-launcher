@@ -11,7 +11,7 @@ pub fn outside(event: &Event) {
 /// Call `Engine::end` at the very end.
 pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::Error> {
     let claim = server::claim("")?;
-    let providers: Vec<Arc<dyn Provider>> = vec![Arc::new(launcher_tools::Tools), Arc::new(launcher_apps::Apps::new())];
+    let providers: Vec<Arc<dyn Provider>> = vec![Arc::new(launcher_tools::Tools::default()), Arc::new(launcher_apps::Apps::new())];
     let (engine, events) = Engine::new(Config::default(), Arc::new(Memory::default()), providers);
     server::start(claim, &engine)?;
     Ok((engine, events))
