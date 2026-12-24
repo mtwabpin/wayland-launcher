@@ -124,7 +124,7 @@ impl Provider for Tools {
             info("date", "[<date>]", "A date, or a sum with dates: next friday, today + 3 weeks, days until 24 dec"),
             info("time", "[<city>]", "The time here or in another place: time tokyo, 15:00 london in new york"),
             info("timer", "[<length> [<name>] | stop [<name>]]", "Count down in the log: timer 10m tea. Alone, it lists all timers and reminders"),
-            info("remind", "<when> <what>", "A notification at a time: remind 15:30 call, remind tomorrow 9:00 water the plants"),
+            info("remind", "<when> <what>", "A notification at a time: remind 15:30 call, remind tomorrow 9:00 rent"),
             info("stopwatch", "[<name>]", "Count up until you stop it"),
         ]
     }
