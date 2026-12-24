@@ -93,7 +93,7 @@ yes "and the old one stays" '.screens[0].shader=="light"' '.screens[0].shader'; 
 e=$("$wall" set nosuch 2>&1); check "unknown name" "$(grep -c nosuch <<< "$e")" "$e"
 "$wall" set color:#204060; sleep 1; picture color; check "a plain colour" "$(magick "$HOME/color.png" -format '%[fx:int(255*p{99,99}.r)==32&&int(255*p{99,99}.b)==96]' info:)" "$(magick "$HOME/color.png" -format '%[pixel:p{99,99}]' info:)"; still "draws once, then stops"
 "$wall" set windows; sleep 1.2; still "a still scene stops"; picture w1; "$wall" set windows --param d1=0 --param d2=0 --param d3=0; sleep 0.3; picture w2; check "a parameter changes the picture at once" "$(differs w1 w2) > 0.0005" "differs by $(differs w1 w2)"; still "and stops again"
-"$wall" set black-hole --param disc=5; "$wall" set contour; "$wall" power --max-fps 60 --idle 0; sleep 1; sample 2; check "@fps 10 wins over a limit of 60" "$n >= 19 && $n <= 21" "$n frames in 2 s"
+"$wall" set black-hole --param disc=5; "$wall" set contour; "$wall" power --max-fps 60 --idle 0; sleep 1; moving "@fps 10 wins over a limit of 60" 9 11
 magick -size 1200x300 gradient:orange-navy "$HOME/photo.png"; "$wall" set "photo:$HOME/photo.png"; sleep 1.2; picture photo; picture_ok=$(magick "$HOME/photo.png" -format '%k' info:); check "a photo" "$picture_ok > 100" "$picture_ok colours"; still "a photo stands still"
 echo '{"do":"dance"}' > /dev/null; for m in '{"do":"dance"}' 'x' '{"do":"set"}' "$(head -c 100000 /dev/zero | tr '\0' x)"; do e=$("$wall" send "$m" 2>&1) && echo "FAIL  accepted ${m:0:20}"; done; yes "bad messages do no harm" '.screens|length==1' '.screens|length'
 stop ;;
@@ -163,7 +163,7 @@ picture p1; echo "theme light" >&3; sleep 2; picture p2; check "follows the them
 echo "      $(say '?wallpaper koi' | cut -c1-150)"; echo "      $(say 'wallpaper dance')"; say "wallpaper $HOME/bad.jpg" | sed 's/^/      /'
 t=$(say "shader list" | tail -n +2 | wc -l); check "a list with small pictures" "$t >= 14 && $(ls "$XDG_CACHE_HOME/launcher/shaders" | wc -l) >= 13" "$t shaders, $(ls "$XDG_CACHE_HOME/launcher/shaders" | wc -l) pictures"
 check "found with its picture" "$(say '?koi' | grep -c 'File(')" "$(say '?koi' | head -1 | cut -c1-60)"
-check "mistakes in plain words" "$(say "wallpaper nope" | grep -c 'There is no wallpaper called “nope”') == 1 && $(say "wallpaper /nowhere/a.png" | grep -c "Can't show /nowhere/a.png: this file doesn't exist") == 1" "$(say "wallpaper /nowhere/a.png" | tail -1 | cut -c1-120)"
+check "mistakes in plain words" "$(say "wallpaper nope" | grep -c 'failed: There is no wallpaper called “nope”') == 1 && $(say "wallpaper /nowhere/a.png" | grep -c "failed: Can't show /nowhere/a.png: this file doesn't exist") == 1" "$(say "wallpaper /nowhere/a.png" | tail -1 | cut -c1-120)"
 say "shader export contour -o $HOME/image.png" > /dev/null; check "an image of the monitor's size" "$(magick identify "$HOME/image.png" 2>&1 | grep -c 1920x1080)" "$(magick identify -format '%wx%h' "$HOME/image.png" 2>&1)"
 magick -size 300x200 xc:orange "$HOME/p.png"; say "wallpaper rain photo=$HOME/p.png" > /dev/null; sleep 1; picture rp; check "a shader over a photo" "$(magick "$HOME/rp.png" -resize 1x1! -format '%[fx:r>0.4&&r>2*b]' info:)" "mean $(magick "$HOME/rp.png" -resize 1x1! -format '%[pixel:p{0,0}]' info:)"; say "wallpaper koi" > /dev/null
 echo open >&3; until_is "open again" '.paused==["panel"]' '.paused'; kill -9 $who; wait $who 2>/dev/null; exec 3>&-
