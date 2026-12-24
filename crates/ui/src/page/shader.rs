@@ -85,8 +85,11 @@ impl Panel {
                 }
                 if s.scene != scene {
                     s.problem = problem;
-                    if let Some(p) = s.preview.as_ref().filter(|_| s.problem.is_none()) {
-                        p.show(&scene);
+                    if let Some(p) = s.preview.as_ref().filter(|_| s.problem.is_none())
+                        && p.show(&scene)
+                        && let Some(old) = s.image.take()
+                    {
+                        cx.drop_image(old, None); // It shows another shader. The next one is there in a moment.
                     }
                     s.scene = scene;
                 }
@@ -146,6 +149,9 @@ fn start(card: String, cx: &mut Context<Panel>) -> Task<()> {
                     });
                     let Some(image) = image.await else { continue };
                     change(&panel, &card, cx, |s| {
+                        if !s.preview.as_ref().is_some_and(Preview::right) {
+                            return Some(image); // Of the shader before.
+                        }
                         (s.fresh, s.problem) = (true, None);
                         s.image.replace(image)
                     })
