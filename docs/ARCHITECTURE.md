@@ -4,14 +4,32 @@ For somebody who wants to read the code. What the program can do is in the [READ
 [LEARN-RUST.md](LEARN-RUST.md).
 
 Names like `Engine::search` are types and functions, names like `core/engine.rs` are files: `crates/core/src/engine.rs`. This text names no line
-numbers, because they move.
+numbers, because they move. Mind the capital letter: `panel::show` is a function in the file `panel.rs`, `Panel::opened` belongs to the type `Panel`.
 
 ## The idea in one minute
 - The launcher is a program that **waits in the background** and opens a window when a key is pressed.
 - In its middle is the **engine**. It knows no app, no calculator and no wallpaper. It only knows **providers**: parts that can answer a search and
-  run commands. Apps are one provider, the calculator is in another, all plugins together are one more.
-- The window asks the engine and listens to its **events**. It never calls a provider, and no provider draws anything.
+  run commands. There are nine: the launcher's own commands, tools, apps, windows, controls (sound, media, network, session), the clipboard, files,
+  wallpapers, and all plugins together as one.
+- The window asks the engine and listens to its **events**. It never calls a provider itself, and no provider draws anything.
 - Everything that could crash or be hostile runs in **another process**: plugins and everything that draws shaders.
+- The code is divided into 13 **crates**, Rust's word for a library or a program. Each crate and each plugin needs exactly one `.toml` file, and that is
+  why there are so many ([more below](#why-there-are-so-many-toml-files)).
+
+**Words that come up everywhere:**
+
+| Word | Meaning here |
+|---|---|
+| `Item` | One result in the list under the prompt, such as an app |
+| `Entry` | One line that you ran, with everything that came out of it |
+| log | All entries, the newest first, as the window shows them. Not a file with messages for programmers |
+| `Page` | What fills the window instead of the log: settings with sliders, the gallery. It consists of **cards**, and is only data, not drawing |
+| `Event` | What the engine tells the window: new results, a changed entry, "hide" |
+| token | A one-time permission from the compositor. Whoever has it may take the focus |
+| `Mutex` | A lock around a value. Only the thread that holds the lock gets at the value |
+| `Arc` | A pointer that several owners share. The value is freed when the last one lets go |
+| a panic | Rust's word for a crash that the program causes itself, for example by reading past the end of a list |
+| dropped | Rust frees a value at the end of its life, and may run code then. (A "drop" with a number is something else: a version that the owner tries) |
 
 ## The processes
 
@@ -29,14 +47,14 @@ flowchart LR
 |---|---|---|---|
 | `launcher` | `cli` | milliseconds | It runs on each press of the key. Without a window library it starts at once, sends one message and ends |
 | `launcher-ui` | `ui` | the whole session | A window that is loaded already opens in a tenth of a second. Loading everything for each press would take much longer |
-| `launcher-worker` | `worker` | one run, or as long as the plugin's page is open | Plugins are code of others. The kernel can lock up a process, but not a part of one |
+| `launcher-worker` | `worker` | one run, or as long as the plugin's page is open | Plugins are code of others. The kernel can fence in a process, but not a part of one |
 | `launcher-wallpaper` | `wallpaper` | `run`: while there is a wallpaper. The others: for one job | A crash in the graphics driver ends this process and not the launcher. It stays when the launcher ends |
 
-`launcher-wallpaper` is one program with several jobs, chosen by its first word: `run` (the wallpaper), `preview` (moving pictures for the gallery),
-`thumbs` and `export` (pictures as files), `try` (compiles a stranger's shader with a limit for memory and time), `monitors`.
+`launcher-wallpaper` has several jobs, chosen by its first word: `run` is the wallpaper, `preview` makes the moving pictures of the gallery. The others
+are in its `main.rs`.
 
 ## The crates
-A **crate** is what Rust compiles as one piece: a library or a program. Ours are all in `crates/`.
+A crate is what Rust compiles as one piece. Ours are all in `crates/`.
 
 ```mermaid
 flowchart TD
@@ -56,7 +74,7 @@ drawn: `ui` and `app` use `core` directly as well, and the tests of `worker` use
 
 | Crate | What it does | What it must not know | Open first |
 |---|---|---|---|
-| `core` | What all parts share: the types (`Item`, `Entry`, `Page`), the `Provider` trait, the engine, the log on disk, the settings, the messages between processes | GPUI, Wayland, any single provider | `provider.rs`, then `item.rs` |
+| `core` | What all parts share: the types (`Item`, `Entry`, `Page`), the `Provider` trait, the engine, the log on disk, the settings, the messages between processes | GPUI, Wayland, what the providers do. It has only one itself, the launcher's own commands (`commands.rs`) | `provider.rs`, then `item.rs` |
 | `cli` | The command `launcher`. Turns words into one `Request` and prints the answer. Starts `launcher-ui` when nobody listens | The engine, everything about windows | `main.rs` |
 | `app` | Puts the parts together: makes all providers, opens the log, starts the engine and the socket. One file | How anything looks | `lib.rs` |
 | `ui` | The window: prompt, results, log, pages. The only crate that uses GPUI, the library for windows | How a search works, what a plugin is | `main.rs`, then `event` and `show` in `panel.rs` |
@@ -72,23 +90,49 @@ drawn: `ui` and `app` use `core` directly as well, and the tests of `worker` use
 
 Three of them are small on purpose. `wire` is apart because the worker runs strangers' code and shall contain as little as possible. `app` is apart
 so that the whole launcher can be tested without a window (`crates/app/tests`). `cli` is apart so that the key doesn't have to load the window's
-libraries.
+libraries. A crate isn't the same as a provider: `desktop` has three of them.
+
+**Why 13 and not 3?** A border between crates is one that the compiler guards. What isn't in a crate's list of libraries can't be used there, not even
+by accident: so no provider can touch the window, and the plugin process can't reach the settings. It also keeps testing short, because a change
+in `tools` doesn't compile the window again. Whether each border is in the right place was looked at by three reviewers:
+[ARCHITECTURE-REVIEW.md](ARCHITECTURE-REVIEW.md).
+
+## Why there are so many `.toml` files
+TOML is only a way of writing settings, like JSON or INI. Four different programs read the 31 files here:
+
+| Files | How many | Read by | What for |
+|---|---|---|---|
+| `Cargo.toml` at the top | 1 | Cargo, Rust's build tool | The **workspace**: which crates belong together, and versions that all share |
+| `crates/*/Cargo.toml` | 13 | Cargo | One for each crate, always. Its name, and which libraries it uses. A crate can't exist without it |
+| `nix/gpui/Cargo.toml` | 1 | Cargo, called by Nix | A crate without code. It names only GPUI, so that Nix compiles it once (20 minutes) and keeps the result while our code changes |
+| `plugins/*/plugin.toml` | 5 | the launcher (`plugins/manifest.rs`) | What each plugin is called, adds and wants to be allowed. One for each plugin, also for those that you write |
+| `tools/nested.toml`, `crates/wallpaper/tests/nested.toml` | 2 | Umbriel, the compositor | Settings for the test compositor without a screen: size, scale, blur. Your own session never reads them |
+| `spikes/**` | 9 | Cargo, `rustfmt`, Umbriel | Prototypes from the first day, when the risky parts were tried out. The launcher doesn't use them |
+
+So the number comes from one rule: **each crate and each plugin has exactly one.** With 13 crates and 5 plugins that makes 18.
+
+Two more kinds aren't in the repository, because they are yours: `~/.config/launcher/config.toml` and `themes/*.toml` beside it (`core/settings.rs`). The
+launcher only reads them. `Cargo.lock` is TOML too, without the ending: Cargo writes down there which version of each library was used.
 
 ## What happens when …
+Keep the code open beside this. Where a step names only a type, its file is in the step before.
 
 ### … the launcher key is pressed
 1. The compositor runs `launcher toggle`. `main` and `run` in `cli/main.rs` make a `Request::Toggle` out of it, and `open` sends it.
 2. `Connection::open` in `core/ipc.rs` connects to the socket. If nobody listens, `start` in `cli/main.rs` starts `launcher-ui --show` and waits until it
-   does.
+   does. In that case `main` in `ui/main.rs` takes the keyboard and calls `panel::show` itself, and it goes on with step 7. Steps 3 to 6 are for a
+   launcher that is running already.
 3. In `launcher-ui` the thread `socket` accepts (`Claim::serve` in `core/server.rs`). A thread `client` reads the line, and `answer` turns it into
-   `Event::Toggle`, followed by `Event::Ready`: "say when the keyboard is there".
+   `Event::Toggle`, followed by `Event::Ready`: "say when the keyboard is there". `Engine::send` puts both into a channel. The other end of it came out of
+   `Engine::new`, and `main` in `ui/main.rs` has it.
 4. `on_time` in `ui/main.rs`, a thread of its own, gets the event before the window does. `wanted::decide` turns "toggle" into "show" or "hide".
 5. For "show" it calls `Keys::grab` (`ui/keys.rs`). A second, tiny Wayland client takes the keyboard with an invisible surface. The real window needs
    about a tenth of a second, and what is typed meanwhile must not be lost. As soon as the keyboard is there, `Ready` is answered and the command
    `launcher` ends.
 6. The event reaches the window's thread through `ui/queue.rs`. `panel::event` calls `panel::show`, which opens the window with GPUI.
-7. `Panel::opened` makes the input field, tells the engine (`Engine::opened`, so that providers can look for new apps) and starts a search for the empty
-   prompt: the most used apps. Keys that were caught early go into the prompt, and `Panel::settle` hands the keyboard over to the window.
+7. `Panel::opened` makes the input field, tells the engine (`Engine::opened`, so that providers can look for new apps) and calls `Panel::fill` with
+   an empty text. That ends in `Panel::changed`, which starts a search like any letter does: the most used apps. Keys that were caught early go into the
+   prompt, and `Panel::settle` hands the keyboard over to the window.
 
 ### … a letter is typed
 1. GPUI gives the letter to the input field, which reports `InputEvent::Change`. `Panel::changed` calls `Engine::search` and remembers the number
@@ -97,29 +141,31 @@ libraries.
    queue.
 3. Each provider has a thread `search-0`, `search-1`, … that takes the query and calls `Provider::search`. A provider that is at work can ask
    `query.cancelled()`, whether another letter has come.
-4. `Shared::answer` collects the results. As soon as all quick providers are there, `Shared::show` sorts them by `score` and sends `Event::Results`. The thread
+4. `Shared::answer` collects the results. As soon as all quick providers are there, `Shared::show` (also in
+   `core/engine.rs`) sorts them by `score` and sends `Event::Results`. The thread
    `patience` does the same after 50 ms without those that are late. A slow provider (`Provider::slow`, only the plugins) updates the list when it is ready.
 5. `Panel::results` drops everything that doesn't carry the newest number. That is the whole protection against late answers.
 6. `Panel::render` describes the new picture, and GPUI draws it.
 
 ### … Enter starts an app
-1. `Panel::key` gets the key, `Panel::enter` decides: run the highlighted result, or the line as it was typed? If the results aren't there yet, `Panel::wait`
-   keeps the key for at most half a second.
+1. `Panel::key` gets the key. If the results aren't there yet, `Panel::wait` keeps it for at most half a second. Then `Panel::enter` decides: run
+   the highlighted result, or the line as it was typed?
 2. `Panel::activate` leaves the window's thread at once: a background task asks the compositor for a token (`Panel::token`), with which the app may come to
    the front, and calls `Engine::activate`.
 3. The `Item` carries an `Action`. For an app it is `Action::Activate` with a little JSON that names the app, never the command. A new thread calls
    `Provider::activate` of the provider that made the item.
-4. `Apps::activate` in `apps/lib.rs` finds the app in its list, `Inner::open` takes the command that its desktop file gives, and `start::detached` in `apps/start.rs` starts it:
-   two forks, so that the app belongs to the system and not to the launcher.
+4. `Apps::activate` in `apps/lib.rs` finds the app in its list, `Inner::open` takes the command that its desktop file gives, `start_app`
+   prepares it, and `start::detached` in `apps/start.rs` starts it: two forks, so that the app belongs to the system and not to the launcher.
 5. `Ok(After::Hide)` becomes `Event::Hide`, and the window closes. An error becomes an entry in the log (`Engine::failure`), and the window stays.
 6. How often each app was opened is written to a small file afterwards, on a thread of its own (`Inner::remember`).
 
-A line that is a command goes another way: `Engine::submit_with` makes an entry in the log and a thread, `run_line` in `core/engine.rs` takes the
-line apart (`&&`, `|`, aliases), and `Provider::run` writes its result into an `Output`. Each change reaches the window as `Event::Entry` or `Event::Lines`.
+A line that is a command goes another way: `Engine::submit_with` makes an entry in the log and a thread, `run_text` in `core/engine.rs` takes the
+line apart (`&&`, `|`, aliases), and `run_command` finds the provider for each part. Its `Provider::run` writes the result into an `Output`. Each change
+reaches the window as `Event::Entry` or `Event::Lines`.
 
 ### … a plugin runs on a timer
-1. The thread `plugins` (`Background::work` in `plugins/background.rs`) sleeps until the next timer is due, somebody saves a plugin or somebody
-   rings. Without a plugin that has a timer it sleeps without an end.
+1. The thread `plugins` (`Background::work` in `plugins/background.rs`) sleeps until the next timer is due, a plugin's file is saved, or another
+   thread wakes it. Without a plugin that has a timer it sleeps without an end.
 2. `Background::timers` looks up in the database when each timer ran last and queues those that are due. `run_jobs` gives each a thread, four at the
    same time at most (`places.rs`).
 3. `Run::new` in `run.rs` asks the thread `plugin-starter` for a worker. `Worker::start` in `process.rs` makes the new process, already without network
@@ -134,21 +180,31 @@ line apart (`&&`, `|`, aliases), and `Provider::run` writes its result into an `
 Both sides count time and memory. The worker does it for a clear message, the launcher for the case that the worker lies.
 
 ### … a wallpaper is chosen
-1. `wallpaper` and Enter: `Shaders::run` in `shader/provider.rs` calls `open_page`. It builds a `Page` out of cards (`shader/page.rs`) and sends it with `Engine::page`.
-   The window shows it like a plugin's page. It knows nothing about wallpapers.
+1. `wallpaper` and Enter: `Shaders::run` in `shader/provider.rs` calls `open_page`. It builds a `Page` out of cards (`shader/page.rs`) and sends it with
+   `Engine::page`. The window shows it like a plugin's page. It knows nothing about wallpapers.
 2. The moving preview is a card with the text of a shader. `ui/page/shader.rs` starts `launcher-wallpaper preview` for it (`shader/preview.rs`) and gets finished
    pictures.
 3. Enter or "Use" comes back as `PageEvent`. `Shared::page_event` calls `wish` and `put`: only the newest wish for a monitor counts, since a slider
    sends many.
-4. `Shared::show` starts the wallpaper process if there is none (`ensure`) and sends `Wallpaper::Set` over its socket.
+4. `Shared::show` (this `Shared` is the one in `shader/provider.rs`) starts the wallpaper process if there is none (`ensure`) and sends `Wallpaper::Set`
+   over its socket.
 5. In that process `App::answer` in `wallpaper/app.rs` gives the shader to the thread `compiler`. For a shader that isn't ours, `Renderer::compile`
    first puts a limit on every loop (`guard.rs`) and then tries it in a separate process with limits (`check.rs`).
 6. When it is ready, `App::compiled` saves the choice in `wallpaper.json` and shows it. From then on `wallpaper/view.rs` and `pace.rs` decide when each monitor
    gets its next picture, and `governor.rs` slows down what is too heavy.
 
+## The other folders
+| Folder | What is in it |
+|---|---|
+| `plugins/` | The five plugins that come with the launcher, in Lua |
+| `nix/` | The package, the NixOS and Home Manager module, and their tests |
+| `tools/` | Scripts: `build`, `nested` (a compositor for tests), `e2e` (one run through everything), `drop` (a version to try), `scan-private` |
+| `docs/` | This text, the plan, the decisions, how to write plugins, and the first drawing of the window (`mockup/`) |
+| `spikes/` | See above |
+
 ## Who does what at the same time
 Rust checks at compile time that two threads don't change the same thing at once. So each thing here either has **one owner** that others send
-messages to (a channel), or lies in an `Arc<Mutex<…>>` that threads take turns with.
+messages to (a **channel**), or lies in an `Arc<Mutex<…>>` that threads take turns with.
 
 **In `launcher-ui`:**
 
@@ -196,30 +252,3 @@ Two habits that you will meet everywhere:
 
 When a provider panics, `guard` in `core/engine.rs` catches it: that call fails, and the launcher goes on. A crash in the window's thread ends the program,
 and the next press of the key starts a new one.
-
-## Why there are so many `.toml` files
-TOML is only a way of writing settings, like JSON or INI. Four different programs read the 31 files here:
-
-| Files | How many | Read by | What for |
-|---|---|---|---|
-| `Cargo.toml` at the top | 1 | Cargo, Rust's build tool | The **workspace**: which crates belong together, and versions that all share |
-| `crates/*/Cargo.toml` | 13 | Cargo | One for each crate, always. Its name, and which libraries it uses. A crate can't exist without it |
-| `nix/gpui/Cargo.toml` | 1 | Cargo, called by Nix | A crate without code. It names only GPUI, so that Nix compiles it once (20 minutes) and keeps the result while our code changes |
-| `plugins/*/plugin.toml` | 5 | the launcher (`plugins/manifest.rs`) | What each plugin is called, adds and wants to be allowed. One for each plugin, also for those that you write |
-| `tools/nested.toml`, `crates/wallpaper/tests/nested.toml` | 2 | Umbriel, the compositor | Settings for the test compositor without a screen: size, scale, blur. Your own session never reads them |
-| `spikes/**` | 9 | Cargo, `rustfmt`, Umbriel | Prototypes from the first day, when the risky parts were tried out. The launcher doesn't use them |
-
-So the number comes from one rule: **each crate and each plugin has exactly one.** With 13 crates and 5 plugins that makes 18. The question behind it, whether
-there should be 13 crates, is answered in [ARCHITECTURE-REVIEW.md](ARCHITECTURE-REVIEW.md).
-
-Two more kinds aren't in the repository, because they are yours: `~/.config/launcher/config.toml` and `themes/*.toml` beside it (`core/settings.rs`). The launcher only
-reads them. `Cargo.lock` is TOML too, without the ending: Cargo writes down there which version of each library was used.
-
-## The other folders
-| Folder | What is in it |
-|---|---|
-| `plugins/` | The five plugins that come with the launcher, in Lua |
-| `nix/` | The package, the NixOS and Home Manager module, and their tests |
-| `tools/` | Scripts: `build`, `nested` (a compositor for tests), `e2e` (one run through everything), `drop` (a version to try), `scan-private` |
-| `docs/` | This text, the plan, the decisions, how to write plugins, and the first drawing of the window (`mockup/`) |
-| `spikes/` | See above |
