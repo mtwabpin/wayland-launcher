@@ -1,4 +1,4 @@
-//! Just enough GLSL to find loops and names: words and signs with their place in the text.
+//! Just enough GLSL to find loops and names: words and signs with their place in the text. Lines that end in a backslash are joined before.
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -17,14 +17,11 @@ pub fn tokens(source: &str) -> Vec<Token<'_>> {
         let rest = &b[i..];
         let end = match rest[0] {
             b'\n' => {
-                // A backslash at the end of the line goes on with the next one.
-                if !source[..i].trim_end_matches('\r').ends_with('\\') {
-                    (directive, line_start) = (0, true);
-                }
+                (directive, line_start) = (0, true);
                 i += 1;
                 continue;
             }
-            c if c.is_ascii_whitespace() || c == b'\\' => {
+            c if c.is_ascii_whitespace() || c == 0x0B => {
                 i += 1;
                 continue;
             }
@@ -43,8 +40,10 @@ pub fn tokens(source: &str) -> Vec<Token<'_>> {
             }
             c if c.is_ascii_alphabetic() || c == b'_' => word(rest),
             c if c.is_ascii_digit() || (c == b'.' && rest.get(1).is_some_and(u8::is_ascii_digit)) => number(rest),
-            _ if TWO.iter().any(|t| rest.starts_with(t.as_bytes())) => 2,
-            _ => source[i..].chars().next().map_or(1, char::len_utf8),
+            _ => match SIGNS.iter().find(|s| rest.starts_with(s.as_bytes())) {
+                Some(sign) => sign.len(),
+                None => source[i..].chars().next().map_or(1, char::len_utf8),
+            },
         };
         line_start = false;
         out.push(Token { text: &source[i..i + end], at: i, directive });
@@ -53,7 +52,9 @@ pub fn tokens(source: &str) -> Vec<Token<'_>> {
     out
 }
 
-const TWO: [&str; 14] = ["++", "--", "+=", "-=", "*=", "/=", "%=", "==", "!=", "<=", ">=", "&&", "||", "##"];
+const SIGNS: [&str; 22] = [
+    "<<=", ">>=", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "==", "!=", "<=", ">=", "&&", "||", "^^", "<<", ">>", "##",
+];
 
 fn word(b: &[u8]) -> usize {
     b.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap_or(b.len())
@@ -69,9 +70,12 @@ fn number(b: &[u8]) -> usize {
         .unwrap_or(b.len())
 }
 
-/// The value of a number as written in GLSL: `64`, `1.`, `0.5f`, `10u`.
+/// The value of a number as written in GLSL: `64`, `1.`, `0.5f`, `10u`. None for a name, such as `nan`, and for `010`, which is 8.
 pub fn value(text: &str) -> Option<f64> {
-    text.trim_end_matches(['f', 'F', 'u', 'U']).parse().ok()
+    let number = text.trim_end_matches(['f', 'F', 'u', 'U']);
+    let digits = number.bytes().all(|c| c.is_ascii_digit());
+    let plain = number.starts_with(|c: char| c.is_ascii_digit() || c == '.') && !(digits && number.len() > 1 && number.starts_with('0'));
+    if plain { number.parse().ok() } else { None }
 }
 
 pub fn is_name(text: &str) -> bool {
@@ -83,30 +87,24 @@ const TYPES: [&str; 20] = [
     "mat3", "mat4", "void",
 ];
 
-/// Names the shader defines itself outside any function, and all its macros. The host must not declare them again.
-pub fn declared<'a>(all: &[Token<'a>]) -> HashSet<&'a str> {
+/// Names the shader defines itself outside any function. The launcher must not declare them again. `all` are its words without macros.
+pub fn declared<'a>(all: &[&'a str]) -> HashSet<&'a str> {
     let (mut out, mut depth, mut statement) = (HashSet::new(), 0i32, false);
-    for (i, t) in all.iter().enumerate() {
-        if t.directive > 0 {
-            if t.text == "define" && let Some(name) = all.get(i + 1) {
-                out.insert(name.text);
-            }
-            continue;
-        }
-        match t.text {
+    for (i, &t) in all.iter().enumerate() {
+        match t {
             "(" | "{" | "[" => depth += 1,
             ")" | "}" | "]" => depth -= 1,
             _ => {}
         }
-        if depth != 0 || t.text == ")" {
+        if depth != 0 || t == ")" {
             continue;
         }
-        let before = i.checked_sub(1).map(|n| all[n].text).unwrap_or_default();
-        if TYPES.contains(&t.text) || t.text.starts_with("sampler") {
+        let before = i.checked_sub(1).map(|n| all[n]).unwrap_or_default();
+        if TYPES.contains(&t) || t.starts_with("sampler") {
             statement = true;
-        } else if statement && is_name(t.text) && (TYPES.contains(&before) || before.starts_with("sampler") || before == "," || before == "]") {
-            out.insert(t.text);
-        } else if t.text == ";" || t.text == "}" {
+        } else if statement && is_name(t) && (TYPES.contains(&before) || before.starts_with("sampler") || before == "," || before == "]") {
+            out.insert(t);
+        } else if t == ";" || t == "}" {
             statement = false;
         }
     }
@@ -125,16 +123,26 @@ mod tests {
     fn splits_code_and_skips_comments() {
         assert_eq!(texts("a+=1.5e-3/*x*/;// for(\ni++ >= .5"), ["a", "+=", "1.5e-3", ";", "i", "++", ">=", ".5"]);
         assert_eq!(texts("/* never closed for("), [""; 0]);
-        assert_eq!(texts("é for"), ["é", "for"]);
-        let t = tokens("#define A \\\n  b\nc");
+        assert_eq!(texts("é for\u{b}("), ["é", "for", "("]);
+        let t = tokens("#define A b\nc");
         assert_eq!(t.iter().map(|t| (t.text, t.directive)).collect::<Vec<_>>(), [("#", 1), ("define", 1), ("A", 1), ("b", 1), ("c", 0)]);
     }
 
     #[test]
+    fn reads_numbers_only() {
+        for (text, v) in [("64", 64.0), ("1.", 1.0), (".5f", 0.5), ("10u", 10.0), ("0", 0.0), ("0.5", 0.5), ("1e3", 1000.0)] {
+            assert_eq!(value(text), Some(v), "{text}");
+        }
+        for text in ["nan", "NaN", "inf", "infinity", "010", "0x10", "+5", "", "f"] {
+            assert_eq!(value(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn knows_what_a_shader_declares() {
-        let t = tokens("#define time iTime\nconst float scale = 2., other = f(3.);\nfloat dim(vec2 fg){ float accent = 1.; return accent; }\nvec3 list[2];\nvoid main(){}");
+        let t = texts("const float scale = 2., other = f(3.);\nfloat dim(vec2 fg){ float accent = 1.; return accent; }\nvec3 list[2];\nvoid main(){}");
         let mut d: Vec<_> = declared(&t).into_iter().collect();
         d.sort();
-        assert_eq!(d, ["dim", "list", "main", "other", "scale", "time"]);
+        assert_eq!(d, ["dim", "list", "main", "other", "scale"]);
     }
 }

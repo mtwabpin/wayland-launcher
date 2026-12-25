@@ -6,7 +6,7 @@ here=$(dirname "$(readlink -f "$0")") root=$(readlink -f "$here/../../..")
 bin=${BIN:-${CARGO_TARGET_DIR:-$root/target}/debug} wall=$bin/launcher-wallpaper
 if [[ -z ${INSIDE:-} ]]; then
   [[ -x $wall && -x $bin/examples/testwin ]] || { echo "build it first, see above"; exit 1; }
-  sections=(${@:-pause hidden monitors shaders reload battery idle restore heavy change pointer provider page})
+  sections=(${@:-pause hidden monitors late shaders reload battery idle restore heavy change pointer provider page})
   tmp=$(mktemp -d) bad=0
   export BIN=$bin INSIDE=1 root here
   printf '%s\n' "${sections[@]}" | xargs -P "${AT_ONCE:-3}" -I{} bash -c '"$root/tools/nested" -t 60 -c "$here/nested.toml" -- "$here/nested.sh" {} > "'"$tmp"'/{}" 2>&1; echo $? > "'"$tmp"'/{}.code"'
@@ -84,6 +84,25 @@ wlr-randr --output $out --scale 2; sleep 0.8; yes "another scale" '.screens[0]|(
 umbriel msg output-disable VIRT-1; umbriel msg output-disable $out; sleep 0.4; yes "no monitor at all" '.screens==[]' '.screens|length'
 umbriel msg output-enable $out; sleep 1; moving "one is back"; stop ;;
 
+late)
+echo "== monitors come and go while a shader isn't ready"
+mkdir -p "$(dirname "$state")"
+# The number makes it another shader, so that the driver doesn't have it already.
+slow() { { cat "$root/crates/shader/shaders/earth.frag"; echo "float unused() { return $1.0; }"; } > "$shaders/mine.frag"; echo '{"all":{"shader":"mine"}}' > "$state"; }
+both='.screens|map("\(.output) \(.shader) instead: \(.instead)")|join(", ")'
+slow 1; start; umbriel output-create VIRT-1 1280x720@60
+until_is "one more while it compiles: ours on both" '[.screens[].instead]==[true,true]' "$both"; check "it is compiled once" "$(jq .trying.mine "$state") == 1" "$(jq -c .trying "$state")"
+until_is "then their own on both" '[.screens[]|[.shader,.instead]]==[["mine",false],["mine",false]] and .error==null' "$both"; sleep 0.7; picture own VIRT-1
+check "a picture on the new one" "$(magick "$HOME/own.png" -format '%k' info:) > 50" "$(magick "$HOME/own.png" -format '%k' info:) colours"; stop
+slow 2; start; until_is "ours on both again" '[.screens[].instead]==[true,true]' "$both"; umbriel output-destroy VIRT-1
+until_is "one is gone meanwhile" '[.screens[].output]==["HEADLESS-1"]' "$both"; until_is "then their own on the other" '[.screens[].instead]==[false] and .error==null' "$both"; stop
+echo 'void mainImage(out vec4 c, in vec2 p) { c = nothing; }' > "$shaders/mine.frag"; echo '{"all":{"shader":"mine"}}' > "$state"
+start; until_is "a broken one: ours" '[.screens[].instead]==[true]' "$both"; umbriel output-create VIRT-1 1280x720@60; until_is "also on one more" '[.screens[].instead]==[true,true]' "$both"
+umbriel output-destroy VIRT-1; until_is "that one is gone" '[.screens[]|[.output,.instead]]==[["HEADLESS-1",true]]' "$both"; sleep 0.5; picture ours
+check "still a picture on the other" "$(magick "$HOME/ours.png" -format '%k' info:) > 50" "$(magick "$HOME/ours.png" -format '%k' info:) colours"
+umbriel output-create VIRT-1 1280x720@60; until_is "and there again" '[.screens[].instead]==[true,true]' "$both"
+echo 'void mainImage(out vec4 c, in vec2 p) { c = vec4(0, 1, 0, 1); }' > "$shaders/mine.frag"; "$wall" set mine; until_is "repaired and chosen again: their own" '[.screens[].instead]==[false,false] and .error==null' "$both"; stop ;;
+
 shaders)
 echo "== shaders and settings"
 start; light
@@ -103,7 +122,7 @@ echo "== files are read again when saved"
 f=$shaders/mine.frag; start; "$wall" power --idle 0 --max-fps 60
 printf '// @param red 0.0..1.0 = 1.0 Red\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(red, 0, 0, 1); }\n' > "$f"; "$wall" set mine; sleep 1; picture a
 printf 'void mainImage(out vec4 c, in vec2 p) { c = vec4(0, 1, 0, 1); }\n' > "$f"; sleep 1.5; picture b; check "a saved file shows at once" "$(magick "$HOME/a.png" "$HOME/b.png" -append -format '%[fx:p{9,9}.r==1&&p{9,1000}.r==1&&p{9,1090}.g==1]' info:)" "$(magick "$HOME/a.png" -format '%[pixel:p{9,9}]' info:) to $(magick "$HOME/b.png" -format '%[pixel:p{9,9}]' info:)"
-printf 'void mainImage(out vec4 c, in vec2 p) { c = vec4(0, 1, 0; }\n' > "$f"; sleep 0.5; yes "a mistake is reported" '.error|test("mine:1:")' '.error|split("\n")[1]'; picture c; check "and the picture stays" "$(differs b c) == 0" "differs by $(differs b c)"
+printf 'void mainImage(out vec4 c, in vec2 p) { c = vec4(0, 1, 0; }\n' > "$f"; until_is "a mistake is reported" '.error|test("mine: line 1:")' '.error'; picture c; check "and the picture stays" "$(differs b c) == 0" "differs by $(differs b c)"
 printf 'void mainImage(out vec4 c, in vec2 p) { c = vec4(0, 0, 1, 1); }\n' > "$f.new"; mv "$f.new" "$f"; sleep 1.5; picture d; check "repaired, with a rename as editors do" "$(magick "$HOME/d.png" -format '%[fx:p{9,9}.b==1]' info:)" "$(magick "$HOME/d.png" -format '%[pixel:p{9,9}]' info:)"
 yes "and the error is gone" '.error==null' '.error'; stop ;;
 
@@ -125,9 +144,16 @@ restore)
 echo "== after a restart"
 start; "$wall" power --idle 0 --max-fps 30; "$wall" set koi --param koi=0; sleep 0.5; stop; check "a clean end" "$(jq -r 'if .trying=={} then 1 else 0 end' "$state")" "trying $(jq -c .trying "$state")"
 start; sleep 1; yes "the same wallpaper and settings" '.screens[0]|(.shader=="koi" and .params.koi==0)' '.screens[0]|"\(.shader) \(.params)"'
-for i in 1 2; do "$wall" set mountains & sleep 0.15; kill -9 $pid; wait $pid 2>/dev/null; jq '.all.shader="mountains"|.trying.mountains='$i "$state" > "$state.x"; mv "$state.x" "$state"; [[ $i == 1 ]] && { start; sleep 0.5; yes "one crash: tried again" '.screens[0].shader=="mountains" and (.screens[0].plain|not)' '.screens[0].shader'; }; done 2> /dev/null
-start; sleep 1; yes "two crashes: stays off, and says why" '.screens[0].plain and (.error|test("took the wallpaper down twice"))' .error
-"$wall" set mountains; sleep 1; yes "until the user wants it again" '.screens[0].plain|not' '.screens[0].shader'; stop
+for i in 1 2; do "$wall" set mountains & sleep 0.15; kill -9 $pid; wait $pid 2>/dev/null; jq '.all.shader="mountains"|.trying.mountains='$i "$state" > "$state.x"; mv "$state.x" "$state"; [[ $i == 1 ]] && { start; sleep 0.5; yes "one crash: tried again" '.screens[0].shader=="mountains" and (.screens[0].instead|not)' '.screens[0].shader'; }; done 2> /dev/null
+start; sleep 1; yes "two crashes: stays off, and says why" '.screens[0].instead and (.error|test("took the wallpaper down twice"))' .error
+"$wall" set mountains; sleep 1; yes "until the user wants it again" '.screens[0].instead|not' '.screens[0].shader'; stop
+printf 'void mainImage(out vec4 c, in vec2 p) { c = nothing; }\n' > "$shaders/mine.frag"; echo '{"all":{"shader":"mine"}}' > "$state"
+start; until_is "a file that doesn't work any more: one of ours, and why" '.screens[0].instead and (.error|test("mine:1:"))' .error; sleep 0.7; picture ours
+check "it is a picture" "$(magick "$HOME/ours.png" -format '%k' info:) > 50" "$(magick "$HOME/ours.png" -format '%k' info:) colours"
+check "the choice is kept" "$(jq -r 'if .all.shader=="mine" then 1 else 0 end' "$state")" "$(jq -c .all "$state")"
+launcher; sleep 1; echo open >&3; sleep 1; l=$(say log); check "the launcher says so" "$(grep -c 'another one is on for now.*mine:1:' <<< "$l")" "$l"; exec 3>&-; stop
+cp "$root/crates/shader/shaders/earth.frag" "$shaders/mine.frag"; echo '{"all":{"shader":"mine"}}' > "$state"
+start; until_is "a slow one: ours meanwhile" '.screens[0].instead and .error==null' '.screens[0]|[.shader,.instead]'; until_is "then their own" '.screens[0].instead==false' '.screens[0]|[.shader,.instead]'; stop
 echo '{"all"' > "$state"; start; yes "a broken file is no reason to fail" '.screens|length==1' '.screens|length'; stop ;;
 
 heavy)

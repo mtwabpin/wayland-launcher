@@ -5,7 +5,7 @@ use launcher_core::config::Config;
 use launcher_core::ipc::Wallpaper;
 use launcher_core::page::Card;
 use launcher_core::{
-    Action, Block, Call, CommandInfo, Engine, Event, Icon, Item, Kind, Output, Page, PageEvent, Provider, Query, Tone, paths,
+    Action, Block, Call, CommandInfo, Engine, Event, Icon, Item, Kind, Line, Output, Page, PageEvent, Provider, Query, Tone, paths,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -253,6 +253,7 @@ impl Shared {
     /// The thread that keeps the wallpaper up to date.
     fn work(self: Arc<Shared>, todo: &Receiver<Job>) {
         let mut config: Option<Arc<Config>> = None;
+        let mut told = String::new();
         while let Ok(job) = todo.recv() {
             match job {
                 Job::Settings(new) => {
@@ -277,6 +278,7 @@ impl Shared {
                         self.say(&self.window());
                     }
                     if let Some(c) = config.as_ref().filter(|_| self.engine().is_some_and(|e| e.visible())) {
+                        self.why_another(&mut told);
                         self.look(c); // A shader file may be new.
                         self.keep();
                         self.old_monitors.store(true, Relaxed);
@@ -296,6 +298,18 @@ impl Shared {
     /// For news that nobody waits for. An error has no place to go: the wallpaper says what is wrong when the user asks for something.
     fn say(&self, message: &Wallpaper) {
         let _ = client::ask(message);
+    }
+
+    /// A wallpaper that doesn't work any more has another one in its place since the last start. Says why, once.
+    fn why_another(&self, told: &mut String) {
+        let status = client::ask(&Wallpaper::Status).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
+        let another = status["screens"].as_array().is_some_and(|all| all.iter().any(|s| s["instead"] == true));
+        let why = status["error"].as_str().filter(|_| another).unwrap_or_default();
+        if !why.is_empty() && why != told.as_str() && let Some(engine) = self.engine() {
+            let first = "Your wallpaper doesn't work, so another one is on for now:";
+            engine.notice("wallpaper", [first].into_iter().chain(why.lines().take(5)).map(|l| Line::toned(l, Tone::Warn)).collect());
+        }
+        *told = why.into();
     }
 
     /// The blurred window lies over the wallpaper, and blurring a moving picture costs more than the picture itself.

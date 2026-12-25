@@ -21,7 +21,7 @@ pub struct Source {
 pub struct Entry {
     /// What the user types: "rain-valley".
     pub id: String,
-    /// "Rain over a valley"
+    /// "Valley rain"
     pub title: String,
     pub header: Header,
     /// None for the ones built in.
@@ -34,6 +34,9 @@ macro_rules! builtin {
 pub const BUILTIN: &[(&str, &str)] = builtin! {
     "mountains" "pond" "koi" "dunes" "lanterns" "black-hole" "jellyfish" "earth" "rain-valley" "windows" "contour" "humpback" "rain" "photo"
 };
+
+/// What a monitor shows while its own wallpaper isn't ready, or when that doesn't work.
+pub const INSTEAD: (&str, &str) = ("contour", include_str!("../shaders/contour.frag"));
 
 /// The biggest shader file that is read. The largest in the gallery has 50 KB.
 const MAX_FILE: u64 = 1 << 20;
@@ -80,7 +83,7 @@ impl Gallery {
             let color = hex.strip_prefix('#').filter(|h| h.len() == 6).and_then(|h| u32::from_str_radix(h, 16).ok());
             let [r, g, b, _] = rgba(color.ok_or_else(|| format!("“{hex}” is not a colour like #1d2021"))?);
             let text = format!("void mainImage(out vec4 color, in vec2 p) {{ color = vec4({r:?}, {g:?}, {b:?}, 1.0); }}\n");
-            return Ok(Source { name: spec.into(), text, path: None, builtin: false });
+            return Ok(Source { name: spec.into(), text, path: None, builtin: true });
         }
         let id = if spec.starts_with("photo:") { "photo" } else { spec };
         if id.starts_with('/') {

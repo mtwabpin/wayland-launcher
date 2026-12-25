@@ -77,16 +77,14 @@ impl Preview {
     /// Waits for a scene, then draws it until another one comes.
     fn turn(&mut self) -> Result<(), Gone> {
         let (mut scene, mut number) = loop {
-            if let Some(Ask::Show(scene, number)) = self.wire.receive(None)? {
-                break (scene, number);
+            if let Some(new) = self.newer(Duration::from_secs(3600))? {
+                break new;
             }
         };
         loop {
             // Only the last of several counts: the user is moving a slider, or browsing.
-            while let Some(message) = self.wire.receive(Some(Duration::ZERO))? {
-                if let Ask::Show(newer, n) = message {
-                    (scene, number) = (newer, n);
-                }
+            while let Some(newer) = self.newer(Duration::ZERO)? {
+                (scene, number) = newer;
             }
             if self.small(&mut scene, number)
                 && let Some(newer) = self.newer(BROWSING)?
@@ -107,6 +105,7 @@ impl Preview {
                 let wait = due.filter(|_| wanted).map(|d| d.saturating_duration_since(Instant::now()));
                 match self.wire.receive(wait)? {
                     Some(Ask::Show(newer, n)) => {
+                        self.wire.send(&Tell::Taken(n), &[])?;
                         (scene, number) = (newer, n);
                         break;
                     }
@@ -122,7 +121,11 @@ impl Preview {
         let until = Instant::now() + limit;
         loop {
             match self.wire.receive(Some(until.saturating_duration_since(Instant::now())))? {
-                Some(Ask::Show(scene, number)) => return Ok(Some((scene, number))),
+                Some(Ask::Show(scene, number)) => {
+                    // Without this the launcher takes the process for stuck, and it keeps the next scene until it hears it.
+                    self.wire.send(&Tell::Taken(number), &[])?;
+                    return Ok(Some((scene, number)));
+                }
                 Some(Ask::Next) => {}
                 None => return Ok(None),
             }
@@ -159,6 +162,8 @@ impl Preview {
             if let Some(old) = self.compiled.take() {
                 old.delete(r);
             }
+            // A lost message doesn't matter: whoever reads next notices it.
+            let _ = self.wire.send(&Tell::Compiling, &[]);
             let shader = r.compile(&source)?;
             let mut c = Compiled { source, photo_file, shader, photo: None, cost: 0.0 };
             let look = Look::from(&scene.theme);

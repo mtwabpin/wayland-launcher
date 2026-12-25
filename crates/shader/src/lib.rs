@@ -1,5 +1,6 @@
 //! GLSL shaders without a window: the gallery, their settings, compiling, drawing, images. No Wayland and no GPUI.
 //! Everything that draws runs in the `launcher-wallpaper` program, so that a crash in the graphics driver can't take the launcher down.
+pub mod check;
 pub mod client;
 pub mod dmabuf;
 pub mod egl;
@@ -9,6 +10,7 @@ pub mod guard;
 pub mod header;
 mod page;
 pub mod photo;
+mod preprocess;
 pub mod preview;
 pub mod provider;
 pub mod renderer;

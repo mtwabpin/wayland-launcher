@@ -90,7 +90,7 @@ fn folder() -> PathBuf {
 }
 
 /// The same in every version of the launcher, on every computer.
-fn checksum(bytes: impl Iterator<Item = u8>) -> u64 {
+pub(crate) fn checksum(bytes: impl Iterator<Item = u8>) -> u64 {
     bytes.fold(0xcbf2_9ce4_8422_2325, |sum, b| (sum ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
@@ -186,9 +186,11 @@ fn made_from(name: &str, text: &str) -> String {
     format!("{name} {:016x}\n", checksum(text.bytes()))
 }
 
-/// With its own settings, at the moment it names itself. Drawn twice as large, so that thin lines come out smooth.
+/// With its own settings, at the moment it names itself.
 fn draw(studio: &Studio, gallery: &Gallery, shader: &str, look: &Look) -> Result<Vec<u8>, String> {
-    let (r, size) = (&studio.renderer, (2 * SIZE.0, 2 * SIZE.1));
+    // Drawn twice as large, so that thin lines come out smooth. Those of the map are one pixel wide at any size: they would lose their colour.
+    let times = if shader == "contour" { 1 } else { 2 };
+    let (r, size) = (&studio.renderer, (times * SIZE.0, times * SIZE.1));
     // Scenes that follow the clock look their best at night in a dark theme.
     let hour = Some(if look.dark > 0.5 { 21.0 } else { 10.0 });
     let order = Order {

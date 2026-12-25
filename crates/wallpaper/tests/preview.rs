@@ -4,6 +4,7 @@ use launcher_core::theme::Theme;
 use launcher_shader::egl::{Egl, Target};
 use launcher_shader::{Gallery, Look, Preview, Renderer, Scene, Shot, dmabuf, thumbs};
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
@@ -106,8 +107,12 @@ fn mistakes_are_reported_and_the_next_one_works() {
     let e = problem(scene("\nvoid mainImage(out vec4 c, in vec2 p) { c = oops; }"));
     assert!(e.contains("test:2:"), "{e}");
     let endless = "void mainImage(out vec4 c, in vec2 p) { float x = 0.; while (true) x += sin(x); c = vec4(x); }";
-    let e = problem(Scene { width: 1920, height: 1080, ..scene(endless) });
-    assert!(e.contains("too slow"), "{e}");
+    // It ends when the budget is spent. For a slow card a whole picture of that may still be too much.
+    p.show(&Scene { width: 1920, height: 1080, ..scene(endless) });
+    match wait(&shots) {
+        Shot::Buffers { .. } => assert!(matches!(wait(&shots), Shot::Frame(_))),
+        other => assert!(matches!(&other, Shot::Problem(e) if e.contains("too slow")), "{other:?}"),
+    }
     let e = problem(Scene { text: None, shader: "photo".into(), ..scene("") });
     assert!(e.contains("needs a picture"), "{e}");
     problem(Scene { text: None, shader: "nothing".into(), ..scene("") });
@@ -134,6 +139,30 @@ fn nothing_comes_of_the_shader_before() {
         assert_eq!(buffers[n].read(40).unwrap()[0], (level * 255.0) as u8, "after {i} changes");
         assert!(!p.show(&plain(level)), "the same shader again");
     }
+}
+
+#[test]
+fn a_new_one_takes_the_place_of_a_stuck_one() {
+    if Egl::new(Target::Surfaceless).is_err() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("again-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("program");
+    std::fs::write(&program, format!("#!/bin/sh\nmkdir '{}/first' 2> /dev/null && exec sleep 30\nexec '{PROGRAM}' \"$@\"\n", dir.display())).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (tx, shots) = channel();
+    let p = Preview::start_as(&program, true, move |shot| drop(tx.send(shot))).unwrap();
+    let plain = |level: f32| scene(&format!("void mainImage(out vec4 c, in vec2 p) {{ c = vec4(vec3({level:?}), 1.); }}"));
+    let start = Instant::now();
+    p.show(&plain(0.0));
+    p.show(&plain(1.0));
+    let Shot::Buffers { buffers, .. } = wait(&shots) else { panic!("buffers first") };
+    let Shot::Frame(n) = wait(&shots) else { panic!("a frame") };
+    assert!(p.right() && start.elapsed() > Duration::from_secs(2), "{:?}", start.elapsed());
+    assert_eq!(buffers[n].read(40).unwrap()[0], 255, "the newest one");
+    assert!(shots.recv_timeout(Duration::from_millis(300)).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

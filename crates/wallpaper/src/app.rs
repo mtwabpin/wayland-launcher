@@ -10,6 +10,7 @@ use launcher_core::ipc::{Response, Wallpaper};
 use launcher_core::theme::Theme;
 use launcher_core::NAME;
 use launcher_shader::egl::{Egl, Target};
+use launcher_shader::gallery::INSTEAD;
 use launcher_shader::{Choice, Gallery, Look, Renderer, Saved, Source, client};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::inotify;
@@ -38,6 +39,9 @@ pub const USER: &str = "user";
 /// How long a shader has to run before it counts as harmless.
 const PROVEN: Ns = 2000 * MS;
 
+/// A monitor stays empty this long at the start, before it gets one of our wallpapers in place of one that isn't ready.
+const SOON: Ns = 1000 * MS;
+
 pub struct Options {
     pub state: PathBuf,
     pub power_supply: PathBuf,
@@ -65,6 +69,7 @@ struct Pending {
     reply: Option<SyncSender<Response>>,
     /// What the user asked for: it is remembered only once it works.
     choice: Option<(Option<String>, Choice)>,
+    since: Ns,
 }
 
 pub struct App {
@@ -93,7 +98,8 @@ pub struct App {
     ready: HashMap<Key, Rc<Compiled>>,
     /// Didn't compile, or was too slow. Not tried again before the user asks or the file changes.
     broken: BTreeMap<Key, String>,
-    plain: Rc<Compiled>,
+    /// For a monitor whose wallpaper doesn't work or isn't ready yet. Only a colour, until `instead` is needed.
+    stand_in: Rc<Compiled>,
     saved: Saved,
     state: PathBuf,
     look: Look,
@@ -142,8 +148,8 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
     let renderer = Renderer::new(egl.gl())?;
     let gallery = Gallery::default();
     let compiler = Compiler::start(&egl, gallery.clone(), wake.clone())?;
-    let source = Source { name: "plain".into(), text: "void mainImage(out vec4 color, in vec2 p) { color = bg; }".into(), path: None, builtin: false };
-    let plain = Rc::new(Compiled { shader: renderer.compile(&source)?, source, photo: None, cost: 0.1 });
+    let source = Source { name: "plain".into(), text: "void mainImage(out vec4 color, in vec2 p) { color = bg; }".into(), path: None, builtin: true };
+    let stand_in = Rc::new(Compiled { shader: renderer.compile(&source)?, source, photo: None, cost: 0.1 });
     let saved = Saved::load(&options.state);
     let (tell, battery) = channel();
     battery::watch(options.power_supply.clone(), tell, wake.clone());
@@ -181,7 +187,7 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
         egl,
         renderer,
         compiler,
-        plain,
+        stand_in,
         saved,
     };
     for g in globals.contents().clone_list() {
@@ -315,25 +321,21 @@ impl App {
                 let e = format!("“{}” took the wallpaper down twice, so it stays off. Choose it again for another try", choice.shader);
                 self.fail(key.clone(), e);
             }
-            let compiled = match self.ready.get(&key) {
-                Some(c) => c.clone(),
-                None if self.broken.contains_key(&key) => self.plain.clone(),
-                None => {
-                    if !self.pending.iter().any(|p| p.key == key) {
-                        self.compile(key, &choice.params, None, None);
-                    }
-                    if self.screens[i].view.is_none() {
-                        self.open_view(i); // The compositor takes a moment as well.
-                    }
-                    continue;
-                }
-            };
-            if self.screens[i].view.is_none() {
-                self.open_view(i);
+            let ready = self.ready.get(&key).cloned();
+            if ready.is_none() && !self.broken.contains_key(&key) && !self.pending.iter().any(|p| p.key == key) {
+                self.compile(key.clone(), &choice.params, None, None);
             }
+            if self.screens[i].view.is_none() {
+                self.open_view(i); // The compositor takes a moment as well.
+            }
+            let (compiled, params) = match ready {
+                Some(c) => (c, choice.params),
+                None if self.broken.contains_key(&key) || self.empty(i) && self.late() => (self.instead(), BTreeMap::new()),
+                None => continue,
+            };
             let old = self.screens[i].view.as_ref().and_then(|v| v.scene.as_ref());
             let same = old.is_some_and(|s| Rc::ptr_eq(&s.compiled, &compiled));
-            if same && old.is_some_and(|s| s.params == choice.params) {
+            if same && old.is_some_and(|s| s.params == params) {
                 continue;
             }
             let (view, mut tools) = self.split(i);
@@ -342,10 +344,31 @@ impl App {
             if !same {
                 view.remember(&mut tools);
             }
-            view.show(Scene { key, compiled, params: choice.params });
+            view.show(Scene { key, compiled, params });
             self.touchable(i);
         }
         self.clean_up();
+    }
+
+    fn empty(&self, i: usize) -> bool {
+        self.screens[i].view.as_ref().is_some_and(|v| v.scene.is_none())
+    }
+
+    fn late(&self) -> bool {
+        self.pending.iter().any(|p| now() - p.since > SOON)
+    }
+
+    /// One of our own wallpapers, light and always there. Nobody should find an empty screen because a file doesn't work any more.
+    fn instead(&mut self) -> Rc<Compiled> {
+        let (name, text) = INSTEAD;
+        if self.stand_in.source.name != name {
+            let source = Source { name: name.into(), text: text.into(), path: None, builtin: true };
+            match self.renderer.compile(&source) {
+                Ok(shader) => self.stand_in = Rc::new(Compiled { shader, source, photo: None, cost: 1.0 }),
+                Err(e) => say!("{e}"),
+            }
+        }
+        self.stand_in.clone()
     }
 
     /// Pointer input only for shaders that have a use for it. For all others clicks go past the wallpaper, to what the compositor makes of them.
@@ -372,7 +395,7 @@ impl App {
         self.trying_since = None;
         self.save();
         self.compiler.ask(Job { id: self.next_id, key: key.clone(), params: params.clone(), look: self.look.clone(), size });
-        self.pending.push(Pending { id: self.next_id, key, reply, choice });
+        self.pending.push(Pending { id: self.next_id, key, reply, choice, since: now() });
     }
 
     fn compiled(&mut self, done: Done) {
@@ -632,6 +655,9 @@ impl App {
         let rules = self.rules();
         let mut soonest: Option<Ns> = None;
         let mut soon = |at: Ns| soonest = Some(soonest.map_or(at, |s| s.min(at)));
+        if let Some(first) = self.pending.iter().map(|p| p.since).min().filter(|_| (0..self.screens.len()).any(|i| self.empty(i))) {
+            if self.late() { self.refresh() } else { soon(first + SOON + MS) }
+        }
         for i in 0..self.screens.len() {
             let screen = &mut self.screens[i];
             let (global, mode, turned) = (screen.global, screen.mode, screen.turned);
@@ -766,7 +792,7 @@ impl App {
                 let at = |all: &[f64], p: usize| all.get(all.len().saturating_sub(1) * p / 100).copied();
                 let more = json!({
                     "shader": scene.map(|s| &s.key.shader), "params": scene.map(|s| &s.params), "animated": scene.is_some_and(|s| s.compiled.shader.animated),
-                    "plain": scene.is_some_and(|s| Rc::ptr_eq(&s.compiled, &self.plain)), "logical": [v.logical.0, v.logical.1],
+                    "instead": scene.is_some_and(|s| Rc::ptr_eq(&s.compiled, &self.stand_in)), "logical": [v.logical.0, v.logical.1],
                     "scale": v.scale.unwrap_or(0) as f64 / 120.0, "buffer": [v.buffer.0, v.buffer.1], "fps": v.governor.fps(v.asked(rules.max_fps)),
                     "size": v.governor.scale(), "stopped": v.governor.stopped(), "time": v.clock, "frames": v.stats.draws, "presented": v.stats.presents.len(),
                     "discarded": v.stats.discarded, "seconds": (now() - v.stats.since) as f64 / 1e9, "gpu_ms": at(&gpu, 50), "gpu_ms_95": at(&gpu, 95),
