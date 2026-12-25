@@ -263,7 +263,7 @@ As of 2026-12-25. Nothing here stops daily use.
 - Opening takes 124 ms (median of 50, nested compositor), and the goal is 100. About 108 of them pass inside GPUI until the window is there.
 - One limit for the memory of all plugins together. 14 workers with 192 MB each could take 2.7 GB. That is calculated, not measured.
 - A slow search of one plugin holds up the results of all others, for 1.5 seconds at most.
-- If another program keeps the plugins' database locked, the first results of a search can come 2 seconds late.
+- If another program keeps the plugins' database locked, the first results of a search can come up to 4 seconds late.
 - A page that sends a large card all the time keeps a processor core busy. The updates per second need a limit.
 - A plugin's page that computes on while the window is hidden should be noticed. The last limit is an hour of processor time.
 - After a login with a very large shader the background stays empty until it is compiled, 3 to 4 seconds. One of ours should stand in after one
