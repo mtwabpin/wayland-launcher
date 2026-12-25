@@ -649,7 +649,7 @@ fn a_todo_reminds_when_its_time_comes() {
     let l = l.again(|_| ());
     l.engine.opened();
     let (title, text) = l.wait(|e| if let Event::Notify { title, text, .. } = e { Some((title.clone(), text.clone())) } else { None });
-    assert_eq!((title.as_str(), text.as_str()), ("Todo (plugin): Pay rent", "Overdue since 31 Jan 2020 18:30  #home"));
+    assert_eq!((title.as_str(), text.as_str()), ("Todo: Pay rent", "Overdue since 31 Jan 2020 18:30  #home"));
 }
 
 /// Whoever goes back to drop 7 finds everything that it knows, and what it doesn't know is still there after the next update.

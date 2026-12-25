@@ -121,8 +121,8 @@ header, into `query` or into `auth`, as you would do with the key: `{ headers = 
 its place when it sends the request to `host`. Such a request goes nowhere else, also not after a redirect, and a key in the path, the body or
 a request to another site is an error. What is promised is only this: the plugin doesn't get the key from the launcher, and if the site repeats it,
 the usual forms are taken out of the answer. These are the key as it is, in capital or small letters, each letter as in JSON, in an address or in HTML,
-in any mixture, and the whole key in hex or base64. A site that sends it back in another form, such as backwards, cut off or with line breaks, could
-give it to the plugin. So a key goes only to the site that it is for. Because of that a request with a key can't have headers that change the form of
+in any mixture, and the whole key in hex or base64, also in several lines. A site that sends it back in another form, such as backwards or cut off,
+could give it to the plugin. So a key goes only to the site that it is for. Because of that a request with a key can't have headers that change the form of
 the answer (`Accept-Charset`, `Accept-Encoding`, `Range`, or `charset` in a value), and its answer has to be text in UTF-8. A key with fewer than 8
 letters is too short for all this: the plugin could find it out by trying, and answers lose whatever only looks like it. The user is told so. When `host` changes, the user has to
 agree again and type the key again. A plugin on a timer gets an error while the keyring is locked: nobody is asked for a password out of nowhere.
