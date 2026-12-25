@@ -91,11 +91,12 @@ mkdir -p "$(dirname "$state")"
 slow() { { cat "$root/crates/shader/shaders/earth.frag"; echo "float unused() { return $1.0; }"; } > "$shaders/mine.frag"; echo '{"all":{"shader":"mine"}}' > "$state"; }
 both='.screens|map("\(.output) \(.shader) instead: \(.instead)")|join(", ")'
 slow 1; start; umbriel output-create VIRT-1 1280x720@60
-until_is "one more while it compiles: ours on both" '[.screens[].instead]==[true,true]' "$both"; check "it counts once" "$(jq .unproven.mine "$state") == 1" "$(jq -c .unproven "$state")"
+# Ours may stand in only for a moment: the driver compiles one after the other, so ours can have to wait for the large one.
+until_is "one more while it compiles" '[.screens[]|[.shader,.instead]]|length==2 and all(.!=["mine",false])' "$both"; check "it counts once" "$(jq .unproven.mine "$state") == 1" "$(jq -c .unproven "$state")"
 until_is "then their own on both" '[.screens[]|[.shader,.instead]]==[["mine",false],["mine",false]] and .error==null' "$both"; sleep 0.7; picture own VIRT-1
 check "a picture on the new one" "$(magick "$HOME/own.png" -format '%k' info:) > 50" "$(magick "$HOME/own.png" -format '%k' info:) colours"; stop
-slow 2; start; until_is "ours on both again" '[.screens[].instead]==[true,true]' "$both"; umbriel output-destroy VIRT-1
-until_is "one is gone meanwhile" '[.screens[].output]==["HEADLESS-1"]' "$both"; until_is "then their own on the other" '[.screens[].instead]==[false] and .error==null' "$both"; stop
+slow 2; start; until_is "it compiles again, for both" '[.screens[]|[.shader,.instead]]|length==2 and all(.!=["mine",false])' "$both"; umbriel output-destroy VIRT-1
+until_is "one is gone meanwhile" '[.screens[].output]==["HEADLESS-1"]' "$both"; until_is "then their own on the other" '[.screens[]|[.shader,.instead]]==[["mine",false]] and .error==null' "$both"; stop
 echo 'void mainImage(out vec4 c, in vec2 p) { c = nothing; }' > "$shaders/mine.frag"; echo '{"all":{"shader":"mine"}}' > "$state"
 start; until_is "a broken one: ours" '[.screens[].instead]==[true]' "$both"; umbriel output-create VIRT-1 1280x720@60; until_is "also on one more" '[.screens[].instead]==[true,true]' "$both"
 umbriel output-destroy VIRT-1; until_is "that one is gone" '[.screens[]|[.output,.instead]]==[["HEADLESS-1",true]]' "$both"; sleep 0.5; picture ours

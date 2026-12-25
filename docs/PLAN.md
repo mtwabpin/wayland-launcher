@@ -265,6 +265,8 @@ As of 2026-12-25. Nothing here stops daily use.
 - A slow search of one plugin holds up the results of all others, for 1.5 seconds at most.
 - A page that sends a large card all the time keeps a processor core busy. The updates per second need a limit.
 - A plugin's page that computes on while the window is hidden should be noticed. The last limit is an hour of processor time.
+- After a login with a very large shader the background stays empty until it is compiled, 3 to 4 seconds. One of ours should stand in after one
+  second, but it has to wait for the same driver.
 - The window takes 10 to 20 MB more in the tests with pictures and large pages than two versions ago. The cause is unknown.
 
 **Safety**
