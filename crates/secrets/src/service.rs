@@ -41,11 +41,18 @@ pub struct Patience {
     pub all: Duration,
     /// For the user, who has to find a password.
     pub user: Duration,
+    /// A no that comes sooner isn't from the user. GNOME Keyring says it by itself when the program for its questions isn't installed.
+    pub reads: Duration,
 }
 
 impl Default for Patience {
     fn default() -> Patience {
-        Patience { call: Duration::from_secs(10), all: Duration::from_secs(30), user: Duration::from_secs(120) }
+        Patience {
+            call: Duration::from_secs(10),
+            all: Duration::from_secs(30),
+            user: Duration::from_secs(120),
+            reads: Duration::from_millis(300),
+        }
     }
 }
 
@@ -62,6 +69,8 @@ pub enum Trouble {
     /// Still, although the user was asked or could have been.
     Locked,
     No,
+    /// It wanted to ask the user, and couldn't.
+    Mute,
     Unanswered,
     /// The entry was there a moment ago.
     Missing,
@@ -86,6 +95,9 @@ impl fmt::Display for Trouble {
             Trouble::Silent => "the keyring doesn't answer",
             Trouble::Locked => "the keyring is locked",
             Trouble::No => "the keyring asked you, and the answer was no",
+            Trouble::Mute => {
+                "the keyring is locked, and its window for the password didn't open. For GNOME Keyring that window comes from the package “gcr”"
+            }
             Trouble::Unanswered => "the keyring asked you something, and there was no answer",
             Trouble::Missing => "this entry isn't in the keyring any more",
             Trouble::Strange => "the keyring sent something that makes no sense",
@@ -250,7 +262,7 @@ impl<'a> Talk<'a> {
     }
 
     async fn answer(&self, path: &OwnedObjectPath) -> Reply<OwnedVariant> {
-        let end = Instant::now() + self.patience.user;
+        let (began, end) = (Instant::now(), Instant::now() + self.patience.user);
         let rule = MatchRule::builder().msg_type(Sort::Signal).sender(self.link.keyring.as_str());
         let rule = rule.path(path.as_str()).interface(PROMPT).member("Completed").build().map_err(|_| Trouble::Strange)?;
         // Before the question, so that no answer is missed.
@@ -265,7 +277,11 @@ impl<'a> Talk<'a> {
                         return Err(Trouble::Strange);
                     }
                     let (dismissed, result): (bool, OwnedVariant) = body.deserialize().map_err(|_| Trouble::Strange)?;
-                    return if dismissed { Err(Trouble::No) } else { Ok(result) };
+                    return match dismissed {
+                        true if began.elapsed() < self.patience.reads => Err(Trouble::Mute),
+                        true => Err(Trouble::No),
+                        false => Ok(result),
+                    };
                 }
                 Some(_) => return Err(Trouble::Died),
                 None if Instant::now() >= end => {

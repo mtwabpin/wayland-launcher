@@ -49,7 +49,10 @@ impl TestBus {
     /// What the launcher uses, with less patience.
     pub fn keyring(&self) -> Keyring {
         let (address, short) = (self.address.clone(), Duration::from_millis(400));
-        Keyring::new(move || Some(address.clone()), Patience { call: short, all: Duration::from_secs(5), user: short })
+        Keyring::new(
+            move || Some(address.clone()),
+            Patience { call: short, all: Duration::from_secs(5), user: short, reads: Duration::ZERO },
+        )
     }
 
     pub fn serve(&self, world: World) -> Pretended {

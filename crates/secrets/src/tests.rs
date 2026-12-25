@@ -123,6 +123,17 @@ fn a_locked_keyring() {
     }
 }
 
+/// It says no before anybody could have read the question.
+#[test]
+fn a_keyring_that_cannot_ask() {
+    let bus = TestBus::start();
+    let service = bus.serve(World { locked: true, says: Says::No, ..World::default() });
+    service.world().plant(&NAMED, "abc", 1);
+    let patience = service::Patience { reads: Duration::from_secs(60), ..bus.keyring().patience };
+    let keyring = Keyring { patience, ..bus.keyring() };
+    assert!(text(&keyring, "codes", "mail").unwrap_err().contains("didn't open"));
+}
+
 #[test]
 fn the_first_keyring() {
     let bus = TestBus::start();
@@ -283,7 +294,7 @@ fn a_real_one() {
         eprintln!("get: {:?}", text(&keyring, "codes", "mail"));
         eprintln!("set: {:?}", keyring.set("codes", "new", &secret("abc")));
         assert_eq!(keyring.locked("codes"), Ok(true));
-        assert!(text(&keyring, "codes", "mail").is_err());
+        assert!(text(&keyring, "codes", "mail").unwrap_err().contains("didn't open"), "there is no program for its questions here");
         return;
     }
     assert_eq!((keyring.locked("codes"), keyring.names("codes")), (Ok(false), Ok(vec![])));
