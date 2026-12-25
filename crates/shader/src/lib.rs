@@ -1,5 +1,6 @@
 //! GLSL shaders without a window: the gallery, their settings, compiling, drawing, images. No Wayland and no GPUI.
 //! Everything that draws runs in the `launcher-wallpaper` program, so that a crash in the graphics driver can't take the launcher down.
+pub mod agsl;
 pub mod check;
 pub mod client;
 pub mod dmabuf;
@@ -53,6 +54,12 @@ impl From<&Theme> for Look {
 fn rgba(c: u32) -> [f32; 4] {
     let part = |shift: u32| (c >> shift & 255) as f32 / 255.0;
     [part(16), part(8), part(0), 1.0]
+}
+
+/// Works with a file that anybody may have written. A mistake in our own code becomes an error of that file, and doesn't end the thread.
+pub fn careful<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    done.unwrap_or_else(|_| Err("The launcher made a mistake with this file. Its log says more.".into()))
 }
 
 /// Why something can't be done with a file, in words for people.

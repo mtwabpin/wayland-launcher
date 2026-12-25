@@ -25,7 +25,7 @@ use args::Args;
 use launcher_core::config::{OnBattery, Power};
 use launcher_core::ipc::Wallpaper;
 use launcher_core::theme::Theme;
-use launcher_shader::{Gallery, Header, Look, Order, Saved, Studio, check, client, settings, size, thumbs};
+use launcher_shader::{Gallery, Look, Order, Saved, Studio, check, client, settings, size, thumbs};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -148,7 +148,7 @@ fn params(shader: &str, pairs: &[String]) -> Result<BTreeMap<String, f32>, Strin
     if pairs.is_empty() {
         return Ok(BTreeMap::new());
     }
-    settings(&Header::parse(&Gallery::default().find(shader)?.text), pairs)
+    settings(&Gallery::default().find(shader)?.header(), pairs)
 }
 
 fn numbers(pairs: &[String]) -> Result<BTreeMap<String, f32>, String> {

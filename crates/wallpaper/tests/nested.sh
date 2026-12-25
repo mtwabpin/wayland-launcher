@@ -6,7 +6,7 @@ here=$(dirname "$(readlink -f "$0")") root=$(readlink -f "$here/../../..")
 bin=${BIN:-${CARGO_TARGET_DIR:-$root/target}/debug} wall=$bin/launcher-wallpaper
 if [[ -z ${INSIDE:-} ]]; then
   [[ -x $wall && -x $bin/examples/testwin ]] || { echo "build it first, see above"; exit 1; }
-  sections=(${@:-pause hidden monitors late shaders reload battery idle restore heavy change pointer provider page})
+  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore heavy change pointer provider page})
   tmp=$(mktemp -d) bad=0
   export BIN=$bin INSIDE=1 root here
   printf '%s\n' "${sections[@]}" | xargs -P "${AT_ONCE:-3}" -I{} bash -c '"$root/tools/nested" -t 60 -c "$here/nested.toml" -- "$here/nested.sh" {} > "'"$tmp"'/{}" 2>&1; echo $? > "'"$tmp"'/{}.code"'
@@ -115,6 +115,34 @@ e=$("$wall" set nosuch 2>&1); check "unknown name" "$(grep -c nosuch <<< "$e")" 
 "$wall" set black-hole --param disc=5; "$wall" set contour; "$wall" power --max-fps 60 --idle 0; sleep 1; moving "@fps 10 wins over a limit of 60" 9 11
 magick -size 1200x300 gradient:orange-navy "$HOME/photo.png"; "$wall" set "photo:$HOME/photo.png"; sleep 1.2; picture photo; picture_ok=$(magick "$HOME/photo.png" -format '%k' info:); check "a photo" "$picture_ok > 100" "$picture_ok colours"; still "a photo stands still"
 echo '{"do":"dance"}' > /dev/null; for m in '{"do":"dance"}' 'x' '{"do":"set"}' "$(head -c 100000 /dev/zero | tr '\0' x)"; do e=$("$wall" send "$m" 2>&1) && echo "FAIL  accepted ${m:0:20}"; done; yes "bad messages do no harm" '.screens|length==1' '.screens|length'
+stop ;;
+
+android)
+echo "== a shader in Android's language"
+f=$shaders/strip.agsl
+cat > "$f" <<'AGSL'
+// @name Strip
+// @param patch 0..10 = 1 Its height, with a name that is taken in our language @follow battery
+// @animated
+// @fps 20
+uniform shader content;
+uniform float2 resolution;
+uniform float time, patch, battery;
+half4 main(float2 p) {
+  half4 page = content.eval(p);
+  return p.y < patch * 20 ? half4(battery, 0, fract(time), 1) : page.rgb1;
+}
+AGSL
+start; "$wall" power --max-fps 60 --idle 0; "$wall" set strip; sleep 1; moving "it moves as fast as it says" 19 21; picture strip
+at() { magick "$HOME/$1.png" -format "%[fx:round(255*p{9,$2}.r)]" info:; }
+check "its strip is at the top, as high as the battery is full" "$(at strip 5) >= 228 && $(at strip 175) >= 228 && $(at strip 185) < 100" "red at 5, 175 and 185: $(at strip 5) $(at strip 175) $(at strip 185)"
+"$wall" set strip --param patch=2; sleep 0.5; picture low; check "a setting" "$(at low 35) >= 228 && $(at low 45) < 100" "red at 35 and 45: $(at low 35) $(at low 45)"
+sed -i 's/fract(time)/nothere/' "$f"; until_is "a mistake is reported with its line"  '.error|test("strip:10:.*nothere") and test("half4\\(battery, 0, nothere, 1\\)")' '.error|gsub("\n"; " ")'
+printf 'half4 main(float2 p) {\n  while (true) {}\n  return half4(0, 1, 0, 1);\n}\n' > "$HOME/endless.agsl"; "$wall" set "$HOME/endless.agsl"; sleep 1; picture endless
+check "a loop without an end, given by its path" "$(magick "$HOME/endless.png" -format '%[fx:p{9,9}.g==1]' info:)" "$(magick "$HOME/endless.png" -format '%[pixel:p{9,9}]' info:)"
+printf '// @text\nhalf4 main(float2 p) { return half4(1); }\n' > "$HOME/text.agsl"; e=$("$wall" set "$HOME/text.agsl" 2>&1); check "one that needs text behind it" "$(grep -c 'text on the page behind' <<< "$e")" "$e"
+yes "and the old one stays" '.screens[0].shader|test("endless")' '.screens[0].shader'
+"$wall" export "$HOME/endless.agsl" -o "$HOME/image.png" --size 64x64 > /dev/null; check "an image of it" "$(magick "$HOME/image.png" -format '%[fx:w==64&&p{9,9}.g==1]' info:)" "$(magick "$HOME/image.png" -format '%wx%h %[pixel:p{9,9}]' info:)"
 stop ;;
 
 reload)

@@ -2,7 +2,8 @@
 use crate::guard::{ALL, count, prelude, verify};
 use crate::preprocess::{Joined, Word, write};
 use crate::tokens::{declared, tokens};
-use crate::{Header, Look, Source, check};
+use crate::header::NO_PAGE;
+use crate::{Header, Look, Source, agsl, careful, check};
 use glow::HasContext;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -154,12 +155,14 @@ impl Renderer {
 
     /// See `guard_with`.
     pub fn compile_with(&self, source: &Source, small: f64) -> Result<Shader, String> {
-        let header = Header::parse(&source.text);
-        let whole = source.builtin && source.text.starts_with("#version");
-        let (full, most) = if whole { (offset(&source.text), 0.0) } else { complete(source, &header, small)? };
+        let header = source.header();
+        if header.needs_page {
+            return Err(format!("{}: {NO_PAGE}", source.name));
+        }
+        let Ready { full, most, ours, renamed } = careful(|| ready(source, &header, small))?;
         // Both get this text, and nobody reads the file again: it can't be exchanged after it was tried.
         if check::ALWAYS.load(Relaxed) {
-            check::check(source)?;
+            check::check(ours.as_ref().unwrap_or(source)).map_err(|e| if ours.is_some() { in_the_file(source, &e) } else { e })?;
         }
         let gl = &self.gl;
         unsafe {
@@ -169,7 +172,8 @@ impl Renderer {
                 if let Some(u) = gl.get_active_uniform(program, i)
                     && let Some(location) = gl.get_uniform_location(program, &u.name)
                 {
-                    uniforms.insert(u.name, (location, u.utype));
+                    let name = renamed.iter().find(|r| r.0 == u.name).map(|r| r.1.clone());
+                    uniforms.insert(name.unwrap_or(u.name), (location, u.utype));
                 }
             }
             gl.use_program(Some(program));
@@ -246,6 +250,9 @@ impl Renderer {
                 gl.active_texture(glow::TEXTURE0);
             }
             gl.viewport(0, 0, part.width as i32, part.height as i32);
+            // Mains and a full battery, for who doesn't say anything else, such as a preview.
+            set("battery", &[100.0]);
+            set("charging", &[1.0]);
             // First, so that anything else with the same name wins.
             for (name, v) in frame.values {
                 set(name, &[*v]);
@@ -255,7 +262,11 @@ impl Renderer {
             set("resolution", &[w, h]);
             let photo = frame.photo.map_or((1, 1), |p| p.size);
             set("photoSize", &[photo.0 as f32, photo.1 as f32]);
-            set("cell", &[h / 60.0, h / 30.0]);
+            // Kolahal's page of text: how large a letter is, how many there are, and where the first one begins.
+            let (cell, grid) = ([h / 60.0, h / 30.0], [(w / (h / 60.0)).floor(), 30.0]);
+            set("cell", &cell);
+            set("grid", &grid);
+            set("origin", &[(w - grid[0] * cell[0]) / 2.0, 0.0]);
             set("time", &[frame.time as f32]);
             set("scale", &[frame.scale]);
             set("dark", &[frame.look.dark]);
@@ -609,6 +620,30 @@ return texture(photo,vec2(.5+q.x,.5-q.y));}";
 /// Big images are made in pieces: this place counts from the corner of the whole picture.
 const PLACE: (&str, &str) = ("gl_FragCoord", "(gl_FragCoord+vec4(_offset,0.,0.))");
 
+struct Ready {
+    /// For the driver.
+    full: String,
+    most: f64,
+    /// The translation of a shader in Android's language. From there on it is one like any other: this is tried, counted and compiled.
+    ours: Option<Source>,
+    renamed: Vec<(String, String)>,
+}
+
+fn ready(source: &Source, header: &Header, small: f64) -> Result<Ready, String> {
+    if source.builtin && source.text.starts_with("#version") {
+        return Ok(Ready { full: offset(&source.text), most: 0.0, ours: None, renamed: vec![] });
+    }
+    if !source.is_agsl() {
+        let (full, most) = complete(source, header, small)?;
+        return Ok(Ready { full, most, ours: None, renamed: vec![] });
+    }
+    let t = agsl::translate(&source.text).map_err(|e| format!("{}: {e}", source.name))?;
+    let ours = Source { name: source.name.clone(), text: t.text, path: None, builtin: false };
+    // The settings are in it as uniforms already.
+    let (full, most) = complete(&ours, &Header::default(), small)?;
+    Ok(Ready { full, most, ours: Some(ours), renamed: t.renamed })
+}
+
 /// The text for the driver: with all that a shader leaves out, and with the budget in its loops. The guard counts the same words that are
 /// written here, with those of the launcher among them, and nothing changes the text afterwards. The macros are gone by then.
 fn complete(source: &Source, header: &Header, small: f64) -> Result<(String, f64), String> {
@@ -686,6 +721,20 @@ fn insert_after(text: &str, at: usize, code: &str) -> String {
 }
 
 /// Turns the driver's `0:12(5): error: ...` into `file:12:5: ...` with the line under it.
+/// The trial only knows the translation, so an error of it shows lines from there. Shows those of the file instead.
+fn in_the_file(source: &Source, error: &str) -> String {
+    let (lines, place, mut line) = (source.text.lines().collect::<Vec<_>>(), format!("  {}:", source.name), None);
+    let each = error.lines().map(|l| {
+        if let Some(text) = line.take().filter(|_| l.starts_with("    ")) {
+            return format!("    {text}");
+        }
+        let number = l.strip_prefix(&place).and_then(|rest| rest.split(':').next()?.parse::<usize>().ok());
+        line = number.and_then(|n| lines.get(n.checked_sub(1)?)).map(|text| text.trim());
+        l.to_string()
+    });
+    each.collect::<Vec<_>>().join("\n")
+}
+
 fn readable(source: &Source, log: &str) -> String {
     let name = &source.name;
     let lines: Vec<&str> = source.text.lines().collect();
@@ -707,4 +756,46 @@ fn readable(source: &Source, log: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agsl::MISTAKE;
+
+    fn text_of(name: &str, text: &str) -> Result<Ready, String> {
+        let source = Source { name: name.into(), text: text.into(), path: Some(name.into()), builtin: false };
+        careful(|| ready(&source, &Header::default(), ALL))
+    }
+
+    /// Without a graphics card: what it would get.
+    #[test]
+    fn a_translated_shader_is_one_like_any_other() {
+        let turns = "half4 main(float2 p) { while (true) {} return half4(1); }";
+        let r = text_of("a.agsl", turns).unwrap();
+        // The budget is in the loop of the translation, and the trial gets the translation.
+        let budget = &r.full[r.full.find("while").unwrap()..];
+        assert!(budget.contains("_go(") && !r.full.contains("half4"), "{}", r.full);
+        assert!(!r.ours.unwrap().is_agsl());
+        // The same words in a file of ours are no shader, and too many words are too many here too.
+        assert!(text_of("a.frag", turns).is_err());
+        let many = format!("half4 main(float2 p) {{ float x = 0; {} return half4(x); }}", "x += 1; ".repeat(45_000));
+        let e = text_of("a.agsl", &many).err().unwrap();
+        assert!(e.starts_with("a.agsl: ") && e.contains("written out"), "{e}");
+    }
+
+    #[test]
+    fn errors_of_the_trial_show_the_file() {
+        let ours = Source { name: "a:b".into(), text: "\nvec4  x;".into(), path: None, builtin: false };
+        let source = Source { text: "\n  half4 x;".into(), ..ours.clone() };
+        let log = "0:2(7): error: odd\n0:9(1): error: no such line\nmore";
+        assert!(readable(&ours, log).contains("vec4  x;"));
+        assert_eq!(in_the_file(&source, &readable(&ours, log)), readable(&source, log));
+    }
+
+    #[test]
+    fn our_own_mistake_is_an_error_of_the_file() {
+        assert!(text_of("a.agsl", MISTAKE).err().unwrap().contains("made a mistake with this file"));
+        assert_eq!(careful(|| Ok(1)), Ok(1));
+    }
 }
