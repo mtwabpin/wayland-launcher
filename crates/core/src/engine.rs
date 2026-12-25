@@ -48,7 +48,7 @@ pub enum Event {
     /// Replace one card of an open page, so that focus and scrolling stay.
     Card { provider: String, page: u64, card: Card },
     ClosePage { provider: String, page: u64 },
-    /// A desktop notification, and an http(s) address for the browser. The window hands both to `launcher_app::outside`.
+    /// A desktop notification, and an http(s) address for the browser. The window hands both to `launcher_assembly::outside`.
     Notify { title: String, text: String },
     Open { url: String, activation: Activation },
     Quit,

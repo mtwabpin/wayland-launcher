@@ -103,7 +103,7 @@ fn start(args: &Args) -> Started {
         return sample::start(icons.clone());
     }
     let _ = args;
-    launcher_app::start().unwrap_or_else(|e| {
+    launcher_assembly::start().unwrap_or_else(|e| {
         launcher_core::complain(e);
         leave(1) // The keyboard's thread runs already, and `exit` may wait for it.
     })

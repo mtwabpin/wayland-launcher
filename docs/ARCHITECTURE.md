@@ -60,9 +60,9 @@ A crate is what Rust compiles as one piece. Ours are all in `crates/`.
 
 ```mermaid
 flowchart TD
-  ui --> app
+  ui --> assembly
   ui --> shader
-  app --> apps & tools & desktop & files & plugins & shader
+  assembly --> apps & tools & desktop & files & plugins & shader
   tools --> apps
   files --> apps
   plugins --> wire
@@ -72,17 +72,17 @@ flowchart TD
 ```
 
 Read an arrow as "uses". It never goes back up: `core` knows none of the others. That is why each part can be compiled and tested alone. (Not
-drawn: `ui` and `app` use `core` directly as well, and the tests of `worker` use `plugins` and `core`.)
+drawn: `ui` and `assembly` use `core` directly as well, and the tests of `worker` use `plugins` and `core`.)
 
 | Crate | What it does | What it must not know | Open first |
 |---|---|---|---|
 | `core` | What all parts share: the types (`Item`, `Entry`, `Page`), the `Provider` trait, the engine, the log on disk, the settings, the messages between processes | GPUI, Wayland, what the providers do. It has only one itself, the launcher's own commands (`commands.rs`) | `provider.rs`, then `item.rs` |
 | `cli` | The command `launcher`. Turns words into one `Request` and prints the answer. Starts `launcher-ui` when nobody listens | The engine, everything about windows | `main.rs` |
-| `app` | Puts the parts together: makes all providers, opens the log, starts the engine and the socket. One file | How anything looks | `lib.rs` |
+| `assembly` | Puts the parts together: makes all providers, opens the log, starts the engine and the socket. One file | How anything looks | `lib.rs` |
 | `ui` | The window: prompt, results, log, pages. The only crate that uses GPUI, the library for windows | How a search works, what a plugin is | `main.rs`, then `event` and `show` in `panel.rs` |
 | `apps` | Finds apps and their icons, searches them, starts programs, opens links | Other providers | `lib.rs`, then `start.rs` |
 | `tools` | Calculator, units, dates, time zones, timers, and shell commands with `$` | Other providers, except `apps` for the environment of a program | `lib.rs`, then `number.rs` |
-| `desktop` | Controls the desktop: windows, media, sound, network, session, clipboard, notifications | Other providers. It gets the names of apps through a function that `app` hands in | `lib.rs`, then `media.rs` |
+| `desktop` | Controls the desktop: windows, media, sound, network, session, clipboard, notifications | Other providers. It gets the names of apps through a function that `assembly` hands in | `lib.rs`, then `media.rs` |
 | `files` | `find`: names of files and folders, only in memory | What is in the files | `lib.rs`, then `search.rs` |
 | `plugins` | The launcher's side of plugins: reads `plugin.toml`, asks for permission, starts workers, checks each thing a plugin asks for | Lua and JavaScript | `lib.rs`, `manifest.rs`, `run.rs` |
 | `worker` | The other side: closes the sandbox around itself, then runs the Lua or JavaScript | The launcher. It knows only `wire` | `lib.rs`, then `sandbox.rs` |
@@ -90,8 +90,8 @@ drawn: `ui` and `app` use `core` directly as well, and the tests of `worker` use
 | `shader` | Shaders without a window: the gallery, reading settings from comments, translating Android's `.agsl` files, checking, compiling, drawing. Also the provider for `wallpaper` | Wayland, GPUI | `gallery.rs`, then `header.rs` |
 | `wallpaper` | The program that draws: one picture for each monitor, when to draw, when to stand still | The engine | `main.rs`, then `pace.rs` |
 
-Three of them are small on purpose. `wire` is apart because the worker runs strangers' code and shall contain as little as possible. `app` is apart
-so that the whole launcher can be tested without a window (`crates/app/tests`). `cli` is apart so that the key doesn't have to load the window's
+Three of them are small on purpose. `wire` is apart because the worker runs strangers' code and shall contain as little as possible. `assembly` is apart
+so that the whole launcher can be tested without a window (`crates/assembly/tests`). `cli` is apart so that the key doesn't have to load the window's
 libraries. A crate isn't the same as a provider: `desktop` has three of them.
 
 **Why 13 and not 3?** A border between crates is one that the compiler guards. What isn't in a crate's list of libraries can't be used there, not even

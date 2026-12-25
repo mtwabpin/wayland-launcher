@@ -7,7 +7,7 @@ fn main() {
         std::thread::sleep(Duration::from_secs(30));
         std::process::exit(9);
     });
-    let (engine, events) = launcher_app::start().unwrap_or_else(|e| {
+    let (engine, events) = launcher_assembly::start().unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1)
     });

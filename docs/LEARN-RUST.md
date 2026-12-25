@@ -213,7 +213,7 @@ each word that is in the name into a number, so that `find` can later ask with o
 **Book:** "Closures", "Processing a Series of Items with Iterators", "Performance in Loops vs. Iterators"
 
 ## 6. One interface, many parts: `crates/core/src/provider.rs`
-Open the trait `Provider`, `start` in `crates/app/src/lib.rs`, and in `crates/desktop/src/controls.rs` the trait `Group`, `called` and `Controls`.
+Open the trait `Provider`, `start` in `crates/assembly/src/lib.rs`, and in `crates/desktop/src/controls.rs` the trait `Group`, `called` and `Controls`.
 
 ```rust
 let mut providers: Vec<Arc<dyn Provider>> = vec![Arc::new(commands), Arc::new(launcher_tools::Tools::default()), apps.clone()];

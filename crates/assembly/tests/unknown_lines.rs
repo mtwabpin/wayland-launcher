@@ -29,7 +29,7 @@ fn launcher() {
         std::thread::sleep(Duration::from_secs(40));
         std::process::exit(1);
     });
-    let (engine, events) = launcher_app::start().unwrap_or_else(|e| panic!("{e}"));
+    let (engine, events) = launcher_assembly::start().unwrap_or_else(|e| panic!("{e}"));
     // Two crashes: one says what every one of them says, the other has something that was typed.
     let _ = std::thread::spawn(|| panic!("plain words")).join();
     let typed = String::from("xyzzy");
@@ -93,5 +93,5 @@ fn they_never_reach_the_disk() {
     let _ = fs::remove_dir_all(&home);
     assert!(ended.success(), "{said}");
     assert!(saved > 0 && unknown.is_empty(), "{unknown:?}\n{said}");
-    assert!(said.contains("plain words") && said.matches("crashed at crates/app/tests/unknown_lines.rs:").count() == 2, "{said}");
+    assert!(said.contains("plain words") && said.matches("crashed at crates/assembly/tests/unknown_lines.rs:").count() == 2, "{said}");
 }

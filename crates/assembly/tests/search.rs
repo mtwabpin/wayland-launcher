@@ -24,7 +24,7 @@ fn search_is_fast() {
             std::env::set_var(name, folder.join(value));
         }
     }
-    let (engine, events) = launcher_app::start().unwrap_or_else(|e| panic!("{e}"));
+    let (engine, events) = launcher_assembly::start().unwrap_or_else(|e| panic!("{e}"));
     drop(std::panic::take_hook()); // Its own hides the numbers below.
     engine.opened();
 

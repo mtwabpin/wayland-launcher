@@ -113,7 +113,7 @@ pub fn event(panel: &Entity<Panel>, event: Event, cx: &mut App) {
             }
             return show(panel, text, cx);
         }
-        Event::Notify { .. } | Event::Open { .. } => return launcher_app::outside(&event),
+        Event::Notify { .. } | Event::Open { .. } => return launcher_assembly::outside(&event),
         _ => {}
     }
     let handle = panel.read(cx).window.as_ref().map(|w| w.handle);

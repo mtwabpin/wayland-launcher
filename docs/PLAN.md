@@ -190,7 +190,7 @@ crates/wire        the messages between these two
 crates/desktop     windows, media, sound, network, session, clipboard
 crates/shader      header parser, GLSL renderer, image export
 crates/wallpaper   background process
-crates/app         puts the providers together, without a window
+crates/assembly    puts the providers together, without a window
 crates/ui          GPUI window and pages. The only crate that touches GPUI
 crates/cli         the `launcher` command
 ```

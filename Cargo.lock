@@ -3150,7 +3150,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "launcher-app"
+name = "launcher-apps"
+version = "0.1.0"
+dependencies = [
+ "launcher-core",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "launcher-assembly"
 version = "0.1.0"
 dependencies = [
  "async-channel",
@@ -3161,16 +3171,6 @@ dependencies = [
  "launcher-plugins",
  "launcher-shader",
  "launcher-tools",
-]
-
-[[package]]
-name = "launcher-apps"
-version = "0.1.0"
-dependencies = [
- "launcher-core",
- "libc",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -3283,7 +3283,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "jiff",
- "launcher-app",
+ "launcher-assembly",
  "launcher-core",
  "launcher-shader",
  "libc",
