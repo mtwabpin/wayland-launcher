@@ -69,6 +69,10 @@ impl Engine {
             }
             *left -= 1;
             let (word, rest) = parse::first_word(command);
+            // What an alias is to stand for is as private as the same line without it.
+            if word == "alias" && rest.split_once('=').is_some_and(|(_, line)| self.any_private(line, aliases, left)) {
+                return true;
+            }
             let behind = |line: &String| {
                 let mut others = aliases.clone();
                 others.remove(word);
