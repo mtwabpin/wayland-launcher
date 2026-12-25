@@ -17,6 +17,17 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **It stays in memory, and shows only after the word `clipboard`**, never in the log, because the log is on the disk. Copies that a password
   manager has marked aren't even read. One that sets no mark can't be told from other text.
 - **No small pictures in the list of the clipboard:** decoding a picture of up to 16 MB for an icon takes too long.
+- **`find` looks in the user's own folders by default** (Documents, Downloads, Pictures, Music, Videos, Desktop, as xdg-user-dirs names them), never in
+  the whole home folder: that has far more names than anybody looks for. `[files] folders` in the settings names others.
+- **No file name is read before somebody types `find`**, and there is no lasting watch on the disk: the names are read again when they are older than a
+  minute and somebody looks for a file.
+- **Names of files are never on the disk:** the index is in memory, they show only after the word `find`, and lines and errors with such a name stay out of
+  the history and the log. A whole line stays out when one part of it is a `find`, also behind an alias.
+- **`find` follows no links and stays on the file system of the folder**, so that a link or a mounted disk doesn't bring in a million names. The chosen
+  folder itself may be a link.
+- **The usual folders are left out when they are on a network or on a disk that comes and goes**, because nobody asked for those: `find` alone says so.
+  A folder that is written down in the settings may be anywhere.
+- **Opening a file never runs it.** A script or a `.desktop` file goes to the app for its kind, mostly an editor.
 - **The confirmation of `logout` warns about unsaved work**: ending the session through logind works with every compositor, but programs can't ask.
 - **Only the centred panel** for now. The side and full-screen styles of the mockup stay possible later, as the plan says.
 - **The settings of a wallpaper say what one sees:** koi has 0 to 3 fish near the surface. Before, it was minutes of rest (`rest`), a leftover from the

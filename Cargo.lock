@@ -3157,6 +3157,7 @@ dependencies = [
  "launcher-apps",
  "launcher-core",
  "launcher-desktop",
+ "launcher-files",
  "launcher-plugins",
  "launcher-shader",
  "launcher-tools",
@@ -3206,6 +3207,21 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+ "zbus 6.6.0",
+]
+
+[[package]]
+name = "launcher-files"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "launcher-apps",
+ "launcher-core",
+ "memchr",
+ "nucleo-matcher",
+ "percent-encoding",
+ "rustix",
+ "serde_json",
  "zbus 6.6.0",
 ]
 
