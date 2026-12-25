@@ -156,8 +156,11 @@ pub struct World {
     pub home: Option<&'static str>,
     pub says: Says,
     pub wrong: Option<Wrong>,
-    /// Adds marks of its own to every entry, as KeePassXC does.
-    pub adds: bool,
+    /// As KeePassXC: it adds marks of its own to every entry, has no collection that is always open, and leaves out in a search what is locked. When
+    /// nothing is open, it shows a window of its own for a search and lets the caller wait.
+    pub passxc: bool,
+    /// A second collection, if there is one, and whether it is locked.
+    pub work: Option<bool>,
     /// How many questions the user got.
     pub asked: usize,
     pub dismissed: usize,
@@ -169,7 +172,7 @@ pub struct World {
 }
 
 pub enum Pending {
-    Unlock,
+    Unlock(Vec<OwnedObjectPath>),
     Home,
 }
 
@@ -182,7 +185,8 @@ impl Default for World {
             home: Some("/org/freedesktop/secrets/collection/login"),
             says: Says::Yes,
             wrong: None,
-            adds: false,
+            passxc: false,
+            work: None,
             asked: 0,
             dismissed: 0,
             calls: vec![],
@@ -196,8 +200,23 @@ impl Default for World {
 impl World {
     /// Puts an entry there that the launcher didn't make.
     pub fn plant(&mut self, attributes: &[(&str, &str)], text: &str, modified: u64) -> String {
+        self.plant_in("/org/freedesktop/secrets/collection/other", attributes, text, modified)
+    }
+    /// The second collection.
+    pub fn plant_at_work(&mut self, attributes: &[(&str, &str)], text: &str) -> String {
+        self.plant_in(WORK, attributes, text, 1)
+    }
+    /// Whether this collection, or the one of this entry, is locked.
+    fn shut(&self, path: &str) -> bool {
+        match path {
+            SESSION => false,
+            _ if path.starts_with(WORK) => self.work == Some(true),
+            _ => self.locked,
+        }
+    }
+    fn plant_in(&mut self, collection: &str, attributes: &[(&str, &str)], text: &str, modified: u64) -> String {
         self.count += 1;
-        let path = format!("/org/freedesktop/secrets/collection/other/{}", self.count);
+        let path = format!("{collection}/{}", self.count);
         let attributes = attributes.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         self.items.insert(path.clone(), Kept { attributes, label: String::new(), text: text.into(), modified });
         path
@@ -207,6 +226,8 @@ impl World {
     }
 }
 
+const WORK: &str = "/org/freedesktop/secrets/collection/work";
+const SESSION: &str = "/org/freedesktop/secrets/collection/session";
 const ERROR: &str = "org.freedesktop.Secret.Error";
 
 fn path(text: &str) -> OwnedObjectPath {
@@ -257,8 +278,13 @@ async fn prompt(world: &Mutex<World>, bus: &Connection, head: &Header<'_>, at: &
     let result = {
         let mut world = world.lock().unwrap();
         match world.pending.take().filter(|p| says == Says::Yes && p.0 == at) {
-            Some((_, Pending::Unlock)) => {
-                world.locked = false;
+            Some((_, Pending::Unlock(paths))) => {
+                if paths.iter().any(|p| p.starts_with(WORK)) {
+                    world.work = Some(false);
+                }
+                if paths.iter().any(|p| !p.starts_with(WORK)) {
+                    world.locked = false;
+                }
                 Variant::from(Vec::<OwnedObjectPath>::new())
             }
             Some((_, Pending::Home)) => {
@@ -273,7 +299,10 @@ async fn prompt(world: &Mutex<World>, bus: &Connection, head: &Header<'_>, at: &
 
 async fn reply(world: &Mutex<World>, bus: &Connection, message: &Message, head: &Header<'_>, at: &str, method: &str) -> zbus::Result<()> {
     let body = message.body();
-    let locked = world.lock().unwrap().locked;
+    let (locked, mute) = {
+        let world = world.lock().unwrap();
+        (world.shut(at), world.passxc && (world.locked || world.home.is_none()) && world.work != Some(false))
+    };
     let nothing = path("/");
     let question = |what| {
         let mut world = world.lock().unwrap();
@@ -297,23 +326,24 @@ async fn reply(world: &Mutex<World>, bus: &Connection, message: &Message, head: 
             let ours = if wrong == Some(Wrong::WeakKey) { vec![1] } else { half.public() };
             bus.reply(head, &(Variant::from(ours), path(&session))).await
         }
+        "SearchItems" if mute => Ok(()),
         "SearchItems" => {
             let wanted: HashMap<String, String> = body.deserialize()?;
             let found = {
                 let world = world.lock().unwrap();
                 let fits = |i: &Kept| wanted.iter().all(|(k, v)| i.attributes.get(k) == Some(v));
                 let all = world.items.iter().filter(|(_, i)| world.wrong == Some(Wrong::FindsAll) || fits(i));
-                all.map(|(p, _)| path(p)).collect::<Vec<_>>()
+                let (shut, open): (Vec<_>, Vec<_>) = all.map(|(p, _)| path(p)).partition(|p| world.shut(p));
+                (open, if world.passxc { vec![] } else { shut })
             };
-            let none = Vec::<OwnedObjectPath>::new();
-            if locked { bus.reply(head, &(none, found)).await } else { bus.reply(head, &(found, none)).await }
+            bus.reply(head, &found).await
         }
         "GetAll" => {
             let all = {
                 let world = world.lock().unwrap();
                 world.items.get(at).map(|item| {
                     let mut attributes = item.attributes.clone();
-                    if world.adds {
+                    if world.passxc {
                         attributes.extend([("Uuid".to_string(), at.to_string()), ("Title".into(), item.label.clone())]);
                     }
                     if locked && world.hides_attributes {
@@ -331,12 +361,27 @@ async fn reply(world: &Mutex<World>, bus: &Connection, message: &Message, head: 
                 None => bus.reply_error(head, "org.freedesktop.DBus.Error.UnknownObject", &"").await,
             }
         }
-        "Get" => bus.reply(head, &Variant::from(locked)).await,
-        "ReadAlias" => {
-            let home = world.lock().unwrap().home;
-            bus.reply(head, &path(home.unwrap_or("/"))).await
+        "Get" => {
+            let (_, name): (String, String) = body.deserialize()?;
+            let answer = {
+                let world = world.lock().unwrap();
+                let all = world.home.into_iter().chain(world.work.map(|_| WORK)).chain((!world.passxc).then_some(SESSION));
+                if name == "Collections" { Variant::from(all.map(path).collect::<Vec<_>>()) } else { Variant::from(locked) }
+            };
+            bus.reply(head, &answer).await
         }
-        "Unlock" => bus.reply(head, &(Vec::<OwnedObjectPath>::new(), question(Pending::Unlock))).await,
+        "ReadAlias" => {
+            let alias: String = body.deserialize()?;
+            let found = {
+                let world = world.lock().unwrap();
+                if alias == "default" { world.home } else { (alias == "session" && !world.passxc).then_some(SESSION) }
+            };
+            bus.reply(head, &path(found.unwrap_or("/"))).await
+        }
+        "Unlock" => {
+            let paths: Vec<OwnedObjectPath> = body.deserialize()?;
+            bus.reply(head, &(Vec::<OwnedObjectPath>::new(), question(Pending::Unlock(paths)))).await
+        }
         "CreateCollection" => bus.reply(head, &(nothing, question(Pending::Home))).await,
         "Dismiss" => {
             world.lock().unwrap().dismissed += 1;

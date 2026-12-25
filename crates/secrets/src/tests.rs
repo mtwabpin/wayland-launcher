@@ -123,6 +123,57 @@ fn a_locked_keyring() {
     }
 }
 
+/// KeePassXC finds nothing before its database is open, or shows a window of its own and doesn't answer until then.
+#[test]
+fn a_keyring_that_cannot_be_searched_while_locked() {
+    let bus = TestBus::start();
+    let service = bus.serve(World { passxc: true, locked: true, says: Says::No, ..World::default() });
+    service.world().plant(&NAMED, "abc", 1);
+    let keyring = bus.keyring();
+    assert_eq!(keyring.locked("codes"), Ok(true));
+    for error in [text(&keyring, "codes", "mail").unwrap_err(), keyring.names("codes").unwrap_err(), keyring.all("codes").err().unwrap()] {
+        assert!(error.contains("the answer was no"), "and not that there is nothing: {error}");
+    }
+    assert!(!service.world().calls.iter().any(|c| c == "SearchItems"));
+    service.world().says = Says::Yes;
+    assert_eq!((text(&keyring, "codes", "mail"), keyring.locked("codes")), (Ok(Some("abc".into())), Ok(false)));
+    // It runs, but without a database.
+    service.world().home = None;
+    assert_eq!(keyring.locked("codes"), Ok(true));
+    assert!(text(&keyring, "codes", "mail").unwrap_err().contains("no keyring is open"));
+}
+
+/// One database is open and the other isn't. A search says nothing about the second one.
+#[test]
+fn two_databases() {
+    let bus = TestBus::start();
+    let service = bus.serve(World { passxc: true, work: Some(true), says: Says::No, ..World::default() });
+    service.world().plant_at_work(&NAMED, "abc");
+    let keyring = bus.keyring();
+    let unseen = |error: String| assert!(error.contains("still locked"), "{error}");
+    assert_eq!((keyring.locked("codes"), service.asked()), (Ok(true), (0, 0)));
+    unseen(text(&keyring, "codes", "mail").unwrap_err());
+    unseen(keyring.names("codes").unwrap_err());
+    unseen(keyring.all("codes").err().unwrap());
+    unseen(keyring.remove("codes", "mail").unwrap_err());
+    // One more is kept all the same, where it is open, and then there is something.
+    keyring.set("codes", "bank", &secret("def")).unwrap();
+    assert_eq!((keyring.locked("codes"), keyring.names("codes")), (Ok(false), Ok(vec!["bank".into()])));
+    unseen(text(&keyring, "codes", "mail").unwrap_err());
+    service.world().says = Says::Yes;
+    assert_eq!(text(&keyring, "codes", "mail"), Ok(Some("abc".into())));
+    assert_eq!((keyring.locked("assistant"), text(&keyring, "assistant", "key")), (Ok(false), Ok(None)), "now it is sure");
+
+    // GNOME Keyring finds them, so nobody is asked about nothing.
+    let bus = TestBus::start();
+    let service = bus.serve(World { work: Some(true), says: Says::No, ..World::default() });
+    let keyring = bus.keyring();
+    assert_eq!((keyring.locked("codes"), text(&keyring, "codes", "mail"), service.asked()), (Ok(false), Ok(None), (0, 0)));
+    service.world().plant_at_work(&NAMED, "abc");
+    assert_eq!(keyring.locked("codes"), Ok(true));
+    assert!(text(&keyring, "codes", "mail").unwrap_err().contains("the answer was no"));
+}
+
 /// It says no before anybody could have read the question.
 #[test]
 fn a_keyring_that_cannot_ask() {
@@ -150,7 +201,7 @@ fn the_first_keyring() {
 #[test]
 fn entries_of_others() {
     let bus = TestBus::start();
-    let service = bus.serve(World { adds: true, ..World::default() });
+    let service = bus.serve(World { passxc: true, ..World::default() });
     let keyring = bus.keyring();
     service.world().plant(&NAMED[..2], "without a name", 1);
     service.world().plant(&[NAMED[0], NAMED[1], ("name", "mail2")], "another one", 1);
@@ -281,7 +332,7 @@ fn looking_while_the_user_is_asked() {
 }
 
 /// With a real keyring instead of ours, on the bus that `LAUNCHER_TEST_BUS` names. Never the one of the session: this writes and removes.
-/// `LAUNCHER_TEST_LOCKED`: it has the entry of a run before and is locked, and nobody is there to unlock it.
+/// `LAUNCHER_TEST_LOCKED`: it is locked, and nobody is there to unlock it. The value is a part of what the launcher says then.
 #[test]
 #[ignore = "needs a keyring that was started for it"]
 fn a_real_one() {
@@ -289,12 +340,13 @@ fn a_real_one() {
     assert_ne!(Some(&bus), std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_ref());
     let patience = service::Patience { user: Duration::from_secs(5), ..Default::default() };
     let keyring = Keyring::new(move || Some(bus.clone()), patience);
-    if std::env::var_os("LAUNCHER_TEST_LOCKED").is_some() {
-        eprintln!("locked: {:?}, names: {:?}", keyring.locked("codes"), keyring.names("codes"));
-        eprintln!("get: {:?}", text(&keyring, "codes", "mail"));
-        eprintln!("set: {:?}", keyring.set("codes", "new", &secret("abc")));
-        assert_eq!(keyring.locked("codes"), Ok(true));
-        assert!(text(&keyring, "codes", "mail").unwrap_err().contains("didn't open"), "there is no program for its questions here");
+    if let Ok(says) = std::env::var("LAUNCHER_TEST_LOCKED") {
+        let (began, locked) = (Instant::now(), keyring.locked("codes"));
+        assert!(locked == Ok(true) && began.elapsed() < Duration::from_secs(2), "it looks and asks nobody: {locked:?}");
+        let error = text(&keyring, "codes", "mail").unwrap_err();
+        assert!(error.contains(&says), "{error}");
+        eprintln!("names: {:?}", keyring.names("codes"));
+        eprintln!("set: {:?}, then {:?}", keyring.set("codes", "new", &secret("abc")), text(&keyring, "codes", "new"));
         return;
     }
     assert_eq!((keyring.locked("codes"), keyring.names("codes")), (Ok(false), Ok(vec![])));

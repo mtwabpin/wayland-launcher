@@ -29,6 +29,8 @@ pub const LONGEST: usize = 64 << 10;
 const LARGEST: usize = 1 << 20;
 /// How many entries of one owner, at most.
 const MOST: usize = 1000;
+/// How many collections of a keyring are looked at.
+const COLLECTIONS: usize = 50;
 /// How often to look whether the keyring is still there, while the user reads its question.
 const LOOK: Duration = Duration::from_secs(2);
 
@@ -68,6 +70,10 @@ pub enum Trouble {
     Silent,
     /// Still, although the user was asked or could have been.
     Locked,
+    /// It has nothing that could be unlocked.
+    Empty,
+    /// It isn't in what is open, and something else is still locked.
+    Unseen,
     No,
     /// It wanted to ask the user, and couldn't.
     Mute,
@@ -94,6 +100,8 @@ impl fmt::Display for Trouble {
             Trouble::Gone | Trouble::Died => "the keyring went away. Is it still running?",
             Trouble::Silent => "the keyring doesn't answer",
             Trouble::Locked => "the keyring is locked",
+            Trouble::Unseen => "there is nothing in what is open of the keyring, and another part of it is still locked. It may be in there",
+            Trouble::Empty => "no keyring is open. With KeePassXC, open your database first",
             Trouble::No => "the keyring asked you, and the answer was no",
             Trouble::Mute => {
                 "the keyring is locked, and its window for the password didn't open. For GNOME Keyring that window comes from the package “gcr”"
@@ -187,6 +195,14 @@ struct Found {
     path: OwnedObjectPath,
     name: String,
     modified: u64,
+}
+
+/// What a search can see. KeePassXC leaves out what is locked. And when nothing is open, it shows a window of its own and doesn't answer before the
+/// user has unlocked something: so nobody may search then.
+struct Sight {
+    open: bool,
+    /// The locked collections that a search leaves out.
+    unseen: Vec<OwnedObjectPath>,
 }
 
 /// What a search finds.
@@ -308,6 +324,33 @@ impl<'a> Talk<'a> {
 
     // ---------- looking ----------
 
+    async fn sight(&self) -> Reply<Sight> {
+        let service = ObjectPath::from_static_str_unchecked("/org/freedesktop/secrets");
+        let all: OwnedVariant = self.call(&service, PROPERTIES, "Get", &(SERVICE, "Collections")).await?;
+        let all = Vec::<OwnedObjectPath>::try_from(all).map_err(|_| Trouble::Strange)?;
+        let mut sight = Sight { open: false, unseen: vec![] };
+        for collection in all.into_iter().take(COLLECTIONS) {
+            match self.shut(&collection).await {
+                Ok(true) => sight.unseen.push(collection),
+                Ok(false) => sight.open = true,
+                Err(Trouble::Missing) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        // GNOME Keyring finds entries that are locked as well. It is known by the collection for the session, which the others don't have.
+        if sight.open && !sight.unseen.is_empty() && self.alias("session").await?.as_str() != "/" {
+            sight.unseen.clear();
+        }
+        Ok(sight)
+    }
+    async fn alias(&self, name: &str) -> Reply<OwnedObjectPath> {
+        self.service("ReadAlias", &name).await
+    }
+    async fn shut(&self, collection: &OwnedObjectPath) -> Reply<bool> {
+        let locked: OwnedVariant = self.call(collection, PROPERTIES, "Get", &(COLLECTION, "Locked")).await?;
+        bool::try_from(locked).map_err(|_| Trouble::Strange)
+    }
+
     /// Everything that has our marks, this owner, and this name if there is one.
     async fn look(&self, owner: &str, name: Option<&str>) -> Reply<Finds> {
         let wanted = marks(owner, name);
@@ -343,7 +386,28 @@ impl<'a> Talk<'a> {
 
     /// The same, after the user has unlocked what is locked. `enough`: that isn't necessary.
     async fn look_inside(&self, owner: &str, name: Option<&str>, enough: impl Fn(&Finds) -> bool) -> Reply<Finds> {
-        let finds = self.look(owner, name).await?;
+        let mut sight = self.sight().await?;
+        if !sight.open {
+            let home = self.alias("default").await?;
+            let one = sight.unseen.iter().find(|c| **c == home).or(sight.unseen.first()).ok_or(Trouble::Empty)?;
+            self.unlock(vec![one.clone()]).await?;
+            sight = self.sight().await?;
+            if !sight.open {
+                return Err(Trouble::Locked);
+            }
+        }
+        let mut finds = self.look(owner, name).await?;
+        if finds.open.is_empty() && finds.shut.is_empty() && !sight.unseen.is_empty() {
+            // Never say that there is nothing, while it may be where nobody can look. Whoever believes it makes a new key, or thinks theirs is lost.
+            match self.unlock(sight.unseen).await {
+                Ok(()) | Err(Trouble::No | Trouble::Mute | Trouble::Unanswered) => {}
+                Err(e) => return Err(e),
+            }
+            finds = self.look(owner, name).await?;
+            if finds.open.is_empty() && finds.shut.is_empty() && !self.sight().await?.unseen.is_empty() {
+                return Err(Trouble::Unseen);
+            }
+        }
         if finds.shut.is_empty() || enough(&finds) {
             return Ok(finds);
         }
@@ -393,23 +457,26 @@ impl<'a> Talk<'a> {
         Ok(names)
     }
 
-    /// Also when there is nothing yet, and the user would be asked before the first one is kept.
+    /// Also when there is nothing yet, and the user would be asked before the first one is kept, or when it may be where nobody can look.
     pub async fn locked(&self, owner: &str) -> Reply<bool> {
+        let sight = self.sight().await?;
+        if !sight.open {
+            return Ok(true);
+        }
         let finds = self.look(owner, None).await?;
         if !finds.shut.is_empty() || !finds.open.is_empty() {
             return Ok(!finds.shut.is_empty());
         }
-        let home: OwnedObjectPath = self.service("ReadAlias", &"default").await?;
+        if !sight.unseen.is_empty() {
+            return Ok(true);
+        }
+        let home = self.alias("default").await?;
         if home.as_str() == "/" { Ok(true) } else { self.shut(&home).await }
-    }
-    async fn shut(&self, collection: &OwnedObjectPath) -> Reply<bool> {
-        let locked: OwnedVariant = self.call(collection, PROPERTIES, "Get", &(COLLECTION, "Locked")).await?;
-        bool::try_from(locked).map_err(|_| Trouble::Strange)
     }
 
     /// Where new entries go. The user may be asked to make a first keyring.
     async fn home(&self) -> Reply<OwnedObjectPath> {
-        let path: OwnedObjectPath = self.service("ReadAlias", &"default").await?;
+        let path = self.alias("default").await?;
         if path.as_str() != "/" {
             if self.shut(&path).await? {
                 self.unlock(vec![path.clone()]).await?;
