@@ -33,6 +33,10 @@ pub fn infos() -> Vec<CommandInfo> {
 /// Lines that must never reach the disk. Whoever forgets the word “add” or writes it wrong still pastes an address, so everything counts that isn't
 /// plainly harmless.
 pub fn private(command: &str) -> bool {
+    // Core looks behind an alias by itself, but not at the line that makes one.
+    if let Some(alias) = command.trim().strip_prefix("alias ") {
+        return alias.find("agenda").or(alias.find("cal")).is_some_and(|at| private(&alias[at..]));
+    }
     let mut words = command.split_whitespace();
     if !matches!(words.next(), Some("agenda" | "cal")) {
         return false;
@@ -244,7 +248,7 @@ impl Inner {
     }
 
     fn add(self: &Arc<Self>, engine: &Arc<Engine>, text: &str, press: u64, out: &Output) -> Result<(), String> {
-        // Where a plugin says it: what the user reads as his calendar is his own decision.
+        // Where a plugin says it: what the user reads as their calendar is their own decision.
         if out.source() != From::User {
             return Err("only you can add a calendar, not a plugin or a timer".into());
         }

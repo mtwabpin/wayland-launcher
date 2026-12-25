@@ -295,6 +295,20 @@ fn the_search_knows_what_comes_next() {
 }
 
 #[test]
+fn a_crash_doesnt_end_the_search_for_ever() {
+    let t = Test::new("crash");
+    lock(&t.agenda.0.state).looking = true;
+    let looking = soon::Looking(t.agenda.0.clone());
+    let crash = std::thread::spawn(move || {
+        let _looking = looking;
+        panic!("a strange file");
+    });
+    assert!(crash.join().is_err());
+    let state = lock(&t.agenda.0.state);
+    assert!(!state.looking && state.soon.is_some());
+}
+
+#[test]
 fn a_page_with_two_weeks() {
     let t = Test::new("page");
     t.engine.opened();
@@ -376,6 +390,10 @@ fn no_secret(t: &Test, in_file: bool) {
     assert!(!all(&t.store.load(None, 1000)).contains("SECRET"));
     assert!(!all(&t.engine.log(None, 1000)).contains("SECRET"));
     assert!(!all(&t.engine.history(1000)).contains("SECRET"));
+    no_secret_files(t, in_file);
+}
+
+fn no_secret_files(t: &Test, in_file: bool) {
     for file in std::fs::read_dir(t.folder.0.join("state")).unwrap().flatten() {
         let has = std::fs::read_to_string(file.path()).unwrap().contains("SECRET");
         assert_eq!(has, in_file && file.file_name() == "sources.json", "{:?}", file.path());
@@ -742,6 +760,29 @@ fn whatever_may_be_an_address_stays_off_the_disk() {
     {
         assert!(!t.agenda.private(line), "{line}");
     }
+}
+
+/// An alias hides the word, but not from the engine.
+#[test]
+fn an_address_behind_an_alias_is_as_private() {
+    let (web, asked) = server(|_| answer("200 OK", "", &calendar(&at("Behind an alias", 1, 10, ""))));
+    let aliases = "[aliases]\nga = 'agenda add'\nmore = 'ga'\nshow = 'agenda'";
+    let t = Test::with("alias", Arc::new(InMemory::default()), Http::with_server(web), aliases);
+    for (n, line) in ["ga ", "more ", "show add ", "agenda 2 && ga "].iter().enumerate() {
+        let line = format!("{line}{ADDRESS}{n}");
+        t.engine.submit(&line).unwrap();
+        // The line itself ends too, with nothing in it.
+        t.wait(|event| matches!(event, Event::Entry(e) if e.input == "agenda add calendar.example" && e.state == Phase::Done).then_some(()));
+        asked.recv().unwrap();
+        assert!(!t.engine.keeps(&line), "{line}");
+        assert!(!all(&t.store.load(None, 1000)).contains("SECRET") && !all(&t.engine.history(1000)).contains("SECRET"), "{line}");
+        no_secret_files(&t, false);
+    }
+    assert_eq!(t.agenda.0.sources.all().0.len(), 4);
+    for line in ["alias work = agenda add ", "alias work agenda add ", "alias c = cal "] {
+        assert!(t.agenda.private(&format!("{line}{ADDRESS}")), "{line}");
+    }
+    assert!(!t.agenda.private("alias a = agenda 7") && !t.agenda.private("alias s = web https://example.org/?q="));
 }
 
 /// What a plugin or a timer may not do.

@@ -9,7 +9,8 @@ pub struct Days {
     pub count: i64,
 }
 
-pub const MOST: i64 = 31;
+/// As many as the setting takes.
+pub const MOST: i64 = 90;
 
 impl Days {
     pub fn end(&self) -> Date {
@@ -32,7 +33,7 @@ impl Days {
             "" => from(today, (usual as i64).clamp(1, MOST)),
             "today" | "tonight" => from(today, 1),
             "week" => from(today, 7),
-            "month" => from(today, MOST),
+            "month" => from(today, 31),
             "this week" => from(today, (monday.saturating_add(7.days()) - today).get_days() as i64),
             "next week" => from(monday.saturating_add(7.days()), 7),
             "weekend" | "this weekend" => match today.weekday() {
@@ -102,7 +103,8 @@ mod tests {
             ("", "2026-12-25 3"),
             ("7", "2026-12-25 7"),
             ("1 day", "2026-12-25 1"),
-            ("31", "2026-12-25 31"),
+            ("90", "2026-12-25 90"),
+            ("month", "2026-12-25 31"),
             ("today", "2026-12-25 1"),
             ("Tomorrow", "2026-12-26 1"),
             ("fri", "2026-12-25 1"),
@@ -118,7 +120,7 @@ mod tests {
             ("next  week", "2026-12-28 7"),
             ("next month", "2027-01-01 31"),
             ("0", ""),
-            ("32", ""),
+            ("91", ""),
             ("-1", ""),
             ("99999999999999999999", ""),
             ("nonsense", ""),

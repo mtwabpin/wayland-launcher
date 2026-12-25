@@ -86,6 +86,19 @@ pub fn moment(due: &Due, now: i64, zone: &TimeZone) -> String {
     }
 }
 
+/// While the list is being made. Whatever a strange file does to it, the search looks again later, but not at each letter.
+pub struct Looking(pub Arc<Inner>);
+
+impl Drop for Looking {
+    fn drop(&mut self) {
+        let mut state = lock(&self.0.state);
+        state.looking = false;
+        if std::thread::panicking() {
+            state.soon = Some(Arc::new(Soon { made: now_ms(), all: vec![] }));
+        }
+    }
+}
+
 impl Inner {
     pub fn search(self: &Arc<Self>, query: &Query) -> Vec<Item> {
         let text = query.text.trim();
@@ -113,6 +126,7 @@ impl Inner {
         }
         let me = self.clone();
         let look = move || {
+            let looking = Looking(me.clone());
             let _hold = me.hold();
             let now = now_ms();
             let web: Vec<String> = me.sources.all().0.into_iter().filter(|s| s.host().is_some()).map(|s| s.id).collect();
@@ -131,9 +145,10 @@ impl Inner {
             let soon = Soon { made: now, all: next.into_values().map(one).collect() };
             let mut state = lock(&me.state);
             let changed = state.soon.as_ref().is_none_or(|old| !old.same(&soon));
-            (state.soon, state.looking) = (Some(Arc::new(soon)), false);
+            state.soon = Some(Arc::new(soon));
             let asked = state.asked && changed;
             drop(state);
+            drop(looking);
             if let Some(engine) = me.engine().filter(|e| asked && e.visible()) {
                 engine.search_again();
             }
