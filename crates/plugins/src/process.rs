@@ -173,6 +173,13 @@ extern "C" fn child_main(arg: *mut c_void) -> c_int {
             c.errno = *libc::__errno_location();
             libc::_exit(127);
         }
+        // Signals come in again. A handler of the launcher would run here, in the wrong process and on the launcher's memory, so first there is
+        // none any more; and what the launcher ignores, the worker shall not. The kernel refuses it for SIGKILL and SIGSTOP, which have none.
+        // `libc::signal` would take a lock for SIGABRT, and that lock would be the launcher's.
+        let default = [0u64; 4]; // The kernel's `struct sigaction`: SIG_DFL is 0, and no flags.
+        for signal in 1..=64 {
+            libc::syscall(libc::SYS_rt_sigaction, signal, &default, null::<c_void>(), size_of::<u64>());
+        }
         let mut none: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut none);
         libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
