@@ -49,6 +49,8 @@ GPUI the first time, which takes many minutes, and so does `tools/build` without
 | `impl Turn { … }` | The methods of the type `Turn` |
 | `struct Place(Arc<Places>, For)` | A struct whose fields have no names. They are called `self.0` and `self.1` |
 | `x.unwrap()` | "Give me the value. If there is none, crash (panic)." Fine in tests, and in the program only where it can't happen |
+| `x.into()` | "Turn this into the type that is expected here", often a `&str` into a `String` |
+| `Default::default()` | The usual starting value of the type that is expected here: 0, an empty list, `None` |
 | `_` | Something that isn't needed, or in a `match` "everything else" |
 | `//!`, `///` | Comments about the file, and about what comes next. `tools/build doc` makes web pages from them |
 
@@ -99,7 +101,8 @@ enum End {
   or the program doesn't compile.
 - There are no exceptions. A function that can fail returns `Result<T, E>`: `Ok(value)` or `Err(error)`. What may be missing is an `Option<T>`:
   `Some(value)` or `None`. There is no null.
-- `connect()?` means: with an error, leave this function at once and return that error. Otherwise go on with the value.
+- `connect()?` means: with an error, leave this function at once and return that error. Otherwise go on with the value. On the way out `?` also turns the
+  error into the type that the function returns, if Rust knows how: that is why `.ok_or("not found")?` works in a function whose error is a `String`.
 - `.map_err(failed)` turns one kind of error into another. `failed` is an ordinary function, handed over like a value.
 
 **Why like this:** The two cases exist because they end with different exit codes. `unless_gone` isn't nice, though: it recognises "it isn't running"
@@ -174,10 +177,11 @@ pub fn takes(&mut self, press: u64, now: Instant) -> bool {
 
 **Why like this:** `now` is an argument, although the function could look at the clock itself. So the tests can say `now + SOON` instead of waiting.
 
-**Exercise (15 min):** Write `takes` in several lines, without `take_if`. Begin with `let Some((last, at)) = self.last else { return false };`: it takes the
-pair out, or leaves the function when there is none. Then a variable for the comparison, and an `if` that sets `self.last = None`. Then leave out that
-`None` on purpose. `nix develop -c tools/build test -p launcher-core --lib turn::` first says `2 passed`. With the mistake,
-`once_in_time_and_with_nothing_typed_since` fails and says "closed and opened again".
+**Exercise (15 min):** Write `takes` in several lines, without `take_if`. Begin with `let Some((last, at)) = self.last else { return false };`: it copies
+the pair out, or leaves the function when there is none. The pair stays in `self.last`, which is the difference to `take_if`. Then a variable for the
+comparison, and an `if` that sets `self.last = None`. Then leave out that `None` on purpose.
+`nix develop -c tools/build test -p launcher-core --lib turn::` first says `2 passed`. With the mistake, `once_in_time_and_with_nothing_typed_since` fails
+and says "closed and opened again".
 
 **Book:** "Methods", "Concise Control Flow with `if let` and `let...else`", "Control Scope and Privacy with Modules"
 
@@ -198,8 +202,8 @@ And one line that is too dense:
 ```rust
 let within = |name: &[u8]| finders.iter().enumerate().filter(|(_, f)| f.find(name).is_some()).fold(0u32, |all, (i, _)| all | 1 << i);
 ```
-`fold` starts with 0 and combines it with each value in turn. This puts one bit for each word that is in the name into a number, so that `find` can
-later ask with one comparison whether all words were there.
+This `fold` is the iterator's method, not the function of that name above. It starts with 0 and combines it with each value in turn. This puts one bit for
+each word that is in the name into a number, so that `find` can later ask with one comparison whether all words were there.
 
 **Why like this:** The bits are for speed, because this runs for each of up to 200,000 names.
 
@@ -290,14 +294,16 @@ let used = &mut used[what as usize];
 ```
 - The numbers are *inside* the **`Mutex`**, so nobody can get at them without locking. `lock()` returns a guard, and the lock ends when the guard is
   gone. There is no unlock that somebody could forget.
+  `lock()` gives an error if another thread panicked while it had the lock. With `.unwrap()` this one then panics too, instead of using what may be half changed.
 - The second `used` hides the first one, but doesn't end it. The guard lives until the end of the function, so comparing and counting are one step for
   all others.
 - `Arc` is a pointer that several threads can own together. `self: &Arc<Self>` is there because each `Place` keeps a share: `self.clone()` copies that
   pointer.
-- **`Drop`** runs when a value goes away, however that happens: at the end of a block, with an early `?`, or after a crash in a test. A `Place` counts
+- **`Drop`** runs when a value goes away: at the end of a block, with an early `?`, or after a crash in a test. A `Place` counts
   down there. The smallest example is `Folder` in `crates/core/src/testing.rs`, which removes a test's folder.
-- A **`Condvar`** is a bell that goes with a lock. `wait_timeout` lets go of the lock and sleeps until somebody rings or the time is over. `notify_all` in
-  `drop` rings.
+  It doesn't run when the process is ended with `_exit`. `leave` in `crates/ui/src/main.rs` does that, so `Engine::end` cleans up by hand before.
+- A **`Condvar`** is a bell that goes with a lock. `wait_timeout` lets go of the lock and sleeps until somebody rings or the time is over. Then it
+  takes the lock again. It may also wake up for no reason, so whoever calls it looks again in a loop. `notify_all` in `drop` rings.
 
 **Why like this:** Whoever has a `Place` can't forget to give it back. The closure in `then` matters: `then_some(Place(…))` would make a place even
 when none is free and drop it at once. Its `drop` would then wait for the lock that this very function holds, for ever. Less nice: `what as usize`
@@ -327,7 +333,7 @@ struct Parser<'a> {
   before `+`.
 
 **Why like this:** The function `sum` outside owns the list. When the line isn't finished ("12 * 7 +"), it takes the last token off and tries again.
-It can do that because the result has no reference in it, so the parser's borrow is over by then. `deeper` stops after 60 brackets in each other,
+It can do that because the result has no reference to the list in it, so the parser's borrow is over by then. `deeper` stops after 60 brackets in each other,
 because each needs room on the stack.
 
 **Exercise (30 min):** Add `fn next(&self) -> Option<&Token> { self.tokens.first() }` to the `impl` of `Parser`. In `value`, use it instead of

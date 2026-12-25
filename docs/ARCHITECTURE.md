@@ -25,6 +25,8 @@ numbers, because they move. Mind the capital letter: `panel::show` is a function
 | log | All entries, the newest first, as the window shows them. Not a file with messages for programmers |
 | `Page` | What fills the window instead of the log: settings with sliders, the gallery. It consists of **cards**, and is only data, not drawing |
 | `Event` | What the engine tells the window: new results, a changed entry, "hide" |
+| channel | A queue between threads: one puts values in, another takes them out |
+| socketpair | Two ends of a connection without a name or address, only for the two processes that were given them |
 | token | A one-time permission from the compositor. Whoever has it may take the focus |
 | `Mutex` | A lock around a value. Only the thread that holds the lock gets at the value |
 | `Arc` | A pointer that several owners share. The value is freed when the last one lets go |
@@ -39,7 +41,7 @@ flowchart LR
   cmd -- "socket, JSON" --> win["launcher-ui<br/>window and engine, always there"]
   win -- "socket, JSON" --> wall["launcher-wallpaper run<br/>only while a wallpaper is chosen"]
   win -- "socketpair, frames" --> work["launcher-worker<br/>one for each run of a plugin"]
-  win -- "socketpair" --> prev["launcher-wallpaper preview<br/>only while the gallery is open"]
+  win -- "socketpair" --> prev["launcher-wallpaper preview<br/>only while a page shows a moving picture"]
   win --> apps["the apps you start<br/>not our children any more"]
 ```
 
@@ -104,12 +106,10 @@ TOML is only a way of writing settings, like JSON or INI. Four different program
 |---|---|---|---|
 | `Cargo.toml` at the top | 1 | Cargo, Rust's build tool | The **workspace**: which crates belong together, and versions that all share |
 | `crates/*/Cargo.toml` | 13 | Cargo | One for each crate, always. Its name, and which libraries it uses. A crate can't exist without it |
-| `nix/gpui/Cargo.toml` | 1 | Cargo, called by Nix | A crate without code. It names only GPUI, so that Nix compiles it once (20 minutes) and keeps the result while our code changes |
+| `nix/gpui/Cargo.toml` | 1 | Cargo, called by Nix | A crate without code. It names GPUI and the libraries that our code shares with it, so that Nix compiles them once (20 minutes) and keeps the result while our code changes |
 | `plugins/*/plugin.toml` | 5 | the launcher (`plugins/manifest.rs`) | What each plugin is called, adds and wants to be allowed. One for each plugin, also for those that you write |
 | `tools/nested.toml`, `crates/wallpaper/tests/nested.toml` | 2 | Umbriel, the compositor | Settings for the test compositor without a screen: size, scale, blur. Your own session never reads them |
 | `spikes/**` | 9 | Cargo, `rustfmt`, Umbriel | Prototypes from the first day, when the risky parts were tried out. The launcher doesn't use them |
-
-So the number comes from one rule: **each crate and each plugin has exactly one.** With 13 crates and 5 plugins that makes 18.
 
 Two more kinds aren't in the repository, because they are yours: `~/.config/launcher/config.toml` and `themes/*.toml` beside it (`core/settings.rs`). The
 launcher only reads them. `Cargo.lock` is TOML too, without the ending: Cargo writes down there which version of each library was used.
@@ -144,7 +144,8 @@ Keep the code open beside this. Where a step names only a type, its file is in t
 4. `Shared::answer` collects the results. As soon as all quick providers are there, `Shared::show` (also in
    `core/engine.rs`) sorts them by `score` and sends `Event::Results`. The thread
    `patience` does the same after 50 ms without those that are late. A slow provider (`Provider::slow`, only the plugins) updates the list when it is ready.
-5. `Panel::results` drops everything that doesn't carry the newest number. That is the whole protection against late answers.
+5. Late answers are dropped twice: `Shared::answer` doesn't take results of an older search, and `Panel::results` drops everything that doesn't carry the
+   newest number.
 6. `Panel::render` describes the new picture, and GPUI draws it.
 
 ### … Enter starts an app
@@ -167,13 +168,14 @@ reaches the window as `Event::Entry` or `Event::Lines`.
 1. The thread `plugins` (`Background::work` in `plugins/background.rs`) sleeps until the next timer is due, a plugin's file is saved, or another
    thread wakes it. Without a plugin that has a timer it sleeps without an end.
 2. `Background::timers` looks up in the database when each timer ran last and queues those that are due. `run_jobs` gives each a thread, four at the
-   same time at most (`places.rs`).
+   same time at most (`places.rs`). That thread runs `Background::run`, which leads to `Run::new`.
 3. `Run::new` in `run.rs` asks the thread `plugin-starter` for a worker. `Worker::start` in `process.rs` makes the new process, already without network
    and with nothing in common with the others (namespaces).
 4. In the new process, `main` in `worker/lib.rs` closes the rest (`sandbox::enter`): no files, no new programs, only a handful of system calls. It says `READY`,
    and only then it gets the plugin's code (`START`).
 5. `Run::event` sends `EVENT` with the name of the timer. When the plugin wants something, for example a web page, the worker sends `CALL`.
-   `api::answer` in `plugins/api.rs` checks the permission, does it, and sends `REPLY`. The plugin can only ask, the launcher does.
+   `api::answer` in `plugins/api.rs` checks the permission and does it, and `Run::send` sends the answer as `REPLY`. The plugin can only ask, the
+   launcher does.
 6. `DONE` ends the run. What the plugin wrote is an entry in the log, with the plugin's name and the reason (`Source::Plugin`). The worker is killed when
    `Worker` is dropped, also after an error.
 
@@ -182,13 +184,14 @@ Both sides count time and memory. The worker does it for a clear message, the la
 ### … a wallpaper is chosen
 1. `wallpaper` and Enter: `Shaders::run` in `shader/provider.rs` calls `open_page`. It builds a `Page` out of cards (`shader/page.rs`) and sends it with
    `Engine::page`. The window shows it like a plugin's page. It knows nothing about wallpapers.
-2. The moving preview is a card with the text of a shader. `ui/page/shader.rs` starts `launcher-wallpaper preview` for it (`shader/preview.rs`) and gets finished
-   pictures.
+2. The moving preview is a card with the name of a shader (a plugin's page can hand over the text of one). `ui/page/shader.rs` starts
+   `launcher-wallpaper preview` for it (`shader/preview.rs`) and gets finished pictures.
 3. Enter or "Use" comes back as `PageEvent`. `Shared::page_event` calls `wish` and `put`: only the newest wish for a monitor counts, since a slider
    sends many.
 4. `Shared::show` (this `Shared` is the one in `shader/provider.rs`) starts the wallpaper process if there is none (`ensure`) and sends `Wallpaper::Set`
    over its socket.
-5. In that process `App::answer` in `wallpaper/app.rs` gives the shader to the thread `compiler`. For a shader that isn't ours, `Renderer::compile`
+5. In that process `App::answer` in `wallpaper/app.rs` gets it. If the shader is compiled already, as with each step of a slider, it is on at once.
+   Otherwise `App::compile` gives it to the thread `compiler`. For a shader that isn't ours, `Renderer::compile`
    first puts a limit on every loop (`guard.rs`) and then tries it in a separate process with limits (`check.rs`).
 6. When it is ready, `App::compiled` saves the choice in `wallpaper.json` and shows it. From then on `wallpaper/view.rs` and `pace.rs` decide when each monitor
    gets its next picture, and `governor.rs` slows down what is too heavy.
@@ -200,11 +203,11 @@ Both sides count time and memory. The worker does it for a clear message, the la
 | `nix/` | The package, the NixOS and Home Manager module, and their tests |
 | `tools/` | Scripts: `build`, `nested` (a compositor for tests), `e2e` (one run through everything), `drop` (a version to try), `scan-private` |
 | `docs/` | This text, the plan, the decisions, how to write plugins, and the first drawing of the window (`mockup/`) |
-| `spikes/` | See above |
 
 ## Who does what at the same time
 Rust checks at compile time that two threads don't change the same thing at once. So each thing here either has **one owner** that others send
-messages to (a **channel**), or lies in an `Arc<Mutex<…>>` that threads take turns with.
+messages to (a **channel**), or lies in an `Arc<Mutex<…>>` that threads take turns with. A
+single number or a yes or no can also be an **atomic** (`AtomicU64`, `AtomicBool`), which needs no lock.
 
 **In `launcher-ui`:**
 
@@ -228,9 +231,9 @@ messages to (a **channel**), or lies in an `Arc<Mutex<…>>` that threads take t
 
 GPUI, the graphics driver and the D-Bus library have some more of their own.
 
-**In `launcher-wallpaper run`:** the main loop (`main_loop` in `wallpaper/app.rs`) owns everything and sleeps in `poll`. Beside it are `compiler`, `battery` and the
-threads of the socket. They only send messages and ring (`wake.rs`). **In `launcher-worker`** there is exactly one thread, and the sandbox refuses to
-start with more.
+**In `launcher-wallpaper run`:** the main loop (`main_loop` in `wallpaper/app.rs`) owns everything and sleeps in `poll`. Beside it are `compiler`,
+`battery` and the threads of the socket. They only send messages and ring (`wake.rs`). **In `launcher-worker`** there is exactly one thread, and the
+sandbox refuses to start with more.
 
 **Who owns which state:**
 
@@ -243,12 +246,13 @@ start with more.
 | Settings | `Shared::config`, an `Arc<Config>` that is exchanged as a whole | `Engine::config`, `Provider::configure`, `Event::Config` |
 | The list of apps | `Inner` in `apps/lib.rs`, an `Arc<Vec<…>>` that is exchanged as a whole | a search takes a copy of the `Arc` and needs no lock while it reads |
 | Permissions and data of plugins | `plugins/db.rs`, a SQLite file | `Host` in `plugins/host.rs` |
-| Which wallpaper is on | the wallpaper process, saved in `wallpaper.json` | messages (`Wallpaper` in `core/ipc.rs`) |
+| Which wallpaper is on | the wallpaper process, saved in `wallpaper.json` | Changes: messages (`Wallpaper` in `core/ipc.rs`). For its page the launcher reads the file itself (`Shared::saved` in `shader/provider.rs`) |
 
 Two habits that you will meet everywhere:
 - **Exchange instead of change.** A list that searches read is never changed. A new one is built beside it, and then the `Arc` is replaced in one step.
 - **Ring instead of ask again.** Threads don't look every second whether something has happened. They sleep in `recv`, `wait` or `poll` until
   somebody wakes them. That is why the hidden launcher costs nothing: in 100 seconds it used no measurable processor time (drop 5, 25 December 2026).
+  Two threads do look at the clock: `plugins` once a minute if a plugin has a timer, and `battery` in the wallpaper process every 10 seconds.
 
 When a provider panics, `guard` in `core/engine.rs` catches it: that call fails, and the launcher goes on. A crash in the window's thread ends the program,
 and the next press of the key starts a new one.
