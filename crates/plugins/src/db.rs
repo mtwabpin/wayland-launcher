@@ -17,10 +17,10 @@ const CACHE_LIMIT: usize = 5 << 20;
 const BRIEF_LIMIT: usize = 1 << 20;
 const LOG_LINES: usize = 500;
 /// The dates that a plugin has in `agenda`, and their bytes.
-const DATES: usize = 4000;
-const DATES_SIZE: usize = 4 << 20;
+pub const DATES: usize = 4000;
+pub const DATES_SIZE: usize = 4 << 20;
 /// Runs that a plugin has planned, and the seconds between two of them.
-const PLANS: usize = 50;
+pub const PLANS: usize = 50;
 pub const APART: i64 = 60;
 /// So long a planned run belongs to the launcher that has started it. After that it was killed, and somebody starts it again.
 const LEASE: i64 = 300;

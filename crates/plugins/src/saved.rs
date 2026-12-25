@@ -1,5 +1,5 @@
-//! Plugins in a backup: for each one its code, its settings, what it stored and its own database. What it may do is never in it, and neither is what
-//! looks like a secret.
+//! Plugins in a backup: for each one its code, its settings, what it stored, its dates and planned runs, and its own database. What it may do is
+//! never in it, and neither is what looks like a secret. Its keys are only in the keyring, and nothing here touches those.
 //!
 //! `<id>/code/` has the files of a plugin that doesn't come with the launcher, `<id>/data.json` the rest, and `<id>/data.sqlite` its database. That
 //! one is for the user to open. Here it is only cut into the pages that it was made of: SQLite never reads a file out of a backup, and what is in the
@@ -7,18 +7,21 @@
 //!
 //! Whatever comes back has to ask for its permissions again, also a plugin that has them here: its new data may be somebody else's, and could tell
 //! it to send something to another place.
-use crate::db::{Choice, STORE_LIMIT, Step};
+use crate::db::{Choice, DATES, DATES_SIZE, Date, PLANS, STORE_LIMIT, Step};
 use crate::files::Held;
 use crate::host::Host;
 use crate::kolahal;
+use crate::later;
 use crate::manage;
 use crate::manifest::{self, Manifest, Setting};
+use crate::outside;
 use launcher_core::entry::clean;
 use launcher_core::{Found, saved};
 use rusqlite::params;
+use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const CODE: &str = "code";
@@ -49,15 +52,112 @@ struct Data {
     settings: BTreeMap<String, Value>,
     /// Each value as the text of its JSON. Read, a short one can take a hundred times as much memory.
     store: BTreeMap<String, String>,
+    /// For `agenda`, by their ids.
+    dates: Vec<Date>,
+    planned: Vec<Planned>,
+}
+
+/// A run at a time that the plugin has chosen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Planned {
+    name: String,
+    /// In seconds since 1970.
+    at: i64,
+    /// The text of its JSON.
+    data: String,
+}
+
+/// What stays out of a backup, by name.
+#[derive(Default)]
+struct Secrets {
+    /// Its name says it.
+    named: Vec<String>,
+    /// It has a web address with a key in it, such as the one of a private feed.
+    addresses: Vec<String>,
 }
 
 impl Data {
-    /// Take out what looks like a secret. The names of that.
-    fn without_secrets(&mut self) -> Vec<String> {
-        let names: Vec<String> = self.settings.keys().chain(self.store.keys()).filter(|name| secret(name)).cloned().collect();
-        self.settings.retain(|name, _| !secret(name));
-        self.store.retain(|name, _| !secret(name));
-        names
+    fn count(&self) -> usize {
+        self.settings.len() + self.store.len() + self.dates.len() + self.planned.len()
+    }
+    /// Take out what is a secret, or has one in it.
+    fn without_secrets(&mut self) -> Secrets {
+        let mut out = Secrets::default();
+        // The name itself can be such an address.
+        let mut stays = |name: &str, key: bool| {
+            let shown = if saved::has_key(name) { "…".into() } else { clean(name).chars().take(60).collect() };
+            match (saved::is_secret(name), key || saved::has_key(name)) {
+                (true, _) => out.named.push(shown),
+                (_, true) => out.addresses.push(shown),
+                _ => return true,
+            }
+            false
+        };
+        self.settings.retain(|name, value| stays(name, has_key(&*value)));
+        self.store.retain(|name, value| stays(name, has_key(&mut serde_json::Deserializer::from_str(value))));
+        self.planned.retain(|p| {
+            let key = saved::has_key(&p.name) || has_key(&mut serde_json::Deserializer::from_str(&p.data));
+            if key {
+                out.addresses.push("a planned run".into());
+            }
+            !key
+        });
+        out
+    }
+}
+
+/// Is there a web address with a key in it, in a text or in a field such as "url" or "feedUrl"? What can't be read counts, too. Nothing is built up
+/// for this, because a short text can take a hundred times as much memory.
+fn has_key<'de>(json: impl Deserializer<'de>) -> bool {
+    Walk(true).deserialize(json).unwrap_or(true)
+}
+
+/// Whether the texts here count.
+struct Walk(bool);
+
+impl<'de> DeserializeSeed<'de> for Walk {
+    type Value = bool;
+    fn deserialize<D: Deserializer<'de>>(self, json: D) -> Result<bool, D::Error> {
+        json.deserialize_any(self)
+    }
+}
+impl<'de> Visitor<'de> for Walk {
+    type Value = bool;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("JSON")
+    }
+    fn visit_unit<E>(self) -> Result<bool, E> {
+        Ok(false)
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<bool, E> {
+        Ok(false)
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<bool, E> {
+        Ok(false)
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<bool, E> {
+        Ok(false)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<bool, E> {
+        Ok(false)
+    }
+    fn visit_str<E>(self, text: &str) -> Result<bool, E> {
+        Ok(self.0 && saved::has_key(text))
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut all: A) -> Result<bool, A::Error> {
+        let mut found = false;
+        while let Some(one) = all.next_element_seed(Walk(self.0))? {
+            found |= one;
+        }
+        Ok(found)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut all: A) -> Result<bool, A::Error> {
+        let mut found = false;
+        while let Some(name) = all.next_key::<String>()? {
+            let name = name.to_ascii_lowercase();
+            found |= all.next_value_seed(Walk(name.ends_with("url") || name.ends_with("urls")))?;
+        }
+        Ok(found)
     }
 }
 
@@ -128,24 +228,6 @@ fn code(folder: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     Ok(out)
 }
 
-/// Does this name say that it is a secret? "apiKey", "access_token", but not "keyboard".
-fn secret(name: &str) -> bool {
-    let (mut words, mut small) = (vec![String::new()], false);
-    for c in name.chars() {
-        if !c.is_alphanumeric() || (small && c.is_uppercase()) {
-            words.push(String::new());
-        }
-        small = c.is_lowercase();
-        if c.is_alphanumeric() {
-            words.last_mut().expect("never empty").extend(c.to_lowercase());
-        }
-    }
-    let secrets = [
-        "key", "apikey", "token", "secret", "password", "passwd", "pass", "passphrase", "pwd", "pin", "auth", "bearer", "cookie", "session",
-    ];
-    words.iter().any(|w| secrets.contains(&w.as_str()) || w.strip_suffix('s').is_some_and(|w| secrets.contains(&w)))
-}
-
 /// What the database has about this plugin, if it belongs to the one at this `place`.
 /// Its database may be damaged without the rest.
 fn data(db: &Step, id: &str, here: &Here) -> Result<(Data, Result<Vec<u8>, String>), String> {
@@ -162,6 +244,12 @@ fn data(db: &Step, id: &str, here: &Here) -> Result<(Data, Result<Vec<u8>, Strin
         }
     }
     data.store = db.all(id, "")?.into_iter().collect();
+    data.dates = db.dates(id, "", "9999-12-31")?;
+    data.dates.sort_by(|a, b| a.id.cmp(&b.id));
+    // Also one that is under way: if the launcher ended now, it would come again.
+    let mut q = db.0.prepare("SELECT name, at, data FROM later WHERE plugin = ?1 ORDER BY name").map_err(text)?;
+    let rows = q.query_map([id], |r| Ok(Planned { name: r.get(0)?, at: r.get(1)?, data: r.get(2)? })).map_err(text)?;
+    data.planned = rows.collect::<rusqlite::Result<_>>().map_err(text)?;
     Ok((data, base(db, id)))
 }
 
@@ -203,9 +291,12 @@ pub fn save(host: &Host, folder: &Path) -> Result<Option<String>, String> {
                 Err(why) => out.push(format!("the code of {id}, because {why}")),
             }
         }
-        let left = whole.data.without_secrets().len();
-        if left > 0 {
-            secrets.push(format!("{left} of {id}"));
+        let left = whole.data.without_secrets();
+        if !left.named.is_empty() {
+            secrets.push(format!("{} of {id}", left.named.len()));
+        }
+        if !left.addresses.is_empty() {
+            out.push(format!("{} of {id}, because its web address has a key in it", some(&left.addresses)));
         }
         bases |= !whole.base.is_empty();
         write(&folder.join(&id), &whole).map_err(|e| format!("{id}: {e}"))?;
@@ -218,6 +309,12 @@ pub fn save(host: &Host, folder: &Path) -> Result<Option<String>, String> {
         out.push("but what plugins keep in databases of their own is in it, whatever it is".into());
     }
     Ok((!out.is_empty()).then(|| out.join(". ")))
+}
+
+/// The first of these names, and how many more there are.
+fn some(names: &[String]) -> String {
+    let first = names.iter().take(10).map(|n| format!("“{n}”")).collect::<Vec<_>>().join(", ");
+    if names.len() > 10 { format!("{first} and {} more", names.len() - 10) } else { first }
 }
 
 fn write(folder: &Path, whole: &Whole) -> Result<(), String> {
@@ -264,10 +361,10 @@ fn names(folder: &Path) -> Result<Vec<String>, String> {
 }
 
 fn read(folder: &Path) -> Result<Whole, String> {
-    let limit = (STORE_LIMIT * 8) as u64; // Every sign in a text can become several.
+    let limit = ((STORE_LIMIT + DATES_SIZE) * 8) as u64; // Every sign in a text can become several.
     let data = saved::read(&folder.join(DATA), limit)?;
     let data: Data = serde_json::from_slice(&data).map_err(|e| format!("{DATA} can't be read: {}", clean(&e.to_string())))?;
-    if data.settings.len() + data.store.len() > ENTRIES {
+    if data.count() > ENTRIES {
         return Err("it has stored more than any plugin can".into());
     }
     let there = |name: &str| folder.join(name).symlink_metadata().ok();
@@ -296,6 +393,8 @@ fn coming(host: &Host, folder: &Path, id: &str, here: Option<&Here>) -> Result<O
         return Err("no plugin can have this name".into());
     }
     let mut whole = read(&folder.join(id))?;
+    let before = whole.data.count();
+    whole.data.without_secrets(); // Ours has none. A stranger could give a plugin their own account to send everything to.
     // Those of Kolahal have no plugin.toml, and there the name of the folder counts.
     let named = |folder: &Path, name: &str| kolahal::manifest(&Held::open(folder)?, name);
     let parse = |folder: &Path| named(folder, &folder.file_name().unwrap_or_default().to_string_lossy());
@@ -326,14 +425,14 @@ fn coming(host: &Host, folder: &Path, id: &str, here: Option<&Here>) -> Result<O
     let mut keys = vec![];
     if let Some(h) = here {
         let (mut data, base) = host.db.step(false, |db| data(db, id, h))?;
-        keys = data.without_secrets();
+        let left = data.without_secrets();
+        keys = [left.named, left.addresses].concat();
         let same = !installs || code(&h.folder).is_ok_and(|code| code == whole.code);
         // One that is damaged here differs from any other, and a good one may take its place.
         if same && data == whole.data && base.is_ok_and(|base| base == whole.base) {
             return Ok(None);
         }
     }
-    let before = whole.data.settings.len() + whole.data.store.len();
     whole.data.settings.retain(|name, value| manifest.settings.iter().any(|s| s.name == *name && fits(s, value)));
     let mut room = STORE_LIMIT;
     whole.data.store.retain(|key, value| {
@@ -343,7 +442,24 @@ fn coming(host: &Host, folder: &Path, id: &str, here: Option<&Here>) -> Result<O
         room -= if fine { size } else { 0 };
         fine
     });
-    let lost = before - whole.data.settings.len() - whole.data.store.len();
+    let mut dates = BTreeMap::new();
+    let mut room = DATES_SIZE;
+    for date in std::mem::take(&mut whole.data.dates).into_iter().filter_map(|d| outside::checked(d).ok()) {
+        let size = serde_json::to_string(&date).map_or(usize::MAX, |text| text.len());
+        if size <= room && dates.len() < DATES {
+            room -= size;
+            dates.insert(date.id.clone(), date);
+        }
+    }
+    whole.data.dates = dates.into_values().collect();
+    let mut names = BTreeSet::new();
+    whole.data.planned.iter_mut().for_each(|p| p.at = p.at.max(0));
+    whole.data.planned.retain(|p| {
+        let fine =
+            later::check(p.at as f64, Some(&p.name), &p.data).is_ok() && serde_json::from_str::<serde::de::IgnoredAny>(&p.data).is_ok();
+        fine && names.len() < PLANS && names.insert(p.name.clone())
+    });
+    let lost = before - whole.data.count();
     Ok(Some(Coming { id: id.into(), whole, manifest, place, installs, here: here.is_some(), lost, keys }))
 }
 
@@ -387,6 +503,12 @@ fn found(c: &Coming) -> Found {
         saved::amount(data.settings.len(), "setting", "settings"),
         saved::amount(data.store.len(), "entry", "entries")
     ));
+    if !data.dates.is_empty() {
+        text.push(saved::amount(data.dates.len(), "date", "dates"));
+    }
+    if !data.planned.is_empty() {
+        text.push(saved::amount(data.planned.len(), "planned run", "planned runs"));
+    }
     if !c.whole.base.is_empty() {
         text.push(format!("a database of {} KB", c.whole.base.len() / 1024));
     }
@@ -400,10 +522,7 @@ fn found(c: &Coming) -> Found {
     let warn = match c.keys.as_slice() {
         [] => String::new(),
         // Not even “backup undo” has them.
-        keys => format!(
-            "What looks like a key goes from here, and no backup has it: {}",
-            clean(&keys.iter().take(10).cloned().collect::<Vec<_>>().join(", "))
-        ),
+        keys => format!("What looks like a key goes from here, and no backup has it: {}", some(keys)),
     };
     Found { id: c.id.clone(), title: format!("Plugin: {}", clean(&m.name)), text: text.join(", "), warn }
 }
@@ -444,7 +563,7 @@ fn put(db: &Step, c: &Coming) -> Result<(), String> {
     let (id, data) = (&c.id, &c.whole.data);
     let last = "SELECT coalesce(max(version), 0) FROM base WHERE plugin = ?1";
     let last: i64 = db.0.query_row(last, [id], |r| r.get(0)).map_err(text)?;
-    for table in ["setting", "store", "main.cache", "brief.cache", "timer", "base", "page"] {
+    for table in ["setting", "store", "main.cache", "brief.cache", "timer", "base", "page", "agenda", "later"] {
         db.0.execute(&format!("DELETE FROM {table} WHERE plugin = ?1"), [id]).map_err(text)?;
     }
     for (name, value) in &data.settings {
@@ -452,6 +571,10 @@ fn put(db: &Step, c: &Coming) -> Result<(), String> {
     }
     for (key, value) in &data.store {
         db.set(id, key, value)?;
+    }
+    db.set_dates(id, &data.dates)?;
+    for p in &data.planned {
+        db.plan(id, Some(p.name.clone()), p.at, &p.data)?;
     }
     if !c.whole.base.is_empty() {
         // Higher than all before, also than what a worker in another session still has.
@@ -479,6 +602,7 @@ mod tests {
     use crate::files::User;
     use crate::host::Status;
     use launcher_http::Http;
+    use serde_json::json;
     use std::fs;
     use std::time::Duration;
 
@@ -623,6 +747,141 @@ mod tests {
             assert_eq!(hidden, 0, "something is left");
         }
     }
+    fn planned(host: &Host, id: &str) -> Vec<(String, i64, String)> {
+        host.db.step(false, |db| db.plans(id)).unwrap().into_iter().map(|p| (p.name, p.at, p.data)).collect()
+    }
+    fn dates(host: &Host, id: &str) -> Vec<String> {
+        host.db.step(false, |db| db.dates(id, "", "9999-12-31")).unwrap().into_iter().map(|d| format!("{} {}", d.id, d.title)).collect()
+    }
+    fn date(id: &str, title: &str) -> Date {
+        let (day, at) = ("2026-12-24".into(), "18:30".into());
+        Date { id: id.into(), title: title.into(), day, at, note: String::new(), todo: true, run: vec!["go".into()] }
+    }
+
+    #[test]
+    fn dates_and_planned_runs_take_the_place_of_the_old_ones() {
+        let w = World::new("dates");
+        let (old, new) = (w.host("old"), w.host("new"));
+        let later = crate::time::now() as i64 + 3600;
+        for (host, word) in [(&old, "theirs"), (&new, "mine")] {
+            plugin(&host.folder.join("tea"), "tea", "1", "x");
+            host.reload();
+            let fill = |db: &Step| {
+                db.set_dates("tea", &[date("a", word), date(word, word)])?;
+                db.plan("tea", Some("both".into()), later, &format!("\"{word}\""))?;
+                db.plan("tea", Some(word.into()), 5, "null").map(drop)
+            };
+            host.db.step(true, fill).unwrap();
+        }
+        // One that is under way isn't lost.
+        assert_eq!(old.db.step(true, |db| db.take_plan("tea")).unwrap().unwrap().name, "theirs");
+        new.db.to_keyring("tea", "api@example.org").unwrap();
+
+        assert_eq!(save(&old, &w.at("backup")).unwrap(), None);
+        assert!(look(&new, &w.at("backup")).unwrap()[0].text.contains("2 dates, 2 planned runs"));
+        restore(&new, &w.at("backup"), None).unwrap();
+        assert_eq!(dates(&new, "tea"), ["a theirs", "theirs theirs"]);
+        assert_eq!(planned(&new, "tea"), [("theirs".into(), 5, "null".into()), ("both".into(), later, "\"theirs\"".into())]);
+        // What this computer's keyring has is still known, so that “plugin forget” finds it.
+        assert_eq!(new.db.in_keyring("tea").unwrap(), ["api@example.org"]);
+        assert_eq!(look(&new, &w.at("backup")).unwrap_err(), saved::SAME);
+    }
+
+    #[test]
+    fn dates_and_planned_runs_of_a_stranger() {
+        let w = World::new("dates-bad");
+        let host = w.host("here");
+        plugin(&w.at("backup/tea/code"), "tea", "1", "x");
+        let now = crate::time::now() as i64;
+        let good =
+            |id: &str| json!({ "id": id, "title": "T\u{202e}ea", "day": "2026-12-24", "at": "", "note": "", "todo": false, "run": [] });
+        let with = |name: &str, value: Value| {
+            let mut date = good("bad");
+            date[name] = value;
+            date
+        };
+        let mut all = vec![
+            good("fine"),
+            good("fine"),
+            with("id", json!("")),
+            with("id", json!("x".repeat(300))),
+            with("day", json!("soon")),
+            with("day", json!("2026-02-31")),
+            with("at", json!("25:00")),
+            with("run", json!(["x".repeat(2000)])),
+            with("run", json!(vec![""; 5000])),
+        ];
+        all.extend((0..5000).map(|i| good(&format!("n{i}"))));
+        let run = |name: &str, at: i64, data: &str| json!({ "name": name, "at": at, "data": data });
+        let mut runs = vec![
+            run("fine", now, "{}"),
+            run("fine", now, "1"),
+            run("", now, "1"),
+            run(&"x".repeat(200), now, "1"),
+            run("far", i64::MAX, "1"),
+            run("long", now, &format!("\"{}\"", "x".repeat(5000))),
+            run("broken", now, "{"),
+            run("past", i64::MIN, "1"),
+        ];
+        runs.extend((0..100).map(|i| run(&format!("n{i}"), now, "1")));
+        w.put("tea/data.json", json!({ "dates": all, "planned": runs }).to_string());
+        assert!(look(&host, &w.at("backup")).unwrap()[0].text.contains("4000 dates, 50 planned runs"));
+        restore(&host, &w.at("backup"), None).unwrap();
+        let (dates, planned) = (dates(&host, "tea"), planned(&host, "tea"));
+        assert_eq!((dates.len(), planned.len()), (DATES, PLANS));
+        assert!(dates.contains(&"fine Tea".into()) && !dates.iter().any(|d| d.starts_with("bad")), "{:?}", &dates[..9]);
+        assert!(planned.iter().all(|p| ["fine", "past"].contains(&p.0.as_str()) || p.0.starts_with('n')), "{planned:?}");
+        assert!(asks(&host, "tea"), "nothing of it runs before the user agrees");
+        assert!(planned.iter().all(|p| p.1 >= 0));
+        let many = format!("{{\"dates\":[{}]}}", vec![good("x").to_string(); ENTRIES + 1].join(","));
+        for bad in ["{\"dates\":3}", "{\"planned\":[{}]}", &many] {
+            w.put("tea/data.json", bad);
+            assert!(look(&host, &w.at("backup")).is_err());
+        }
+    }
+
+    /// A private feed has its key in its address.
+    #[test]
+    fn private_addresses_stay_out() {
+        let w = World::new("addresses");
+        let old = w.host("old");
+        plugin(&old.folder.join("feeds"), "feeds", "1", "x");
+        old.reload();
+        old.db.set_setting("feeds", "city", &"https://me:hunter2@example.org/".into()).unwrap();
+        let long = "https://video.example/feeds/videos.xml?channel_id=UCa1b2c3d4e5f6g7h8i9j0k1";
+        let store = |db: &Step| {
+            db.set("feeds", "feed/open", &json!({ "url": long, "text": "https://x.example/?token=in-a-text" }).to_string())?;
+            db.set("feeds", "feed/private", &json!({ "title": "x", "url": "https://x.example/a.xml?token=hunter2" }).to_string())?;
+            db.set("feeds", "feed/deep", &json!([{ "a": { "feedUrl": "https://me:hunter2@x.example/" } }]).to_string())?;
+            db.set("feeds", "https://me:hunter2@x.example/", "1")?;
+            db.set("feeds", "last", "\"https://x.example/?apikey=hunter2\"")?;
+            db.plan("feeds", Some("refresh-token".into()), 5, "1")?;
+            db.plan("feeds", Some("other".into()), 5, &json!({ "url": "https://x.example/?key=hunter2" }).to_string()).map(drop)
+        };
+        old.db.step(true, store).unwrap();
+        let note = save(&old, &w.at("backup")).unwrap().unwrap();
+        let data = fs::read_to_string(w.at("backup/feeds/data.json")).unwrap();
+        assert!(!data.contains("hunter2") && !note.contains("hunter2"), "{note} {data}");
+        assert!(data.contains(long) && data.contains("in-a-text") && data.contains("refresh-token"), "{data}");
+        let left = "“city”, “feed/deep”, “feed/private”, “…”, “last”, “a planned run” of feeds, because its web address has a key in it";
+        assert_eq!(note, left);
+
+        assert_eq!(look(&old, &w.at("backup")).unwrap_err(), saved::SAME);
+        old.db.step(true, |db| db.set("feeds", "new", "1")).unwrap();
+        // Here they would be lost, so it is a question. And those of a stranger don't come: they would lead to the stranger's account.
+        let found = look(&old, &w.at("backup")).unwrap();
+        assert!(found[0].warn.contains("feed/private") && !found[0].warn.contains("hunter2"), "{}", found[0].warn);
+        let evil = json!({ "store": { "a": "{\"url\":\"https://x.example/?token=theirs\"}", "api_key": "1", "b": "1" } });
+        w.put("feeds/data.json", evil.to_string());
+        assert!(look(&old, &w.at("backup")).unwrap()[0].text.contains("2 that don't fit stay out"));
+        restore(&old, &w.at("backup"), None).unwrap();
+        assert_eq!(stored(&old, "feeds"), [("b".to_string(), "1".to_string())]);
+        // Deep or broken JSON has no way through, and costs little.
+        for (text, key) in [("[".repeat(1 << 20), true), ("{".into(), true), ("[1, null, true, 2.5, {\"a\": -1}]".into(), false)] {
+            assert_eq!(has_key(&mut serde_json::Deserializer::from_str(&text)), key);
+        }
+    }
+
     #[test]
     fn a_damaged_database_stays_out_alone() {
         let w = World::new("damaged");
@@ -743,15 +1002,5 @@ mod tests {
         assert_eq!(fs::read_to_string(host.folder.join("mine/main.lua")).unwrap(), "mine");
         assert_eq!(host.plugin("mine").unwrap().status(), Status::On, "it goes on as before");
         assert_eq!(fs::read_dir(&host.folder).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn names_of_secrets() {
-        for name in ["api_key", "apiKey", "APIKEY", "accessToken", "password", "client-secret", "tokens", "PIN", "auth"] {
-            assert!(secret(name), "{name}");
-        }
-        for name in ["city", "keyboard", "monkey", "todo/000000000001", "author", "passage", "spin", "tokenizer"] {
-            assert!(!secret(name), "{name}");
-        }
     }
 }
