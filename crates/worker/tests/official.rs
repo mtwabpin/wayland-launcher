@@ -43,7 +43,10 @@ fn send(l: &Launcher, p: &Page, event: PageEvent) -> Arc<Page> {
     page(l)
 }
 fn rows(p: &Page) -> Vec<Row> {
-    p.cards.iter().find_map(|c| if let Body::List { rows, .. } = &c.body { Some(rows.clone()) } else { None }).unwrap_or_else(|| panic!("{p:?}"))
+    p.cards
+        .iter()
+        .find_map(|c| if let Body::List { rows, .. } = &c.body { Some(rows.clone()) } else { None })
+        .unwrap_or_else(|| panic!("{p:?}"))
 }
 fn titles(p: &Page) -> Vec<String> {
     rows(p).into_iter().map(|r| r.title).collect()
@@ -87,7 +90,15 @@ fn notes() {
     let p = open(&l, "notes");
     assert_eq!(rows(&p).len(), 2);
     let wifi = rows(&p).into_iter().find(|r| r.title.starts_with("Wifi")).unwrap();
-    let text = |p: &Page| if let Body::Form { fields, .. } = &p.cards[1].body && let Input::Text { value, .. } = &fields[0].input { value.clone() } else { panic!("{p:?}") };
+    let text = |p: &Page| {
+        if let Body::Form { fields, .. } = &p.cards[1].body
+            && let Input::Text { value, .. } = &fields[0].input
+        {
+            value.clone()
+        } else {
+            panic!("{p:?}")
+        }
+    };
     let card = || l.wait(|e| if let Event::Card { card, .. } = e { Some(card.clone()) } else { None });
     let p = send(&l, &p, row("list", &wifi.id, None));
     assert_eq!(text(&p), "Wifi code is 1234");
@@ -115,11 +126,18 @@ fn weather() {
     assert!(e.starts_with("Weather: https://geocoding-api.open-meteo.com"), "{e}"); // Without the place in the plugin's code.
     let p = send(&l, &p, submit("city", &[("name", "New York")]));
     assert_eq!((p.title.as_str(), p.buttons.len()), ("New York, The Netherlands", 1));
-    assert!(matches!(&p.cards[0].body, Body::Stat { value, label, .. } if value == "11°" && label == "Light rain, feels like 9°, wind 18 km/h"), "{:?}", p.cards[0]);
+    assert!(
+        matches!(&p.cards[0].body, Body::Stat { value, label, .. } if value == "11°" && label == "Light rain, feels like 9°, wind 18 km/h"),
+        "{:?}",
+        p.cards[0]
+    );
     let Body::Text(rain) = &p.cards[1].body else { panic!("{p:?}") };
     assert!(rain[0].text().starts_with("Rain from ") && rain[0].text().contains("heaviest around"), "{}", rain[0].text());
     let Body::Chart { series, labels, selected, .. } = &p.cards[2].body else { panic!("{p:?}") };
-    assert_eq!((&series[0].values[..5], labels.len(), *selected), (&[Some(0.0), Some(0.0), Some(0.5), Some(2.5), Some(1.0)][..], 24, Some(0)));
+    assert_eq!(
+        (&series[0].values[..5], labels.len(), *selected),
+        (&[Some(0.0), Some(0.0), Some(0.5), Some(2.5), Some(1.0)][..], 24, Some(0))
+    );
     let p = send(&l, &p, PageEvent::Select { card: "rain".into(), index: 3 });
     assert!(matches!(&p.cards[3].body, Body::Text(t) if t[0].text().ends_with("11°, overcast, 2.5 mm")), "{:?}", p.cards[3]);
     let p = send(&l, &p, PageEvent::Tab(1));
@@ -163,7 +181,13 @@ fn a_plugin_is_found_by_its_name() {
     l.engine.page_event(&p, PageEvent::Button("later".into()));
     l.engine.submit("plugin add weather"); // The second time leads to the same place.
     let p = page(&l);
-    l.engine.page_event(&p, PageEvent::Submit { card: "permissions".into(), values: [("internet".to_string(), json!(true)), ("notify".into(), json!(false))].into() });
+    l.engine.page_event(
+        &p,
+        PageEvent::Submit {
+            card: "permissions".into(),
+            values: [("internet".to_string(), json!(true)), ("notify".into(), json!(false))].into(),
+        },
+    );
     assert_eq!(page(&l).title, "Weather"); // It asks for the city.
     let list = l.text("plugin");
     assert!(list.contains("plugin add todo") && !list.contains("plugin add weather"));
@@ -180,11 +204,27 @@ fn what_the_log_says_about_the_question() {
         let p = page(&l);
         let said = l.finished(entry).text();
         assert!(said.ends_with("asks for permission") && !said.contains('\n'), "{said}");
-        l.engine.page_event(&p, PageEvent::Submit { card: "permissions".into(), values: [(may.to_lowercase(), json!(true)), ("notify".into(), json!(false))].into() });
+        l.engine.page_event(
+            &p,
+            PageEvent::Submit {
+                card: "permissions".into(),
+                values: [(may.to_lowercase(), json!(true)), ("notify".into(), json!(false))].into(),
+            },
+        );
         // Not the next entry: the page of the plugin before may end now too.
-        let said = l.wait(|e| if let Event::Entry(e) = e && e.state == State::Done && e.text().contains(" may use: ") { Some(e.text()) } else { None });
+        let said = l.wait(|e| {
+            if let Event::Entry(e) = e
+                && e.state == State::Done
+                && e.text().contains(" may use: ")
+            {
+                Some(e.text())
+            } else {
+                None
+            }
+        });
         assert_eq!(said, format!("{name} is on and may use: {may}"));
-        let said = |e: &&Entry| e.text().starts_with(name) && [" asks for permission", " may use: "].iter().any(|part| e.text().contains(part));
+        let said =
+            |e: &&Entry| e.text().starts_with(name) && [" asks for permission", " may use: "].iter().any(|part| e.text().contains(part));
         let kept = l.log.load(None, 100).iter().filter(said).count();
         assert_eq!(kept, if line.starts_with(' ') { 0 } else { 2 }, "{line}"); // It asked, and the user agreed.
     }
@@ -215,7 +255,11 @@ fn reminders() {
     let l = Launcher::bare(folder(), Http::with_server(server().0));
     by_hand("weather", "main.lua", "rain", &l, |c| c, "");
     by_hand("todo", "main.js", "remind", &l, |c| c, "");
-    let told = || std::mem::take(&mut *l.others.lock().unwrap()).into_iter().find_map(|e| if let Event::Notify { title, text, .. } = e { Some((title, text)) } else { None });
+    let told = || {
+        std::mem::take(&mut *l.others.lock().unwrap())
+            .into_iter()
+            .find_map(|e| if let Event::Notify { title, text, .. } = e { Some((title, text)) } else { None })
+    };
     assert_eq!(l.text("rain"), ""); // No city yet.
     let p = open(&l, "weather");
     send(&l, &p, submit("city", &[("name", "Utrecht")]));
@@ -239,7 +283,10 @@ fn one_bad_website() {
     // A reader that runs until it is stopped.
     let endless = |code: String| {
         let code = code.replace("fetch(cache = \"10m\")", "fetch(cache = null)");
-        code.replace("const now = feed.parse(text);", "while (settings.bad && feed_.url.includes('bad')); const now = feed.parse(text); log(feed_.url);")
+        code.replace(
+            "const now = feed.parse(text);",
+            "while (settings.bad && feed_.url.includes('bad')); const now = feed.parse(text); log(feed_.url);",
+        )
     };
     by_hand("feeds", "main.js", "fetch", &l, endless, "[[setting]]\nname = 'bad'\ndefault = false\n");
     for site in ["bad.example.org", "good.example.org"] {
@@ -273,7 +320,15 @@ fn a_website_that_the_timer_reads() {
     assert_eq!(send(&l, &p, PageEvent::Tab(1)).tab, 1);
     assert_eq!(send(&l, &p, PageEvent::Tab(0)).tab, 0);
     web.hold.store(false, SeqCst);
-    let p = l.wait(|e| if let Event::Page(p) = e && p.buttons[0].id == "fetch" { Some(p.clone()) } else { None });
+    let p = l.wait(|e| {
+        if let Event::Page(p) = e
+            && p.buttons[0].id == "fetch"
+        {
+            Some(p.clone())
+        } else {
+            None
+        }
+    });
     assert_eq!((rows(&p).len(), web.count("/feed")), (2, before + 1));
 }
 
@@ -290,16 +345,40 @@ fn looking_for_news() {
         p = send(&l, &p, PageEvent::Button("fetch".into()));
         // The page says what it waits for, and shows what is there already.
         assert!(p.buttons[0].label.starts_with("Looking at website ") && rows(&p).len() == 4, "{p:?}");
-        p = l.wait(|e| if let Event::Page(p) = e && p.buttons[0].id == "fetch" { Some(p.clone()) } else { None });
+        p = l.wait(|e| {
+            if let Event::Page(p) = e
+                && p.buttons[0].id == "fetch"
+            {
+                Some(p.clone())
+            } else {
+                None
+            }
+        });
         assert_eq!(rows(&p).len(), 4, "an empty feed took its articles away");
         assert_eq!(line(&p).as_deref(), problem);
     }
     // Between two websites the page answers.
     l.engine.page_event(&p, PageEvent::Button("fetch".into()));
     l.engine.page_event(&p, PageEvent::Tab(1));
-    let p = l.wait(|e| if let Event::Page(p) = e && p.tab == 1 { Some(p.clone()) } else { None });
+    let p = l.wait(|e| {
+        if let Event::Page(p) = e
+            && p.tab == 1
+        {
+            Some(p.clone())
+        } else {
+            None
+        }
+    });
     assert!(p.buttons[0].label.starts_with("Looking at website "), "{p:?}");
-    let p = l.wait(|e| if let Event::Page(p) = e && p.buttons[0].id == "fetch" { Some(p.clone()) } else { None });
+    let p = l.wait(|e| {
+        if let Event::Page(p) = e
+            && p.buttons[0].id == "fetch"
+        {
+            Some(p.clone())
+        } else {
+            None
+        }
+    });
     let p = send(&l, &p, PageEvent::Tab(1));
     let bad = rows(&p).into_iter().find(|r| r.subtitle.contains("/moment")).unwrap();
     assert!(bad.subtitle.starts_with("https://news.example.org/moment: not a feed"), "{}", bad.subtitle);

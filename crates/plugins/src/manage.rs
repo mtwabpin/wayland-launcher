@@ -71,7 +71,11 @@ pub fn run(host: &Arc<Host>, call: &Call, out: &Output) -> Result<(), String> {
         }
         // "plugin weather" is short for "plugin info weather".
         id if host.plugin(id).is_some() => show(host, &*host.plugin(id).expect("just seen"), out),
-        _ => Err(format!("“plugin {}” isn't known. There are: {}", clean(what), info().usage.split(']').next().unwrap_or_default().trim_start_matches('['))),
+        _ => Err(format!(
+            "“plugin {}” isn't known. There are: {}",
+            clean(what),
+            info().usage.split(']').next().unwrap_or_default().trim_start_matches('[')
+        )),
     }
 }
 
@@ -97,10 +101,14 @@ fn list(host: &Host, out: &Output) -> Result<(), String> {
     if !all.is_empty() {
         table(&all, out);
     }
-    let more: Vec<Line> = host.available().iter().map(|p| {
-        let about = p.manifest.as_ref().map_or("", |m| &m.about);
-        Line(vec![span(format!("plugin add {}", p.id), Tone::Accent), span(format!("  {about}"), Tone::Dim)])
-    }).collect();
+    let more: Vec<Line> = host
+        .available()
+        .iter()
+        .map(|p| {
+            let about = p.manifest.as_ref().map_or("", |m| &m.about);
+            Line(vec![span(format!("plugin add {}", p.id), Tone::Accent), span(format!("  {about}"), Tone::Dim)])
+        })
+        .collect();
     if !more.is_empty() {
         out.block(Block::Text([vec![Line::plain("These come with the launcher:")], more].concat()));
     } else if all.is_empty() {
@@ -157,7 +165,10 @@ fn show(host: &Host, p: &Plugin, out: &Output) -> Result<(), String> {
     for s in &m.settings {
         let choices = if s.choices.is_empty() { String::new() } else { format!(" ({})", s.choices.join(", ")) };
         let value = settings[&s.name].as_str().map_or_else(|| settings[&s.name].to_string(), String::from);
-        l.push(Line(vec![span(format!("{} = {value}", s.name), Tone::Normal), span(format!("  {}{choices} {}", s.label, s.about), Tone::Dim)]));
+        l.push(Line(vec![
+            span(format!("{} = {value}", s.name), Tone::Normal),
+            span(format!("  {}{choices} {}", s.label, s.about), Tone::Dim),
+        ]));
     }
     l.push(Line::toned(&p.folder.display().to_string(), Tone::Dim));
     match p.status() {
@@ -177,7 +188,9 @@ fn show(host: &Host, p: &Plugin, out: &Output) -> Result<(), String> {
 
 /// The words that the prompt hands to this plugin.
 pub fn words(m: &manifest::Manifest) -> Vec<Line> {
-    let command = |c: &manifest::Command| Line(vec![span(format!("{} {}", c.name, c.usage), Tone::Accent), span(format!("  {}", c.about), Tone::Dim)]);
+    let command = |c: &manifest::Command| {
+        Line(vec![span(format!("{} {}", c.name, c.usage), Tone::Accent), span(format!("  {}", c.about), Tone::Dim)])
+    };
     m.commands.iter().map(command).collect()
 }
 
@@ -242,7 +255,10 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
     }
     for w in wants.iter().filter(|w| !choice.allowed.contains(w.id)) {
         let more = if w.id == "files" { " <folder>" } else { "" };
-        l.push(Line::toned(&format!("{} is still off: {}. Type “plugin allow {} {}{more}” to allow it", w.title, w.detail, p.id, w.id), Tone::Warn));
+        l.push(Line::toned(
+            &format!("{} is still off: {}. Type “plugin allow {} {}{more}” to allow it", w.title, w.detail, p.id, w.id),
+            Tone::Warn,
+        ));
         l.extend(w.warning.as_ref().map(|t| Line::toned(t, Tone::Error)));
     }
     out.block(Block::Text(l));
@@ -272,7 +288,10 @@ fn set(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), Strin
     let all = p.manifest.as_ref().map(|m| m.settings.as_slice()).unwrap_or_default();
     let names = || all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ");
     let (name, value) = args.split_first().ok_or_else(|| format!("type “plugin set {} <setting> <value>”. It has: {}", p.id, names()))?;
-    let s = all.iter().find(|s| s.name == *name).ok_or_else(|| format!("{} has no setting “{}”. It has: {}", p.name(), clean(name), names()))?;
+    let s = all
+        .iter()
+        .find(|s| s.name == *name)
+        .ok_or_else(|| format!("{} has no setting “{}”. It has: {}", p.name(), clean(name), names()))?;
     if p.choice().agreed.is_none() {
         return p.ready().map(drop); // Until then nobody knows whose settings these are.
     }
@@ -359,13 +378,18 @@ fn new(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
 
 /// Use a plugin that comes with the launcher, or one from where somebody is working on it.
 fn add(host: &Host, args: &[&str], press: u64, out: &Output) -> Result<(), String> {
-    let name = args.first().ok_or("which one? Type “plugin add todo” for one that comes with the launcher, or “plugin add ~/code/hello” for a folder")?;
+    let name = args
+        .first()
+        .ok_or("which one? Type “plugin add todo” for one that comes with the launcher, or “plugin add ~/code/hello” for a folder")?;
     let (folder, link) = match host.official(name) {
         Some(folder) => (folder, PathBuf::from(name)),
         None => {
             let path = home(name);
             if !path.is_absolute() {
-                return Err(format!("no plugin “{}” comes with the launcher. For your own, write the whole path of its folder, from / or ~", clean(name)));
+                return Err(format!(
+                    "no plugin “{}” comes with the launcher. For your own, write the whole path of its folder, from / or ~",
+                    clean(name)
+                ));
             }
             let folder = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
             (folder.clone(), folder)
@@ -380,9 +404,16 @@ fn add(host: &Host, args: &[&str], press: u64, out: &Output) -> Result<(), Strin
         return Ok(());
     }
     if let Some(p) = host.plugin(&m.id) {
-        return Err(format!("there is a plugin “{}” already, in {}. Type “plugin remove {} yes” if you don't need it any more", m.id, p.folder.display(), m.id));
+        return Err(format!(
+            "there is a plugin “{}” already, in {}. Type “plugin remove {} yes” if you don't need it any more",
+            m.id,
+            p.folder.display(),
+            m.id
+        ));
     }
-    if link.is_absolute() && let Some(why) = host.reserved(&m.id).or_else(|| host.reached(&folder)) {
+    if link.is_absolute()
+        && let Some(why) = host.reserved(&m.id).or_else(|| host.reached(&folder))
+    {
         return Err(why);
     }
     host.db.link(&link, &m.id)?;
@@ -411,7 +442,13 @@ fn ask_first(out: &Output, text: &str) -> Result<(), String> {
 fn forget(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
     let id = args.first().ok_or("which plugin? Type “plugin forget <plugin>”")?;
     if args.get(1) != Some(&"yes") {
-        return ask_first(out, &format!("This deletes everything that “{0}” stored, its settings and what you allowed. Type “plugin forget {0} yes” if you want that", clean(id)));
+        return ask_first(
+            out,
+            &format!(
+                "This deletes everything that “{0}” stored, its settings and what you allowed. Type “plugin forget {0} yes” if you want that",
+                clean(id)
+            ),
+        );
     }
     host.forget(id)?;
     host.reload();
@@ -422,7 +459,11 @@ fn forget(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
 
 fn remove(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), String> {
     if args != ["yes"] {
-        let what = if !p.place.as_os_str().is_empty() { "This forgets what it stored; its folder stays." } else { "This deletes its folder and what it stored." };
+        let what = if !p.place.as_os_str().is_empty() {
+            "This forgets what it stored; its folder stays."
+        } else {
+            "This deletes its folder and what it stored."
+        };
         return ask_first(out, &format!("{what} Type “plugin remove {} yes” if you want that", p.id));
     }
     if !p.place.as_os_str().is_empty() {

@@ -55,7 +55,9 @@ fn start(host: &Host, lang: &'static str, wake: &Wake, slow: impl FnOnce()) -> R
         if began.elapsed() >= START {
             return Err(Stop::Slow);
         }
-        if began.elapsed() >= SLOW && let Some(slow) = slow.take() {
+        if began.elapsed() >= SLOW
+            && let Some(slow) = slow.take()
+        {
             slow();
         }
         match &mut worker {
@@ -200,7 +202,21 @@ impl Run {
             return Err(Stop::NoStart(reach.unwrap_or("its folder was exchanged. Try again".into())));
         }
         off()?; // Switched off before this run was in the list of those to stop.
-        let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, activation: Activation::default(), worker, _place: place, asked: false, private, typing: false, used: Used::default(), end: Instant::now(), total: Duration::ZERO };
+        let mut run = Run {
+            host: host.clone(),
+            plugin: plugin.clone(),
+            screen,
+            wake,
+            activation: Activation::default(),
+            worker,
+            _place: place,
+            asked: false,
+            private,
+            typing: false,
+            used: Used::default(),
+            end: Instant::now(),
+            total: Duration::ZERO,
+        };
         let start = Start { file: main.into(), source, settings: host.settings(plugin), ms: limits.work.as_millis() as u64 };
         run.send(wire::START, &serde_json::to_vec(&start).expect("JSON"), limits)?;
         Ok(run)
@@ -255,7 +271,9 @@ impl Run {
                     // A worker that doesn't read its answers is stopped by the same clock.
                     let until = self.end.min(Instant::now() + limits.work * PATIENCE);
                     let sent = match &answer {
-                        Ok(data) if data.len() < wire::MAX_TO_WORKER - 1 => self.worker.write(wire::REPLY, &[&[0], data], until, &self.wake),
+                        Ok(data) if data.len() < wire::MAX_TO_WORKER - 1 => {
+                            self.worker.write(wire::REPLY, &[&[0], data], until, &self.wake)
+                        }
                         Ok(_) => self.worker.write(wire::REPLY, &[&[1], b"the answer is too long"], until, &self.wake),
                         Err(e) => self.worker.write(wire::REPLY, &[&[1], e.as_bytes()], until, &self.wake),
                     };
@@ -287,7 +305,9 @@ impl Run {
         loop {
             match rx.recv_timeout(Duration::from_millis(10)) {
                 Ok(v) => return Ok(v),
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(Stop::Error("this part of the launcher crashed".into())),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(Stop::Error("this part of the launcher crashed".into()));
+                }
                 Err(_) if self.wake.stopped() => return Err(Stop::Worker(End::Stopped)),
                 Err(_) if self.left().is_zero() => return Err(Stop::TimeLimit(self.total)),
                 Err(_) => {}

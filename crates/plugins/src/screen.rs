@@ -13,6 +13,7 @@ const LINES: usize = 20_000;
 /// Changes to the same block reach the window at most this often, however fast a plugin makes them.
 const PAUSE: Duration = Duration::from_millis(40);
 
+#[rustfmt::skip]
 pub enum Target {
     Entry(Output),
     /// Make an entry when there is something to show.
@@ -70,7 +71,11 @@ impl Screen {
 
     fn count(&mut self, lines: usize) -> Result<(), String> {
         self.lines += lines;
-        if self.lines > LINES { Err(format!("a run can write {LINES} lines to the log at most. Show the part that matters")) } else { Ok(()) }
+        if self.lines > LINES {
+            Err(format!("a run can write {LINES} lines to the log at most. Show the part that matters"))
+        } else {
+            Ok(())
+        }
     }
 
     pub fn block(&mut self, block: Block) -> Result<usize, String> {

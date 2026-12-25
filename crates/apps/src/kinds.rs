@@ -19,15 +19,17 @@ const UNKNOWN: &str = "application/octet-stream";
 
 /// Kinds that run when their app opens them. The tables put most scripts and programs under the first one.
 const RUNS: [&str; 23] = [
-    "application/x-executable", "application/x-pie-executable", "application/x-sharedlib", "application/x-desktop", "application/x-shellscript", "application/x-sh",
-    "application/vnd.appimage", "application/x-iso9660-appimage", "application/java-archive", "application/x-java-archive", "application/x-java-jnlp-file",
-    "application/x-msdownload", "application/x-ms-dos-executable", "application/x-dosexec", "application/vnd.microsoft.portable-executable", "application/x-msi",
-    "application/x-bat", "application/x-ms-shortcut", "application/x-mswinurl", "application/x-powershell", "application/hta", "text/vbscript", "text/x-ms-regedit",
+    "application/x-executable", "application/x-pie-executable", "application/x-sharedlib", "application/x-desktop",
+    "application/x-shellscript", "application/x-sh", "application/vnd.appimage", "application/x-iso9660-appimage",
+    "application/java-archive", "application/x-java-archive", "application/x-java-jnlp-file", "application/x-msdownload",
+    "application/x-ms-dos-executable", "application/x-dosexec", "application/vnd.microsoft.portable-executable", "application/x-msi",
+    "application/x-bat", "application/x-ms-shortcut", "application/x-mswinurl", "application/x-powershell", "application/hta",
+    "text/vbscript", "text/x-ms-regedit",
 ];
 /// The same by the end of the name, for those that the tables don't know, or call something of their own.
 const ENDS: [&str; 26] = [
-    "desktop", "sh", "run", "appimage", "jar", "jnlp", "exe", "com", "scr", "pif", "cpl", "msi", "msp", "bat", "cmd", "lnk", "url", "ps1", "vbs", "vbe", "jse", "wsf",
-    "wsh", "hta", "reg", "gadget",
+    "desktop", "sh", "run", "appimage", "jar", "jnlp", "exe", "com", "scr", "pif", "cpl", "msi", "msp", "bat", "cmd", "lnk", "url", "ps1",
+    "vbs", "vbe", "jse", "wsf", "wsh", "hta", "reg", "gadget",
 ];
 
 impl Kinds {
@@ -53,7 +55,10 @@ impl Kinds {
     pub fn of(&self, path: &Path) -> String {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let small = name.to_lowercase();
-        let fitting = self.patterns.iter().filter(|(_, _, pattern, cased)| fits(pattern.as_bytes(), if *cased { name.as_bytes() } else { small.as_bytes() }));
+        let fitting = self
+            .patterns
+            .iter()
+            .filter(|(_, _, pattern, cased)| fits(pattern.as_bytes(), if *cased { name.as_bytes() } else { small.as_bytes() }));
         // The first of the best: the user's own folder comes before the system's.
         let best = fitting.rev().max_by_key(|(weight, _, pattern, cased)| (*weight, pattern.len(), *cased));
         best.map(|b| b.1.clone()).unwrap_or_else(|| if looks_like_text(path) { TEXT.into() } else { UNKNOWN.into() })
@@ -122,6 +127,7 @@ mod tests {
     use crate::testing::Folder;
 
     #[test]
+    #[rustfmt::skip]
     fn patterns() {
         for (pattern, name, want) in [
             ("*.rs", "a.rs", true), ("*.rs", ".rs", true), ("*.rs", "rs", false), ("*.rs", "a.rs~", false), ("makefile.*", "makefile.am", true),
@@ -139,13 +145,22 @@ mod tests {
         t.file("own/mime/globs2", "60:text/x-mine:*.rs\nnonsense\nx:y\n:::\n");
         t.file("data/mime/globs2", "# made\n50:text/x-rust:*.rs\n50:text/x-csrc:*.c\n50:text/x-c++src:*.C:cs\n50:application/gzip:*.gz\n50:application/x-tar-gz:*.tar.gz\n\
             50:text/x-makefile:makefile\n40:text/x-other:makefile\n");
-        t.file("data/mime/subclasses", "text/x-c++src text/x-csrc\ntext/x-csrc text/x-loop\ntext/x-loop text/x-csrc\nimage/a application/octet-stream\n");
+        t.file(
+            "data/mime/subclasses",
+            "text/x-c++src text/x-csrc\ntext/x-csrc text/x-loop\ntext/x-loop text/x-csrc\nimage/a application/octet-stream\n",
+        );
         t.file("data/mime/aliases", "text/x-c text/x-csrc\n");
-        let kinds = Kinds::read(&Env(vec![("XDG_DATA_HOME".into(), t.path("own").into()), ("XDG_DATA_DIRS".into(), t.path("data").into())]));
+        let kinds =
+            Kinds::read(&Env(vec![("XDG_DATA_HOME".into(), t.path("own").into()), ("XDG_DATA_DIRS".into(), t.path("data").into())]));
         let of = |name: &str| kinds.of(&t.file(&format!("files/{name}"), "text"));
         for (name, want) in [
-            ("a.rs", "text/x-mine"), ("A.RS", "text/x-mine"), ("a.c", "text/x-csrc"), ("a.C", "text/x-c++src"), ("a.tar.gz", "application/x-tar-gz"),
-            ("Makefile", "text/x-makefile"), ("LICENSE", TEXT),
+            ("a.rs", "text/x-mine"),
+            ("A.RS", "text/x-mine"),
+            ("a.c", "text/x-csrc"),
+            ("a.C", "text/x-c++src"),
+            ("a.tar.gz", "application/x-tar-gz"),
+            ("Makefile", "text/x-makefile"),
+            ("LICENSE", TEXT),
         ] {
             assert_eq!(of(name), want, "{name}");
         }

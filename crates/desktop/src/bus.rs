@@ -33,7 +33,9 @@ impl Buses {
     /// bus that exists: a launcher in a test, with a runtime folder of its own, finds nothing instead of the computer's bus.
     fn from(env: impl Fn(&str) -> Option<String>) -> Buses {
         let set = |name: &str| env(name).filter(|v| !v.is_empty());
-        let session = set("DBUS_SESSION_BUS_ADDRESS").or_else(|| set("XDG_RUNTIME_DIR").map(|dir| format!("unix:path={dir}/bus"))).filter(|a| exists(a));
+        let session = set("DBUS_SESSION_BUS_ADDRESS")
+            .or_else(|| set("XDG_RUNTIME_DIR").map(|dir| format!("unix:path={dir}/bus")))
+            .filter(|a| exists(a));
         let usual = || session.is_some().then(|| "unix:path=/run/dbus/system_bus_socket".to_string());
         Buses { system: set("DBUS_SYSTEM_BUS_ADDRESS").or_else(usual), session, patience: Duration::from_secs(5) }
     }
@@ -58,7 +60,12 @@ pub struct Bus(Connection);
 pub type Place<'a> = (&'a str, &'a str, &'a str);
 
 impl Bus {
-    pub async fn call<B: Serialize + DynamicType, R: DeserializeOwned + Type>(&self, at: Place<'_>, method: &str, body: &B) -> zbus::Result<R> {
+    pub async fn call<B: Serialize + DynamicType, R: DeserializeOwned + Type>(
+        &self,
+        at: Place<'_>,
+        method: &str,
+        body: &B,
+    ) -> zbus::Result<R> {
         self.0.call_method(Some(at.0), at.1, Some(at.2), method, body).await?.body().deserialize()
     }
     /// All properties of an interface.
@@ -93,13 +100,19 @@ impl Properties {
 pub fn explain(who: &str, error: &zbus::Error) -> String {
     let late = |e: &std::io::Error| e.kind() == ErrorKind::TimedOut;
     match error {
-        zbus::Error::Address(_) | zbus::Error::Connection(..) | zbus::Error::Handshake(_) => format!("{who} can't be reached: there is no message bus"),
+        zbus::Error::Address(_) | zbus::Error::Connection(..) | zbus::Error::Handshake(_) => {
+            format!("{who} can't be reached: there is no message bus")
+        }
         zbus::Error::InputOutput(e) if late(e) => format!("{who} doesn't answer"),
         zbus::Error::FDO(e) => match &**e {
-            fdo::Error::ServiceUnknown(_) | fdo::Error::NameHasNoOwner(_) | fdo::Error::UnknownObject(_) => format!("{who} isn't available on this computer"),
+            fdo::Error::ServiceUnknown(_) | fdo::Error::NameHasNoOwner(_) | fdo::Error::UnknownObject(_) => {
+                format!("{who} isn't available on this computer")
+            }
             fdo::Error::NoReply(_) | fdo::Error::TimedOut(_) | fdo::Error::Timeout(_) => format!("{who} doesn't answer"),
             fdo::Error::AccessDenied(_) | fdo::Error::InteractiveAuthorizationRequired(_) => format!("{who} doesn't allow this"),
-            fdo::Error::UnknownMethod(_) | fdo::Error::UnknownInterface(_) | fdo::Error::UnknownProperty(_) => format!("{who} can't do this here"),
+            fdo::Error::UnknownMethod(_) | fdo::Error::UnknownInterface(_) | fdo::Error::UnknownProperty(_) => {
+                format!("{who} can't do this here")
+            }
             other => format!("{who} refused: {}", plain(&other.to_string())),
         },
         zbus::Error::MethodError(_, Some(text), _) => format!("{who} refused: {}", plain(text)),

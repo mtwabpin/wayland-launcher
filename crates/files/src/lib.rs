@@ -10,7 +10,10 @@ mod testing;
 
 use index::{Index, LIMITS, title};
 use launcher_core::config::Config;
-use launcher_core::{Action, Activation, After, Block, Call, Choice, CommandInfo, Engine, Event, Icon, Item, Kind, Line, Output, Provider, Query, Tone, lock, paths};
+use launcher_core::{
+    Action, Activation, After, Block, Call, Choice, CommandInfo, Engine, Event, Icon, Item, Kind, Line, Output, Provider, Query, Tone,
+    lock, paths,
+};
 use outside::{Desktop, Outside};
 use percent_encoding::percent_decode_str;
 use places::Places;
@@ -71,7 +74,19 @@ fn wanted(text: &str) -> Option<&str> {
 fn note(id: &str, title: String, subtitle: String, score: i32, action: Action) -> Item {
     let icon = Icon::Builtin("search".into());
     let choice = Choice::ByHand;
-    Item { id: id.into(), title, subtitle, icon, kind: Kind::Command, matched: vec![], score, action, more: vec![], choice, provider: String::new() }
+    Item {
+        id: id.into(),
+        title,
+        subtitle,
+        icon,
+        kind: Kind::Command,
+        matched: vec![],
+        score,
+        action,
+        more: vec![],
+        choice,
+        provider: String::new(),
+    }
 }
 
 impl Files {
@@ -143,7 +158,10 @@ impl Inner {
         lines.extend(folders.iter().map(|f| {
             let name = title(self.places.short(f).as_bytes());
             match &index {
-                Some(i) if i.far.contains(f) => Line::toned(&format!("  {name} (left out: it is on a network or on a disk that comes and goes. Write it down to search it)"), Tone::Warn),
+                Some(i) if i.far.contains(f) => Line::toned(
+                    &format!("  {name} (left out: it is on a network or on a disk that comes and goes. Write it down to search it)"),
+                    Tone::Warn,
+                ),
                 Some(i) if !i.roots.contains(f) && !f.is_dir() => dim(&format!("  {name} (not there)")),
                 _ => Line::plain(&format!("  {name}")),
             }
@@ -157,7 +175,10 @@ impl Inner {
                 lines.push(Line::toned(&format!("{} of the folders can't be read", index.closed), Tone::Warn));
             }
         }
-        lines.push(Line::plain(&format!("To look somewhere else, write this into {}:", paths::short(&paths::config().join(launcher_core::settings::FILE)))));
+        lines.push(Line::plain(&format!(
+            "To look somewhere else, write this into {}:",
+            paths::short(&paths::config().join(launcher_core::settings::FILE))
+        )));
         lines.extend(["  [files]", "  folders = [\"~/Documents\", \"~/Projects\"]"].map(Line::plain));
         out.block(Block::Text(lines));
     }
@@ -216,7 +237,11 @@ impl Provider for Files {
     }
 
     fn commands(&self) -> Vec<CommandInfo> {
-        vec![CommandInfo { name: NAME.into(), usage: "[<part of a name>]".into(), about: "Find files and folders by their name. Alone, it says where it looks".into() }]
+        vec![CommandInfo {
+            name: NAME.into(),
+            usage: "[<part of a name>]".into(),
+            about: "Find files and folders by their name. Alone, it says where it looks".into(),
+        }]
     }
 
     fn search(&self, query: &Query) -> Vec<Item> {
@@ -228,7 +253,13 @@ impl Provider for Files {
         let names = |folders: &[PathBuf]| folders.iter().map(|f| title(self.0.places.short(f).as_bytes())).collect::<Vec<_>>().join(", ");
         let again = || Action::Fill(query.text.clone());
         if text.is_empty() {
-            let about = note("find", "Type a part of a name".into(), format!("Enter says how to change where it looks: {}", names(&self.0.folders())), SCORE, Action::Run(NAME.into()));
+            let about = note(
+                "find",
+                "Type a part of a name".into(),
+                format!("Enter says how to change where it looks: {}", names(&self.0.folders())),
+                SCORE,
+                Action::Run(NAME.into()),
+            );
             return vec![about];
         }
         let Some(index) = index else {
@@ -236,7 +267,11 @@ impl Provider for Files {
         };
         let mut items = self.0.found(&index, text, query);
         if items.is_empty() {
-            let looked = if index.roots.is_empty() { "There was no folder to look in. Enter: why".into() } else { format!("Looked in {}", names(&index.roots)) };
+            let looked = if index.roots.is_empty() {
+                "There was no folder to look in. Enter: why".into()
+            } else {
+                format!("Looked in {}", names(&index.roots))
+            };
             items.push(note("find:none", "No file or folder has this in its name".into(), looked, SCORE, Action::Run(NAME.into())));
         }
         if index.full {
@@ -365,9 +400,9 @@ mod tests {
                 told.recv().unwrap()
             };
             let names = |item: &Item| item.more.iter().map(|m| m.0.clone()).collect::<Vec<_>>();
-            for (text, path, copies) in [
-                ("find 100%", "100% a#b.txt", true), ("find line", "line\\nbreak.txt", false), ("find caf", "caf\\xe9.txt", false),
-            ] {
+            for (text, path, copies) in
+                [("find 100%", "100% a#b.txt", true), ("find line", "line\\nbreak.txt", false), ("find caf", "caf\\xe9.txt", false)]
+            {
                 let item = find(text);
                 assert_eq!((item.kind, item.subtitle.as_str(), item.choice), (Kind::File, "~/Documents", Choice::Free));
                 assert_eq!(go(&item.action), format!("open {docs}/{path} foot+-e t"));
@@ -380,7 +415,13 @@ mod tests {
             let folder = find("find plans");
             assert_eq!((folder.subtitle.as_str(), names(&folder)[2].as_str()), ("Folder in ~/Documents", "Open a terminal in it"));
             assert_eq!(go(&folder.more[2].1), format!("terminal {docs}/plans foot+-e"));
-            for wrong in [json!(null), json!({}), json!({ "open": 1 }), json!({ "open": "/etc/passwd" }), json!({ "open": format!("file://{docs}/gone") })] {
+            for wrong in [
+                json!(null),
+                json!({}),
+                json!({ "open": 1 }),
+                json!({ "open": "/etc/passwd" }),
+                json!({ "open": format!("file://{docs}/gone") }),
+            ] {
                 assert!(files.activate(&wrong, &Activation::default()).is_err(), "{wrong}");
             }
             assert!(told.try_recv().is_err());
@@ -445,7 +486,10 @@ mod tests {
         let (engine, events) = Engine::new(Config { aliases, ..Config::default() }, store.clone(), vec![files.clone(), Arc::new(Say)]);
         // The results come by themselves when the names have been read.
         let search = engine.search("find xyz");
-        let Event::Results { items, .. } = next(&events, |e| matches!(e, Event::Results { search: s, items, .. } if *s == search && items.iter().any(|i| i.kind == Kind::File))) else {
+        let Event::Results { items, .. } = next(
+            &events,
+            |e| matches!(e, Event::Results { search: s, items, .. } if *s == search && items.iter().any(|i| i.kind == Kind::File)),
+        ) else {
             unreachable!()
         };
         assert_eq!((items[0].title.as_str(), items[0].provider.as_str()), ("xyzzy.pdf", "files"));
@@ -472,7 +516,9 @@ mod tests {
         store.flush();
         assert_eq!(engine.history(9), ["say plugh"]);
         let on_disk = |word: &str| {
-            fs::read_dir(t.path("state")).unwrap().any(|f| fs::read(f.unwrap().path()).unwrap().windows(word.len()).any(|w| w == word.as_bytes()))
+            fs::read_dir(t.path("state"))
+                .unwrap()
+                .any(|f| fs::read(f.unwrap().path()).unwrap().windows(word.len()).any(|w| w == word.as_bytes()))
         };
         assert!(on_disk("plugh") && !on_disk("xyzzy"));
     }
@@ -523,7 +569,11 @@ mod tests {
             let index = Index::read(vec![folder.clone()], &LIMITS, &AtomicBool::new(false));
             let read = start.elapsed();
             println!(
-                "reading {round}: {} names in {read:?}, {} kB more memory, some are missing: {}, load {}", index.entries.len(), memory().saturating_sub(before), index.full, load(),
+                "reading {round}: {} names in {read:?}, {} kB more memory, some are missing: {}, load {}",
+                index.entries.len(),
+                memory().saturating_sub(before),
+                index.full,
+                load(),
             );
             if round < 3 {
                 continue;

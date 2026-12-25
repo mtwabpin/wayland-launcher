@@ -244,8 +244,10 @@ mod tests {
         theme("hicolor", "");
         t.file("a/icons/hicolor/scalable/apps/both.svg", "x");
         t.file("a/icons/Parent/16/apps/both.png", "x");
-        for f in ["16/apps/sizes.png", "48/apps/sizes.png", "128/apps/sizes.png", "32@2/apps/sizes.png", "scalable/apps/empty.svg", "48/apps/vector.svg",
-            "128/apps/vector.png", "16/apps/small.png", "48/apps/small.png", "48/apps/old.xpm"] {
+        for f in [
+            "16/apps/sizes.png", "48/apps/sizes.png", "128/apps/sizes.png", "32@2/apps/sizes.png", "scalable/apps/empty.svg",
+            "48/apps/vector.svg", "128/apps/vector.png", "16/apps/small.png", "48/apps/small.png", "48/apps/old.xpm",
+        ] {
             t.file(&format!("b/icons/hicolor/{f}"), if f.contains("empty") { "" } else { "x" });
         }
         t.file("b/icons/hicolor/16/apps/empty.png", "x");
@@ -257,7 +259,10 @@ mod tests {
         let places = Places::of(vec![t.path("a/icons"), t.path("b/icons"), t.path("none")], vec![t.path("b/pixmaps")], Some("Mine".into()));
         assert_eq!(chain(&places), ["Mine", "Parent", "Adwaita", "hicolor"]);
         let full = t.path("full.png").display().to_string();
-        let names = ["both", "sizes", "sizes.png", "empty", "vector", "small", "loose", "old", "evil", "../evil", "", &full, "/nowhere.png", "/etc/passwd"];
+        let names = [
+            "both", "sizes", "sizes.png", "empty", "vector", "small", "loose", "old", "evil", "../evil", "", &full, "/nowhere.png",
+            "/etc/passwd",
+        ];
         let found = find(names.into_iter(), &places);
         let get = |n: &str| found.get(n).map(|p| p.strip_prefix(t.path("")).unwrap().display().to_string());
         assert_eq!(get("both").unwrap(), "a/icons/Parent/16/apps/both.png"); // The user's theme comes before a better size.
@@ -274,18 +279,26 @@ mod tests {
     #[test]
     fn folders_for_apps_come_first_and_the_others_help_out() {
         let t = Folder::new("contexts");
-        t.file("icons/T/index.theme", "[Icon Theme]\nDirectories=big/places,small/things,small/places\n[big/places]\nSize=64\nContext=Places\n\
-            [small/things]\nSize=16\nContext=Applications\n[small/places]\nSize=16\nContext=Places\n");
-        for f in ["big/places/both.svg", "small/things/both.png", "small/places/folder.svg", "big/places/folder.png", "small/places/other.png"] {
+        t.file(
+            "icons/T/index.theme",
+            "[Icon Theme]\nDirectories=big/places,small/things,small/places\n[big/places]\nSize=64\nContext=Places\n\
+            [small/things]\nSize=16\nContext=Applications\n[small/places]\nSize=16\nContext=Places\n",
+        );
+        for f in
+            ["big/places/both.svg", "small/things/both.png", "small/places/folder.svg", "big/places/folder.png", "small/places/other.png"]
+        {
             t.file(&format!("icons/T/{f}"), "x");
         }
         t.file("icons/hicolor/64x64/apps/other.png", "x");
         t.file("icons/T/small/places/loose.svg", "x");
         t.file("icons/loose.png", "x");
         let found = find(["both", "folder", "other", "loose"].into_iter(), &Places::of(vec![t.path("icons")], vec![], Some("T".into())));
-        for (name, file) in
-            [("both", "T/small/things/both.png"), ("folder", "T/small/places/folder.svg"), ("other", "hicolor/64x64/apps/other.png"), ("loose", "loose.png")]
-        {
+        for (name, file) in [
+            ("both", "T/small/things/both.png"),
+            ("folder", "T/small/places/folder.svg"),
+            ("other", "hicolor/64x64/apps/other.png"),
+            ("loose", "loose.png"),
+        ] {
             assert_eq!(found[name], t.path(&format!("icons/{file}")), "{name}");
         }
     }
@@ -331,7 +344,9 @@ mod tests {
             t.file("cache/icons.json", &serde_json::to_string(&Files::from([("a".into(), Some(t.path(bad)))])).unwrap());
             assert_eq!(remembered(&cache, all.into_iter()), Files::new(), "{bad}");
         }
-        for text in ["", "{", "[]", "{\"a\": 3}", "{\"a\": \"a.png\"}", "{\"a\": \"/etc/passwd\"}", &"[".repeat(100_000), &" ".repeat(2 << 20)] {
+        for text in
+            ["", "{", "[]", "{\"a\": 3}", "{\"a\": \"a.png\"}", "{\"a\": \"/etc/passwd\"}", &"[".repeat(100_000), &" ".repeat(2 << 20)]
+        {
             t.file("cache/icons.json", text);
             assert_eq!(remembered(&cache, all.into_iter()), Files::new(), "{:.20}", text);
         }

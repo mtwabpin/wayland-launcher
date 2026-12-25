@@ -68,7 +68,10 @@ pub fn clock(text: &str) -> Option<Time> {
         Some(t) => (t.trim_end(), Some(0)),
         None => text.strip_suffix("pm").or(text.strip_suffix("p.m.")).map_or((text, None), |t| (t.trim_end(), Some(12))),
     };
-    let parts: Vec<i8> = digits.split(':').map(|p| ((1..=2).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit())).then(|| p.parse().ok())?).collect::<Option<_>>()?;
+    let parts: Vec<i8> = digits
+        .split(':')
+        .map(|p| ((1..=2).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit())).then(|| p.parse().ok())?)
+        .collect::<Option<_>>()?;
     let (hour, minute, second) = match parts[..] {
         [h] if half.is_some() => (h, 0, 0),
         [h, m] => (h, m, 0),
@@ -140,7 +143,8 @@ fn weekday(word: &str) -> Option<Weekday> {
 }
 
 fn month(word: &str) -> Option<i8> {
-    const NAMES: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+    const NAMES: [&str; 12] =
+        ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
     let i = NAMES.iter().position(|n| *n == word || (word.len() == 3 && n.starts_with(word)) || (word == "sept" && *n == "september"))?;
     Some(i as i8 + 1)
 }
@@ -159,7 +163,10 @@ impl Reader<'_> {
         // A time, maybe with a day before or after it: "tomorrow 15:00", "6 pm".
         for count in [1, 2] {
             let split = words.len().checked_sub(count);
-            let ends = split.map(|i| (&words[..i], &words[i..])).into_iter().chain((words.len() > count).then(|| (&words[count..], &words[..count])));
+            let ends = split
+                .map(|i| (&words[..i], &words[i..]))
+                .into_iter()
+                .chain((words.len() > count).then(|| (&words[count..], &words[..count])));
             for (day, at) in ends {
                 let Some(at) = clock(&at.join(" ")) else { continue };
                 let moment = |d: Date| d.to_datetime(at).to_zoned_datetime(self.now.time_zone().clone()).ok();
@@ -230,7 +237,10 @@ impl Reader<'_> {
             Side::Coming => (year..=year + 8).collect(),
             Side::Past => (year - 8..=year).rev().collect(),
         };
-        years.into_iter().filter_map(|y| Date::new(y, month, day).ok()).find(|d| if self.side == Side::Coming { *d >= self.today } else { *d <= self.today })
+        years
+            .into_iter()
+            .filter_map(|y| Date::new(y, month, day).ok())
+            .find(|d| if self.side == Side::Coming { *d >= self.today } else { *d <= self.today })
     }
 
     fn written(&self, words: &[&str]) -> Option<Date> {
@@ -324,7 +334,12 @@ fn between(from: &Point, to: &Point, unit: &str, now: &ZonedDateTime, about: Str
     let (from, to) = (from.day().min(to.day()), from.day().max(to.day()));
     let parts = |largest| {
         let span = from.until((largest, to)).ok()?;
-        let parts = [(span.get_years().into(), "year"), (span.get_months().into(), "month"), (span.get_weeks().into(), "week"), (span.get_days().into(), "day")];
+        let parts = [
+            (span.get_years().into(), "year"),
+            (span.get_months().into(), "month"),
+            (span.get_weeks().into(), "week"),
+            (span.get_days().into(), "day"),
+        ];
         let parts: Vec<String> = parts.into_iter().filter(|p: &(i64, _)| p.0 != 0).map(|(n, name)| count(n, name)).collect();
         Some(if parts.is_empty() { "0 days".into() } else { parts.join(", ") })
     };
@@ -489,6 +504,7 @@ mod tests {
     }
 
     #[test]
+    #[rustfmt::skip]
     fn dates() {
         for (line, want) in [
             ("days until 31 dec", "7 days"), ("days until 24 dec", "0 days"), ("how many days until christmas?", "1 day"), ("days until 23 dec", "364 days"),
@@ -519,9 +535,10 @@ mod tests {
     #[test]
     fn other_lines_are_no_dates() {
         for line in [
-            "", "today", "tomorrow", "monday", "may", "march", "now", "15:00", "3pm", "sun", "42", "24.12", "24", "5 to 6", "days", "days until", "days until x", "31 feb", "30.2.2027",
-            "2026-13-01", "in", "in a", "in 3", "3 weeks", "5 mi to km", "next", "next week", "fri 24 dec", "time tokyo", "march 2027 plan", "today + firefox", "today + 3 hours",
-            "how to", "until", "in 99999999999 years", "today + 9999999 years", "monday in 999999999 weeks", "since when", "32 dec", "é 24 dec",
+            "", "today", "tomorrow", "monday", "may", "march", "now", "15:00", "3pm", "sun", "42", "24.12", "24", "5 to 6", "days",
+            "days until", "days until x", "31 feb", "30.2.2027", "2026-13-01", "in", "in a", "in 3", "3 weeks", "5 mi to km", "next",
+            "next week", "fri 24 dec", "time tokyo", "march 2027 plan", "today + firefox", "today + 3 hours", "how to", "until",
+            "in 99999999999 years", "today + 9999999 years", "monday in 999999999 weeks", "since when", "32 dec", "é 24 dec",
         ] {
             assert_eq!(shown(line), "-", "{line}");
         }
@@ -530,10 +547,34 @@ mod tests {
     #[test]
     fn lengths_and_clocks() {
         let seconds = |t| Length::parse(t).filter(|l| l.months == 0 && l.days == 0).map(|l| l.seconds);
-        for (text, want) in [("10m", Some(600)), ("1h30m", Some(5400)), ("1 h 30 min", Some(5400)), ("1.5h", Some(5400)), ("90s", Some(90)), ("an hour and 5 minutes", Some(3900)), ("10", None), ("m", None), ("10x", None), ("1h x", None), ("1..5h", None)] {
+        for (text, want) in [
+            ("10m", Some(600)),
+            ("1h30m", Some(5400)),
+            ("1 h 30 min", Some(5400)),
+            ("1.5h", Some(5400)),
+            ("90s", Some(90)),
+            ("an hour and 5 minutes", Some(3900)),
+            ("10", None),
+            ("m", None),
+            ("10x", None),
+            ("1h x", None),
+            ("1..5h", None),
+        ] {
             assert_eq!(seconds(text), want, "{text}");
         }
-        for (text, want) in [("12am", Some((0, 0))), ("12pm", Some((12, 0))), ("1:05 pm", Some((13, 5))), ("7:30", Some((7, 30))), ("24:00", None), ("13pm", None), ("0am", None), ("7", None), ("7:5:3:1", None), ("7:ab", None), ("+7:00", None)] {
+        for (text, want) in [
+            ("12am", Some((0, 0))),
+            ("12pm", Some((12, 0))),
+            ("1:05 pm", Some((13, 5))),
+            ("7:30", Some((7, 30))),
+            ("24:00", None),
+            ("13pm", None),
+            ("0am", None),
+            ("7", None),
+            ("7:5:3:1", None),
+            ("7:ab", None),
+            ("+7:00", None),
+        ] {
             assert_eq!(clock(text).map(|t| (t.hour(), t.minute())), want, "{text}");
         }
         assert_eq!([0, 5, 65, 3600, 5400, 90061].map(short_length), ["0 s", "5 s", "1 min 5 s", "1 h", "1 h 30 min", "1 d 1 h 1 min"]);
@@ -541,7 +582,11 @@ mod tests {
 
     #[test]
     fn random_lines() {
-        const PIECES: &[&str] = &["24", "dec", "days", "until", "since", "today", "now", "+", "-", "3", "weeks", "9999", "years", "monday", "next", "in", "ago", "from", "between", "and", "to", "15:00", "pm", "2026-12-24", "1.2.", "31/12", "é", "feb", "29", "month", "999999999999999999999", "0.5"];
+        const PIECES: &[&str] = &[
+            "24", "dec", "days", "until", "since", "today", "now", "+", "-", "3", "weeks", "9999", "years", "monday", "next", "in", "ago",
+            "from", "between", "and", "to", "15:00", "pm", "2026-12-24", "1.2.", "31/12", "é", "feb", "29", "month",
+            "999999999999999999999", "0.5",
+        ];
         let (mut seed, now) = (5u64, test_now());
         for _ in 0..100_000 {
             let mut next = |n: usize| {

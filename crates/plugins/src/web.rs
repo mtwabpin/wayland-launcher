@@ -1,9 +1,9 @@
 //! One question to one computer on the web: connect, ask, read the answer. Which computer and which question is decided in `http`.
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use ureq_proto::client::{Call, RecvResponseResult, SendRequestResult};
@@ -123,7 +123,14 @@ pub struct Answer {
 }
 
 /// `secure`: the name that the certificate must have. None only in tests.
-pub fn ask(addresses: &[SocketAddr], secure: Option<&str>, request: Request<()>, body: &[u8], limit: usize, end: Instant) -> Result<Answer> {
+pub fn ask(
+    addresses: &[SocketAddr],
+    secure: Option<&str>,
+    request: Request<()>,
+    body: &[u8],
+    limit: usize,
+    end: Instant,
+) -> Result<Answer> {
     let wrong = |e: ureq_proto::Error| Error::other(e.to_string());
     let mut call = Call::new(request).map_err(wrong)?;
     if !body.is_empty() && call.method() == "DELETE" {

@@ -13,7 +13,12 @@ fn print(c: &Card) {
         Body::Text(lines) => println!("{}: {} | {}", c.id, c.title, lines.iter().map(|l| l.text()).collect::<Vec<_>>().join(" | ")),
         Body::Gallery { tiles, selected } => {
             let notes: Vec<_> = tiles.iter().filter(|t| !t.note.is_empty()).map(|t| format!("{} {}", t.id, t.note)).collect();
-            println!("{}: {} pictures of {}, at {selected:?}, {notes:?}", c.id, tiles.iter().filter(|t| t.picture.is_some()).count(), tiles.len());
+            println!(
+                "{}: {} pictures of {}, at {selected:?}, {notes:?}",
+                c.id,
+                tiles.iter().filter(|t| t.picture.is_some()).count(),
+                tiles.len()
+            );
         }
         Body::Shader { source, params } => println!("{}: {source} {params:?}", c.id),
         Body::Form { fields, .. } => println!("{}: {:?}", c.id, fields.iter().map(|f| (&f.id, &f.input)).collect::<Vec<_>>()),
@@ -35,7 +40,11 @@ fn main() {
         while let Ok(event) = events.recv_blocking() {
             match event {
                 Event::Results { items, .. } => {
-                    println!("{} results, {} with a picture", items.len(), items.iter().filter(|i| matches!(i.icon, Icon::File(_))).count());
+                    println!(
+                        "{} results, {} with a picture",
+                        items.len(),
+                        items.iter().filter(|i| matches!(i.icon, Icon::File(_))).count()
+                    );
                 }
                 Event::Page(p) => {
                     println!("page {}", p.title);

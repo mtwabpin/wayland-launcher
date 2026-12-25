@@ -103,9 +103,13 @@ pub fn value(input: &Input) -> Value {
 fn put(input: &mut Input, new: &Value) -> bool {
     match (input, new) {
         (Input::Choice { value, options }, Value::String(new)) if options.contains(new) => *value = new.clone(),
-        (Input::Text { value, .. } | Input::Date(value) | Input::Folder(value) | Input::File(value), Value::String(new)) => *value = new.clone(),
+        (Input::Text { value, .. } | Input::Date(value) | Input::Folder(value) | Input::File(value), Value::String(new)) => {
+            *value = new.clone()
+        }
         (Input::Switch(on), Value::Bool(new)) => *on = *new,
-        (Input::Slider { value, min, max, .. }, Value::Number(new)) => *value = (new.as_f64().unwrap_or_default() as f32).min(*max).max(*min),
+        (Input::Slider { value, min, max, .. }, Value::Number(new)) => {
+            *value = (new.as_f64().unwrap_or_default() as f32).min(*max).max(*min)
+        }
         _ => return false,
     }
     true
@@ -472,7 +476,11 @@ impl State {
         match selected(&mut card.body) {
             Some(selected) if count > 0 => {
                 let to = to.min(count - 1);
-                if selected.replace(to) == Some(to) { Did::Nothing } else { Did::Send(PageEvent::Select { card: card.id.clone(), index: to }) }
+                if selected.replace(to) == Some(to) {
+                    Did::Nothing
+                } else {
+                    Did::Send(PageEvent::Select { card: card.id.clone(), index: to })
+                }
             }
             _ => Did::Nothing,
         }
@@ -571,7 +579,9 @@ impl State {
         let tabs = self.page.tabs.len();
         match (control, shift, key) {
             (true, _, "tab") if tabs > 0 => return self.tab((self.page.tab + if shift { tabs - 1 } else { 1 }) % tabs),
-            (true, false, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") if tabs > 0 => return self.tab(key.parse().unwrap_or(1) - 1),
+            (true, false, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") if tabs > 0 => {
+                return self.tab(key.parse().unwrap_or(1) - 1);
+            }
             (false, _, "tab") => return self.next_group(!shift),
             _ => {}
         }
@@ -774,7 +784,8 @@ mod tests {
         card("list", 0, Body::List { rows: rows.iter().map(|r| row(r, Some(false))).collect(), search, empty: String::new() })
     }
     fn form(fields: Vec<(&str, Input)>) -> Card {
-        let field = |(id, input): (&str, Input)| FormField { id: id.into(), label: id.into(), help: String::new(), warn: String::new(), input };
+        let field =
+            |(id, input): (&str, Input)| FormField { id: id.into(), label: id.into(), help: String::new(), warn: String::new(), input };
         card("form", 1, Body::Form { fields: fields.into_iter().map(field).collect(), submit: "Save".into() })
     }
     fn text(value: &str) -> Input {
@@ -803,7 +814,11 @@ mod tests {
             unit: String::new(),
             selected: None,
         };
-        let mut p = page(vec![form(vec![("name", text("")), ("on", Input::Switch(false))]), list(&["a", "b", "c"], false), card("chart", 0, chart)]);
+        let mut p = page(vec![
+            form(vec![("name", text("")), ("on", Input::Switch(false))]),
+            list(&["a", "b", "c"], false),
+            card("chart", 0, chart),
+        ]);
         p.buttons = vec![button("one"), button("two")];
         p.tabs = vec!["x".into(), "y".into(), "z".into()];
         p.keys = vec![("space".into(), "Pause".into()), ("n".into(), "New".into())];
@@ -828,7 +843,8 @@ mod tests {
         assert_eq!([at("up up left"), at("tab tab right"), at("tab tab right")], [Row(1, 0), Field(0, 0), Submit(0)], "the other column");
 
         s.focus = Some(Row(1, 1));
-        let row = |button: Option<&str>| Did::Send(PageEvent::Row { card: "list".into(), row: "b".into(), button: button.map(String::from) });
+        let row =
+            |button: Option<&str>| Did::Send(PageEvent::Row { card: "list".into(), row: "b".into(), button: button.map(String::from) });
         assert_eq!(press(&mut s, "enter"), row(None));
         assert_eq!(
             press(&mut s, "space"),
@@ -857,11 +873,20 @@ mod tests {
         s.typed(Field(0, 0), "Ada");
         let values = |on| BTreeMap::from([("name".to_string(), json!("Ada")), ("on".to_string(), json!(on))]);
         assert_eq!(press(&mut s, "enter"), Did::Send(PageEvent::Submit { card: "form".into(), values: values(false) }));
-        assert_eq!(press(&mut s, "down space"), Did::Send(PageEvent::Change { card: "form".into(), field: "on".into(), value: json!(true) }));
+        assert_eq!(
+            press(&mut s, "down space"),
+            Did::Send(PageEvent::Change { card: "form".into(), field: "on".into(), value: json!(true) })
+        );
         assert_eq!(press(&mut s, "down enter"), Did::Send(PageEvent::Submit { card: "form".into(), values: values(true) }));
 
         assert_eq!(
-            [s.key(true, false, "tab"), s.key(true, true, "tab"), s.key(true, true, "tab"), s.key(true, false, "3"), s.key(true, false, "9")],
+            [
+                s.key(true, false, "tab"),
+                s.key(true, true, "tab"),
+                s.key(true, true, "tab"),
+                s.key(true, false, "3"),
+                s.key(true, false, "9")
+            ],
             [Did::Send(PageEvent::Tab(1)), Did::Send(PageEvent::Tab(0)), Did::Send(PageEvent::Tab(2)), Did::Nothing, Did::Nothing]
         );
         assert_eq!(press(&mut s, "escape"), Did::Close);
@@ -875,7 +900,8 @@ mod tests {
 
     #[test]
     fn a_new_version_keeps_what_the_user_did() {
-        let version = |name: &str, on, rows: &[&str]| page(vec![list(rows, true), form(vec![("name", text(name)), ("on", Input::Switch(on))])]);
+        let version =
+            |name: &str, on, rows: &[&str]| page(vec![list(rows, true), form(vec![("name", text(name)), ("on", Input::Switch(on))])]);
         let mut s = State::new(version("", false, &["a", "b", "c"]));
         assert_eq!(s.focus, Some(Search(0)));
         assert!(s.typed(Field(1, 0), "Ada") && !s.typed(Field(1, 0), "Ada"));
@@ -913,7 +939,10 @@ mod tests {
         p.by = PERMISSIONS.into();
         let mut s = State::new(p);
         for _ in 0..2 {
-            assert_eq!([press(&mut s, "down"), press(&mut s, "enter"), press(&mut s, "tab enter")], [Did::Nothing, Did::Nothing, Did::Nothing]);
+            assert_eq!(
+                [press(&mut s, "down"), press(&mut s, "enter"), press(&mut s, "tab enter")],
+                [Did::Nothing, Did::Nothing, Did::Nothing]
+            );
             assert_eq!((s.focus, press(&mut s, "escape")), (None, Did::Close));
             // First nobody has seen it, and then only just.
             s.seen();
@@ -921,7 +950,10 @@ mod tests {
         s.seen = s.seen.map(|t| t - GUARD);
         s.seen();
         assert_eq!([press(&mut s, "enter"), press(&mut s, "space")], [Did::Pass, Did::Pass]);
-        assert_eq!(press(&mut s, "down space"), Did::Send(PageEvent::Change { card: "form".into(), field: "internet".into(), value: json!(false) }));
+        assert_eq!(
+            press(&mut s, "down space"),
+            Did::Send(PageEvent::Change { card: "form".into(), field: "internet".into(), value: json!(false) })
+        );
         assert_eq!((press(&mut s, "down enter"), s.focus), (Did::Nothing, Some(Submit(0))), "in a text field too");
         assert!(matches!(press(&mut s, "enter"), Did::Send(PageEvent::Submit { .. })));
         s.replace(s.page.clone());
@@ -992,7 +1024,11 @@ mod tests {
             assert_eq!(press(&mut s, key), select(to), "{key}");
         }
         s.card(gallery(None));
-        assert_eq!(press(&mut s, "enter"), Did::Send(PageEvent::Row { card: "g".into(), row: "t3".into(), button: None }), "it stays chosen");
+        assert_eq!(
+            press(&mut s, "enter"),
+            Did::Send(PageEvent::Row { card: "g".into(), row: "t3".into(), button: None }),
+            "it stays chosen"
+        );
         s.card(gallery(Some(5)));
         assert_eq!((press(&mut s, "down"), press(&mut s, "down"), s.focus), (select(7), Did::Nothing, Some(Field(1, 0))));
     }

@@ -7,9 +7,9 @@
 //! is a colour without its alpha, a picture is read with `photo.eval(p)`, and y counts from the top. For the first of these one has to know what
 //! type an expression has. So `Translator` reads the code like a compiler does, but it never complains: what it doesn't understand stays as it
 //! is, and the driver says what is wrong.
-use launcher_core::entry::clean;
 use crate::Header;
 use crate::tokens::{Token, is_name, tokens};
+use launcher_core::entry::clean;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -118,22 +118,24 @@ pub const MISTAKE: &str = "// our own mistake";
 
 /// Words that GLSL ES 3.00 keeps for itself, or that a driver does, and that AGSL allows as names, at least in some version of Android.
 const RESERVED: &[&str] = &[
-    "active", "asm", "atomic_uint", "attribute", "buffer", "cast", "centroid", "class", "coherent", "common", "double", "enum", "extern", "external",
-    "filter", "fixed", "flat", "goto", "iimage1D", "iimage1DArray", "iimage2D", "iimage2DArray", "iimage3D", "iimageBuffer", "iimageCube", "image1D",
-    "image1DArray", "image1DArrayShadow", "image1DShadow", "image2D", "image2DArray", "image2DArrayShadow", "image2DShadow", "image3D", "imageBuffer",
-    "imageCube", "inline", "input", "interface", "invariant", "isampler1D", "isampler1DArray", "isampler2D", "isampler2DArray", "isampler2DMS",
-    "isampler2DMSArray", "isampler2DRect", "isampler3D", "isamplerBuffer", "isamplerCube", "long", "namespace", "noinline", "noperspective", "output",
-    "partition", "patch", "precise", "precision", "public", "readonly", "resource", "restrict", "sample", "sampler1D", "sampler1DArray",
-    "sampler1DArrayShadow", "sampler1DShadow", "sampler2D", "sampler2DArray", "sampler2DArrayShadow", "sampler2DMS", "sampler2DMSArray", "sampler2DRect",
-    "sampler2DRectShadow", "sampler2DShadow", "sampler3D", "sampler3DRect", "samplerBuffer", "samplerCube", "samplerCubeShadow", "shared", "sizeof",
-    "smooth", "static", "subroutine", "superp", "template", "this", "typedef", "uimage1D", "uimage1DArray", "uimage2D", "uimage2DArray", "uimage3D",
+    "active", "asm", "atomic_uint", "attribute", "buffer", "cast", "centroid", "class", "coherent", "common", "double", "enum", "extern",
+    "external", "filter", "fixed", "flat", "goto", "iimage1D", "iimage1DArray", "iimage2D", "iimage2DArray", "iimage3D", "iimageBuffer",
+    "iimageCube", "image1D", "image1DArray", "image1DArrayShadow", "image1DShadow", "image2D", "image2DArray", "image2DArrayShadow",
+    "image2DShadow", "image3D", "imageBuffer", "imageCube", "inline", "input", "interface", "invariant", "isampler1D", "isampler1DArray",
+    "isampler2D", "isampler2DArray", "isampler2DMS", "isampler2DMSArray", "isampler2DRect", "isampler3D", "isamplerBuffer", "isamplerCube",
+    "long", "namespace", "noinline", "noperspective", "output", "partition", "patch", "precise", "precision", "public", "readonly",
+    "resource", "restrict", "sample", "sampler1D", "sampler1DArray", "sampler1DArrayShadow", "sampler1DShadow", "sampler2D",
+    "sampler2DArray", "sampler2DArrayShadow", "sampler2DMS", "sampler2DMSArray", "sampler2DRect", "sampler2DRectShadow", "sampler2DShadow",
+    "sampler3D", "sampler3DRect", "samplerBuffer", "samplerCube", "samplerCubeShadow", "shared", "sizeof", "smooth", "static",
+    "subroutine", "superp", "template", "this", "typedef", "uimage1D", "uimage1DArray", "uimage2D", "uimage2DArray", "uimage3D",
     "uimageBuffer", "uimageCube", "union", "unsigned", "usampler1D", "usampler1DArray", "usampler2D", "usampler2DArray", "usampler2DMS",
     "usampler2DMSArray", "usampler2DRect", "usampler3D", "usamplerBuffer", "usamplerCube", "using", "varying", "volatile", "writeonly",
 ];
 
 /// Names that the launcher puts into a shader, or takes out of one: those of the budget, of Shadertoy, and of the last lines.
 const OURS: &[&str] = &[
-    "main", "mainImage", "photoAt", "sk_height", "_offset", "_o", "_left", "_go", "_mouse", "iTime", "iGlobalTime", "iResolution", "iDate", "iMouse",
+    "main", "mainImage", "photoAt", "sk_height", "_offset", "_o", "_left", "_go", "_mouse", "iTime", "iGlobalTime", "iResolution", "iDate",
+    "iMouse",
 ];
 
 /// Those of them that the renderer sets, so an input of the file with such a name must not get in the way. All others may be settings.
@@ -141,23 +143,24 @@ const SET: &[&str] = &["sk_height", "_offset", "_mouse"];
 
 /// Inputs that the renderer adds to a shader that uses the word. A function or a structure must not have such a name.
 const INPUTS: &[&str] = &[
-    "resolution", "time", "date", "dark", "scale", "battery", "photo", "photoSize", "bg", "surface", "fg", "dim", "accent", "good", "warn", "error",
-    "info", "pointer", "pointerAge", "pressed",
+    "resolution", "time", "date", "dark", "scale", "battery", "photo", "photoSize", "bg", "surface", "fg", "dim", "accent", "good", "warn",
+    "error", "info", "pointer", "pointerAge", "pressed",
 ];
 
 /// Functions of GLSL ES 3.00 that AGSL doesn't have, so a shader can have its own with the same name. GLSL allows no second one.
 const ONLY_GLSL: &[&str] = &[
-    "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "trunc", "round", "roundEven", "modf", "isnan", "isinf", "floatBitsToInt", "floatBitsToUint",
-    "intBitsToFloat", "uintBitsToFloat", "packSnorm2x16", "unpackSnorm2x16", "packUnorm2x16", "unpackUnorm2x16", "packHalf2x16", "unpackHalf2x16",
-    "outerProduct", "transpose", "determinant", "textureSize", "texture", "textureProj", "textureLod", "textureOffset", "texelFetch", "texelFetchOffset",
-    "textureProjOffset", "textureLodOffset", "textureProjLod", "textureProjLodOffset", "textureGrad", "textureGradOffset", "textureProjGrad",
-    "textureProjGradOffset", "dFdx", "dFdy", "fwidth",
+    "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "trunc", "round", "roundEven", "modf", "isnan", "isinf", "floatBitsToInt",
+    "floatBitsToUint", "intBitsToFloat", "uintBitsToFloat", "packSnorm2x16", "unpackSnorm2x16", "packUnorm2x16", "unpackUnorm2x16",
+    "packHalf2x16", "unpackHalf2x16", "outerProduct", "transpose", "determinant", "textureSize", "texture", "textureProj", "textureLod",
+    "textureOffset", "texelFetch", "texelFetchOffset", "textureProjOffset", "textureLodOffset", "textureProjLod", "textureProjLodOffset",
+    "textureGrad", "textureGradOffset", "textureProjGrad", "textureProjGradOffset", "dFdx", "dFdy", "fwidth",
 ];
 
 /// Functions of both that work on each number of a vector, and give back as many.
 const EACH: &[&str] = &[
-    "radians", "degrees", "sin", "cos", "tan", "asin", "acos", "atan", "pow", "exp", "log", "exp2", "log2", "sqrt", "inversesqrt", "abs", "sign", "floor",
-    "ceil", "fract", "mod", "min", "max", "clamp", "mix", "step", "smoothstep", "normalize", "faceforward", "reflect", "refract",
+    "radians", "degrees", "sin", "cos", "tan", "asin", "acos", "atan", "pow", "exp", "log", "exp2", "log2", "sqrt", "inversesqrt", "abs",
+    "sign", "floor", "ceil", "fract", "mod", "min", "max", "clamp", "mix", "step", "smoothstep", "normalize", "faceforward", "reflect",
+    "refract",
 ];
 
 /// Functions of AGSL that GLSL doesn't have. `@` is their name. The working colours here are sRGB, as on most phones.
@@ -380,13 +383,35 @@ impl<'a> Translator<'a> {
         // One that plays only once is drawn over other apps too, and gets nothing there. So a picture of it has the rest clear.
         let page = if said(source, "once").is_some() { "vec4(0.)" } else { PAGE };
         Ok(Translator {
-            photo: said(source, "image").and_then(|s| s.split_whitespace().next()), page, animated: said(source, "animated").is_some(),
+            photo: said(source, "image").and_then(|s| s.split_whitespace().next()),
+            page,
+            animated: said(source, "animated").is_some(),
             settings: header(source).params.into_iter().map(|p| p.id).collect(),
-            new: vec![None; tokens.len()], taken: tokens.iter().filter(|t| is_name(t.text)).map(|t| t.text.to_string()).collect(), tokens, places, number: 0,
-            before: HashMap::new(), behind: HashMap::new(), names: HashMap::new(), members: HashSet::new(), shaders: HashMap::new(),
-            head: "uniform float sk_height;".into(), foot: String::new(), first: String::new(), renamed: vec![], at: 0, too_deep: None,
-            variables: HashMap::new(), order: vec![], blocks: vec![], soon: None, functions: HashMap::new(), structures: HashMap::new(),
-            fields: HashMap::new(), gives: Type::Unknown, swizzles: HashMap::new(),
+            new: vec![None; tokens.len()],
+            taken: tokens.iter().filter(|t| is_name(t.text)).map(|t| t.text.to_string()).collect(),
+            tokens,
+            places,
+            number: 0,
+            before: HashMap::new(),
+            behind: HashMap::new(),
+            names: HashMap::new(),
+            members: HashSet::new(),
+            shaders: HashMap::new(),
+            head: "uniform float sk_height;".into(),
+            foot: String::new(),
+            first: String::new(),
+            renamed: vec![],
+            at: 0,
+            too_deep: None,
+            variables: HashMap::new(),
+            order: vec![],
+            blocks: vec![],
+            soon: None,
+            functions: HashMap::new(),
+            structures: HashMap::new(),
+            fields: HashMap::new(),
+            gives: Type::Unknown,
+            swizzles: HashMap::new(),
         })
     }
 
@@ -433,7 +458,8 @@ impl<'a> Translator<'a> {
             if matches!(self.text(kind), "colorFilter" | "blender") {
                 return Err(self.odd(i, &format!("a “{}” comes from an Android app, and there is none here", self.text(kind))));
             }
-            let names: Vec<usize> = (kind + 1..end).filter(|&k| is_name(self.text(k)) && (k == kind + 1 || matches!(self.previous(k), "," | "]"))).collect();
+            let names: Vec<usize> =
+                (kind + 1..end).filter(|&k| is_name(self.text(k)) && (k == kind + 1 || matches!(self.previous(k), "," | "]"))).collect();
             if self.text(kind) == "shader" {
                 pictures += names.len();
                 if pictures > PICTURES {
@@ -557,7 +583,8 @@ impl<'a> Translator<'a> {
             } else if let Some((_, code)) = ONLY_AGSL.iter().find(|f| f.0 == word && self.text(i + 1) == "(") {
                 // A file can have a function of its own with that name: then a type comes before it somewhere.
                 let new = own.entry(word).or_insert_with(|| {
-                    let theirs = (1..self.tokens.len()).any(|k| self.text(k) == word && is_name(self.previous(k)) && self.previous(k) != "return");
+                    let theirs =
+                        (1..self.tokens.len()).any(|k| self.text(k) == word && is_name(self.previous(k)) && self.previous(k) != "return");
                     if theirs { None } else { Some(code) }
                 });
                 if new.is_some() {
@@ -1036,10 +1063,12 @@ impl<'a> Translator<'a> {
             "premul" | "unpremul" => Type::Plain(Kind::Float, 4),
             "any" | "all" => BOOL,
             "inverse" | "matrixCompMult" => given.first().map_or(Type::Unknown, |v| v.of),
-            "lessThan" | "lessThanEqual" | "greaterThan" | "greaterThanEqual" | "equal" | "notEqual" | "not" => match given.first().map(|v| v.of) {
-                Some(Type::Plain(_, n)) => Type::Plain(Kind::Bool, n),
-                _ => Type::Unknown,
-            },
+            "lessThan" | "lessThanEqual" | "greaterThan" | "greaterThanEqual" | "equal" | "notEqual" | "not" => {
+                match given.first().map(|v| v.of) {
+                    Some(Type::Plain(_, n)) => Type::Plain(Kind::Bool, n),
+                    _ => Type::Unknown,
+                }
+            }
             _ if each => {
                 // The longest: `smoothstep(0, 1, v)` gives as many numbers as `v` has.
                 let plain = || given.iter().filter_map(|v| if let Type::Plain(kind, n) = v.of { Some((kind, n)) } else { None });
@@ -1166,7 +1195,10 @@ mod tests {
     /// The same without the spaces that keep the columns.
     fn line(code: &str) -> String {
         let text = inside(&format!("void f(vec2 p, float x, vec4 c, int n) {{ {code} }}"));
-        let text = text.strip_prefix("void f(vec2 p, float x, vec4 c, int n) { ").and_then(|t| t.strip_suffix(" }")).unwrap_or_else(|| panic!("{text}"));
+        let text = text
+            .strip_prefix("void f(vec2 p, float x, vec4 c, int n) { ")
+            .and_then(|t| t.strip_suffix(" }"))
+            .unwrap_or_else(|| panic!("{text}"));
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
@@ -1177,8 +1209,20 @@ mod tests {
     #[test]
     fn types_have_other_names() {
         for (theirs, ours) in [
-            ("half", "float"), ("half2", "vec2"), ("float3", "vec3"), ("vec4", "vec4"), ("int2", "ivec2"), ("short3", "ivec3"), ("ushort", "uint"),
-            ("uint4", "uvec4"), ("bool2", "bvec2"), ("bvec3", "bvec3"), ("float2x2", "mat2"), ("half4x3", "mat4x3"), ("mat3", "mat3"), ("mat2x4", "mat2x4"),
+            ("half", "float"),
+            ("half2", "vec2"),
+            ("float3", "vec3"),
+            ("vec4", "vec4"),
+            ("int2", "ivec2"),
+            ("short3", "ivec3"),
+            ("ushort", "uint"),
+            ("uint4", "uvec4"),
+            ("bool2", "bvec2"),
+            ("bvec3", "bvec3"),
+            ("float2x2", "mat2"),
+            ("half4x3", "mat4x3"),
+            ("mat3", "mat3"),
+            ("mat2x4", "mat2x4"),
         ] {
             assert_eq!(type_of(theirs).unwrap().name(), ours);
         }
@@ -1221,8 +1265,14 @@ mod tests {
             ("x = float(n) / 2;", "x = float(n) / 2.;"),
             ("p = max(p, 0); x = pow(x, 2); c = mix(c, c, 1);", "p = max(p, 0.); x = pow(x, 2.); c = mix(c, c, 1.);"),
             ("x = smoothstep(0, 1, x); x = length(p) * 2;", "x = smoothstep(0., 1., x); x = length(p) * 2.;"),
-            ("for (int i = 0; i < 4; i++) x += 1; for (float i = 0; i < 3; i += 1) {}", "for (int i = 0; i < 4; i++) x += 1.; for (float i = 0.; i < 3.; i += 1.) {}"),
-            ("half2x2 m = half2x2(1, 0, 0, 1); p = m * p * 2; x = m[0][1] * 2;", "mat2 m = mat2 (1, 0, 0, 1); p = m * p * 2.; x = m[0][1] * 2.;"),
+            (
+                "for (int i = 0; i < 4; i++) x += 1; for (float i = 0; i < 3; i += 1) {}",
+                "for (int i = 0; i < 4; i++) x += 1.; for (float i = 0.; i < 3.; i += 1.) {}",
+            ),
+            (
+                "half2x2 m = half2x2(1, 0, 0, 1); p = m * p * 2; x = m[0][1] * 2;",
+                "mat2 m = mat2 (1, 0, 0, 1); p = m * p * 2.; x = m[0][1] * 2.;",
+            ),
             // What it doesn't know stays.
             ("x = unknown * 2;", "x = unknown * 2;"),
             ("float a[2] = float[2](1, 2);", "float a[2] = float[2](1., 2.);"),
@@ -1245,11 +1295,15 @@ mod tests {
     fn letters_behind_a_colour_can_be_numbers() {
         assert_eq!(line("p = c.LT; x = c.B; c.xy = c.ga;"), "p = c.xy; x = c.w; c.xy = c.ga;");
         assert_eq!(line("c = x.xxxx; p = p.x.xx * 2; x = x.x;"), "c = vec4(x); p = vec2(p.x) * 2.; x = x;");
-        let text = translate("half4 main(float2 p) { half4 c = p.xyx1; c = c.000a; c = c.1gb0 * 2; return c.rgb1 + p.yxy1; }").unwrap().text;
+        let text =
+            translate("half4 main(float2 p) { half4 c = p.xyx1; c = c.000a; c = c.1gb0 * 2; return c.rgb1 + p.yxy1; }").unwrap().text;
         let plain = text.replace(' ', "");
         assert!(plain.contains("vec4swizzle_") && plain.contains("(vec3v){returnvec4(v.x,v.y,v.z,1);}"), "{text}");
         assert!(plain.contains("(floatv){returnvec4(0,0,0,v);}") && plain.contains("(vec2v){returnvec4(1,v.x,v.y,0);}"), "{text}");
-        assert!(plain.contains("(p.xyx);") && plain.contains("(c.a);") && plain.contains("(c.gb)*2.;") && plain.contains("(c.rgb)+"), "{text}");
+        assert!(
+            plain.contains("(p.xyx);") && plain.contains("(c.a);") && plain.contains("(c.gb)*2.;") && plain.contains("(c.rgb)+"),
+            "{text}"
+        );
         // One function for the same letters.
         assert_eq!(text.matches("return vec4(v.x,v.y,v.z,1)").count(), 1, "{text}");
     }
@@ -1269,7 +1323,8 @@ mod tests {
         let old: Vec<&str> = t.renamed.iter().map(|r| r.1.as_str()).collect();
         assert_eq!(old, ["patch", "filter"]);
         // But one with the name of something that the launcher sets itself doesn't get in its way.
-        let renamed = |name: &str| translate(&format!("uniform float {name};\nhalf4 main(float2 p) {{ return half4({name}); }}")).unwrap().renamed;
+        let renamed =
+            |name: &str| translate(&format!("uniform float {name};\nhalf4 main(float2 p) {{ return half4({name}); }}")).unwrap().renamed;
         for ours in ["sk_height", "_offset", "_mouse"] {
             assert!(renamed(ours).is_empty(), "{ours}");
         }
@@ -1287,15 +1342,25 @@ mod tests {
         let t = translate(&format!("{head}{main}")).unwrap().text;
         let all = words(&t);
         assert!(!all.contains("shader") && !all.contains("eval") && !all.contains("back") && !all.contains("backSize"), "{t}");
-        assert!(t.contains("uniform sampler2D photo;") && t.contains("texture(photo,") && t.contains(PAGE) && t.contains("=battery*.01;"), "{t}");
+        assert!(
+            t.contains("uniform sampler2D photo;") && t.contains("texture(photo,") && t.contains(PAGE) && t.contains("=battery*.01;"),
+            "{t}"
+        );
         // Kolahal's time only moves with this line, and the pictures over other apps have nothing behind them.
         assert!(t.contains("=0.;"), "{t}");
         let moving = translate(&format!("// @animated\n// @once 1\n{head}{main}")).unwrap().text;
         assert!(!moving.contains("=0.;") && moving.contains("return vec4(0.);") && !moving.contains(PAGE), "{moving}");
         // A setting with such a name is one.
-        assert!(!translate("// @param battery 0..1 = 1\nuniform float battery;\nhalf4 main(float2 p) { return half4(battery); }").unwrap().text.contains("*.01"));
+        assert!(
+            !translate("// @param battery 0..1 = 1\nuniform float battery;\nhalf4 main(float2 p) { return half4(battery); }")
+                .unwrap()
+                .text
+                .contains("*.01")
+        );
         // Its own function wins.
-        let helper = |own: &str| translate(&format!("{own} half4 main(float2 p) {{ return saturate(half4(p, 0, 1)); }}")).unwrap().text.contains("clamp");
+        let helper = |own: &str| {
+            translate(&format!("{own} half4 main(float2 p) {{ return saturate(half4(p, 0, 1)); }}")).unwrap().text.contains("clamp")
+        };
         assert!(helper("") && !helper("half4 saturate(half4 c) { return c; }"));
     }
 
@@ -1351,16 +1416,44 @@ mod tests {
         let lines: String = (1..700).map(|i| format!("a{}b ", "_".repeat(i))).collect();
         let functions: String = (0..12_000).map(|i| format!("float f(float a) {{ return f({i}); }}\n")).collect();
         let cases = [
-            deep("(", ")"), deep("f(", ")"), deep("a[", "]"), deep("float[", "]"), deep("half4[", ""), deep("void[", "]"), deep("-", ""), deep("- ", ""), deep("{", "}"), deep("1?", ":1"), deep("x=", ""), deep("1?1:", ""),
-            format!("{main}float x = 1{};", many("+1", 400_000)), format!("{main}void f(float x) {{ x{}; }}", many(".xxx", 200_000)),
-            format!("{main}void f(float x) {{ x{}; }}", many(".x1", 90_000)), format!("{main}void f(float x[9]) {{ x{}; }}", many("[1]", 90_000)),
-            format!("{main}{}", many("layout(", 90_000)), format!("{main}{}", many("uniform shader a;", 25_000)),
-            format!("{main}uniform shader {}b;", many("a,", 95_000)), (0..48_000).map(|i| format!("// @param a{i} 0..1 = 1 A\n")).collect(), format!("{main}{names}{lines}"),
-            format!("{main}{functions}"), format!("{main}{}", many("for(", 60_000)), format!("{main}{}", many("struct a{", 60_000)),
-            format!("{main}{}", many("float main;", 60_000)), format!("{main}uniform float {};", many("a,", 90_000)), many("half4 main(", 60_000),
-            many("\n", 1_000_000), many("/*", 500_000), many("\u{1F600}", 250_000), many("x", 1_000_000), format!("{main}float x = {};", many("9", 1_000_000)),
-            format!("{main}float gl_{} = 1;", many("_", 1_000_000)), format!("{main}{}", many("if(1)", 60_000)), format!("// @param {} 0..1 = 1 A", many("é", 500_000)),
-            format!("// @image {}\n{main}", many("語 ", 250_000)), format!("// {}", many("@param @follow ", 60_000)), many("// @param a 0..1 = 1 @follow b\n", 30_000),
+            deep("(", ")"),
+            deep("f(", ")"),
+            deep("a[", "]"),
+            deep("float[", "]"),
+            deep("half4[", ""),
+            deep("void[", "]"),
+            deep("-", ""),
+            deep("- ", ""),
+            deep("{", "}"),
+            deep("1?", ":1"),
+            deep("x=", ""),
+            deep("1?1:", ""),
+            format!("{main}float x = 1{};", many("+1", 400_000)),
+            format!("{main}void f(float x) {{ x{}; }}", many(".xxx", 200_000)),
+            format!("{main}void f(float x) {{ x{}; }}", many(".x1", 90_000)),
+            format!("{main}void f(float x[9]) {{ x{}; }}", many("[1]", 90_000)),
+            format!("{main}{}", many("layout(", 90_000)),
+            format!("{main}{}", many("uniform shader a;", 25_000)),
+            format!("{main}uniform shader {}b;", many("a,", 95_000)),
+            (0..48_000).map(|i| format!("// @param a{i} 0..1 = 1 A\n")).collect(),
+            format!("{main}{names}{lines}"),
+            format!("{main}{functions}"),
+            format!("{main}{}", many("for(", 60_000)),
+            format!("{main}{}", many("struct a{", 60_000)),
+            format!("{main}{}", many("float main;", 60_000)),
+            format!("{main}uniform float {};", many("a,", 90_000)),
+            many("half4 main(", 60_000),
+            many("\n", 1_000_000),
+            many("/*", 500_000),
+            many("\u{1F600}", 250_000),
+            many("x", 1_000_000),
+            format!("{main}float x = {};", many("9", 1_000_000)),
+            format!("{main}float gl_{} = 1;", many("_", 1_000_000)),
+            format!("{main}{}", many("if(1)", 60_000)),
+            format!("// @param {} 0..1 = 1 A", many("é", 500_000)),
+            format!("// @image {}\n{main}", many("語 ", 250_000)),
+            format!("// {}", many("@param @follow ", 60_000)),
+            many("// @param a 0..1 = 1 @follow b\n", 30_000),
         ];
         for text in &cases {
             let (start, end) = (Instant::now(), text.char_indices().nth(40).map_or(text.len(), |c| c.0));
@@ -1401,7 +1494,9 @@ mod tests {
                 header(part);
                 let _ = translate(part);
             }
-            for with in ["(", ")", "{", "}", ";", ".", "[", "]", ",", "=", "1", "?", "struct ", "uniform ", "float ", "for", "\u{e9}", "\\\n", "/*"] {
+            for with in
+                ["(", ")", "{", "}", ";", ".", "[", "]", ",", "=", "1", "?", "struct ", "uniform ", "float ", "for", "\u{e9}", "\\\n", "/*"]
+            {
                 let _ = translate(&format!("{}{with}{}", &good[..i], &good[i..]));
             }
         }

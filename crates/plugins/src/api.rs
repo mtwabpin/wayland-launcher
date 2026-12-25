@@ -2,8 +2,8 @@
 use crate::run::{Run, Stop};
 use crate::values::{Args, any_text, block, list, object, tone};
 use crate::{exec, files, http, manifest, page, time};
-use launcher_core::entry::clean;
 use launcher_core::Event;
+use launcher_core::entry::clean;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -254,7 +254,11 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
         let method = o.method.unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
         let timeout = Duration::from_secs_f64(o.timeout.filter(|t| t.is_finite()).unwrap_or(15.0).clamp(0.1, 60.0));
         let url = http::with_query(&o.url.ok_or("http.request: there is no url")?, &o.query)?;
-        Ok((http::Request { plugin: run.plugin.id.clone(), method: method.clone(), url, headers, body, timeout }, age.filter(|_| method == "GET"), rules))
+        Ok((
+            http::Request { plugin: run.plugin.id.clone(), method: method.clone(), url, headers, body, timeout },
+            age.filter(|_| method == "GET"),
+            rules,
+        ))
     };
     let (mut request, age, rules) = match prepare(run) {
         Ok(p) => p,
@@ -360,7 +364,9 @@ fn program(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
         if !names.is_some_and(|n| n.contains(&program)) {
             return Err(format!("not allowed: {} isn't among the programs in plugin.toml", clean(&program)));
         }
-        let args = a.get(1).map_or(Some(vec![]), |v| list(v)?.iter().map(|v| v.as_str().map(String::from).or_else(|| v.is_number().then(|| v.to_string()))).collect());
+        let args = a.get(1).map_or(Some(vec![]), |v| {
+            list(v)?.iter().map(|v| v.as_str().map(String::from).or_else(|| v.is_number().then(|| v.to_string()))).collect()
+        });
         let args: Vec<String> = args.ok_or("exec: the arguments must be a list of texts")?;
         if args.iter().any(|a| a.contains('\0')) {
             return Err("exec: an argument has a zero byte".into());

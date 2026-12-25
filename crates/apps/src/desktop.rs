@@ -229,7 +229,8 @@ pub fn read(text: &str, session: &Session) -> Result<Option<App>, String> {
     if name.is_empty() {
         return Err("no Name".into());
     }
-    let mut keywords: Vec<String> = localised_raw(main, "Keywords", session).map_or(vec![], list).iter().take(MAX_KEYWORDS).map(|k| short(k)).collect();
+    let mut keywords: Vec<String> =
+        localised_raw(main, "Keywords", session).map_or(vec![], list).iter().take(MAX_KEYWORDS).map(|k| short(k)).collect();
     let untranslated = short(&main.get("Name").map(|n| text_value(n)).unwrap_or_default());
     if untranslated != name {
         keywords.push(untranslated);
@@ -379,8 +380,10 @@ mod tests {
 
     #[test]
     fn broken_files_are_errors_not_panics() {
-        for text in ["", "Name=A", "[Desktop Entry", "[Desktop Entry]\nExec=a", "[Desktop Entry]\nName=A", "[Desktop Entry]\nName= \nExec=a",
-            "[Desktop Entry]\nName=A\nExec=a \"b", "[Desktop Entry]\nName=A\nExec=", "[Desktop Entry]\nName=A\nExec=a %x", "\0\0\0=\0"] {
+        for text in [
+            "", "Name=A", "[Desktop Entry", "[Desktop Entry]\nExec=a", "[Desktop Entry]\nName=A", "[Desktop Entry]\nName= \nExec=a",
+            "[Desktop Entry]\nName=A\nExec=a \"b", "[Desktop Entry]\nName=A\nExec=", "[Desktop Entry]\nName=A\nExec=a %x", "\0\0\0=\0",
+        ] {
             assert!(read(text, &session(&[], "")).is_err(), "{text:?}");
         }
         // Every beginning of a good file, and every single byte changed.
@@ -399,12 +402,27 @@ mod tests {
     fn long_and_repeated_values_stay_small() {
         let read = |text: String| read(&format!("[Desktop Entry]\nName=A\n{text}"), &session(&[], ""));
         let many = |of: &str| of.repeat(10_000);
-        let app = read(format!("Exec=a {}\nActions={}b;\n[Desktop Action a]\nName=a\nExec=a {}\n[Desktop Action b]\nName=b\nExec=b", "x".repeat(9000), many("a;"), "x".repeat(9000)));
+        let app = read(format!(
+            "Exec=a {}\nActions={}b;\n[Desktop Action a]\nName=a\nExec=a {}\n[Desktop Action b]\nName=b\nExec=b",
+            "x".repeat(9000),
+            many("a;"),
+            "x".repeat(9000)
+        ));
         assert_eq!(app.unwrap().unwrap().actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         let actions: String = (0..1000).map(|i| format!("[Desktop Action {i}]\nName=a\nExec=a\n")).collect();
         let ids: String = (0..1000).map(|i| format!("{i};")).collect();
-        let app = read(format!("Exec=a\nActions={ids}\nMimeType={}\nKeywords={}\nIcon={}\n{actions}", many("x-scheme-handler/http;"), many("k;"), many("i"))).unwrap().unwrap();
-        assert_eq!((app.actions.len(), app.types.len(), app.keywords.len(), app.icon.len()), (MAX_ACTIONS, MAX_TYPES, MAX_KEYWORDS, 10_000));
+        let app = read(format!(
+            "Exec=a\nActions={ids}\nMimeType={}\nKeywords={}\nIcon={}\n{actions}",
+            many("x-scheme-handler/http;"),
+            many("k;"),
+            many("i")
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (app.actions.len(), app.types.len(), app.keywords.len(), app.icon.len()),
+            (MAX_ACTIONS, MAX_TYPES, MAX_KEYWORDS, 10_000)
+        );
         assert!(read(format!("Exec=a {}", many("x"))).unwrap_err().contains("too long"));
     }
 

@@ -2,8 +2,8 @@
 //!
 //! The window asks for each frame, so a preview that nobody looks at costs nothing. Frames stay on the graphics card ("dmabuf"), or come as
 //! pixels in shared memory where the window can't open those.
-use crate::{client, why};
 use crate::dmabuf::Buffer;
+use crate::{client, why};
 use launcher_core::theme::Theme;
 use rustix::io::Errno;
 use rustix::net::{
@@ -130,7 +130,13 @@ impl Preview {
         let (program, fail) = (program.to_path_buf(), |e: std::io::Error| format!("Can't start the preview: {}", why(&e)));
         let (child, socket) = launch(&program, pixels)?;
         let notes = Notes { socket: Some(socket.clone()), ..Notes::default() };
-        let shared = Arc::new(Shared { notes: Mutex::new(notes), news: Condvar::new(), since: AtomicU64::new(0), last: AtomicU64::new(0), patience });
+        let shared = Arc::new(Shared {
+            notes: Mutex::new(notes),
+            news: Condvar::new(),
+            since: AtomicU64::new(0),
+            last: AtomicU64::new(0),
+            patience,
+        });
         let preview = Preview(shared.clone()); // From here on a failure ends the process.
         let sender = shared.clone();
         std::thread::Builder::new().name("preview-scenes".into()).spawn(move || sender.send()).map_err(fail)?;
@@ -453,7 +459,18 @@ mod tests {
     fn scene(shader: &str, size: usize) -> Scene {
         let (params, values) = (BTreeMap::new(), BTreeMap::new());
         let text = Some("x".repeat(size));
-        Scene { shader: shader.into(), text, params, values, photo: None, theme: Theme::default(), width: 9, height: 9, scale: 1.0, fps: 1.0 }
+        Scene {
+            shader: shader.into(),
+            text,
+            params,
+            values,
+            photo: None,
+            theme: Theme::default(),
+            width: 9,
+            height: 9,
+            scale: 1.0,
+            fps: 1.0,
+        }
     }
 
     #[test]

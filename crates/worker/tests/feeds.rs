@@ -38,7 +38,9 @@ impl Websites {
                     let Some(answer) = websites.0.lock().unwrap().get_mut(&host).map(|(answer, asked)| {
                         *asked += 1;
                         answer.clone()
-                    }) else { return };
+                    }) else {
+                        return;
+                    };
                     let _ = send(&stream, answer); // The plugin may have gone.
                 });
             }
@@ -119,7 +121,10 @@ fn page(l: &Launcher) -> Arc<Page> {
     l.wait(|e| if let Event::Page(p) = e { Some(p.clone()) } else { None })
 }
 fn rows(p: &Page) -> Vec<Row> {
-    p.cards.iter().find_map(|c| if let Body::List { rows, .. } = &c.body { Some(rows.clone()) } else { None }).unwrap_or_else(|| panic!("{p:?}"))
+    p.cards
+        .iter()
+        .find_map(|c| if let Body::List { rows, .. } = &c.body { Some(rows.clone()) } else { None })
+        .unwrap_or_else(|| panic!("{p:?}"))
 }
 
 /// Press “Look for news”, and wait until this article is there. The page must stay open meanwhile.
@@ -155,7 +160,11 @@ fn hostile_files() {
         ("harmless", good("harmless", 1), None), // Without this one the others prove nothing.
         ("deep", Text("<a>".repeat(900_000)), Some("")),
         ("closed", Text(channel("x", &format!("{}{}", "<a>".repeat(500_000), "</a>".repeat(500_000)))), Some("")),
-        ("entities", Text(format!("<!DOCTYPE rss [<!ENTITY a0 \"lol\">{entities}]>{}", channel("&a9;", &article("x", "https://x.example.org/x")))), Some("not a feed")),
+        (
+            "entities",
+            Text(format!("<!DOCTYPE rss [<!ENTITY a0 \"lol\">{entities}]>{}", channel("&a9;", &article("x", "https://x.example.org/x")))),
+            Some("not a feed"),
+        ),
         ("many", Text(channel("x", &article("x", "y").repeat(90_000))), Some("")),
         ("fewer", Text(channel("x", &article("x", "y").repeat(5_000))), None),
         ("long", Text(channel("x", &article(&"&lt;b&gt;x".repeat(400_000), "https://x.example.org/long"))), None),
@@ -209,10 +218,26 @@ fn a_page_that_answers() {
     assert_eq!((p.buttons[0].id.as_str(), p.buttons[0].label.as_str(), rows(&p).len()), ("busy", "Looking at website 1 of 3", 3));
     l.engine.page_event(&p, PageEvent::Button("busy".into())); // Does nothing.
     l.engine.page_event(&p, PageEvent::Tab(1));
-    let p = l.wait(|e| if let Event::Page(p) = e && p.tab == 1 { Some(p.clone()) } else { None });
+    let p = l.wait(|e| {
+        if let Event::Page(p) = e
+            && p.tab == 1
+        {
+            Some(p.clone())
+        } else {
+            None
+        }
+    });
     assert_eq!(p.buttons[0].id, "busy", "the other tab came only at the end, after {:?}", start.elapsed());
     l.engine.page_event(&p, PageEvent::Tab(0));
-    let p = l.wait(|e| if let Event::Page(p) = e && p.buttons[0].id == "fetch" { Some(p.clone()) } else { None });
+    let p = l.wait(|e| {
+        if let Event::Page(p) = e
+            && p.buttons[0].id == "fetch"
+        {
+            Some(p.clone())
+        } else {
+            None
+        }
+    });
     let Body::Text(note) = &p.cards[0].body else { panic!("{p:?}") };
     assert_eq!(note[0].text(), "No news from silent.example.org, quiet.example.org. The tab “Websites” says why");
     assert!(rows(&p).iter().any(|r| r.title == "After 1"));
@@ -233,7 +258,10 @@ fn links_that_lead_nowhere() {
     }
     let opened = |l: &Launcher| {
         let mut others = l.others.lock().unwrap();
-        std::mem::take(&mut *others).into_iter().filter_map(|e| if let Event::Open { url, .. } = e { Some(url) } else { None }).collect::<Vec<_>>()
+        std::mem::take(&mut *others)
+            .into_iter()
+            .filter_map(|e| if let Event::Open { url, .. } = e { Some(url) } else { None })
+            .collect::<Vec<_>>()
     };
     // Enter on every row, and at last on the good one: what a page is told, it does in this order.
     for r in all.iter().filter(|r| r.title != "Fine").chain(all.iter().filter(|r| r.title == "Fine")) {

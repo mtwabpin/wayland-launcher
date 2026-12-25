@@ -5,15 +5,22 @@ use gpui_kit::{Bounds, Pixels, Window};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use std::sync::{Arc, Mutex};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
     backend::{Backend, ObjectId},
+    delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
-    protocol::{wl_callback::{self, WlCallback}, wl_compositor::WlCompositor, wl_keyboard, wl_region::WlRegion, wl_registry, wl_seat, wl_surface::WlSurface},
+    protocol::{
+        wl_callback::{self, WlCallback},
+        wl_compositor::WlCompositor,
+        wl_keyboard,
+        wl_region::WlRegion,
+        wl_registry, wl_seat,
+        wl_surface::WlSurface,
+    },
 };
 use wayland_protocols::{
     ext::background_effect::v1::client::{
-        ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
-        ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
+        ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1, ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
     },
     xdg::activation::v1::client::{
         xdg_activation_token_v1::{self, XdgActivationTokenV1},
@@ -202,7 +209,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 state.enter_keys = crate::keys::keymap(&context, fd, size).map(|map| {
                     let mut keys = vec![];
                     map.key_for_each(|map, key| {
-                        let is_enter = |layout| map.key_get_syms_by_level(key, layout, 0).iter().any(|s| [xkb::keysyms::KEY_Return, xkb::keysyms::KEY_KP_Enter].contains(&s.raw()));
+                        let is_enter = |layout| {
+                            map.key_get_syms_by_level(key, layout, 0)
+                                .iter()
+                                .any(|s| [xkb::keysyms::KEY_Return, xkb::keysyms::KEY_KP_Enter].contains(&s.raw()))
+                        };
                         if (0..map.num_layouts_for_key(key)).any(is_enter) {
                             keys.push(key.raw().saturating_sub(8));
                         }
@@ -222,7 +233,10 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
         let there = capabilities.into_result().is_ok_and(|c| c.contains(wl_seat::Capability::Keyboard));
         if there && state.keyboard.is_none() {
             state.keyboard = Some(seat.get_keyboard(handle, ()));
-        } else if !there && let Some(keyboard) = state.keyboard.take() && keyboard.version() >= 3 {
+        } else if !there
+            && let Some(keyboard) = state.keyboard.take()
+            && keyboard.version() >= 3
+        {
             keyboard.release();
         }
     }
@@ -235,7 +249,14 @@ impl Dispatch<WlCallback, ()> for State {
 }
 
 impl Dispatch<XdgActivationTokenV1, ()> for State {
-    fn event(state: &mut State, _: &XdgActivationTokenV1, event: xdg_activation_token_v1::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
+    fn event(
+        state: &mut State,
+        _: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<State>,
+    ) {
         if let xdg_activation_token_v1::Event::Done { token } = event {
             state.token = Some(token);
         }
@@ -243,7 +264,15 @@ impl Dispatch<XdgActivationTokenV1, ()> for State {
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
-    fn event(_: &mut State, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<State>) {}
+    fn event(
+        _: &mut State,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<State>,
+    ) {
+    }
 }
 
 delegate_noop!(State: WlCompositor);

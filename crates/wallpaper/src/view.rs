@@ -143,9 +143,31 @@ pub enum Next {
 impl View {
     pub fn new(surface: WlSurface, layer: ZwlrLayerSurfaceV1, viewport: WpViewport, fraction: Option<WpFractionalScaleV1>) -> View {
         View {
-            surface, layer, viewport, fraction, window: None, logical: (0, 0), scale: None, buffer: (0, 0), configured: false, dirty: true, waiting: None,
-            scene: None, pace: Pace::default(), clock: START, seq: 0, canvas: None, canvas_full: false, work: None, ghost: None, cost: 0.0,
-            cost_so_far: 0.0, governor: Governor::default(), stats: Stats { since: now(), ..Stats::default() }, touchable: false, hand: Hand::default(),
+            surface,
+            layer,
+            viewport,
+            fraction,
+            window: None,
+            logical: (0, 0),
+            scale: None,
+            buffer: (0, 0),
+            configured: false,
+            dirty: true,
+            waiting: None,
+            scene: None,
+            pace: Pace::default(),
+            clock: START,
+            seq: 0,
+            canvas: None,
+            canvas_full: false,
+            work: None,
+            ghost: None,
+            cost: 0.0,
+            cost_so_far: 0.0,
+            governor: Governor::default(),
+            stats: Stats { since: now(), ..Stats::default() },
+            touchable: false,
+            hand: Hand::default(),
         }
     }
 
@@ -255,7 +277,8 @@ impl View {
         self.canvas.take().into_iter().for_each(|c| c.delete(t.renderer));
         self.canvas_full = false;
         unbind(t.renderer);
-        let timed = t.renderer.timed(|r| draw(r, t.look, t.values, &scene, self.buffer, self.density(), moment, 0..self.buffer.1, self.cost));
+        let timed =
+            t.renderer.timed(|r| draw(r, t.look, t.values, &scene, self.buffer, self.density(), moment, 0..self.buffer.1, self.cost));
         if timed {
             t.timing.push_back((global, true));
         }
@@ -381,7 +404,9 @@ impl View {
     fn present(&mut self, t: &mut Tools) {
         let r = &t.renderer;
         unbind(r);
-        if self.canvas_full && let Some(c) = &self.canvas {
+        if self.canvas_full
+            && let Some(c) = &self.canvas
+        {
             r.copy(c, self.buffer, 1.0);
         }
         if let Some((old, since)) = &mut self.ghost {
@@ -423,7 +448,8 @@ impl View {
         self.make_current(t)?;
         if self.buffer != size {
             let area = |s: (u32, u32)| s.0 as f64 * s.1 as f64;
-            let per_pixel = if self.buffer.0 > 0 { self.cost / area(self.buffer) } else { self.scene.as_ref().map_or(0.0, |s| s.compiled.cost / 1e6) };
+            let per_pixel =
+                if self.buffer.0 > 0 { self.cost / area(self.buffer) } else { self.scene.as_ref().map_or(0.0, |s| s.compiled.cost / 1e6) };
             self.cost = per_pixel * area(size);
             if let Some((window, _)) = &self.window {
                 window.resize(size.0 as i32, size.1 as i32, 0, 0);
@@ -472,12 +498,20 @@ fn unbind(r: &Renderer) {
 /// Draws rows of a scene into the bound framebuffer, in jobs of about `STRIP` milliseconds.
 #[expect(clippy::too_many_arguments)]
 fn draw(
-    r: &Renderer, look: &Look, values: &BTreeMap<String, f32>, scene: &Scene, size: (u32, u32), scale: f32, moment: Moment,
-    rows: std::ops::Range<u32>, cost: f64,
+    r: &Renderer,
+    look: &Look,
+    values: &BTreeMap<String, f32>,
+    scene: &Scene,
+    size: (u32, u32),
+    scale: f32,
+    moment: Moment,
+    rows: std::ops::Range<u32>,
+    cost: f64,
 ) {
     let c = &scene.compiled;
     let Moment { time, date, pointer } = moment;
-    let frame = Frame { width: size.0, height: size.1, time, date, scale, look, params: &scene.params, values, photo: c.photo.as_ref(), pointer };
+    let frame =
+        Frame { width: size.0, height: size.1, time, date, scale, look, params: &scene.params, values, photo: c.photo.as_ref(), pointer };
     let whole = Part { x: 0, y: 0, width: size.0, height: size.1 };
     r.begin(&c.shader, &frame, whole, false);
     let step = ((size.1 as f64 * STRIP / cost.max(0.1)) as u32).max(1);

@@ -90,8 +90,17 @@ mod tests {
     fn app(title: &str) -> Item {
         let (id, action) = (format!("{title}.desktop"), Action::Fill(String::new()));
         Item {
-            id, title: title.into(), subtitle: String::new(), icon: launcher_core::Icon::None, kind: Kind::App, matched: vec![], score: 0,
-            action, more: vec![], choice: Default::default(), provider: "apps".into(),
+            id,
+            title: title.into(),
+            subtitle: String::new(),
+            icon: launcher_core::Icon::None,
+            kind: Kind::App,
+            matched: vec![],
+            score: 0,
+            action,
+            more: vec![],
+            choice: Default::default(),
+            provider: "apps".into(),
         }
     }
 

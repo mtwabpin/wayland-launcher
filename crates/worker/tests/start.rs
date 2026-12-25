@@ -54,7 +54,9 @@ fn signals_of_the_launcher() {
     let want = [("SigBlk:", 0), ("SigIgn:", bit(libc::SIGPIPE)), ("SigCgt:", bit(libc::SIGSEGV) | bit(libc::SIGBUS))];
     for status in all {
         let status = status.unwrap();
-        let got = want.map(|(name, _)| (name, status.lines().find_map(|l| l.strip_prefix(name)).and_then(|n| u64::from_str_radix(n.trim(), 16).ok()).unwrap()));
+        let got = want.map(|(name, _)| {
+            (name, status.lines().find_map(|l| l.strip_prefix(name)).and_then(|n| u64::from_str_radix(n.trim(), 16).ok()).unwrap())
+        });
         assert!(got == want, "got {got:x?}, not {want:x?}");
     }
 }
@@ -65,7 +67,8 @@ fn no_worker_without_its_socket() {
     let _taken = std::fs::File::open("/dev/null").unwrap(); // So that the socket isn't in the right place by chance.
     let rules = [(libc::SYS_dup2, vec![]), (libc::SYS_dup3, vec![])].into_iter().collect();
     let arch = std::env::consts::ARCH.try_into().unwrap();
-    let filter: BpfProgram = SeccompFilter::new(rules, SeccompAction::Allow, SeccompAction::Errno(libc::EPERM as u32), arch).unwrap().try_into().unwrap();
+    let filter: BpfProgram =
+        SeccompFilter::new(rules, SeccompAction::Allow, SeccompAction::Errno(libc::EPERM as u32), arch).unwrap().try_into().unwrap();
     // For this thread and those it starts from here on, and that is the one that starts workers.
     seccompiler::apply_filter(&filter).unwrap();
     let e = Spawner::new(&worker()).spawn("lua").err();

@@ -6,7 +6,9 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use launcher_core::{Action, Block, Engine, Event, Icon, Item, Kind, Line, Output, Source, Tone, complain, entry::clean};
 use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
-use rustix::time::{ClockId, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec, clock_gettime, timerfd_create, timerfd_settime};
+use rustix::time::{
+    ClockId, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec, clock_gettime, timerfd_create, timerfd_settime,
+};
 use serde::{Deserialize, Serialize};
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
@@ -210,7 +212,12 @@ impl Timers {
             Err(e) => {
                 let aside = self.file.with_extension("broken");
                 let _ = std::fs::rename(&self.file, &aside);
-                complain(format!("The list of timers can't be read, so it is empty now. The old one is in {}, with a mistake at line {}, column {}", aside.display(), e.line(), e.column()));
+                complain(format!(
+                    "The list of timers can't be read, so it is empty now. The old one is in {}, with a mistake at line {}, column {}",
+                    aside.display(),
+                    e.line(),
+                    e.column()
+                ));
                 return vec![];
             }
         };
@@ -315,7 +322,10 @@ impl Timers {
         let late = if late > LATE { format!(", {} ago", short_length(late / 1000)) } else { String::new() };
         let (news, details) = match p.saved.what {
             What::Reminder => (title.clone(), format!("Reminder for {}{late}", at(p.saved.due, clock))),
-            _ => (format!("{title}: time is up"), format!("{} from {}, over at {}{late}", p.length(), at(p.saved.start, clock), at(p.saved.due, clock))),
+            _ => (
+                format!("{title}: time is up"),
+                format!("{} from {}, over at {}{late}", p.length(), at(p.saved.start, clock), at(p.saved.due, clock)),
+            ),
         };
         if let Some(live) = &p.live {
             live.out.set(live.block, plain(&news, Tone::Good));
@@ -361,7 +371,8 @@ impl Timers {
                 (What::Timer, clock.wall + length * 1000, name)
             }
             "remind" => {
-                let (due, name) = reminder(rest, &now).ok_or("Write when and what, for example: remind 15:30 call, or: remind tomorrow 9:00 water the plants")?;
+                let (due, name) = reminder(rest, &now)
+                    .ok_or("Write when and what, for example: remind 15:30 call, or: remind tomorrow 9:00 water the plants")?;
                 if name.is_empty() {
                     return Err("Also write what to remind you of, for example: remind 15:30 call".into());
                 }
@@ -379,7 +390,8 @@ impl Timers {
             if list.pending.len() >= MOST {
                 return Err(format!("There are already {MOST} timers and reminders. Stop some first, “timer” lists them"));
             }
-            let id = list.add(Saved { id: 0, what, name: name.clone(), line: line.into(), start: clock.wall, due, private: out.private() }, clock);
+            let id = list
+                .add(Saved { id: 0, what, name: name.clone(), line: line.into(), start: clock.wall, due, private: out.private() }, clock);
             self.save(&list);
             id
         };
@@ -404,7 +416,11 @@ impl Timers {
             };
             let block = out.block(Block::Big(p.count(clock)));
             let name = if p.saved.name.is_empty() { String::new() } else { format!("{}, ", capital(&p.saved.name)) };
-            out.dim(&if p.saved.what == What::Stopwatch { format!("{name}since {}", at(p.saved.start, clock)) } else { format!("{name}until {}", at(p.saved.due, clock)) });
+            out.dim(&if p.saved.what == What::Stopwatch {
+                format!("{name}since {}", at(p.saved.start, clock))
+            } else {
+                format!("{name}until {}", at(p.saved.due, clock))
+            });
             p.live = Some(Live { out: out.clone(), block, _done: done });
         }
         self.wake();
@@ -441,7 +457,11 @@ impl Timers {
             _ => (0..list.pending.len()).filter(|i| list.pending[*i].title().to_lowercase() == wanted).collect(),
         };
         if hits.is_empty() {
-            return Err(if name.is_empty() || wanted == "all" { "Nothing to stop: no timer is running".into() } else { format!("No timer or reminder is called “{name}”. “timer” lists them") });
+            return Err(if name.is_empty() || wanted == "all" {
+                "Nothing to stop: no timer is running".into()
+            } else {
+                format!("No timer or reminder is called “{name}”. “timer” lists them")
+            });
         }
         let stopped: Vec<Pending> = hits.into_iter().rev().map(|i| list.pending.remove(i)).collect();
         self.save(&list);
@@ -474,7 +494,13 @@ impl Timers {
                 },
                 action: Action::Fill(stop.clone()),
                 more: vec![("Stop".into(), Action::Run(stop))],
-                title: capital(&title), icon: Icon::Builtin("command".into()), kind: Kind::Command, matched: vec![], score: 0, choice: Default::default(), provider: String::new(),
+                title: capital(&title),
+                icon: Icon::Builtin("command".into()),
+                kind: Kind::Command,
+                matched: vec![],
+                score: 0,
+                choice: Default::default(),
+                provider: String::new(),
             }
         };
         out.block(Block::List(all.iter().map(item).collect()));
@@ -555,6 +581,7 @@ mod tests {
     }
 
     #[test]
+    #[rustfmt::skip]
     fn what_was_typed() {
         for (text, want) in [
             ("10m tea", Some((600, "tea"))), ("1 h 30 min big roast", Some((5400, "big roast"))), ("tea 10m", Some((600, "tea"))), ("5", Some((300, ""))), ("5 tea", Some((300, "tea"))),
@@ -577,7 +604,10 @@ mod tests {
 
     #[test]
     fn random_lines() {
-        const PIECES: &[&str] = &["5", "10", ":", " ", " ", " ", "m", "h", "min", "month", "for", "in", "at", "to", "me", "tomorrow", "24 dec", "friday", "9:00", "99999999999", "-", ".", "é", "\"", "pm", "years"];
+        const PIECES: &[&str] = &[
+            "5", "10", ":", " ", " ", " ", "m", "h", "min", "month", "for", "in", "at", "to", "me", "tomorrow", "24 dec", "friday", "9:00",
+            "99999999999", "-", ".", "é", "\"", "pm", "years",
+        ];
         let (mut seed, now, mut found) = (5u64, dates::test_now(), 0);
         for _ in 0..20_000 {
             let mut next = |n: usize| {
@@ -606,7 +636,11 @@ mod tests {
             list
         };
         let after = |list: &mut List, wall: i64, steady: i64| {
-            list.due(Clock { wall: start.wall + wall * M, steady: start.steady + steady * M }).0.iter().map(|p| p.saved.what).collect::<Vec<_>>()
+            list.due(Clock { wall: start.wall + wall * M, steady: start.steady + steady * M })
+                .0
+                .iter()
+                .map(|p| p.saved.what)
+                .collect::<Vec<_>>()
         };
         // An ordinary day, or asleep in between: once each, late or not.
         let mut l = list();
@@ -656,7 +690,9 @@ mod tests {
             self.engine.log(None, 1).remove(0)
         }
         fn notes(&self) -> Vec<String> {
-            std::iter::from_fn(|| self.events.try_recv().ok()).filter_map(|e| if let Event::Notify { title, .. } = e { Some(title) } else { None }).collect()
+            std::iter::from_fn(|| self.events.try_recv().ok())
+                .filter_map(|e| if let Event::Notify { title, .. } = e { Some(title) } else { None })
+                .collect()
         }
         fn saved(&self) -> Vec<String> {
             let all: Vec<Saved> = serde_json::from_slice(&std::fs::read(&self.file).unwrap()).unwrap();
@@ -702,8 +738,17 @@ mod tests {
         let mut notes = 0;
         while let Ok(event) = t.events.try_recv() {
             match event {
-                Event::Entry(e) => if let Some(Block::Big(b)) = e.blocks.first() && seen.last() != Some(b) { seen.push(b.clone()) },
-                Event::Notify { title, .. } => { assert_eq!(title, "Tea"); notes += 1 },
+                Event::Entry(e) => {
+                    if let Some(Block::Big(b)) = e.blocks.first()
+                        && seen.last() != Some(b)
+                    {
+                        seen.push(b.clone())
+                    }
+                }
+                Event::Notify { title, .. } => {
+                    assert_eq!(title, "Tea");
+                    notes += 1
+                }
                 _ => {}
             }
         }
@@ -796,7 +841,10 @@ mod tests {
         type Events = async_channel::Receiver<Event>;
         let rings = |events: &Events| while !matches!(events.recv_blocking().unwrap(), Event::Notify { .. }) {};
         let done = |events: &Events, line: &str| loop {
-            if let Event::Entry(e) = events.recv_blocking().unwrap() && e.input == line && e.state != State::Running {
+            if let Event::Entry(e) = events.recv_blocking().unwrap()
+                && e.input == line
+                && e.state != State::Running
+            {
                 break e;
             }
         };
@@ -884,7 +932,11 @@ mod tests {
         let path = file("restart");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let now = Clock::now().wall;
-        let mut all = vec![saved(What::Timer, now - 7_200_000, now - 3_600_000), saved(What::Reminder, now, now + 700), saved(What::Timer, now, now + 3_600_000)];
+        let mut all = vec![
+            saved(What::Timer, now - 7_200_000, now - 3_600_000),
+            saved(What::Reminder, now, now + 700),
+            saved(What::Timer, now, now + 3_600_000),
+        ];
         all[1].name = "call".into();
         std::fs::write(&path, serde_json::to_vec(&all).unwrap()).unwrap();
         let t = Test::new(path.clone());

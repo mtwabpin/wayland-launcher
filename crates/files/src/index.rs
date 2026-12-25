@@ -198,7 +198,13 @@ fn enter_chosen(path: &Path) -> rustix::io::Result<OwnedFd> {
 
 /// A folder somewhere below a chosen one. No part of the way may be a link, not even one that has just been put there.
 fn below(root: &OwnedFd, rest: &Path) -> rustix::io::Result<(Id, OwnedFd)> {
-    let at = openat2(root, rest, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty(), ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS)?;
+    let at = openat2(
+        root,
+        rest,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+    )?;
     Ok((id(&at)?, at))
 }
 
@@ -229,7 +235,11 @@ mod tests {
     /// Everything in it, as paths below `t`.
     fn all(t: &Folder, index: &Index) -> Vec<String> {
         let path = |e: &Entry| index.folder(e).join(OsStr::from_bytes(index.name(e)));
-        let mut out: Vec<String> = index.entries.iter().map(|e| path(e).strip_prefix(t.path("")).unwrap().as_os_str().as_bytes().escape_ascii().to_string()).collect();
+        let mut out: Vec<String> = index
+            .entries
+            .iter()
+            .map(|e| path(e).strip_prefix(t.path("")).unwrap().as_os_str().as_bytes().escape_ascii().to_string())
+            .collect();
         out.sort();
         out
     }
@@ -240,7 +250,10 @@ mod tests {
     #[test]
     fn what_is_in_it() {
         let t = Folder::new("index");
-        for file in ["docs/a b.txt", "docs/line\nbreak", "docs/sub/deep/x.PDF", "docs/.hidden", "docs/.git/config", "secret/key", "docs/closed/inside"] {
+        for file in [
+            "docs/a b.txt", "docs/line\nbreak", "docs/sub/deep/x.PDF", "docs/.hidden", "docs/.git/config", "secret/key",
+            "docs/closed/inside",
+        ] {
             t.file(file);
         }
         fs::write(t.path("docs").join(OsStr::from_bytes(b"caf\xe9")), "").unwrap();
@@ -252,7 +265,8 @@ mod tests {
         let index = read(vec![t.path("docs"), t.path("none")]);
         fs::set_permissions(t.path("docs/closed"), fs::Permissions::from_mode(0o700)).unwrap();
         let want = [
-            "docs/a b.txt", "docs/caf\\xe9", "docs/closed", "docs/line\\nbreak", "docs/loop", "docs/out", "docs/sub", "docs/sub/deep", "docs/sub/deep/x.PDF", "docs/sub/up",
+            "docs/a b.txt", "docs/caf\\xe9", "docs/closed", "docs/line\\nbreak", "docs/loop", "docs/out", "docs/sub", "docs/sub/deep",
+            "docs/sub/deep/x.PDF", "docs/sub/up",
         ];
         assert_eq!(all(&t, &index), want);
         assert_eq!((index.full, index.closed, index.roots.len()), (false, 1, 1));
@@ -280,9 +294,15 @@ mod tests {
         let t = Folder::new("mount");
         t.file("docs/other/covered");
         t.file("docs/file");
-        let script = format!("mount -t tmpfs none '{0}/other' && touch '{0}/other/elsewhere' && exec \"$0\" index::tests::beside_a_mount --exact --ignored", t.path("docs").display());
+        let script = format!(
+            "mount -t tmpfs none '{0}/other' && touch '{0}/other/elsewhere' && exec \"$0\" index::tests::beside_a_mount --exact --ignored",
+            t.path("docs").display()
+        );
         let mut inside = std::process::Command::new("unshare");
-        inside.args(["--user", "--map-root-user", "--mount", "sh", "-c", &script]).arg(std::env::current_exe().unwrap()).env("DOCS", t.path("docs"));
+        inside
+            .args(["--user", "--map-root-user", "--mount", "sh", "-c", &script])
+            .arg(std::env::current_exe().unwrap())
+            .env("DOCS", t.path("docs"));
         let out = inside.output().expect("this test needs the program unshare");
         assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{out:?}");
     }
@@ -298,7 +318,10 @@ mod tests {
             names.sort();
             names
         };
-        assert_eq!((names(docs.clone()), names(docs.join("other"))), (vec!["file".to_string(), "other".into()], vec!["elsewhere".to_string()]));
+        assert_eq!(
+            (names(docs.clone()), names(docs.join("other"))),
+            (vec!["file".to_string(), "other".into()], vec!["elsewhere".to_string()])
+        );
     }
 
     /// A folder that is exchanged for a link while the names are being read.
@@ -335,7 +358,13 @@ mod tests {
 
     #[test]
     fn strange_names() {
-        for (name, shown) in [(&b"a\tb"[..], "a    b"), (b"\n", "\\n"), (b"  ", "  "), ("\u{202e}fdp.exe".as_bytes(), "fdp.exe"), (b"\xff\xfe", "\u{fffd}\u{fffd}")] {
+        for (name, shown) in [
+            (&b"a\tb"[..], "a    b"),
+            (b"\n", "\\n"),
+            (b"  ", "  "),
+            ("\u{202e}fdp.exe".as_bytes(), "fdp.exe"),
+            (b"\xff\xfe", "\u{fffd}\u{fffd}"),
+        ] {
             assert_eq!(title(name), shown);
         }
         let mut index = Index::of(vec!["/r".into()]);

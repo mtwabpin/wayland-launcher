@@ -27,12 +27,14 @@ pub struct Done {
 pub fn runs_anything(program: &str) -> bool {
     let stem = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
     // Each of ours: “launcher run” takes any line.
-    stem.starts_with(launcher_core::NAME) || [
-        "sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "env", "sudo", "doas", "su", "pkexec", "python", "node", "deno", "bun", "perl", "ruby",
-        "lua", "php", "awk", "gawk", "find", "xargs", "make", "just", "nix", "nix-shell", "ssh", "systemd-run", "docker", "podman", "tmux",
-        "screen", "vim", "nvim", "emacs", "gdb", "busybox", "nohup", "timeout", "setsid", "watch", "script", "git",
-    ]
-    .contains(&stem)
+    stem.starts_with(launcher_core::NAME)
+        || [
+            "sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "env", "sudo", "doas", "su", "pkexec", "python", "node", "deno", "bun",
+            "perl", "ruby", "lua", "php", "awk", "gawk", "find", "xargs", "make", "just", "nix", "nix-shell", "ssh", "systemd-run",
+            "docker", "podman", "tmux", "screen", "vim", "nvim", "emacs", "gdb", "busybox", "nohup", "timeout", "setsid", "watch",
+            "script", "git",
+        ]
+        .contains(&stem)
 }
 
 fn find(program: &str) -> Result<PathBuf, String> {
@@ -125,7 +127,13 @@ mod tests {
     use super::*;
 
     fn job(program: &str, args: &[&str]) -> Job {
-        Job { program: program.into(), args: args.iter().map(|a| a.to_string()).collect(), input: String::new(), folder: None, timeout: Duration::from_millis(400) }
+        Job {
+            program: program.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            input: String::new(),
+            folder: None,
+            timeout: Duration::from_millis(400),
+        }
     }
 
     #[test]

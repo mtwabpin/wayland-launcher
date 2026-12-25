@@ -89,7 +89,14 @@ impl Windows {
             let item = |w: &Workspace| Item {
                 id: format!("workspace:{}", w.id),
                 title: w.name.clone(),
-                subtitle: if w.active { "shown" } else if w.urgent { "wants attention" } else { "" }.into(),
+                subtitle: if w.active {
+                    "shown"
+                } else if w.urgent {
+                    "wants attention"
+                } else {
+                    ""
+                }
+                .into(),
                 icon: Icon::Builtin("window".into()),
                 kind: Kind::Window,
                 matched: vec![],
@@ -260,7 +267,10 @@ mod tests {
         assert_eq!(marks("inbox zzz", "Inbox", "Thunderbird"), None);
         assert_eq!(marks("x", "İİ x", "ß"), is(WORD, "...x"));
         assert_eq!(marks("x", "", ""), None);
-        assert_eq!((last_part("org.gnome.nautilus"), last_part(""), last_part("a.")), ("Nautilus".into(), "Window".into(), "Window".into()));
+        assert_eq!(
+            (last_part("org.gnome.nautilus"), last_part(""), last_part("a.")),
+            ("Nautilus".into(), "Window".into(), "Window".into())
+        );
     }
 
     #[test]

@@ -41,7 +41,10 @@ fn counting(name: &str, steps: bool) -> Source {
     let text = if out.contains("mainImage") {
         // The settings are in comments, which `guard` leaves out.
         let settings: String = source(name, true).text.lines().filter(|l| l.starts_with("// @")).map(|l| l.to_string() + "\n").collect();
-        format!("{settings}{count} {}\nvoid mainImage(out vec4 c, in vec2 p) {{ picture_(c, p); c = {number}; }}", out.replace("mainImage", "picture_"))
+        format!(
+            "{settings}{count} {}\nvoid mainImage(out vec4 c, in vec2 p) {{ picture_(c, p); c = {number}; }}",
+            out.replace("mainImage", "picture_")
+        )
     } else {
         // A whole program: the functions go after its first lines, and its picture is the only `out` of the program itself.
         let first = out.lines().position(|l| !l.trim().is_empty() && !l.trim().starts_with('#')).unwrap();
@@ -65,7 +68,17 @@ fn count(s: &Studio, name: &str, steps: bool, size: (u32, u32), hours: &[f32]) -
         for &hour in hours {
             let (params, values) = (params.clone(), BTreeMap::new());
             let look = Look::from(&Theme::default());
-            let order = Order { shader: name.into(), size, params, values, photo: None, look, at: Some(START + hour as f64), hour: Some(hour), transparent: true };
+            let order = Order {
+                shader: name.into(),
+                size,
+                params,
+                values,
+                photo: None,
+                look,
+                at: Some(START + hour as f64),
+                hour: Some(hour),
+                transparent: true,
+            };
             let read = |rows: Vec<u8>| {
                 for p in rows.chunks_exact(4) {
                     let v = p[0] as u32 | (p[1] as u32) << 8 | (p[2] as u32) << 16;
@@ -107,7 +120,8 @@ fn tables() {
     println!("{:<12} {:>9} {:>9} {:>9} {:>7} {:>7}", "", "without", "some ask", "all ask", "some", "all");
     let load = std::fs::read_to_string("/proc/loadavg").unwrap();
     for (name, _) in BUILTIN {
-        let shaders = [(true, f64::INFINITY), (false, 16384.0), (false, ALL)].map(|(ours, small)| s.renderer.compile_with(&source(name, ours), small).unwrap());
+        let shaders = [(true, f64::INFINITY), (false, 16384.0), (false, ALL)]
+            .map(|(ours, small)| s.renderer.compile_with(&source(name, ours), small).unwrap());
         let photo = shaders[0].header.needs_photo.then(|| s.renderer.photo(&[200; 64 * 64 * 4], (64, 64)).unwrap());
         let canvas = Canvas::new(&s.renderer, size.0, size.1).unwrap();
         let (look, none) = (Look::from(&Theme::default()), BTreeMap::new());
@@ -115,8 +129,16 @@ fn tables() {
         for i in 0..66 {
             for (shader, times) in shaders.iter().zip(&mut times) {
                 let frame = Frame {
-                    width: size.0, height: size.1, time: START + i as f64 / 7.0, date: date(Some(21.0)), scale: 1.0, look: &look, params: &none, values: &none,
-                    photo: photo.as_ref(), pointer: Pointer::default(),
+                    width: size.0,
+                    height: size.1,
+                    time: START + i as f64 / 7.0,
+                    date: date(Some(21.0)),
+                    scale: 1.0,
+                    look: &look,
+                    params: &none,
+                    values: &none,
+                    photo: photo.as_ref(),
+                    pointer: Pointer::default(),
                 };
                 canvas.bind(&s.renderer);
                 let timed = s.renderer.timed(|r| {

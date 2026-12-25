@@ -200,7 +200,11 @@ impl Parser {
                     let mut rest: Vec<u16> = sub[1..].iter().map(|s| number(s)).collect();
                     if rest.is_empty() {
                         let kind = parts.next().map_or(0, number);
-                        let count = match kind { 2 => 3, 5 => 1, _ => 0 };
+                        let count = match kind {
+                            2 => 3,
+                            5 => 1,
+                            _ => 0,
+                        };
                         rest = std::iter::once(kind).chain(parts.by_ref().take(count).map(number)).collect();
                     }
                     let tone = match rest[..] {
@@ -244,7 +248,13 @@ fn nearest(r: u16, g: u16, b: u16) -> Tone {
         return if high < 150 { Tone::Dim } else { Tone::Normal };
     }
     let part = |a: i32, b: i32| 60 * (a - b) / (high - low);
-    let hue = if high == r { part(g, b) } else if high == g { 120 + part(b, r) } else { 240 + part(r, g) };
+    let hue = if high == r {
+        part(g, b)
+    } else if high == g {
+        120 + part(b, r)
+    } else {
+        240 + part(r, g)
+    };
     match hue.rem_euclid(360) {
         20..70 => Tone::Warn,
         70..165 => Tone::Good,
@@ -272,12 +282,14 @@ mod tests {
     }
 
     #[test]
+    #[rustfmt::skip]
     fn colours() {
         let of = |s: &str| lines(&[s.as_bytes()])[0].0.iter().map(|s| (s.text.clone(), s.tone, s.bold)).collect::<Vec<_>>();
         let one = |s: &str| of(&format!("\x1b[{s}mx"))[0].1;
-        assert_eq!(of("a\x1b[1;31mb\x1b[0mc"), [
-            ("a".into(), Tone::Normal, false), ("b".into(), Tone::Error, true), ("c".into(), Tone::Normal, false),
-        ]);
+        assert_eq!(
+            of("a\x1b[1;31mb\x1b[0mc"),
+            [("a".into(), Tone::Normal, false), ("b".into(), Tone::Error, true), ("c".into(), Tone::Normal, false),]
+        );
         // The same colour again doesn't start a new piece.
         assert_eq!(of("\x1b[32ma\x1b[32mb\x1b[0;32mc").len(), 1);
         for (code, tone) in [
@@ -326,7 +338,12 @@ mod tests {
     #[test]
     fn long_lines_are_cut() {
         let text = texts("é".repeat(1_000_000).as_bytes());
-        assert!(text[0].starts_with("éé") && text[0].ends_with("too long to show") && !text[0].contains('\u{fffd}') && text[0].len() < LIMIT + 100);
+        assert!(
+            text[0].starts_with("éé")
+                && text[0].ends_with("too long to show")
+                && !text[0].contains('\u{fffd}')
+                && text[0].len() < LIMIT + 100
+        );
         let colours = lines(&["\x1b[31mx\x1b[32my".repeat(100_000).as_bytes()]);
         assert!(colours[0].0.len() < 200);
         assert_eq!(texts(&[b"x".repeat(9_000), b"\rshort\n".to_vec()].concat()), ["short"]);
@@ -336,11 +353,13 @@ mod tests {
     fn random_bytes() {
         let mut seed = 1u64;
         for _ in 0..3_000 {
-            let input: Vec<u8> = (0..60).map(|_| {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                const PIECES: &[u8] = b"\x1b[]0;m1\n\r\x08\t38:5PK\\\x07ab\xc3\xa9\xff";
-                PIECES[(seed >> 40) as usize % PIECES.len()]
-            }).collect();
+            let input: Vec<u8> = (0..60)
+                .map(|_| {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    const PIECES: &[u8] = b"\x1b[]0;m1\n\r\x08\t38:5PK\\\x07ab\xc3\xa9\xff";
+                    PIECES[(seed >> 40) as usize % PIECES.len()]
+                })
+                .collect();
             for line in lines(&[&input]) {
                 assert!(line.text().chars().all(|c| !c.is_control()), "{input:?}");
             }

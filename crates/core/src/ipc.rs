@@ -17,6 +17,7 @@ pub(crate) fn near<T>(path: &Path, open: impl FnOnce(&Path) -> io::Result<T>) ->
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "lowercase")]
+#[rustfmt::skip]
 pub enum Request {
     /// The token is what the compositor put into XDG_ACTIVATION_TOKEN for the key binding, if it did.
     Toggle { #[serde(default)] token: Option<String> },
@@ -44,6 +45,7 @@ pub struct Response {
 /// Messages to the wallpaper process, the same way, over `paths::socket("wallpaper")`. The crate `launcher-wallpaper` carries them out.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "lowercase")]
+#[rustfmt::skip]
 pub enum Wallpaper {
     /// Several reasons can hold at once ("panel", "battery"). It moves again when none is left.
     Pause { why: String },
@@ -77,7 +79,8 @@ pub enum Failure {
 impl Connection {
     /// `part` as in `paths::socket`: "" for the launcher itself.
     pub fn open(part: &str) -> Result<Connection, Failure> {
-        let path = crate::paths::socket(part).ok_or_else(|| Failure::Other("XDG_RUNTIME_DIR isn't set, so there is no place for the socket".into()))?;
+        let path = crate::paths::socket(part)
+            .ok_or_else(|| Failure::Other("XDG_RUNTIME_DIR isn't set, so there is no place for the socket".into()))?;
         Connection::open_at(&path)
     }
 

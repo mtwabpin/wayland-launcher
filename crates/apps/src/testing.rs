@@ -37,7 +37,8 @@ impl Folder {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         // Another process writes it. A test that starts a program at this moment would take over a file that is open here, and as long as
         // somebody has it open for writing, nobody can run it.
-        let mut write = Command::new("sh").args(["-c", "cat > \"$0\" && chmod 755 \"$0\""]).arg(&path).stdin(Stdio::piped()).spawn().unwrap();
+        let mut write =
+            Command::new("sh").args(["-c", "cat > \"$0\" && chmod 755 \"$0\""]).arg(&path).stdin(Stdio::piped()).spawn().unwrap();
         write.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
         assert!(write.wait().unwrap().success());
         path

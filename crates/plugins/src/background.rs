@@ -1,8 +1,8 @@
 //! What plugins do without being asked: timers, events, and reading a plugin again when somebody saved it.
 use crate::host::{Host, Plugin, Status};
 use crate::manifest::When;
-use crate::process::Wake;
 use crate::places::For;
+use crate::process::Wake;
 use crate::run::{Limits, Run, Stop};
 use crate::screen::Target;
 use crate::{manage, time};
@@ -182,10 +182,14 @@ impl Background {
         let limits = Limits { total: Limits::LATER, ..host.limits() };
         let mut run = match Run::new(host, &plugin, target, wake, place, limits) {
             Ok(run) => run,
-            Err(stop) if job.kind == "check" => return stop.describe(plugin.name()).into_iter().for_each(|line| tell(host, &plugin, &why, line)),
+            Err(stop) if job.kind == "check" => {
+                return stop.describe(plugin.name()).into_iter().for_each(|line| tell(host, &plugin, &why, line));
+            }
             Err(stop) => {
                 self.ended(job, began, stop == Stop::Slow);
-                return unattended(host, &plugin, &why, &Err(stop), false, false).into_iter().for_each(|line| tell(host, &plugin, &why, line));
+                return unattended(host, &plugin, &why, &Err(stop), false, false)
+                    .into_iter()
+                    .for_each(|line| tell(host, &plugin, &why, line));
             }
         };
         if job.kind == "check" {
@@ -229,7 +233,9 @@ impl Background {
             match p.status() {
                 Status::On => self.jobs.lock().unwrap().add(Job { plugin: p.id.clone(), kind: "check", name: String::new() }),
                 // Without a plugin.toml somebody is still copying it.
-                Status::Broken(e) if self.host.trouble(p).is_none() && p.folder.join("plugin.toml").exists() => tell(&self.host, p, "it was saved", format!("{}: {e}", p.name())),
+                Status::Broken(e) if self.host.trouble(p).is_none() && p.folder.join("plugin.toml").exists() => {
+                    tell(&self.host, p, "it was saved", format!("{}: {e}", p.name()))
+                }
                 _ => {}
             }
         }
@@ -307,7 +313,13 @@ impl Watch {
         });
         for path in now {
             let Ok(name) = CString::new(path.as_os_str().as_bytes()) else { continue };
-            let mask = libc::IN_CLOSE_WRITE | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO | libc::IN_ONLYDIR | ITSELF;
+            let mask = libc::IN_CLOSE_WRITE
+                | libc::IN_CREATE
+                | libc::IN_DELETE
+                | libc::IN_MOVED_FROM
+                | libc::IN_MOVED_TO
+                | libc::IN_ONLYDIR
+                | ITSELF;
             // Again for those we know: a folder that was deleted and made again needs a new one.
             // SAFETY: the name ends with a zero and lives until the call is done.
             let number = unsafe { libc::inotify_add_watch(fd, name.as_ptr(), mask) };
@@ -358,7 +370,9 @@ impl Watch {
                 let name = Path::new(std::ffi::OsStr::from_bytes(name));
                 let ours = name.extension().is_some_and(|e| e == "lua" || e == "js" || e == "toml") || event.mask & libc::IN_ISDIR != 0;
                 let hidden = name.as_os_str().as_bytes().starts_with(b".");
-                if let Some((path, _)) = self.folders.iter().find(|(_, n)| **n == event.wd).filter(|_| ours && !hidden || event.mask & ITSELF != 0) {
+                if let Some((path, _)) =
+                    self.folders.iter().find(|(_, n)| **n == event.wd).filter(|_| ours && !hidden || event.mask & ITSELF != 0)
+                {
                     changed.push(path.clone());
                 }
             }

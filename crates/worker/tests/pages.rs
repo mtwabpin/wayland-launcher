@@ -104,7 +104,11 @@ const TOML: &str = "[[command]]\nname = 'show'\n[[command]]\nname = 'ticks'\n[[c
 fn launcher(lang: &str, more: &str) -> Launcher {
     let l = Launcher::with(folder(), Http::default(), common::worker(), Duration::from_millis(400));
     let (main, code) = if lang == "lua" { ("main.lua", LUA) } else { ("main.js", JS) };
-    l.install("things", &(TOML.to_string() + more), &[(main, code), ("rain.frag", "void mainImage(out vec4 c, in vec2 p) {}"), ("icon.png", "not really")]);
+    l.install(
+        "things",
+        &(TOML.to_string() + more),
+        &[(main, code), ("rain.frag", "void mainImage(out vec4 c, in vec2 p) {}"), ("icon.png", "not really")],
+    );
     l.text("plugin allow things");
     l
 }
@@ -137,7 +141,10 @@ fn a_page_in_both_languages() {
             (PageEvent::Check { card: id("list"), row: id("a"), on: true }, "check a true"),
             (PageEvent::Select { card: id("4"), index: 2 }, "select 3 4"),
             (PageEvent::Change { card: id("form"), field: id("size"), value: json!(7) }, "change size 7"),
-            (PageEvent::Submit { card: id("form"), values: [(id("what"), json!("Milk")), (id("loud"), json!(false))].into() }, "submit Milk false"),
+            (
+                PageEvent::Submit { card: id("form"), values: [(id("what"), json!("Milk")), (id("loud"), json!(false))].into() },
+                "submit Milk false",
+            ),
             (PageEvent::Tab(0), "tab 1"),
             (PageEvent::Key(id("space")), "key space"),
         ] {
@@ -149,7 +156,11 @@ fn a_page_in_both_languages() {
         // An error is shown on top, and goes away with the next thing that works.
         send(PageEvent::Key(id("e")));
         let wrong = page(&l);
-        assert!(matches!(&wrong.cards[0].body, Body::Text(t) if t[0].text().contains("oops") && t[0].0[0].tone == Tone::Error), "{:?}", wrong.cards[0]);
+        assert!(
+            matches!(&wrong.cards[0].body, Body::Text(t) if t[0].text().contains("oops") && t[0].0[0].tone == Tone::Error),
+            "{:?}",
+            wrong.cards[0]
+        );
         assert_eq!(wrong.cards.len(), p.cards.len() + 1);
         send(PageEvent::Key(id("l")));
         assert_eq!(page(&l).cards.len(), p.cards.len());
@@ -176,7 +187,8 @@ fn a_page_in_both_languages() {
         // Closed by the plugin, by the time limit with a line in the log, and because it was switched off.
         l.text("show");
         let again = |key: &str| {
-            let p = l.others.lock().unwrap().iter().rev().find_map(|e| if let Event::Page(p) = e { Some(p.clone()) } else { None }).unwrap();
+            let p =
+                l.others.lock().unwrap().iter().rev().find_map(|e| if let Event::Page(p) = e { Some(p.clone()) } else { None }).unwrap();
             l.engine.page_event(&p, PageEvent::Key(key.into()));
             p.id
         };
@@ -192,8 +204,12 @@ fn a_page_in_both_languages() {
     // Both languages say the same.
     assert_eq!(seen[0], seen[1]);
     let bodies: Vec<&Body> = seen[0].cards.iter().map(|c| &c.body).collect();
-    assert!(matches!(bodies[3], Body::Chart { kind: ChartKind::Bars, selected: Some(2), series, .. } if series[0].values == [Some(1.0), None, Some(2.5)]));
-    assert!(matches!(bodies[5], Body::Form { fields, .. } if fields[4].input == Input::Slider { value: 5.0, min: 1.0, max: 9.0, step: 1.0 }));
+    assert!(
+        matches!(bodies[3], Body::Chart { kind: ChartKind::Bars, selected: Some(2), series, .. } if series[0].values == [Some(1.0), None, Some(2.5)])
+    );
+    assert!(
+        matches!(bodies[5], Body::Form { fields, .. } if fields[4].input == Input::Slider { value: 5.0, min: 1.0, max: 9.0, step: 1.0 })
+    );
     assert!(matches!(bodies[10], Body::Image(p) if &*p.0 == b"not really"));
     assert_eq!((seen[0].cards[0].column, seen[0].cards[1].column), (0, 1));
 }
@@ -203,7 +219,10 @@ fn mistakes() {
     for lang in ["lua", "js"] {
         let l = launcher(lang, "[[timer]]\nname = 'sneak'\nevery = '1h'\n");
         // No page on its own.
-        l.wait(|e| matches!(e, Event::Entry(e) if matches!(&e.state, State::Failed(t) if t.contains("only when the user asked for it"))).then_some(()));
+        l.wait(|e| {
+            matches!(e, Event::Entry(e) if matches!(&e.state, State::Failed(t) if t.contains("only when the user asked for it")))
+                .then_some(())
+        });
         for (page, words) in [
             (r#"{"cards":[]}"#, "“title” is missing"),
             (r#"{"title":"x","by":"Permissions"}"#, "“by” isn't known here"),
@@ -233,10 +252,16 @@ fn mistakes() {
 }
 
 const SKY: [(&str, &str); 2] = [
-    ("main.lua", r#"command("sky", function(a) page.open { title = "Sky", cards = { { id = "c", [a[1]] = "a.frag" } }, on = {
-        button = function() page.card("c", { shader = "a.frag", params = { amount = 0.5 } }) end } } end)"#),
-    ("main.js", r#"command("sky", a => page.open({ title: "Sky", cards: [{ id: "c", [a[0]]: "a.frag" }], on: {
-        button: () => page.card("c", { shader: "a.frag", params: { amount: 0.5 } }) } }))"#),
+    (
+        "main.lua",
+        r#"command("sky", function(a) page.open { title = "Sky", cards = { { id = "c", [a[1]] = "a.frag" } }, on = {
+        button = function() page.card("c", { shader = "a.frag", params = { amount = 0.5 } }) end } } end)"#,
+    ),
+    (
+        "main.js",
+        r#"command("sky", a => page.open({ title: "Sky", cards: [{ id: "c", [a[0]]: "a.frag" }], on: {
+        button: () => page.card("c", { shader: "a.frag", params: { amount: 0.5 } }) } }))"#,
+    ),
 ];
 
 /// Only a plugin that comes with the launcher has shader cards, whatever another one calls itself and however the card came there.
@@ -295,16 +320,34 @@ fn the_question_for_permissions() {
     assert_eq!((p.by.as_str(), p.title.as_str()), ("Permissions", "Allow Notes?"));
     let Body::Form { fields, submit } = &p.cards[1].body else { panic!("{p:?}") };
     let switches: Vec<_> = fields.iter().map(|f| (f.id.as_str(), f.input.clone())).collect();
-    assert_eq!(switches, [("copy", Input::Switch(true)), ("files", Input::Switch(true)), ("folder", Input::Folder(String::new())), ("exec", Input::Switch(false))]);
+    assert_eq!(
+        switches,
+        [
+            ("copy", Input::Switch(true)),
+            ("files", Input::Switch(true)),
+            ("folder", Input::Folder(String::new())),
+            ("exec", Input::Switch(false))
+        ]
+    );
     assert!(submit == "Allow" && fields[1].help.contains("Keeps your notes") && fields[3].warn.contains("outside the sandbox"));
 
     // Nothing else on the page agrees.
-    for e in [PageEvent::Button("later!".into()), PageEvent::Key("enter".into()), PageEvent::Change { card: "permissions".into(), field: "exec".into(), value: json!(true) }] {
+    for e in [
+        PageEvent::Button("later!".into()),
+        PageEvent::Key("enter".into()),
+        PageEvent::Change { card: "permissions".into(), field: "exec".into(), value: json!(true) },
+    ] {
         l.engine.page_event(&p, e);
     }
     let values = |folder: &str, files: bool| PageEvent::Submit {
         card: "permissions".into(),
-        values: [("copy".to_string(), json!(false)), ("files".into(), json!(files)), ("folder".into(), json!(folder)), ("exec".into(), json!(false))].into(),
+        values: [
+            ("copy".to_string(), json!(false)),
+            ("files".into(), json!(files)),
+            ("folder".into(), json!(folder)),
+            ("exec".into(), json!(false)),
+        ]
+        .into(),
     };
     l.engine.page_event(&p, values("", true));
     assert!(matches!(&page(&l).cards[0].body, Body::Text(t) if t[0].text().contains("Choose the folder")));
@@ -320,12 +363,24 @@ fn the_question_for_permissions() {
     assert_eq!(l.text("go again"), "again1nono");
 
     // An update wants more: only that is new, and what was off stays off.
-    l.install("notes", &toml.replace("['echo']", "['echo', 'cat']").replace("[permissions.copy]", "[permissions.notify]\nwhy = 'x'\n[permissions.copy]"), &[("main.lua", lua)]);
+    l.install(
+        "notes",
+        &toml.replace("['echo']", "['echo', 'cat']").replace("[permissions.copy]", "[permissions.notify]\nwhy = 'x'\n[permissions.copy]"),
+        &[("main.lua", lua)],
+    );
     l.engine.submit("go once");
     let p = page(&l);
     let Body::Form { fields, .. } = &p.cards[1].body else { panic!("{p:?}") };
     let switches: Vec<_> = fields.iter().filter(|f| f.id != "folder").map(|f| (f.label.as_str(), f.input.clone())).collect();
-    assert_eq!(switches, [("Notifications (new)", Input::Switch(true)), ("Clipboard", Input::Switch(false)), ("Files", Input::Switch(true)), ("Programs (new)", Input::Switch(false))]);
+    assert_eq!(
+        switches,
+        [
+            ("Notifications (new)", Input::Switch(true)),
+            ("Clipboard", Input::Switch(false)),
+            ("Files", Input::Switch(true)),
+            ("Programs (new)", Input::Switch(false))
+        ]
+    );
     // It changes again while the user reads. Nobody agrees to what they didn't see.
     l.install("notes", &toml.replace("['echo']", "['bash']"), &[("main.lua", lua)]);
     l.engine.page_event(&p, values("", false));
@@ -369,7 +424,18 @@ command("first", () => page.open({ title: "First", cards: [{ text: "x" }], on: {
     button: id => note(id), change: (_, v) => note(v), key: k => note(k), closed: () => log(seen + "closed"),
   } });
 } } }));"#;
-    let logged = |l: &Launcher| l.wait(|e| if let Event::Entry(e) = e && e.input == "Two" && e.state != State::Running { Some(e.text()) } else { None });
+    let logged = |l: &Launcher| {
+        l.wait(|e| {
+            if let Event::Entry(e) = e
+                && e.input == "Two"
+                && e.state != State::Running
+            {
+                Some(e.text())
+            } else {
+                None
+            }
+        })
+    };
     for (main, code) in [("main.lua", lua), ("main.js", js)] {
         let (web, http) = Web::start("ok");
         let l = Launcher::bare(folder(), http);
@@ -384,7 +450,10 @@ command("first", () => page.open({ title: "First", cards: [{ text: "x" }], on: {
         let second = page(&l);
         assert_eq!((second.title.as_str(), second.id == first.id, first.press, second.press), ("Second", false, 5, 6));
         for event in [
-            PageEvent::Button("b".into()), PageEvent::Change { card: "form".into(), field: "what".into(), value: json!("Milk") }, PageEvent::Key("k".into()), PageEvent::Closed,
+            PageEvent::Button("b".into()),
+            PageEvent::Change { card: "form".into(), field: "what".into(), value: json!("Milk") },
+            PageEvent::Key("k".into()),
+            PageEvent::Closed,
         ] {
             l.engine.page_event(&second, event);
         }
@@ -423,7 +492,8 @@ fn a_tick_is_no_press() {
 /// The page behind the question belongs to the press on “Allow”, or it would open without the keyboard.
 #[test]
 fn allow_is_a_press() {
-    let (toml, lua) = ("[[command]]\nname = 'two'\n", "command('two', function() page.open { title = 'Mine', cards = { { text = 'x' } } } end)");
+    let (toml, lua) =
+        ("[[command]]\nname = 'two'\n", "command('two', function() page.open { title = 'Mine', cards = { { text = 'x' } } } end)");
     let l = Launcher::bare(folder(), Http::default());
     l.install("two", toml, &[("main.lua", lua)]);
     l.text("plugin allow two");
@@ -432,7 +502,11 @@ fn allow_is_a_press() {
     l.engine.submit_with("two", press(5));
     let question = page(&l);
     assert_eq!((question.by.as_str(), question.press), ("Permissions", 5));
-    l.engine.page_event_with(&question, PageEvent::Submit { card: "permissions".into(), values: [("copy".to_string(), json!(true))].into() }, press(6));
+    l.engine.page_event_with(
+        &question,
+        PageEvent::Submit { card: "permissions".into(), values: [("copy".to_string(), json!(true))].into() },
+        press(6),
+    );
     let mine = page(&l);
     assert_eq!((mine.title.as_str(), mine.press), ("Mine", 6));
 }

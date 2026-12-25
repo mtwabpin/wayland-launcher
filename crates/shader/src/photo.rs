@@ -1,6 +1,6 @@
 //! Reads the user's photos.
-use image::{DynamicImage, ImageError, ImageDecoder, ImageReader, Limits, imageops::FilterType};
 use crate::{Photo, Renderer, Shader, why};
+use image::{DynamicImage, ImageDecoder, ImageError, ImageReader, Limits, imageops::FilterType};
 use std::fs::File;
 use std::io::{BufReader, ErrorKind::UnexpectedEof};
 use std::path::{Path, PathBuf};

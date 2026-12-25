@@ -95,10 +95,23 @@ fn words(html: &str) -> String {
         let end = rest.char_indices().take(12).find(|(_, c)| *c == ';').map(|(i, _)| i);
         let known = end.and_then(|end| {
             let word = &rest[1..end];
-            let number = word.strip_prefix('#').and_then(|n| n.strip_prefix(['x', 'X']).map_or_else(|| n.parse().ok(), |h| u32::from_str_radix(h, 16).ok()));
+            let number = word
+                .strip_prefix('#')
+                .and_then(|n| n.strip_prefix(['x', 'X']).map_or_else(|| n.parse().ok(), |h| u32::from_str_radix(h, 16).ok()));
             let c = match word {
-                "amp" => '&', "lt" => '<', "gt" => '>', "quot" => '"', "apos" => '\'', "nbsp" => ' ', "hellip" => '…', "mdash" => '—', "ndash" => '–',
-                "lsquo" => '‘', "rsquo" => '’', "ldquo" => '“', "rdquo" => '”',
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                "nbsp" => ' ',
+                "hellip" => '…',
+                "mdash" => '—',
+                "ndash" => '–',
+                "lsquo" => '‘',
+                "rsquo" => '’',
+                "ldquo" => '“',
+                "rdquo" => '”',
                 _ => char::from_u32(number?)?,
             };
             Some((c, end + 1))
@@ -142,7 +155,11 @@ mod tests {
     fn feeds_that_take_long() {
         let item = |t: &str| format!("<rss><channel><title>x</title>{t}</channel></rss>");
         let words = "<item><title>".repeat(500) + &"word ".repeat(700_000) + &"</title></item>".repeat(500);
-        for text in [item(&format!("<item><title><![CDATA[{}]]></title></item>", "<a".repeat(1_900_000))), item(&format!("<item><title><![CDATA[{}>]]></title></item>", "< a".repeat(1_300_000))), item(&words)] {
+        for text in [
+            item(&format!("<item><title><![CDATA[{}]]></title></item>", "<a".repeat(1_900_000))),
+            item(&format!("<item><title><![CDATA[{}>]]></title></item>", "< a".repeat(1_300_000))),
+            item(&words),
+        ] {
             let start = std::time::Instant::now();
             assert_eq!(parse(&text).unwrap()["items"].as_array().unwrap().len(), 1);
             assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
@@ -156,7 +173,12 @@ mod tests {
         }
         assert_eq!(parse(&format!("<rss><channel>{}</channel></rss>", "<item/>".repeat(200_000))).unwrap_err(), "this feed is too large");
         // Entities that grow without end.
-        let bomb = format!("<!DOCTYPE rss [<!ENTITY a \"{0}\"><!ENTITY b \"{1}\"><!ENTITY c \"{2}\">]><rss><channel><title>&c;</title></channel></rss>", "x".repeat(1000), "&a;".repeat(1000), "&b;".repeat(1000));
+        let bomb = format!(
+            "<!DOCTYPE rss [<!ENTITY a \"{0}\"><!ENTITY b \"{1}\"><!ENTITY c \"{2}\">]><rss><channel><title>&c;</title></channel></rss>",
+            "x".repeat(1000),
+            "&a;".repeat(1000),
+            "&b;".repeat(1000)
+        );
         assert!(parse(&bomb).is_err());
         assert_eq!(words("a & b &unknown; &#xFFFFFFFF; <3 <b"), "a & b &unknown; &#xFFFFFFFF; <3 <b");
         let text = "é<b>&amp;ß</b>&#8217;";

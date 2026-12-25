@@ -14,6 +14,7 @@ enum Want {
 use Want::{Error, Text};
 
 /// The body of a command in Lua, the same in JavaScript, and what comes out. `args` holds "one" and "2".
+#[rustfmt::skip]
 const CASES: &[(&str, &str, Want)] = &[
     // Arguments and results
     ("return args[1] .. #args", "return args[0] + args.length", Text("one2")),
@@ -195,7 +196,10 @@ fn the_same_in_both_languages() {
         }
         let others = l.others.lock().unwrap();
         let has = |want: &Event| others.iter().any(|e| format!("{e:?}") == format!("{want:?}"));
-        assert!(has(&Event::Open { url: "https://example.org/".into(), activation: Default::default() }) && has(&Event::Copy("text[31m".into())));
+        assert!(
+            has(&Event::Open { url: "https://example.org/".into(), activation: Default::default() })
+                && has(&Event::Copy("text[31m".into()))
+        );
         let name = if lang == "lua" { "Lua" } else { "Js" };
         assert!(has(&Event::Notify { title: format!("{name}: Rain"), text: "at 14:00".into() }));
     }
@@ -234,7 +238,11 @@ fn permissions() {
     assert_eq!(l.text("get"), "200");
 
     // The launcher's own folder, or one around it, is not for plugins.
-    l.install("disk", "[[command]]\nname = 'disk'\n[permissions.files]\nwhy = 'x'\n", &[("main.lua", "command('disk', function() files.write('x', 'x') end)")]);
+    l.install(
+        "disk",
+        "[[command]]\nname = 'disk'\n[permissions.files]\nwhy = 'x'\n",
+        &[("main.lua", "command('disk', function() files.write('x', 'x') end)")],
+    );
     l.text("plugin allow disk");
     for bad in [l.dir.clone(), l.dir.join("launcher"), l.dir.join("launcher/plugins/disk")] {
         assert!(l.error(&format!("plugin allow disk files {}", bad.display())).contains("itself"));
@@ -323,8 +331,13 @@ fn managing() {
     l.text("plugin remove hello-js yes");
     assert!(!l.dir.join("launcher/plugins/hello-js").exists());
     for (line, words) in [
-        ("plugin new hello-lua", "already"), ("plugin new ../x", "small letters"), ("plugin info nobody", "no plugin"), ("plugin boom", "isn't known"),
-        ("plugin set hello-lua x 1", "no setting"), ("plugin allow hello-lua exec", "doesn't ask for"), ("plugin new x lua here", "whole path"),
+        ("plugin new hello-lua", "already"),
+        ("plugin new ../x", "small letters"),
+        ("plugin info nobody", "no plugin"),
+        ("plugin boom", "isn't known"),
+        ("plugin set hello-lua x 1", "no setting"),
+        ("plugin allow hello-lua exec", "doesn't ask for"),
+        ("plugin new x lua here", "whole path"),
     ] {
         assert!(l.error(line).contains(words), "{line}: {}", l.error(line));
     }

@@ -7,10 +7,25 @@ use std::io::Write;
 use std::os::fd::AsFd;
 use std::time::Duration;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
-use wayland_client::protocol::{wl_buffer::WlBuffer, wl_compositor::WlCompositor, wl_output::WlOutput, wl_region::WlRegion, wl_registry::WlRegistry, wl_shm::{Format, WlShm}, wl_shm_pool::WlShmPool, wl_surface::WlSurface};
+use wayland_client::protocol::{
+    wl_buffer::WlBuffer,
+    wl_compositor::WlCompositor,
+    wl_output::WlOutput,
+    wl_region::WlRegion,
+    wl_registry::WlRegistry,
+    wl_shm::{Format, WlShm},
+    wl_shm_pool::WlShmPool,
+    wl_surface::WlSurface,
+};
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
-use wayland_protocols::ext::background_effect::v1::client::{ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1, ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1};
-use wayland_protocols::xdg::shell::client::{xdg_surface::{self, XdgSurface}, xdg_toplevel::{self, XdgToplevel}, xdg_wm_base::{self, XdgWmBase}};
+use wayland_protocols::ext::background_effect::v1::client::{
+    ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1, ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
+};
+use wayland_protocols::xdg::shell::client::{
+    xdg_surface::{self, XdgSurface},
+    xdg_toplevel::{self, XdgToplevel},
+    xdg_wm_base::{self, XdgWmBase},
+};
 
 struct Win {
     qh: QueueHandle<Win>,
@@ -144,7 +159,15 @@ impl Dispatch<XdgWmBase, ()> for Win {
 }
 delegate_noop!(Win: ignore WlRegistry);
 impl Dispatch<WlRegistry, GlobalListContents> for Win {
-    fn event(_: &mut Win, _: &WlRegistry, _: wayland_client::protocol::wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Win>) {}
+    fn event(
+        _: &mut Win,
+        _: &WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Win>,
+    ) {
+    }
 }
 delegate_noop!(Win: ignore WlSurface);
 delegate_noop!(Win: ignore WlShm);

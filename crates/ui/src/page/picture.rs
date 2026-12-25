@@ -59,7 +59,8 @@ impl Pictures {
 
     fn next(&self, state: &State) -> Option<(String, File)> {
         let same = |a: &File, b: &File| Arc::ptr_eq(&a.0, &b.0) || a == b;
-        let new = files(state).into_iter().filter(|(name, file)| !self.get(name).and_then(|p| p.file.as_ref()).is_some_and(|f| same(f, file)));
+        let new =
+            files(state).into_iter().filter(|(name, file)| !self.get(name).and_then(|p| p.file.as_ref()).is_some_and(|f| same(f, file)));
         new.min_by_key(|(name, _)| self.get(name).map_or(0, |p| p.times)).map(|(name, file)| (name, file.clone()))
     }
 }

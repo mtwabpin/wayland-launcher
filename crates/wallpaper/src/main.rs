@@ -186,13 +186,22 @@ fn export(mut a: Args) -> Result<String, String> {
     let out = PathBuf::from(a.text("-o")?.ok_or("“export” needs -o FILE.png")?);
     let (pairs, values) = (a.all("--param")?, numbers(&a.all("--value")?)?);
     // "12s" reads well in a command, and is what the launcher's own command takes.
-    let at = a.text("--at")?.map(|t| t.trim_end_matches('s').parse::<f64>().ok().filter(|t| (0.0..1e6).contains(t)).ok_or("--at needs seconds, such as 12"));
+    let at = a
+        .text("--at")?
+        .map(|t| t.trim_end_matches('s').parse::<f64>().ok().filter(|t| (0.0..1e6).contains(t)).ok_or("--at needs seconds, such as 12"));
     let (size, hour, photo) = (size(&a.text("--size")?.unwrap_or("1920x1080".into()))?, a.number("--hour", 0.0, 24.0)?, a.text("--photo")?);
     let (look, transparent) = (Look::from(&theme(&mut a)?), a.flag("--transparent"));
     let shader = spec(&a.word().ok_or("Which shader? “list” shows them")?);
     let order = Order {
-        params: params(&shader, &pairs)?, values, at: at.transpose()?, hour: hour.map(|h| h as f32), photo: photo.map(|p| full(&p)), look, transparent,
-        size, shader,
+        params: params(&shader, &pairs)?,
+        values,
+        at: at.transpose()?,
+        hour: hour.map(|h| h as f32),
+        photo: photo.map(|p| full(&p)),
+        look,
+        transparent,
+        size,
+        shader,
     };
     a.finish()?;
     Studio::new()?.export(&Gallery::default(), &order, &out)?;

@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use toml::de::{DeTable, DeValue};
 
 /// All settings at the top of the file. The command “config” shows each of them.
-pub const KEYS: [&str; 10] = ["theme", "glass", "results", "terminal", "web_search", "clipboard", "plugins", "aliases", "wallpaper", "files"];
+pub const KEYS: [&str; 10] =
+    ["theme", "glass", "results", "terminal", "web_search", "clipboard", "plugins", "aliases", "wallpaper", "files"];
 pub const FILE: &str = "config.toml";
 const THEMES: &str = "themes";
 const CHOSEN: &str = "chosen.json";
@@ -357,7 +358,9 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                         _ => None,
                     };
                     match value.get_ref() {
-                        DeValue::Array(all) if all.iter().all(|v| folder(v).is_some()) => config.files.folders = Some(all.iter().filter_map(folder).collect()),
+                        DeValue::Array(all) if all.iter().all(|v| folder(v).is_some()) => {
+                            config.files.folders = Some(all.iter().filter_map(folder).collect())
+                        }
                         _ => file.wrong("folders", value, "a list of folders such as [\"~/Documents\", \"/data/photos\"]"),
                     }
                 }
@@ -438,7 +441,8 @@ fn read_theme(name: String, text: &str, out: &mut Loaded) -> Theme {
         }
     }
     if !whole && !missing.is_empty() {
-        let text = format!("{}: {} missing, so {start} fills in. `base = \"nord\"` starts from another theme", file.name, missing.join(", "));
+        let text =
+            format!("{}: {} missing, so {start} fills in. `base = \"nord\"` starts from another theme", file.name, missing.join(", "));
         file.problems.push(text);
     }
     theme
@@ -504,8 +508,13 @@ mod tests {
             assert!(p.settings().read().problems[0].contains("line 2: “folders” must be a list of folders"), "{wrong}");
         }
         for (address, fine) in [
-            ("", true), ("https://a.example/find?q=%s&l=en", true), ("http://a.example/?q=%s", false), ("https://a.example/", false),
-            ("https://a.example/?q=%s%s", false), ("https://a.example/?q=%s x", false), ("https://a.example/?q=%s\\u0007", false),
+            ("", true),
+            ("https://a.example/find?q=%s&l=en", true),
+            ("http://a.example/?q=%s", false),
+            ("https://a.example/", false),
+            ("https://a.example/?q=%s%s", false),
+            ("https://a.example/?q=%s x", false),
+            ("https://a.example/?q=%s\\u0007", false),
         ] {
             let l = p.read(&format!("web_search = \"{address}\""));
             assert_eq!((l.problems.is_empty(), l.config.web_search == address), (fine, fine), "{address} {:?}", l.problems);
@@ -532,11 +541,23 @@ mod tests {
              [wallpaper]\nidle = -1\nbattery = 'none'\nmax_fps = 0x1e\nfps = 3\n[more]\nx = 1\n",
         );
         let c = &l.config;
-        assert_eq!((c.glass, c.results, c.wallpaper.idle, c.wallpaper.max_fps, c.aliases.len()), (0.14, 7, 300, 30, 1), "{:#?}", l.problems);
+        assert_eq!(
+            (c.glass, c.results, c.wallpaper.idle, c.wallpaper.max_fps, c.aliases.len()),
+            (0.14, 7, 300, 30, 1),
+            "{:#?}",
+            l.problems
+        );
         let expected = [
-            (1, "“glas” isn't a setting. Did you mean “glass”?"), (2, "“glass” must be a number from 0 to 1, not 'lots'"), (5, "valid TOML"),
-            (7, "“a b” can't be the name"), (9, "after the last “|”"), (10, "“n” must be a line in quotes, not 3"), (12, "“idle” must be"),
-            (13, "\"still\", \"slow\" or \"full\", not 'none'"), (15, "“fps” isn't a setting of [wallpaper]"), (16, "“more” isn't a setting"),
+            (1, "“glas” isn't a setting. Did you mean “glass”?"),
+            (2, "“glass” must be a number from 0 to 1, not 'lots'"),
+            (5, "valid TOML"),
+            (7, "“a b” can't be the name"),
+            (9, "after the last “|”"),
+            (10, "“n” must be a line in quotes, not 3"),
+            (12, "“idle” must be"),
+            (13, "\"still\", \"slow\" or \"full\", not 'none'"),
+            (15, "“fps” isn't a setting of [wallpaper]"),
+            (16, "“more” isn't a setting"),
         ];
         for (line, text) in expected {
             let start = format!("config.toml, line {line}: ");
@@ -558,8 +579,8 @@ mod tests {
         assert!(l.problems[0].contains("UTF-8") && l.problems[2].contains("doesn't exist"));
         // Whatever is in the file, reading it ends without a panic.
         let pieces = [
-            "[", "]", "=", "\"", "'", "\"\"\"", "\n", "theme", "glass", "aliases", "wallpaper", ".", "1", "{", "}", ",", "#", "é", "\\u", "\r",
-            "nord", " ",
+            "[", "]", "=", "\"", "'", "\"\"\"", "\n", "theme", "glass", "aliases", "wallpaper", ".", "1", "{", "}", ",", "#", "é", "\\u",
+            "\r", "nord", " ",
         ];
         let mut seed = 5u64;
         for _ in 0..20_000 {

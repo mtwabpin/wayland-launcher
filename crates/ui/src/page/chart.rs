@@ -121,7 +121,8 @@ mod tests {
     #[test]
     fn names_stand_below_their_values() {
         let numbers = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>();
-        let places = |names: &[String], count| some_names(names, count).into_iter().map(|(at, name)| (at, name.to_string())).collect::<Vec<_>>();
+        let places =
+            |names: &[String], count| some_names(names, count).into_iter().map(|(at, name)| (at, name.to_string())).collect::<Vec<_>>();
         let day: Vec<_> = [0, 5, 11, 17, 23].map(|i| ((i as f32 + 0.5) / 24., i.to_string())).into();
         assert_eq!(places(&numbers(24), 24), day);
         assert_eq!(places(&numbers(1), 1), [(0.5, "0".to_string())]);

@@ -61,8 +61,16 @@ impl Default for Power {
 impl Default for Config {
     fn default() -> Config {
         Config {
-            theme: Theme::default(), glass: 0.14, aliases: BTreeMap::new(), terminal: vec![], results: 8,
-            web_search: "https://duckduckgo.com/?q=%s".into(), clipboard: false, plugins: true, wallpaper: Power::default(), files: Files::default(),
+            theme: Theme::default(),
+            glass: 0.14,
+            aliases: BTreeMap::new(),
+            terminal: vec![],
+            results: 8,
+            web_search: "https://duckduckgo.com/?q=%s".into(),
+            clipboard: false,
+            plugins: true,
+            wallpaper: Power::default(),
+            files: Files::default(),
         }
     }
 }

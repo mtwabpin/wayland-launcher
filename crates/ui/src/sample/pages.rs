@@ -34,7 +34,11 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
     };
     Some(match name {
         "permissions" => {
-            let about = Line(vec![Span { text: "Weather wants to do things a plugin can't do by itself.".into(), tone: Tone::Normal, bold: false }]);
+            let about = Line(vec![Span {
+                text: "Weather wants to do things a plugin can't do by itself.".into(),
+                tone: Tone::Normal,
+                bold: false,
+            }]);
             let fields = vec![
                 field("net", "Internet", "Only api.weather.example", "", Input::Switch(true)),
                 field(
@@ -145,7 +149,8 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
                         "Code",
                         1,
                         Body::Code {
-                            text: "fn main() {\n\tprintln!(\"a line that is much too long for this narrow column of the page\");\n\n}".into(),
+                            text: "fn main() {\n\tprintln!(\"a line that is much too long for this narrow column of the page\");\n\n}"
+                                .into(),
                             language: "Rust".into(),
                         },
                     ),
@@ -194,13 +199,21 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
             let text = Body::Text(vec![Line::plain(&"words ".repeat(50_000))]);
             let lines = Body::Text((0..4900).map(|i| Line::plain(&format!("line {i}"))).collect());
             let keys = vec![("n".into(), "New".into())];
-            Page { keys, ..page(&"long ".repeat(50_000), 1, vec![card("text", "", 0, text), card("code", "", 0, code), card("lines", "", 0, lines)]) }
+            Page {
+                keys,
+                ..page(&"long ".repeat(50_000), 1, vec![card("text", "", 0, text), card("code", "", 0, code), card("lines", "", 0, lines)])
+            }
         }
         "waves" => {
             let values: Vec<_> = (0..2000).map(|i| Some((i as f32 * 0.01).sin())).collect();
             let series = |n: usize| Series { name: format!("Wave {n}"), values: values.clone() };
-            let chart =
-                || Body::Chart { kind: ChartKind::Line, series: (0..20).map(series).collect(), labels: vec![], unit: String::new(), selected: None };
+            let chart = || Body::Chart {
+                kind: ChartKind::Line,
+                series: (0..20).map(series).collect(),
+                labels: vec![],
+                unit: String::new(),
+                selected: None,
+            };
             let keys = vec![("n".into(), "New".into())];
             Page {
                 keys,

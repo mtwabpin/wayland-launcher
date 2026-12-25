@@ -20,7 +20,10 @@ pub struct Entry {
 pub enum Source {
     User,
     /// The plugin's id and why it ran: "every 30 min".
-    Plugin { id: String, why: String },
+    Plugin {
+        id: String,
+        why: String,
+    },
     Timer,
 }
 
@@ -35,6 +38,7 @@ pub enum State {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[rustfmt::skip]
 pub enum Block {
     /// Running text, wrapped.
     Text(Vec<Line>),

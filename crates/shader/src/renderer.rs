@@ -1,8 +1,8 @@
 //! Compiles shaders and draws them into whatever framebuffer is bound, or into a `Canvas`.
 use crate::guard::{ALL, count, prelude, verify};
+use crate::header::NO_PAGE;
 use crate::preprocess::{Joined, Word, write};
 use crate::tokens::{declared, tokens};
-use crate::header::NO_PAGE;
 use crate::{Header, Look, Source, agsl, careful, check};
 use glow::HasContext;
 use launcher_core::{entry::clean, theme::Theme};
@@ -124,7 +124,17 @@ impl Renderer {
                 gl.active_texture(unit);
                 gl.bind_texture(glow::TEXTURE_2D, Some(empty));
             }
-            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, 1, 1, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&[0; 4])));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                1,
+                1,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(&[0; 4])),
+            );
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
             gl.disable(glow::DITHER);
             let has_timer = gl.supported_extensions().contains("GL_EXT_disjoint_timer_query");
@@ -132,7 +142,17 @@ impl Renderer {
             gl.use_program(Some(copy));
             gl.uniform_1_i32(gl.get_uniform_location(copy, "picture").as_ref(), 2);
             let (copy_alpha, copy_size) = (gl.get_uniform_location(copy, "alpha"), gl.get_uniform_location(copy, "size"));
-            Ok(Renderer { gl, vertex, copy, copy_alpha, copy_size, has_timer, idle_queries: vec![], pending_queries: VecDeque::new(), rows_at_once: Cell::new(1) })
+            Ok(Renderer {
+                gl,
+                vertex,
+                copy,
+                copy_alpha,
+                copy_size,
+                has_timer,
+                idle_queries: vec![],
+                pending_queries: VecDeque::new(),
+                rows_at_once: Cell::new(1),
+            })
         }
     }
 
@@ -185,8 +205,16 @@ impl Renderer {
             let has = |name| uniforms.contains_key(name);
             let uses_pointer_age = has("pointerAge") || has("touchAge");
             Ok(Shader {
-                name: source.name.clone(), header, animated: has("time"), uses_date: has("date"), uses_photo: has("photo"), uses_pointer_age,
-                uses_pointer: uses_pointer_age || ["pointer", "touch", "pressed", "_mouse"].into_iter().any(has), most, program, uniforms,
+                name: source.name.clone(),
+                header,
+                animated: has("time"),
+                uses_date: has("date"),
+                uses_photo: has("photo"),
+                uses_pointer_age,
+                uses_pointer: uses_pointer_age || ["pointer", "touch", "pressed", "_mouse"].into_iter().any(has),
+                most,
+                program,
+                uniforms,
             })
         }
     }
@@ -204,7 +232,17 @@ impl Renderer {
             gl.active_texture(glow::TEXTURE2);
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             let data = glow::PixelUnpackData::Slice(Some(pixels));
-            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, size.0 as i32, size.1 as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, data);
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                size.0 as i32,
+                size.1 as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                data,
+            );
             // Smaller copies of it, down to one pixel: the cheap way to a soft blur.
             gl.generate_mipmap(glow::TEXTURE_2D);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
@@ -598,6 +636,7 @@ unsafe fn link(gl: &glow::Context, vertex: glow::Shader, source: &str) -> Result
 }
 
 /// What a shader can use without declaring it.
+#[rustfmt::skip]
 const OFFERED: [(&str, &str); 21] = [
     ("resolution", "vec2"), ("time", "float"), ("date", "vec4"), ("dark", "float"), ("scale", "float"), ("battery", "float"),
     ("photo", "sampler2D"), ("photoSize", "vec2"), ("bg", "vec4"), ("surface", "vec4"), ("fg", "vec4"), ("dim", "vec4"), ("accent", "vec4"),
@@ -610,9 +649,8 @@ const OFFERED: [(&str, &str); 21] = [
 const WORK: f64 = 2e10;
 
 /// Names from Shadertoy, so that many shaders from there work as they are.
-const SHADERTOY: [(&str, &str); 5] = [
-    ("iTime", "time"), ("iGlobalTime", "time"), ("iResolution", "vec3(resolution,1.)"), ("iDate", "date"), ("iMouse", "_mouse"),
-];
+const SHADERTOY: [(&str, &str); 5] =
+    [("iTime", "time"), ("iGlobalTime", "time"), ("iResolution", "vec3(resolution,1.)"), ("iDate", "date"), ("iMouse", "_mouse")];
 
 /// The photo at a point of the picture: it fills the screen, cropped from the middle.
 const PHOTO_AT: &str = "vec4 photoAt(vec2 p){vec2 s=resolution/photoSize;vec2 q=(p-.5*resolution)/(max(s.x,s.y)*photoSize);\
@@ -697,7 +735,12 @@ fn complete(source: &Source, header: &Header, small: f64) -> Result<(String, f64
     // `#line` makes the numbers of the lines those of the file again.
     let text = format!(
         "{}{}\n{}{}\n#line 1\n{}\n{}",
-        if whole { "" } else { "#version 300 es\n" }, part(0, first), part(first, from), prelude(), part(from, to), part(to, all.len())
+        if whole { "" } else { "#version 300 es\n" },
+        part(0, first),
+        part(first, from),
+        prelude(),
+        part(from, to),
+        part(to, all.len())
     );
     if small < 0.0 {
         verify(&text).map_err(said)?;

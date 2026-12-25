@@ -91,7 +91,13 @@ impl Own {
         let Loaded { themes, theme: in_file, config, .. } = self.state.lock().unwrap().loaded.clone();
         if what.is_empty() {
             let items = themes.iter().map(|t| {
-                let note = if t.name == config.theme.name { "In use" } else if t.light { "Light" } else { "Dark" };
+                let note = if t.name == config.theme.name {
+                    "In use"
+                } else if t.light {
+                    "Light"
+                } else {
+                    "Dark"
+                };
                 let run = Action::Run(format!("theme {}", t.name));
                 item(format!("theme:{}", t.name), t.name.clone(), note, Kind::Command, 0, run)
             });
@@ -268,7 +274,19 @@ impl Provider for Commands {
 
 fn item(id: String, title: String, subtitle: &str, kind: Kind, score: i32, action: Action) -> Item {
     let icon = Icon::Builtin(if kind == Kind::History { "history" } else { "command" }.into());
-    Item { id, title, subtitle: subtitle.into(), icon, kind, matched: vec![], score, action, more: vec![], choice: Default::default(), provider: String::new() }
+    Item {
+        id,
+        title,
+        subtitle: subtitle.into(),
+        icon,
+        kind,
+        matched: vec![],
+        score,
+        action,
+        more: vec![],
+        choice: Default::default(),
+        provider: String::new(),
+    }
 }
 
 /// What Enter does on the name of a command: run it, or wait for what it needs.
@@ -313,7 +331,10 @@ fn search(text: &str, engine: &Engine) -> Vec<Item> {
             EXACT
         } else if c.name.to_lowercase().starts_with(&typed) {
             START
-        } else if !alias && typed.chars().count() > 3 && c.about.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(&typed)) {
+        } else if !alias
+            && typed.chars().count() > 3
+            && c.about.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(&typed))
+        {
             ABOUT
         } else {
             continue;
@@ -349,7 +370,9 @@ fn help(engine: &Engine, about: &str, out: &Output) -> Result<(), String> {
         out.dim(&c.about);
         if c.name == "history" {
             out.dim("A line that starts with a space runs, but isn't kept: not here, and not in the log once the launcher has restarted.");
-            out.dim("The same goes for a line with something in it that is no command. It may be a password that was meant for another window.");
+            out.dim(
+                "The same goes for a line with something in it that is no command. It may be a password that was meant for another window.",
+            );
         }
         if c.name == "clear" {
             out.dim("The lines you typed are still in the history: “history clear” forgets them.");
@@ -379,8 +402,7 @@ fn history(engine: &Engine, what: &str, out: &Output) -> Result<(), String> {
     let small = what.to_lowercase();
     let this = out.0.entry().input;
     let lines = engine.history(10_000).into_iter().filter(|l| *l != this && l.to_lowercase().contains(&small)).take(50);
-    let items: Vec<Item> =
-        lines.map(|l| item(format!("history:{l}"), l.clone(), "", Kind::History, 0, Action::Fill(l))).collect();
+    let items: Vec<Item> = lines.map(|l| item(format!("history:{l}"), l.clone(), "", Kind::History, 0, Action::Fill(l))).collect();
     match (items.is_empty(), what) {
         (false, _) => drop(out.block(Block::List(items))),
         (true, "") => out.text("Nothing yet."),
@@ -404,7 +426,9 @@ mod tests {
         }
         fn commands(&self) -> Vec<CommandInfo> {
             [
-                ("timer", "<time> [name]", "A countdown"), ("weather", "[city]", "Rain and temperature"), ("$", "<command>", "Shell"),
+                ("timer", "<time> [name]", "A countdown"),
+                ("weather", "[city]", "Rain and temperature"),
+                ("$", "<command>", "Shell"),
                 ("poweroff", "", "Switch the computer off"),
             ]
             .map(|(a, b, c)| CommandInfo { name: a.into(), usage: b.into(), about: c.into() })
@@ -432,7 +456,11 @@ mod tests {
         fs::create_dir(dir.0.join("config")).unwrap();
         write(&dir, "[aliases]\nw = 'weather oslo'\nhelp2 = 'help'\ntick = 'timer 1m'\n");
         let commands = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
-        let (engine, events) = Engine::new(commands.config(), Arc::new(Memory::default()), vec![Arc::new(commands.clone()), Arc::new(Other), Arc::new(Plugins)]);
+        let (engine, events) = Engine::new(
+            commands.config(),
+            Arc::new(Memory::default()),
+            vec![Arc::new(commands.clone()), Arc::new(Other), Arc::new(Plugins)],
+        );
         (dir, engine, events, commands)
     }
     fn write(dir: &Folder, text: &str) {
@@ -454,7 +482,9 @@ mod tests {
     #[test]
     fn names_in_the_search() {
         let (_dir, engine, _events, _) = start();
-        let find = |text: &str| -> Vec<(String, i32, Action)> { search(text, &engine).into_iter().map(|i| (i.title, i.score, i.action)).collect() };
+        let find = |text: &str| -> Vec<(String, i32, Action)> {
+            search(text, &engine).into_iter().map(|i| (i.title, i.score, i.action)).collect()
+        };
         let run = |s: &str| Action::Run(s.into());
         assert_eq!(find("hel"), [("help".into(), START, run("help")), ("help2".into(), START, run("help2"))]);
         assert_eq!(find("help")[0], ("help".into(), EXACT, run("help")));
@@ -482,7 +512,9 @@ mod tests {
         assert_eq!(run("help timer").1, "timer <time> [name]\nA countdown\nAliases that use it: tick");
         assert_eq!(run("help w").1, "“w” is short for: weather oslo");
         assert!(matches!(run("help nothing").0, State::Failed(e) if e.contains("no command “nothing”")));
-        assert!(run("help history").1.contains("“history clear” forgets them") && run("help clear").1.contains("“history clear” forgets them"));
+        assert!(
+            run("help history").1.contains("“history clear” forgets them") && run("help clear").1.contains("“history clear” forgets them")
+        );
         assert_eq!(run("history help w").1, "help w");
         assert_eq!(run("history nowhere").1, "No line with “nowhere”.");
         assert_eq!(run("clear").0, State::Done);
@@ -512,8 +544,14 @@ mod tests {
         assert_eq!(run("alias timer =").1, "“timer” is gone.");
         assert_eq!(run("alias t").1, "t = timer 5m");
         for (line, part) in [
-            ("alias w =", "config.toml"), ("alias q =", "no alias “q”"), ("alias q", "This makes one"), ("alias a b = c", "can't be the name"),
-            ("alias q = a |", "after the last"), ("alias q = q", "itself"), ("tmier 5m", "Did you mean “timer”?"), ("config x", "only “reload”"),
+            ("alias w =", "config.toml"),
+            ("alias q =", "no alias “q”"),
+            ("alias q", "This makes one"),
+            ("alias a b = c", "can't be the name"),
+            ("alias q = a |", "after the last"),
+            ("alias q = q", "itself"),
+            ("tmier 5m", "Did you mean “timer”?"),
+            ("config x", "only “reload”"),
         ] {
             let (state, text) = run(line);
             assert!(matches!(state, State::Failed(_)) && text.contains(part), "{line}: {text}");
@@ -545,7 +583,9 @@ mod tests {
         };
         write(&dir, "theme = 'nord'\nglas = 1");
         theme("nord");
-        until("a notice", || engine.log(None, 9).iter().any(|e| e.text().contains("line 2: “glas” isn't a setting. Did you mean “glass”?")));
+        until("a notice", || {
+            engine.log(None, 9).iter().any(|e| e.text().contains("line 2: “glas” isn't a setting. Did you mean “glass”?"))
+        });
         // As NixOS and most editors do it: another file takes the place, here a link.
         let real = dir.0.join("elsewhere");
         fs::create_dir(&real).unwrap();
@@ -617,7 +657,8 @@ mod tests {
         let next = || told.recv_timeout(Duration::from_secs(5)).expect("the thread that watches the settings is gone");
         let run = || {
             let commands = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
-            let providers: Vec<Arc<dyn Provider>> = vec![Arc::new(commands.clone()), Arc::new(Picky), Arc::new(Next(Mutex::new(tell.clone())))];
+            let providers: Vec<Arc<dyn Provider>> =
+                vec![Arc::new(commands.clone()), Arc::new(Picky), Arc::new(Next(Mutex::new(tell.clone())))];
             Engine::new(commands.config(), Arc::new(Memory::default()), providers)
         };
         write(&dir, "theme = 'gruvbox-light'");

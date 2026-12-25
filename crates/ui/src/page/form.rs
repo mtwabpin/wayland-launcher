@@ -21,7 +21,8 @@ impl Panel {
         let about = || [small(&field.help, look.dim), small(&field.warn, look.tone(Tone::Warn))].into_iter().flatten();
         let click = |act: Act, cx: &mut Context<Self>| clicked((c, f), act, cx);
         let arrow = |sign: &'static str, act: Act, cx: &mut Context<Self>| {
-            let arrow = div().id(SharedString::from(format!("{stop:?} {sign}"))).size(px(36.)).flex().flex_none().items_center().justify_center();
+            let arrow =
+                div().id(SharedString::from(format!("{stop:?} {sign}"))).size(px(36.)).flex().flex_none().items_center().justify_center();
             arrow.rounded(px(8.)).cursor_pointer().hover(move |a| a.bg(hover)).on_click(click(act, cx)).child(sign)
         };
         let arrows = |cx: &mut Context<Self>| (arrow("‹", |s, c, f| s.step(c, f, -1), cx), arrow("›", |s, c, f| s.step(c, f, 1), cx));
@@ -30,7 +31,8 @@ impl Panel {
                 let knob = div().absolute().top(px(3.)).size(px(16.)).rounded(px(8.));
                 let knob = if *on { knob.right(px(3.)).bg(look.bg) } else { knob.left(px(3.)).bg(look.dim) };
                 let switch = div().relative().flex_none().w(px(40.)).h(px(24.)).rounded(px(12.)).border_1().child(knob);
-                let switch = if *on { switch.bg(look.accent).border_color(look.accent) } else { switch.bg(look.surface).border_color(look.dim) };
+                let switch =
+                    if *on { switch.bg(look.accent).border_color(look.accent) } else { switch.bg(look.surface).border_color(look.dim) };
                 let label = div().flex_1().min_w_0().child(field.label.clone()).children(about());
                 let row = div().id(name(stop)).flex().gap(px(12.)).py(px(4.)).cursor_pointer();
                 let row = row.child(switch.children(ring(open, stop, 12., &look))).child(label);
@@ -38,16 +40,24 @@ impl Panel {
             }
             Input::Text { .. } => self.page_text(open, stop, &look),
             Input::Folder(_) | Input::File(_) => {
-                let choose = div().id(SharedString::from(format!("{stop:?} choose"))).flex().flex_none().items_center().h(px(44.)).px(px(16.));
-                let choose = choose.rounded(px(10.)).border_1().border_color(look.fg.opacity(0.28)).cursor_pointer().hover(move |b| b.bg(hover));
+                let choose =
+                    div().id(SharedString::from(format!("{stop:?} choose"))).flex().flex_none().items_center().h(px(44.)).px(px(16.));
+                let choose =
+                    choose.rounded(px(10.)).border_1().border_color(look.fg.opacity(0.28)).cursor_pointer().hover(move |b| b.bg(hover));
                 let choose = choose.child("Choose").on_click(click(|_, c, f| Did::Pick(c, f), cx));
-                div().flex().gap(px(8.)).child(div().flex_1().min_w_0().child(self.page_text(open, stop, &look))).child(choose).into_any_element()
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().child(self.page_text(open, stop, &look)))
+                    .child(choose)
+                    .into_any_element()
             }
             // All of them, as long as that is clear at a glance.
             Input::Choice { value, options } if options.len() <= 8 && options.iter().map(|o| o.chars().count() + 4).sum::<usize>() < 90 => {
                 let all = options.iter().enumerate().map(|(i, o)| {
                     let (on, new) = (o == value, o.clone());
-                    let option = div().id(SharedString::from(format!("{stop:?} {i}"))).h(px(36.)).px(px(12.)).flex().items_center().rounded(px(8.));
+                    let option =
+                        div().id(SharedString::from(format!("{stop:?} {i}"))).h(px(36.)).px(px(12.)).flex().items_center().rounded(px(8.));
                     let option = option.cursor_pointer().child(o.clone()).map(|d| match on {
                         true => d.bg(soft(&look)).font_weight(FontWeight::MEDIUM),
                         false => d.text_color(look.dim).hover(move |d| d.bg(hover)),
@@ -65,10 +75,19 @@ impl Panel {
                 let value = div().flex_1().min_w_0().truncate().text_center().child(value.clone());
                 let count = div().flex_none().text_size(px(13.)).text_color(look.dim).children(at);
                 let (back, on) = arrows(cx);
-                boxed(open, stop, &look).p(px(3.)).items_center().gap(px(8.)).child(back).child(value).child(count).child(on).into_any_element()
+                boxed(open, stop, &look)
+                    .p(px(3.))
+                    .items_center()
+                    .gap(px(8.))
+                    .child(back)
+                    .child(value)
+                    .child(count)
+                    .child(on)
+                    .into_any_element()
             }
             Input::Date(date) => {
-                let shown = date.parse::<jiff::civil::Date>().map(|d| d.strftime("%a %-d %B %Y").to_string()).unwrap_or_else(|_| "No date".into());
+                let shown =
+                    date.parse::<jiff::civil::Date>().map(|d| d.strftime("%a %-d %B %Y").to_string()).unwrap_or_else(|_| "No date".into());
                 let shown = div().w(px(190.)).text_center().text_color(if date.is_empty() { look.dim } else { look.fg }).child(shown);
                 let (back, on) = arrows(cx);
                 div().flex().child(boxed(open, stop, &look).p(px(3.)).items_center().child(back).child(shown).child(on)).into_any_element()

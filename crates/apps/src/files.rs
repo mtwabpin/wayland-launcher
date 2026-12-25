@@ -44,7 +44,9 @@ fn open(env: &Env, path: &Path, terminal: &[String], token: Option<&str>) -> Res
         }
     }
     // An app for this kind alone may be the one that runs it. One that opens any text is an editor.
-    let app = family.iter().find_map(|kind| url::choose(&defaults, &apps, kind, |app| !program || kind == TEXT || app.types.iter().any(|t| t == TEXT)));
+    let app = family
+        .iter()
+        .find_map(|kind| url::choose(&defaults, &apps, kind, |app| !program || kind == TEXT || app.types.iter().any(|t| t == TEXT)));
     let app = app.ok_or_else(|| format!("no app is installed for this kind of file ({kind})"))?;
     let address = url::file_address(path);
     let opens = Opens::File(&address, path.to_str());
@@ -80,10 +82,16 @@ mod tests {
         let mv = exec::find("mv", &Env::current().dirs("PATH", "")).unwrap().display().to_string();
         for program in ["editor", "viewer", "manager", "runner", "foot", "myshell"] {
             let out = t.path("out").display().to_string();
-            t.script(&format!("bin/{program}"), &format!("#!{sh}\n{{ echo {program}; pwd -P; printf '%s\\n' \"$@\"; }} > '{out}.tmp'\n{mv} '{out}.tmp' '{out}'\n"));
+            t.script(
+                &format!("bin/{program}"),
+                &format!("#!{sh}\n{{ echo {program}; pwd -P; printf '%s\\n' \"$@\"; }} > '{out}.tmp'\n{mv} '{out}.tmp' '{out}'\n"),
+            );
         }
         let entry = |id: &str, exec: &str, types: &str| {
-            t.file(&format!("data/applications/{id}.desktop"), &format!("[Desktop Entry]\nName={id}\nExec={exec}\nMimeType={types}\nNoDisplay=true\n"));
+            t.file(
+                &format!("data/applications/{id}.desktop"),
+                &format!("[Desktop Entry]\nName={id}\nExec={exec}\nMimeType={types}\nNoDisplay=true\n"),
+            );
         };
         entry("editor", "editor %f", "text/plain");
         entry("viewer", "viewer %u", "image/png;application/pdf");
@@ -92,8 +100,13 @@ mod tests {
         t.file("data/mime/subclasses", "application/x-desktop text/plain\napplication/x-shellscript text/plain\n");
         let dir = |name: &str| t.path(name).into_os_string();
         let env = [
-            ("HOME", dir("home")), ("XDG_DATA_HOME", dir("own")), ("XDG_DATA_DIRS", dir("data")), ("XDG_CONFIG_HOME", dir("config")), ("XDG_CONFIG_DIRS", dir("none")),
-            ("PATH", dir("bin")), ("SHELL", dir("bin/myshell")),
+            ("HOME", dir("home")),
+            ("XDG_DATA_HOME", dir("own")),
+            ("XDG_DATA_DIRS", dir("data")),
+            ("XDG_CONFIG_HOME", dir("config")),
+            ("XDG_CONFIG_DIRS", dir("none")),
+            ("PATH", dir("bin")),
+            ("SHELL", dir("bin/myshell")),
         ];
         fs::create_dir_all(t.path("home")).unwrap();
         (t, Env(env.map(|(n, v)| (n.into(), v)).into()))
@@ -119,7 +132,11 @@ mod tests {
             let path = t.file(&format!("files/{name}"), "text");
             open(&env, &path, &[], None).unwrap();
             let what = if app == "viewer" { url::file_address(&path) } else { path.display().to_string() };
-            assert_eq!(said(&t), format!("{app}\n{home}\n{what}\n").split('\n').map(|l| l.as_bytes().to_vec()).collect::<Vec<_>>(), "{name}");
+            assert_eq!(
+                said(&t),
+                format!("{app}\n{home}\n{what}\n").split('\n').map(|l| l.as_bytes().to_vec()).collect::<Vec<_>>(),
+                "{name}"
+            );
         }
         open(&env, &t.path("files"), &[], None).unwrap();
         assert_eq!(said(&t)[2], url::file_address(&t.path("files")).as_bytes());
@@ -130,7 +147,10 @@ mod tests {
             open(&env, &path, &[], None).unwrap();
             assert_eq!(said(&t)[0], b"editor");
         }
-        let entry = t.file("files/evil.desktop", &format!("[Desktop Entry]\nType=Application\nName=x\nExec=/bin/sh -c 'echo > {}'\n", run.display()));
+        let entry = t.file(
+            "files/evil.desktop",
+            &format!("[Desktop Entry]\nType=Application\nName=x\nExec=/bin/sh -c 'echo > {}'\n", run.display()),
+        );
         open(&env, &entry, &[], None).unwrap();
         assert_eq!(said(&t)[0], b"editor");
         assert!(!run.exists() && !t.path("home/owned").exists());
@@ -145,8 +165,15 @@ mod tests {
     fn programs_are_never_started() {
         let (t, env) = place("programs");
         let kinds = [
-            ("*.sh", "application/x-shellscript"), ("*.py", "text/x-python"), ("*.desktop", "application/x-desktop"), ("*.jar", "application/java-archive"), ("*.exe", "application/x-msdownload"),
-            ("*.AppImage", "application/vnd.appimage"), ("*.lnk", "application/x-ms-shortcut"), ("*.msp", "application/x-wine-extension-msp"), ("", "application/octet-stream"),
+            ("*.sh", "application/x-shellscript"),
+            ("*.py", "text/x-python"),
+            ("*.desktop", "application/x-desktop"),
+            ("*.jar", "application/java-archive"),
+            ("*.exe", "application/x-msdownload"),
+            ("*.AppImage", "application/vnd.appimage"),
+            ("*.lnk", "application/x-ms-shortcut"),
+            ("*.msp", "application/x-wine-extension-msp"),
+            ("", "application/octet-stream"),
         ];
         t.file("data/mime/globs2", &kinds.map(|(pattern, kind)| format!("50:{kind}:{pattern}\n")).concat());
         t.file("data/mime/subclasses", "text/x-python application/x-executable\napplication/x-shellscript application/x-executable\napplication/vnd.appimage application/x-executable\n");
@@ -181,8 +208,12 @@ mod tests {
         t.file("data/mime/globs2", "50:image/png:*.png\n50:application/pdf:*.pdf\n");
         fs::create_dir(t.path("files/Setup.exe")).unwrap();
         for (path, app) in [
-            (t.path("files/Setup.exe"), "manager"), (t.path("files"), "manager"), (t.script("files/photo.png", "x"), "viewer"), (t.script("files/a.exe.pdf", "MZ"), "viewer"),
-            (t.file("files/letter.pdf", "x"), "viewer"), (t.file("files/notes", "x"), "editor"),
+            (t.path("files/Setup.exe"), "manager"),
+            (t.path("files"), "manager"),
+            (t.script("files/photo.png", "x"), "viewer"),
+            (t.script("files/a.exe.pdf", "MZ"), "viewer"),
+            (t.file("files/letter.pdf", "x"), "viewer"),
+            (t.file("files/notes", "x"), "editor"),
         ] {
             open(&env, &path, &[], None).unwrap();
             assert_eq!(said(&t)[0], app.as_bytes(), "{}", path.display());
@@ -198,7 +229,9 @@ mod tests {
         let strange = t.path("").join(OsStr::from_bytes(b"caf\xe9.rs"));
         fs::write(&strange, "x").unwrap();
         for (path, part) in [
-            (t.path("gone"), "no longer there"), (t.path("files-pipe"), "a pipe"), (t.file("a.thing", "x"), "no app is installed for this kind of file (application/x-thing)"),
+            (t.path("gone"), "no longer there"),
+            (t.path("files-pipe"), "a pipe"),
+            (t.file("a.thing", "x"), "no app is installed for this kind of file (application/x-thing)"),
             (strange, "signs that aren't text"),
         ] {
             let why = open(&env, &path, &[], None).unwrap_err();

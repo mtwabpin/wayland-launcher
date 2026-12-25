@@ -44,7 +44,8 @@ impl Panel {
         };
         let columns: Vec<_> = if two { vec![column(Some(0), cx), column(Some(1), cx)] } else { vec![column(None, cx)] };
         let content = div().flex().gap(px(18.)).children(columns);
-        let body = div().id("page").min_h_0().overflow_y_scroll().track_scroll(&open.scroll).px(px(18.)).pt(px(12.)).pb(px(18.)).child(content);
+        let body =
+            div().id("page").min_h_0().overflow_y_scroll().track_scroll(&open.scroll).px(px(18.)).pt(px(12.)).pb(px(18.)).child(content);
         let body = div().relative().flex().flex_col().min_h_0().child(body).child(more(open.scroll.clone(), &look));
         let buttons = &open.state.page.buttons;
         let row = (!buttons.is_empty()).then(|| {
@@ -146,7 +147,14 @@ impl Panel {
         let body = match &card.body {
             Body::Text(lines) => div().children(lines.iter().map(|l| div().child(text(l, look)))).into_any_element(),
             Body::Stat { value, label, tone } => div()
-                .child(div().font_family(MONO).text_size(px(40.)).line_height(relative(1.15)).text_color(look.tone(*tone)).child(value.clone()))
+                .child(
+                    div()
+                        .font_family(MONO)
+                        .text_size(px(40.))
+                        .line_height(relative(1.15))
+                        .text_color(look.tone(*tone))
+                        .child(value.clone()),
+                )
                 .child(dim(label.clone()))
                 .into_any_element(),
             Body::Progress { value, label } => {
@@ -163,7 +171,8 @@ impl Panel {
                 let bg = Hsla { l: if bg.l > 0.5 { bg.l * 0.7 + 0.3 } else { bg.l * 0.8 }, ..bg };
                 let lines = text.replace('\t', "  ");
                 let lines = lines.lines().map(|l| div().child(if l.is_empty() { " ".to_string() } else { l.to_string() }));
-                let code = div().id(("code", c)).p(px(14.)).rounded(px(10.)).bg(bg).overflow_x_scroll().whitespace_nowrap().font_family(MONO);
+                let code =
+                    div().id(("code", c)).p(px(14.)).rounded(px(10.)).bg(bg).overflow_x_scroll().whitespace_nowrap().font_family(MONO);
                 let code = code.text_size(px(14.)).line_height(relative(1.55)).children(lines);
                 let language = (!language.is_empty()).then(|| dim(language.clone()).mt(px(4.)).text_size(px(13.)));
                 div().child(code).children(language).into_any_element()
@@ -179,12 +188,22 @@ impl Panel {
                 self.page_graphic(open, c, width, look, cx)
             }
         };
-        let title = (!card.title.is_empty()).then(|| div().mb(px(6.)).text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(card.title.clone()));
+        let title = (!card.title.is_empty())
+            .then(|| div().mb(px(6.)).text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(card.title.clone()));
         div().children(title).child(body).into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn page_button(&self, open: &Open, stop: Stop, label: &str, tone: Tone, small: bool, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    fn page_button(
+        &self,
+        open: &Open,
+        stop: Stop,
+        label: &str,
+        tone: Tone,
+        small: bool,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (hover, main) = (look.hover, tone == Tone::Accent && !small);
         let radius = if small { 8. } else { 10. };
         let button = div()
@@ -233,7 +252,8 @@ impl Panel {
         let (row, stop) = (rows.get(r)?, Stop::Row(c, r));
         let (chosen, done, hover) = (open.state.focus == Some(stop), row.check == Some(true), look.hover);
         let buttons = row.buttons.iter().enumerate();
-        let buttons = buttons.map(|(b, button)| self.page_button(open, Stop::RowButton(c, r, b), &button.label, button.tone, true, &look, cx));
+        let buttons =
+            buttons.map(|(b, button)| self.page_button(open, Stop::RowButton(c, r, b), &button.label, button.tone, true, &look, cx));
         let buttons: Vec<_> = buttons.collect();
         let title = div().min_w_0().truncate().child(row.title.clone()).map(|t| match done {
             true => t.line_through().text_color(look.dim),

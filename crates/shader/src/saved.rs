@@ -392,7 +392,10 @@ mod tests {
         // From an earlier one, whose themes had fewer colours. A missing one isn't black.
         std::fs::write(&path, r#"{"all":{"shader":"koi"},"theme":{"name":"old","light":false,"bg":1118481}}"#).unwrap();
         let s = Saved::load(&path);
-        assert_eq!((s.all.map(|c| c.shader), s.theme), (Some("koi".into()), Some(Theme { name: "old".into(), bg: 0x111111, ..Theme::default() })));
+        assert_eq!(
+            (s.all.map(|c| c.shader), s.theme),
+            (Some("koi".into()), Some(Theme { name: "old".into(), bg: 0x111111, ..Theme::default() }))
+        );
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

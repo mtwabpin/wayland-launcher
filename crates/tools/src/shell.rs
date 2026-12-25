@@ -1,8 +1,8 @@
 //! "$ command": runs it with the user's shell and streams its output into the log.
 use crate::ansi::Parser;
+use launcher_core::Output;
 use launcher_core::engine::MAX_LINES;
 use launcher_core::entry::{Block, Line};
-use launcher_core::Output;
 use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use rustix::fs::{MemfdFlags, OFlags, fcntl_getfl, fcntl_setfl, memfd_create};
 use rustix::io::{Errno, ioctl_fionread};
@@ -271,7 +271,9 @@ fn signal_all(leader: Pid, signal: Option<Signal>) -> bool {
             continue;
         }
         found = true;
-        if let Some(s) = signal && group != number {
+        if let Some(s) = signal
+            && group != number
+        {
             let _ = kill_process(pid, s);
         }
     }
@@ -336,7 +338,11 @@ impl Pipe {
         // Opened again, not duplicated: the mode belongs to the opened file.
         let errors = OpenOptions::new().write(true).open(format!("/proc/self/fd/{}", output.as_raw_fd()))?;
         fcntl_setfl(&errors, fcntl_getfl(&errors)? | OFlags::DIRECT)?;
-        Ok((Pipe { shared: shared.into(), open: true, piece: single()?, copy: single()?, parser: Parser::default() }, output, errors.into()))
+        Ok((
+            Pipe { shared: shared.into(), open: true, piece: single()?, copy: single()?, parser: Parser::default() },
+            output,
+            errors.into(),
+        ))
     }
 
     /// Until there is something to read, one of `others` is ready, or the time is up.
@@ -547,8 +553,11 @@ mod tests {
     fn how_it_ended() {
         let t = Test::new("end");
         for (command, part) in [
-            ("exit 3", "exit code 3"), ("no-such-program-xyz", "not found (exit code 127)"), ("kill -TERM $$", "was told to end (SIGTERM)"),
-            ("sh -c 'kill -9 $$'; exit $?", "was killed (SIGKILL), exit code 137"), ("", "Type a command"),
+            ("exit 3", "exit code 3"),
+            ("no-such-program-xyz", "not found (exit code 127)"),
+            ("kill -TERM $$", "was told to end (SIGTERM)"),
+            ("sh -c 'kill -9 $$'; exit $?", "was killed (SIGKILL), exit code 137"),
+            ("", "Type a command"),
             ("exit 200", "ended with exit code 200"),
         ] {
             let out = t.engine.entry(command, Source::User);
@@ -624,7 +633,11 @@ mod tests {
         let _leaked = rustix::io::dup(File::create(&path).unwrap()).unwrap();
         let holders = || {
             let all = std::fs::read_dir("/proc").unwrap().flatten().filter(|p| {
-                std::fs::read_dir(p.path().join("fd")).into_iter().flatten().flatten().any(|f| std::fs::read_link(f.path()).is_ok_and(|f| f == path))
+                std::fs::read_dir(p.path().join("fd"))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|f| std::fs::read_link(f.path()).is_ok_and(|f| f == path))
             });
             all.map(|p| p.file_name().into_string().unwrap()).filter(|p| !p.ends_with("self")).collect::<Vec<_>>()
         };
@@ -658,8 +671,16 @@ mod tests {
         let Some(home) = std::env::var_os("TEST_HOME") else { return };
         let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
         let shell = Shell::new("/bin/sh".into(), home.into());
-        let _ = shell.run("(for i in $(seq 200); do sleep 0.05; echo x || exit; done) & echo $! > background", None, &engine.entry("x", Source::User));
-        let _ = shell.run("timeout 60 sh -c 'echo $$ > child; sleep 60' & trap '' TERM; echo $$ > stubborn; while :; do sleep 0.05; done", None, &engine.entry("x", Source::User));
+        let _ = shell.run(
+            "(for i in $(seq 200); do sleep 0.05; echo x || exit; done) & echo $! > background",
+            None,
+            &engine.entry("x", Source::User),
+        );
+        let _ = shell.run(
+            "timeout 60 sh -c 'echo $$ > child; sleep 60' & trap '' TERM; echo $$ > stubborn; while :; do sleep 0.05; done",
+            None,
+            &engine.entry("x", Source::User),
+        );
     }
 
     #[test]
@@ -669,7 +690,13 @@ mod tests {
         let wait = |until: &dyn Fn() -> bool| {
             let start = Instant::now();
             while !until() {
-                assert!(start.elapsed() < PATIENCE * 5, "background {} child {} stubborn {}", read("background"), read("child"), read("stubborn"));
+                assert!(
+                    start.elapsed() < PATIENCE * 5,
+                    "background {} child {} stubborn {}",
+                    read("background"),
+                    read("child"),
+                    read("stubborn")
+                );
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
@@ -742,7 +769,9 @@ mod tests {
             let start = Instant::now();
             std::thread::sleep(Duration::from_millis(700));
             // Reading what waits for the window: a bounded number of lines, however many were written.
-            let waiting: usize = std::iter::from_fn(|| t.events.try_recv().ok()).map(|e| if let Event::Lines { lines, .. } = e { lines.len() } else { 0 }).sum();
+            let waiting: usize = std::iter::from_fn(|| t.events.try_recv().ok())
+                .map(|e| if let Event::Lines { lines, .. } = e { lines.len() } else { 0 })
+                .sum();
             let most = MAX_LINES * (start.elapsed().as_millis() as usize / 100 + 2);
             engine.stop(engine.running()[0]);
             assert!(waiting <= most, "{waiting} lines");

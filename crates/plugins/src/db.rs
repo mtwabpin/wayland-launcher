@@ -259,7 +259,9 @@ impl Db {
     pub fn note(&self, plugin: &str, line: &str) {
         let line: String = launcher_core::entry::clean(line).chars().take(1000).collect();
         let db = self.lock();
-        let _ = db.prepare_cached("INSERT INTO log (plugin, at, line) VALUES (?1, ?2, ?3)").and_then(|mut q| q.execute(params![plugin, now(), line]));
+        let _ = db
+            .prepare_cached("INSERT INTO log (plugin, at, line) VALUES (?1, ?2, ?3)")
+            .and_then(|mut q| q.execute(params![plugin, now(), line]));
         let old = "DELETE FROM log WHERE plugin = ?1 AND n <= (SELECT n FROM log WHERE plugin = ?1 ORDER BY n DESC LIMIT 1 OFFSET ?2)";
         let _ = db.prepare_cached(old).and_then(|mut q| q.execute(params![plugin, LOG_LINES as i64]));
     }
@@ -300,7 +302,9 @@ mod tests {
         db.set("a", "todos", &json!("not in the list")).unwrap();
         let all = db.all("a", "todo/").unwrap();
         assert_eq!(all.iter().map(|(_, v)| v.parse::<i64>().unwrap()).collect::<Vec<_>>(), (1..=12).collect::<Vec<_>>());
-        for (key, next) in [("odd/9", "odd/000000000001"), ("odd/18446744073709551615", "odd/000000000002"), ("odd/abcdefghijkl", "odd/000000000003")] {
+        for (key, next) in
+            [("odd/9", "odd/000000000001"), ("odd/18446744073709551615", "odd/000000000002"), ("odd/abcdefghijkl", "odd/000000000003")]
+        {
             db.set("a", key, &json!(0)).unwrap();
             assert_eq!(db.add("a", "odd", &json!(1)).unwrap(), next);
         }
@@ -338,7 +342,8 @@ mod tests {
         }
         assert!(db.cached("a", "brief 4", 60).is_none() && db.cached("a", "brief 5", 60).is_some());
         db.forget("a").unwrap();
-        let left: i64 = db.lock().query_row("SELECT (SELECT COUNT(*) FROM main.cache) + (SELECT COUNT(*) FROM brief.cache)", [], |r| r.get(0)).unwrap();
+        let left: i64 =
+            db.lock().query_row("SELECT (SELECT COUNT(*) FROM main.cache) + (SELECT COUNT(*) FROM brief.cache)", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 0);
         for i in 0..600 {
             db.note("a", &format!("line {i}\x1b[31m"));

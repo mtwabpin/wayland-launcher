@@ -255,7 +255,10 @@ pub fn apart(folder: &Path, own: &[PathBuf]) -> Result<PathBuf, String> {
     }
     if own.iter().any(|o| near(&existing(o), &real)) {
         let name = launcher_core::NAME;
-        return Err(format!("{} can't be given to a plugin, because it holds files of {name} itself. Choose a folder inside it", folder.display()));
+        return Err(format!(
+            "{} can't be given to a plugin, because it holds files of {name} itself. Choose a folder inside it",
+            folder.display()
+        ));
     }
     Ok(real)
 }
@@ -282,7 +285,13 @@ impl User {
         let home = set("HOME");
         let base = |name: &str, usual: &str| set(name).or_else(|| Some(home.as_ref()?.join(usual)));
         let config = base("XDG_CONFIG_HOME", ".config");
-        let bases = [config.clone(), base("XDG_DATA_HOME", ".local/share"), base("XDG_STATE_HOME", ".local/state"), base("XDG_CACHE_HOME", ".cache"), set("XDG_RUNTIME_DIR")];
+        let bases = [
+            config.clone(),
+            base("XDG_DATA_HOME", ".local/share"),
+            base("XDG_STATE_HOME", ".local/state"),
+            base("XDG_CACHE_HOME", ".cache"),
+            set("XDG_RUNTIME_DIR"),
+        ];
         let path = std::env::split_paths(&var("PATH").unwrap_or_default()).filter(|p| p.is_absolute()).collect();
         User { path, config, bases: bases.into_iter().flatten().collect(), system, home }
     }
@@ -290,7 +299,9 @@ impl User {
     /// Can a plugin have this folder at all? Nothing that it writes may start by itself, or instead of a program. Asked again before each
     /// run, because the user's links can change, and a yes can be older than this rule. `real`: without links.
     pub fn fit(&self, real: &Path, write: bool) -> Result<(), String> {
-        let no = |why: String| Err(format!("{} can't be given to a plugin{}: {why}", real.display(), if write { " that changes files" } else { "" }));
+        let no = |why: String| {
+            Err(format!("{} can't be given to a plugin{}: {why}", real.display(), if write { " that changes files" } else { "" }))
+        };
         if let Some(part) = hidden(real) {
             return no(format!("“{}” begins with a dot, and such folders hold settings and keys", part.display()));
         }
@@ -311,7 +322,9 @@ impl User {
         // begin with a dot: ~/Documents may well lead to another disk.
         let links = |folder: Option<&Path>, all: bool| {
             let entries = folder.and_then(|f| std::fs::read_dir(f).ok()).into_iter().flatten().flatten();
-            entries.filter(move |e| e.file_type().is_ok_and(|t| t.is_symlink()) && (all || hidden(Path::new(&e.file_name())).is_some())).map(|e| e.path())
+            entries
+                .filter(move |e| e.file_type().is_ok_and(|t| t.is_symlink()) && (all || hidden(Path::new(&e.file_name())).is_some()))
+                .map(|e| e.path())
         };
         let services = self.config.as_ref().map(|c| c.join("systemd/user"));
         // What the computer is built from runs as root, so one link more is followed there.
@@ -395,8 +408,14 @@ mod tests {
 
         let own = [dir.join("a/sub/launcher"), dir.join("not/there")];
         assert!(check_choice(&User::default(), &a, &own, false).unwrap_err().contains("itself"));
-        assert!(check_choice(&User::default(), &dir, &own, false).is_err() && check_choice(&User::default(), Path::new("/"), &own, false).is_err());
-        assert!(check_choice(&User::default(), Path::new("/proc/self"), &own, false).is_err() && check_choice(&User::default(), &a.join("ok"), &own, false).is_err());
+        assert!(
+            check_choice(&User::default(), &dir, &own, false).is_err()
+                && check_choice(&User::default(), Path::new("/"), &own, false).is_err()
+        );
+        assert!(
+            check_choice(&User::default(), Path::new("/proc/self"), &own, false).is_err()
+                && check_choice(&User::default(), &a.join("ok"), &own, false).is_err()
+        );
         assert_eq!(check_choice(&User::default(), &a.join("../b"), &own, false).unwrap(), b.canonicalize().unwrap());
         assert_eq!(std::fs::read_to_string(dir.join("secret")).unwrap(), "planted");
         std::fs::remove_dir_all(&dir).unwrap();

@@ -5,6 +5,7 @@ use crate::number::{Number, grouped};
 /// What is measured, and its units: the names, the first one as shown, and how much one is of the first unit. The amounts are sums.
 type Kind = (&'static str, &'static [(&'static str, &'static str)]);
 
+#[rustfmt::skip]
 const KINDS: &[Kind] = &[
     ("Length", &[
         ("m|metre|meter", "1"), ("km|kilometre|kilometer", "1000"), ("dm|decimetre|decimeter", "0.1"), ("cm|centimetre|centimeter", "0.01"),
@@ -103,9 +104,9 @@ fn unit(text: &str) -> Option<Unit> {
     };
     let lower = text.to_lowercase();
     let single = lower.strip_suffix('s').filter(|s| s.chars().count() > 2);
-    find(&|n| n == text)
-        .or_else(|| find(&|n| n.to_lowercase() == lower))
-        .or_else(|| find(&|n| single.is_some_and(|s| s == n.to_lowercase() || lower == format!("{}s", n.replacen(' ', "s ", 1).to_lowercase()))))
+    find(&|n| n == text).or_else(|| find(&|n| n.to_lowercase() == lower)).or_else(|| {
+        find(&|n| single.is_some_and(|s| s == n.to_lowercase() || lower == format!("{}s", n.replacen(' ', "s ", 1).to_lowercase())))
+    })
 }
 
 impl Unit {
@@ -131,7 +132,9 @@ fn amount(text: &str, depth: usize) -> Option<(Number, Unit)> {
     if before.ends_with(char::is_alphabetic) || before.ends_with(['\'', '′', '’']) {
         // Another one in front of it, or a sum: "5 x 3 km".
         let before = before.strip_suffix("and").unwrap_or(before);
-        if depth < 4 && let Some((more, first)) = amount(before, depth + 1) {
+        if depth < 4
+            && let Some((more, first)) = amount(before, depth + 1)
+        {
             let smaller = first.kind == unit.kind && unit.kind != "Temperature" && first.factor().to_f64() > unit.factor().to_f64();
             return if smaller { Some((more.add(sized(calc::value(&rest[digits..])?)?)?, first)) } else { None };
         }
@@ -168,7 +171,13 @@ pub fn convert(line: &str) -> Option<Result<Converted, String>> {
     });
     let (target, (from, to)) = splits.filter_map(|(left, right)| Some((unit(right)?, amount(left, 0)?))).next()?;
     if to.kind != target.kind {
-        return Some(Err(format!("{} can't be turned into {}: one is {}, the other {}", to.name, target.name, to.kind.to_lowercase(), target.kind.to_lowercase())));
+        return Some(Err(format!(
+            "{} can't be turned into {}: one is {}, the other {}",
+            to.name,
+            target.name,
+            to.kind.to_lowercase(),
+            target.kind.to_lowercase()
+        )));
     }
     let value = from.add(target.zero().neg())?.div(target.factor())?;
     let (number, rounded) = value.short();
@@ -235,6 +244,7 @@ mod tests {
     }
 
     #[test]
+    #[rustfmt::skip]
     fn conversions() {
         for (line, want) in [
             ("5 ft 3 in to cm", "160.02 cm"), ("5'3\" to cm", "160.02 cm"), ("5 feet and 3 inches in cm", "160.02 cm"), ("100 km/h in mph", "62.137119 mph"),
@@ -253,7 +263,12 @@ mod tests {
             assert_eq!(answer(line), want, "{line}");
         }
         assert_eq!(answer("5 km to kg"), "km can't be turned into kg: one is length, the other mass");
-        for (line, want) in [("160 cm to ft", "5 ft 3 in, length, rounded"), ("5000 s in h", "1 h 23 min 20 s, time, rounded"), ("90 min in h", "1 h 30 min, time"), ("2 ft in ft", "Length")] {
+        for (line, want) in [
+            ("160 cm to ft", "5 ft 3 in, length, rounded"),
+            ("5000 s in h", "1 h 23 min 20 s, time, rounded"),
+            ("90 min in h", "1 h 30 min, time"),
+            ("2 ft in ft", "Length"),
+        ] {
             assert_eq!(convert(line).unwrap().unwrap().about, want, "{line}");
         }
     }
@@ -261,8 +276,9 @@ mod tests {
     #[test]
     fn other_lines_are_no_conversions() {
         for line in [
-            "", "to", "in", "5 km", "km to mi", "5 to 6", "5 km to", "5 km to x", "way to go", "log in to x", "5 x to y", "3 in", "1.2.3 km to m", "5 in 3 ft to cm",
-            "5 kg 3 cm to g", "monday in 3 weeks", "time in tokyo", "15:00 london in tokyo", "firefox in h", "a5 km to m", "20 c 5 f to k", "é to ü",
+            "", "to", "in", "5 km", "km to mi", "5 to 6", "5 km to", "5 km to x", "way to go", "log in to x", "5 x to y", "3 in",
+            "1.2.3 km to m", "5 in 3 ft to cm", "5 kg 3 cm to g", "monday in 3 weeks", "time in tokyo", "15:00 london in tokyo",
+            "firefox in h", "a5 km to m", "20 c 5 f to k", "é to ü",
         ] {
             assert_eq!(answer(line), "-", "{line}");
         }
@@ -270,7 +286,10 @@ mod tests {
 
     #[test]
     fn random_lines() {
-        const PIECES: &[&str] = &["5", "3", ".", ",", " ", " ", " to ", " in ", "in", "ft", "'", "\"", "km", "°", "°C", "f", "/", "h", "-", "(", "²", "é", "1e300", "0", "month", "and", "mi", "GB", "*"];
+        const PIECES: &[&str] = &[
+            "5", "3", ".", ",", " ", " ", " to ", " in ", "in", "ft", "'", "\"", "km", "°", "°C", "f", "/", "h", "-", "(", "²", "é",
+            "1e300", "0", "month", "and", "mi", "GB", "*",
+        ];
         let mut seed = 3u64;
         for _ in 0..30_000 {
             let mut next = |n: usize| {

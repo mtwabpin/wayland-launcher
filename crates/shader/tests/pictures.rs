@@ -13,8 +13,15 @@ fn gallery() -> Gallery {
 
 fn order(shader: &str, size: (u32, u32)) -> Order {
     Order {
-        shader: shader.into(), size, params: BTreeMap::new(), values: BTreeMap::new(), photo: None, look: Look::from(&Theme::default()), at: Some(START),
-        hour: Some(9.0), transparent: false,
+        shader: shader.into(),
+        size,
+        params: BTreeMap::new(),
+        values: BTreeMap::new(),
+        photo: None,
+        look: Look::from(&Theme::default()),
+        at: Some(START),
+        hour: Some(9.0),
+        transparent: false,
     }
 }
 
@@ -102,7 +109,8 @@ fn errors_name_the_line_of_the_file() {
 #[test]
 fn slow_shaders_are_refused() {
     let Some(s) = studio() else { return };
-    let text = "void mainImage(out vec4 c, in vec2 p) { float x = p.x; for (int i = 0; i < 60000; i++) x = sin(x) * 1.7 + p.y; c = vec4(x); }";
+    let text =
+        "void mainImage(out vec4 c, in vec2 p) { float x = p.x; for (int i = 0; i < 60000; i++) x = sin(x) * 1.7 + p.y; c = vec4(x); }";
     let e = pixels(&s, text, &order("", (7680, 4320))).unwrap_err();
     assert!(e.starts_with("test.frag is too slow for this computer"), "{e}");
 }
@@ -114,7 +122,15 @@ fn the_guess_of_the_cost_is_about_right() {
     let (shader, _) = s.prepare(&gallery(), &o).unwrap();
     let (params, values) = (BTreeMap::new(), BTreeMap::new());
     let frame = launcher_shader::Frame {
-        width: 1920, height: 1080, time: START, date: launcher_shader::date(Some(9.0)), scale: 1.0, look: &o.look, params: &params, values: &values, photo: None,
+        width: 1920,
+        height: 1080,
+        time: START,
+        date: launcher_shader::date(Some(9.0)),
+        scale: 1.0,
+        look: &o.look,
+        params: &params,
+        values: &values,
+        photo: None,
         pointer: Default::default(),
     };
     let guess = s.renderer.cost(&shader, &frame).unwrap();
@@ -131,6 +147,7 @@ fn the_guess_of_the_cost_is_about_right() {
 #[test]
 fn an_image_has_no_pointer_over_it() {
     let Some(s) = studio() else { return };
-    let text = "void mainImage(out vec4 c, in vec2 p) { c = vec4(pointer.x < 0., pointerAge > 50., iMouse == vec4(0) && pressed == 0., 1); }";
+    let text =
+        "void mainImage(out vec4 c, in vec2 p) { c = vec4(pointer.x < 0., pointerAge > 50., iMouse == vec4(0) && pressed == 0., 1); }";
     assert_eq!(pixels(&s, text, &order("", (2, 2))).unwrap()[..4], [255; 4]);
 }

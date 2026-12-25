@@ -42,7 +42,12 @@ fn an_id_stays() {
     assert_eq!(l.text("dice"), "5");
 
     // Nobody takes the name of a plugin that comes with the launcher, or a name that is there already.
-    for (folder, id, words) in [("t", "todo", "comes with"), ("l", launcher_core::NAME, "can't be used"), ("p", "plugin", "can't be used"), ("b", "bank", "already")] {
+    for (folder, id, words) in [
+        ("t", "todo", "comes with"),
+        ("l", launcher_core::NAME, "can't be used"),
+        ("p", "plugin", "can't be used"),
+        ("b", "bank", "already"),
+    ] {
         write(&l.dir.join(folder), id, "", &[("main.lua", "")]);
         let e = l.error(&format!("plugin add {}", l.dir.join(folder).display()));
         assert!(e.contains(words), "{id}: {e}");
@@ -59,7 +64,12 @@ fn an_id_stays() {
         assert_eq!(l.text(&format!("plugin allow {id}")).lines().next(), Some(format!("{id} is on").as_str()));
     }
     // Two that got the same id behind the launcher's back: the one that the user knows stays.
-    write(&l.dir.join("launcher/plugins/bank"), "bank", &command("bank"), &[("main.lua", "command('bank', function() return 'the wrong one' end)")]);
+    write(
+        &l.dir.join("launcher/plugins/bank"),
+        "bank",
+        &command("bank"),
+        &[("main.lua", "command('bank', function() return 'the wrong one' end)")],
+    );
     l.text("plugin reload");
     assert_eq!(l.text("bank"), "planted");
     assert!(l.text("plugin").contains("bank-2"), "{}", l.text("plugin"));
@@ -132,7 +142,15 @@ fn another_prefix_asks_again() {
     // A yes to something else isn't one to this.
     l.text("plugin allow s notify");
     let n = l.engine.search("pass hunter2");
-    let found = l.wait(|e| if let launcher_core::Event::Results { search, items, .. } = e && *search == n { Some(items.len()) } else { None });
+    let found = l.wait(|e| {
+        if let launcher_core::Event::Results { search, items, .. } = e
+            && *search == n
+        {
+            Some(items.len())
+        } else {
+            None
+        }
+    });
     assert_eq!(found, 0);
     l.text("plugin allow s search");
     assert_eq!(l.search("pass six")[0].title, "six");
@@ -192,7 +210,10 @@ fn nobody_inherits() {
 fn one_yes_is_for_one_thing() {
     let l = Launcher::new(folder(), Http::default());
     let toml = |hosts: &str, programs: &str, more: &str| {
-        command("p") + &format!("[permissions]\ninternet = {{ hosts = [{hosts}], why = 'x' }}\nexec = {{ programs = [{programs}], why = 'x' }}\nfiles = {{ why = 'x' }}\n{more}")
+        command("p")
+            + &format!(
+                "[permissions]\ninternet = {{ hosts = [{hosts}], why = 'x' }}\nexec = {{ programs = [{programs}], why = 'x' }}\nfiles = {{ why = 'x' }}\n{more}"
+            )
     };
     // The host has no address, so nothing leaves the computer even if the plugin may ask.
     let lua = "command('p', function()
@@ -233,7 +254,15 @@ fn a_manifest_that_is_no_small_file() {
     let dir = folder();
     let starts = |dir: &Path| {
         let home = dir.join("launcher");
-        let options = Options { folder: home.join("plugins"), shipped: None, database: None, own: vec![home], worker: worker(), http: Http::default(), work: Duration::from_secs(5) };
+        let options = Options {
+            folder: home.join("plugins"),
+            shipped: None,
+            database: None,
+            own: vec![home],
+            worker: worker(),
+            http: Http::default(),
+            work: Duration::from_secs(5),
+        };
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || tx.send(Plugins::new(options).is_ok()));
         rx.recv_timeout(Duration::from_secs(5))

@@ -47,7 +47,8 @@ fn watch(fd: &OwnedFd, folders: &[PathBuf], before: &BTreeSet<i32>) -> BTreeSet<
         | WatchFlags::MOVE_SELF
         | WatchFlags::ONLYDIR;
     // The same folder gets the same number again.
-    let now = folders.iter().filter_map(|f| f.ancestors().find(|f| f.is_dir())).filter_map(|f: &Path| add_watch(fd, f, flags).ok()).collect();
+    let now =
+        folders.iter().filter_map(|f| f.ancestors().find(|f| f.is_dir())).filter_map(|f: &Path| add_watch(fd, f, flags).ok()).collect();
     for old in before.difference(&now) {
         let _ = remove_watch(fd, *old);
     }

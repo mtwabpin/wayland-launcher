@@ -36,7 +36,9 @@ pub fn sum(line: &str, typing: bool) -> Option<Result<Sum, String>> {
         result = Parser::run(&tokens, base != 0);
     }
     match result {
-        Ok(value) if matches!(base, 2 | 8 | 16) && value.integer().is_none() => Some(Err("Only whole numbers can be written that way".into())),
+        Ok(value) if matches!(base, 2 | 8 | 16) && value.integer().is_none() => {
+            Some(Err("Only whole numbers can be written that way".into()))
+        }
         Ok(value) => Some(Ok(Sum { value, base: if base == 0 { 10 } else { base } })),
         Err(Trouble::NoAnswer(why)) => Some(Err(why.into())),
         Err(Trouble::NotASum) => None,
@@ -110,7 +112,10 @@ fn tokens(line: &str) -> Option<Vec<Token>> {
     let mut brackets: Vec<bool> = vec![];
     let mut i = 0;
     while let Some(&c) = chars.get(i) {
-        let value_before = matches!(out.last(), Some(Token::Number(_) | Token::Based(_) | Token::Close | Token::Percent | Token::Factorial | Token::Degrees));
+        let value_before = matches!(
+            out.last(),
+            Some(Token::Number(_) | Token::Based(_) | Token::Close | Token::Percent | Token::Factorial | Token::Degrees)
+        );
         i += 1;
         let token = match c {
             _ if c.is_whitespace() => continue,
@@ -178,7 +183,12 @@ fn tokens(line: &str) -> Option<Vec<Token>> {
 fn number(chars: &[char], start: usize, in_function: bool) -> Option<(Token, usize)> {
     let digits_from = |from: usize, base: u32| chars[from..].iter().take_while(|c| c.is_digit(base) || **c == '_').count();
     if chars[start] == '0'
-        && let Some(base) = chars.get(start + 1).and_then(|c| match c { 'x' => Some(16), 'b' => Some(2), 'o' => Some(8), _ => None })
+        && let Some(base) = chars.get(start + 1).and_then(|c| match c {
+            'x' => Some(16),
+            'b' => Some(2),
+            'o' => Some(8),
+            _ => None,
+        })
         && digits_from(start + 2, base) > 0
     {
         let end = start + 2 + digits_from(start + 2, base);
@@ -555,6 +565,7 @@ mod tests {
     }
 
     #[test]
+    #[rustfmt::skip]
     fn sums() {
         for (line, want) in [
             ("18 * 1.21", "21.78"), ("0.1 + 0.2", "0.3"), ("1.1*1.1", "1.21"), ("19.99 * 3", "59.97"), ("100/3", "33.3333333333"), ("1/3*3", "1"),
@@ -583,9 +594,19 @@ mod tests {
     #[test]
     fn sums_without_an_answer() {
         for (line, part) in [
-            ("1/0", "divided by 0"), ("5 % 0", "divided by 0"), ("0^-1", "divided by 0"), ("sqrt(-1)", "real number"), ("(-8)^0.5", "real number"),
-            ("9^9^9^9", "too large"), ("200!", "too large"), ("2.5!", "whole number"), ("ln(0)", "above 0"), ("tan(90°)", "tangent"),
-            ("1.5+1 in hex", "whole numbers"), ("1e999999999999 * 2", "-"), ("gcd(1.5, 2)", "whole numbers"),
+            ("1/0", "divided by 0"),
+            ("5 % 0", "divided by 0"),
+            ("0^-1", "divided by 0"),
+            ("sqrt(-1)", "real number"),
+            ("(-8)^0.5", "real number"),
+            ("9^9^9^9", "too large"),
+            ("200!", "too large"),
+            ("2.5!", "whole number"),
+            ("ln(0)", "above 0"),
+            ("tan(90°)", "tangent"),
+            ("1.5+1 in hex", "whole numbers"),
+            ("1e999999999999 * 2", "-"),
+            ("gcd(1.5, 2)", "whole numbers"),
         ] {
             assert!(answer(line).contains(part), "{line}: {}", answer(line));
         }
@@ -594,9 +615,10 @@ mod tests {
     #[test]
     fn other_lines_are_no_sums() {
         for line in [
-            "", " ", "7zip", "e", "x", "pi", "42", "-5", "1,234", "50%", "firefox", "0ad", "2048", "1password", "4k video", "7-zip", "c++", "g++", "x-plane",
-            "e-mail", "max", "sin", "sqrt()", "3.5.1", "10.0.0.1", "10.0.0.1 + 1", "2 3", "1 23 + 1", "2026-12-24", "24/12/2026", "hello + 1", "()", "(", ")", "+", "1 +", "1 + ) 2", "2e",
-            "3d", "max(1,)", "off", "of", "20 off 50", "in hex", "a in hex", "hex", "$ 1+1", "1 = 1", "0x", "0xfg", "12:30", "5 km", "é", "1..2 + 3", "%", "!", "5 % ",
+            "", " ", "7zip", "e", "x", "pi", "42", "-5", "1,234", "50%", "firefox", "0ad", "2048", "1password", "4k video", "7-zip", "c++",
+            "g++", "x-plane", "e-mail", "max", "sin", "sqrt()", "3.5.1", "10.0.0.1", "10.0.0.1 + 1", "2 3", "1 23 + 1", "2026-12-24",
+            "24/12/2026", "hello + 1", "()", "(", ")", "+", "1 +", "1 + ) 2", "2e", "3d", "max(1,)", "off", "of", "20 off 50", "in hex",
+            "a in hex", "hex", "$ 1+1", "1 = 1", "0x", "0xfg", "12:30", "5 km", "é", "1..2 + 3", "%", "!", "5 % ",
         ] {
             assert_eq!(answer(line), "-", "{line}");
         }
@@ -609,12 +631,20 @@ mod tests {
     #[test]
     fn nothing_hangs_or_crashes() {
         let start = std::time::Instant::now();
-        for line in ["(".repeat(100_000), "(".repeat(900), "-".repeat(900) + "1", "2^".repeat(400) + "2", "9!".to_string() + &"!".repeat(900), "sqrt ".repeat(190) + "2"] {
+        for line in [
+            "(".repeat(100_000),
+            "(".repeat(900),
+            "-".repeat(900) + "1",
+            "2^".repeat(400) + "2",
+            "9!".to_string() + &"!".repeat(900),
+            "sqrt ".repeat(190) + "2",
+        ] {
             let _ = sum(&line, true);
         }
         const PIECES: &[&str] = &[
-            "1", "2", "9", "0", ".", ",", " ", "+", "-", "*", "/", "^", "%", "!", "(", ")", "e", "pi", "x", "0x", "f", "of", "off", "mod", "sqrt", "max(", "round(",
-            "°", "²", "170", "1e300", "99999999999999999999999999999999999999", "0.00000000000000000001", "log", "in hex", "=", "é", "gcd(", "lcm(", "170141183460469231731687303715884105727",
+            "1", "2", "9", "0", ".", ",", " ", "+", "-", "*", "/", "^", "%", "!", "(", ")", "e", "pi", "x", "0x", "f", "of", "off", "mod",
+            "sqrt", "max(", "round(", "°", "²", "170", "1e300", "99999999999999999999999999999999999999", "0.00000000000000000001", "log",
+            "in hex", "=", "é", "gcd(", "lcm(", "170141183460469231731687303715884105727",
         ];
         let mut seed = 7u64;
         let mut answers = 0;

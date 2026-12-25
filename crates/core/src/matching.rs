@@ -156,7 +156,14 @@ mod tests {
     fn better_matches_come_first() {
         let texts = Texts::new("LibreOffice Writer", ["Word Processor", "swriter"]);
         let groups = [
-            ("libreoffice writer", EXACT), ("libre", START), ("writer", WORD), ("low", WORD), ("proc", ABOUT), ("fice", INSIDE), ("lrw", SCATTERED), ("ff", LOOSE),
+            ("libreoffice writer", EXACT),
+            ("libre", START),
+            ("writer", WORD),
+            ("low", WORD),
+            ("proc", ABOUT),
+            ("fice", INSIDE),
+            ("lrw", SCATTERED),
+            ("ff", LOOSE),
         ];
         for (text, group) in groups {
             let score = Search::new(text).hit(&texts).unwrap().score;

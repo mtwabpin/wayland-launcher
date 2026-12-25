@@ -370,15 +370,13 @@ fn io_uring_read(path: &str) -> R {
     let (sq, cq, sqes) = (map(4096, 0)?, map(4096, 0x800_0000)?, map(4096, 0x1000_0000)?);
     let at = |base: *mut u8, off: u32| unsafe { base.add(off as usize) as *mut u32 };
     // sq_off: head, tail, ring_mask, ring_entries, flags, dropped, array. cq_off: head, tail, ..., cqes at 5.
-    let (sq_tail, sq_array, cq_tail, cqes) =
-        (at(sq, p[11]), at(sq, p[16]), at(cq, p[21]), at(cq, p[25]));
+    let (sq_tail, sq_array, cq_tail, cqes) = (at(sq, p[11]), at(sq, p[16]), at(cq, p[21]), at(cq, p[25]));
     let submit = |i: u32, sqe: [u64; 8]| -> Result<i32, String> {
         unsafe {
             let slot = i as usize % ENTRIES;
             (sqes as *mut [u64; 8]).add(slot).write_volatile(sqe);
             sq_array.add(slot).write_volatile(slot as u32);
-            (*(sq_tail as *const std::sync::atomic::AtomicU32))
-                .store(i + 1, std::sync::atomic::Ordering::Release);
+            (*(sq_tail as *const std::sync::atomic::AtomicU32)).store(i + 1, std::sync::atomic::Ordering::Release);
         }
         call!("io_uring_enter", SYS_io_uring_enter, ring, 1, 1, 1, 0, 0)?;
         if unsafe { cq_tail.read_volatile() } != i + 1 {

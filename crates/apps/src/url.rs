@@ -17,7 +17,8 @@ pub fn open(env: &Env, terminal: &[String], token: Option<&str>, url: &str) -> R
     let kind = check(url)?;
     let apps = desktop::load(&desktop::find(&data_dirs(env)), &Session::new(env));
     let browser = choose(&defaults(env), &apps, kind, |_| true).ok_or("this link can't be opened: no browser is installed")?;
-    crate::start_app(env, terminal, browser, &browser.exec, Some(Opens::Link(url)), token).map_err(|why| format!("{} couldn't open the link: {why}", browser.name))
+    crate::start_app(env, terminal, browser, &browser.exec, Some(Opens::Link(url)), token)
+        .map_err(|why| format!("{} couldn't open the link: {why}", browser.name))
 }
 
 /// Links come from plugins and from the network, so only what a browser is for goes through: no file:, no other app's scheme, no option of the browser.
@@ -84,7 +85,8 @@ fn lists(env: &Env) -> Vec<PathBuf> {
     dirs.extend(env.dirs("XDG_CONFIG_DIRS", "/etc/xdg"));
     dirs.extend(data_dirs(env).into_iter().map(|d| d.join("applications")));
     let desktops = env.text("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
-    let names: Vec<String> = desktops.split(':').filter(|d| !d.is_empty() && !d.contains('/')).map(|d| format!("{d}-mimeapps.list")).collect();
+    let names: Vec<String> =
+        desktops.split(':').filter(|d| !d.is_empty() && !d.contains('/')).map(|d| format!("{d}-mimeapps.list")).collect();
     dirs.iter().flat_map(|dir| names.iter().map(String::as_str).chain(["mimeapps.list"]).map(|name| dir.join(name))).collect()
 }
 
@@ -98,8 +100,10 @@ mod tests {
     fn only_web_addresses() {
         assert_eq!(check("https://example.org/?q=ü&x=%20#a"), Ok("x-scheme-handler/https"));
         assert_eq!(check("HTTP://example.org"), Ok("x-scheme-handler/http"));
-        for bad in ["", "http", "https://", "file:///etc/passwd", "javascript:x", "--help", " https://a", "https://a b", "https://a\nb", "https://a\u{1b}", "ünicode",
-            "-https://a", "steam://run", "httpsx://a"] {
+        for bad in [
+            "", "http", "https://", "file:///etc/passwd", "javascript:x", "--help", " https://a", "https://a b", "https://a\nb",
+            "https://a\u{1b}", "ünicode", "-https://a", "steam://run", "httpsx://a",
+        ] {
             assert!(check(bad).is_err(), "{bad:?}");
         }
         assert!(check(&format!("https://{}", "a".repeat(20_000))).is_err());
@@ -113,13 +117,19 @@ mod tests {
         fs::create_dir_all(t.path("bin")).unwrap();
         std::os::unix::fs::symlink(&sh, t.path("bin/sh")).unwrap();
         let env = Env(vec![
-            ("HOME".into(), t.path("").into()), ("XDG_DATA_HOME".into(), t.path("own").into()), ("XDG_DATA_DIRS".into(), t.path("none").into()),
-            ("XDG_CONFIG_HOME".into(), t.path("none").into()), ("XDG_CONFIG_DIRS".into(), t.path("none").into()), ("PATH".into(), t.path("bin").into()),
+            ("HOME".into(), t.path("").into()),
+            ("XDG_DATA_HOME".into(), t.path("own").into()),
+            ("XDG_DATA_DIRS".into(), t.path("none").into()),
+            ("XDG_CONFIG_HOME".into(), t.path("none").into()),
+            ("XDG_CONFIG_DIRS".into(), t.path("none").into()),
+            ("PATH".into(), t.path("bin").into()),
             ("OUT".into(), t.path("out").into()),
         ]);
         let url = format!("https://a.example/?q=$(echo${{IFS}}owned>{})", t.path("owned").display());
         for (exec, refused) in [
-            ("sh -c \"echo browser %u >> $OUT\"", true), ("sh -c 'echo browser %u >> $OUT'", true), ("sh -c \"echo browser '%u' >> $OUT\"", true),
+            ("sh -c \"echo browser %u >> $OUT\"", true),
+            ("sh -c 'echo browser %u >> $OUT'", true),
+            ("sh -c \"echo browser '%u' >> $OUT\"", true),
             ("sh -c 'echo browser \"$1\" >> $OUT' sh %u", false),
         ] {
             t.file("own/applications/b.desktop", &format!("[Desktop Entry]\nName=Web\nExec={exec}\nMimeType=x-scheme-handler/https;\n"));
@@ -140,18 +150,30 @@ mod tests {
     fn finds_the_default_browser() {
         let t = Folder::new("url");
         let env = Env(vec![
-            ("HOME".into(), t.path("home").into()), ("XDG_CONFIG_HOME".into(), t.path("config").into()), ("XDG_DATA_HOME".into(), t.path("own").into()),
-            ("XDG_DATA_DIRS".into(), t.path("data").into()), ("XDG_CONFIG_DIRS".into(), t.path("etc").into()), ("PATH".into(), t.path("bin").into()),
+            ("HOME".into(), t.path("home").into()),
+            ("XDG_CONFIG_HOME".into(), t.path("config").into()),
+            ("XDG_DATA_HOME".into(), t.path("own").into()),
+            ("XDG_DATA_DIRS".into(), t.path("data").into()),
+            ("XDG_CONFIG_DIRS".into(), t.path("etc").into()),
+            ("PATH".into(), t.path("bin").into()),
             ("XDG_CURRENT_DESKTOP".into(), "Umbriel:wlroots".into()),
         ]);
         let url = "https://example.org/a?b=1&c='$(x)'";
         assert!(open(&env, &[], None, url).unwrap_err().contains("no browser"));
         let sh = fs::canonicalize("/bin/sh").unwrap().display().to_string();
         for (name, extra) in [("a", ""), ("b", "NoDisplay=true\n"), ("c", ""), ("d", "Hidden=true\n")] {
-            t.script(&format!("bin/{name}"), &format!("#!{sh}\nprintf '%s\\n' {name} \"$@\" > '{0}.tmp'\n{1} '{0}.tmp' '{0}'\n", t.path("out").display(),
-                crate::exec::find("mv", &Env::current().dirs("PATH", "")).unwrap().display()));
-            t.file(&format!("data/applications/{name}.desktop"),
-                &format!("[Desktop Entry]\nName={name}\nExec={name} %u\nMimeType=x-scheme-handler/https;\n{extra}"));
+            t.script(
+                &format!("bin/{name}"),
+                &format!(
+                    "#!{sh}\nprintf '%s\\n' {name} \"$@\" > '{0}.tmp'\n{1} '{0}.tmp' '{0}'\n",
+                    t.path("out").display(),
+                    crate::exec::find("mv", &Env::current().dirs("PATH", "")).unwrap().display()
+                ),
+            );
+            t.file(
+                &format!("data/applications/{name}.desktop"),
+                &format!("[Desktop Entry]\nName={name}\nExec={name} %u\nMimeType=x-scheme-handler/https;\n{extra}"),
+            );
         }
         let opens = |env: &Env| {
             let _ = fs::remove_file(t.path("out"));

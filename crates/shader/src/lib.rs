@@ -106,6 +106,9 @@ pub fn settings<S: AsRef<str>>(header: &Header, pairs: &[S]) -> Result<BTreeMap<
 
 /// "3840x2160"
 pub fn size(text: &str) -> Result<(u32, u32), String> {
-    let (w, h) = text.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).ok_or_else(|| format!("A size looks like 3840x2160, not “{text}”"))?;
+    let (w, h) = text
+        .split_once('x')
+        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+        .ok_or_else(|| format!("A size looks like 3840x2160, not “{text}”"))?;
     if w == 0 || h == 0 || w > 16384 || h > 16384 { Err(format!("{text}: each side can be 1 to 16384 pixels")) } else { Ok((w, h)) }
 }

@@ -161,8 +161,14 @@ pub fn block(kind: &str, args: &Args, plugin: &Plugin, private: bool) -> Result<
         "table" => {
             let empty = json!([]);
             let head = cells(args.get(0).unwrap_or(&empty)).ok_or_else(|| wrong("the head must be a list of texts"))?;
-            let rows = args.get(1).and_then(list).filter(|r| r.len() <= LINES).and_then(|r| r.iter().map(cells).collect::<Option<Vec<_>>>());
-            Block::Table { head, rows: rows.ok_or_else(|| wrong(&format!("the rows must be a list of lists of texts, {LINES} rows and {CELLS} columns at most")))? }
+            let rows =
+                args.get(1).and_then(list).filter(|r| r.len() <= LINES).and_then(|r| r.iter().map(cells).collect::<Option<Vec<_>>>());
+            Block::Table {
+                head,
+                rows: rows.ok_or_else(|| {
+                    wrong(&format!("the rows must be a list of lists of texts, {LINES} rows and {CELLS} columns at most"))
+                })?,
+            }
         }
         "list" => Block::List(items_of(args.get(0).unwrap_or(&Value::Null), plugin, private).map_err(|e| wrong(&e))?),
         _ => return Err(format!("there is no block “{}”", clean(kind))),
@@ -222,7 +228,17 @@ fn items(v: &Value, plugin: &str, name: &str, may: &Permissions, private: bool) 
     };
     let make = |v: &Value| {
         let r: Row = match plain(v) {
-            Some(title) => Row { title, subtitle: String::new(), id: String::new(), score: None, run: None, copy: None, open: None, data: None, more: None },
+            Some(title) => Row {
+                title,
+                subtitle: String::new(),
+                id: String::new(),
+                score: None,
+                run: None,
+                copy: None,
+                open: None,
+                data: None,
+                more: None,
+            },
             None => object(v)?,
         };
         let title = clean(&r.title);
@@ -273,7 +289,13 @@ mod tests {
         assert_eq!((i.title.as_str(), i.score, i.subtitle.as_str()), ("Firefox", 900, "Plug"));
         assert_eq!(i.action, Action::Activate(json!({ "plugin": "p", "do": { "run": ["todo", "&& $ rm"] } })));
         assert_eq!(one(json!("just text")).unwrap()[0].title, "just text");
-        for bad in [json!({ "title": "x", "run": "todo" }), json!({ "title": "x", "fill": "$ rm" }), json!({ "title": "x", "copy": "a", "open": "b" }), json!({ "copy": "a" }), json!(null)] {
+        for bad in [
+            json!({ "title": "x", "run": "todo" }),
+            json!({ "title": "x", "fill": "$ rm" }),
+            json!({ "title": "x", "copy": "a", "open": "b" }),
+            json!({ "copy": "a" }),
+            json!(null),
+        ] {
             assert!(one(bad.clone()).is_err(), "{bad}");
         }
         // How sure Enter has to be, and what a result is, the host decides alone.

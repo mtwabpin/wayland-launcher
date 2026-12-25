@@ -356,8 +356,11 @@ impl Worker {
                 return Err(End::TimeLimit);
             }
             let ms = left.map_or(-1, |l| l.as_micros().div_ceil(1000) as c_int);
-            let mut fds = [(self.sock.as_raw_fd(), events), (wake.fd.as_raw_fd(), libc::POLLIN)]
-                .map(|(fd, events)| libc::pollfd { fd, events, revents: 0 });
+            let mut fds = [(self.sock.as_raw_fd(), events), (wake.fd.as_raw_fd(), libc::POLLIN)].map(|(fd, events)| libc::pollfd {
+                fd,
+                events,
+                revents: 0,
+            });
             // SAFETY: `fds` has the two entries that the call is told of. It writes to their `revents`.
             if unsafe { libc::poll(fds.as_mut_ptr(), 2, ms) } > 0 {
                 if fds[1].revents != 0 {
@@ -420,7 +423,9 @@ fn kill(process: &OwnedFd) -> End {
     unsafe {
         let mut info: libc::siginfo_t = std::mem::zeroed();
         libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, null::<c_void>(), 0);
-        while libc::waitid(libc::P_PIDFD, fd as libc::id_t, &mut info, libc::WEXITED) < 0 && Error::last_os_error().raw_os_error() == Some(libc::EINTR) {}
+        while libc::waitid(libc::P_PIDFD, fd as libc::id_t, &mut info, libc::WEXITED) < 0
+            && Error::last_os_error().raw_os_error() == Some(libc::EINTR)
+        {}
         let status = info.si_status();
         if info.si_code == libc::CLD_EXITED { End::Exit(status) } else { End::Signal(status) }
     }

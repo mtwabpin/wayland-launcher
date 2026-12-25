@@ -83,7 +83,9 @@ impl Session {
 
     fn do_it(&self, name: &str, out: &Output) -> Result<(), String> {
         match name {
-            "logout" => self.login::<()>(async |bus| bus.call(SESSION, "Terminate", &()).await).map(|()| out.text("Asked the session to end")),
+            "logout" => {
+                self.login::<()>(async |bus| bus.call(SESSION, "Terminate", &()).await).map(|()| out.text("Asked the session to end"))
+            }
             "reboot" => self.power("Reboot", "restart", out),
             _ => self.power("PowerOff", "switch off", out),
         }
@@ -240,7 +242,8 @@ impl Session {
             .collect();
         let active: String = properties.get("ActiveProfile").unwrap_or_default();
         if text.is_empty() {
-            let item = |name: &String| Item { title: readable(name), ..row("profile", name, if *name == active { "in use" } else { "" }.into()) };
+            let item =
+                |name: &String| Item { title: readable(name), ..row("profile", name, if *name == active { "in use" } else { "" }.into()) };
             out.block(Block::List(known.iter().map(item).collect()));
             return Ok(());
         }
@@ -440,7 +443,8 @@ mod tests {
 
     fn login(bus: &TestBus, can: &'static str, busy: bool, backlight: PathBuf) -> (zbus::Connection, Asked) {
         let asked = Asked::default();
-        let (manager, session) = (Login { can, busy, asked: asked.clone() }, LoginSession { backlight, locked: false, asked: asked.clone() });
+        let (manager, session) =
+            (Login { can, busy, asked: asked.clone() }, LoginSession { backlight, locked: false, asked: asked.clone() });
         (bus.host(LOGIN, |b| b.serve_at(MANAGER.1, manager).serve_at(SESSION.1, session)), asked)
     }
 
@@ -500,7 +504,10 @@ mod tests {
             assert_eq!(screen.0.enter(&row), Err(OVER.into()), "only once");
             assert!(screen.asked().is_empty());
         }
-        assert_eq!(screen.0.run("poweroff tomorrow", Source::User).state, State::Failed("“poweroff” takes nothing after it. Write poweroff".into()));
+        assert_eq!(
+            screen.0.run("poweroff tomorrow", Source::User).state,
+            State::Failed("“poweroff” takes nothing after it. Write poweroff".into())
+        );
         screen.runs("poweroff now");
         let kept = screen.0.0.history(100);
         assert!(kept.contains(&"poweroff".into()) && !kept.iter().any(|l| l.ends_with("now")), "{kept:?}");
@@ -633,10 +640,19 @@ mod tests {
             assert!(asked.lock().unwrap().is_empty());
         }
         let bus = TestBus::start();
-        assert_eq!(run(&Session::new(&bus.buses()), "suspend").unwrap_err(), "The login service (systemd-logind) isn't available on this computer");
-        assert_eq!(run(&Session::new(&bus.buses()), "battery").unwrap_err(), "The battery service (UPower) isn't available on this computer");
+        assert_eq!(
+            run(&Session::new(&bus.buses()), "suspend").unwrap_err(),
+            "The login service (systemd-logind) isn't available on this computer"
+        );
+        assert_eq!(
+            run(&Session::new(&bus.buses()), "battery").unwrap_err(),
+            "The battery service (UPower) isn't available on this computer"
+        );
         assert!(run(&Session::new(&bus.buses()), "profile").unwrap_err().ends_with("isn't available on this computer"));
-        assert_eq!(run(&Session::new(&Buses::current()), "lock").unwrap_err(), "The login service (systemd-logind) can't be reached: there is no message bus");
+        assert_eq!(
+            run(&Session::new(&Buses::current()), "lock").unwrap_err(),
+            "The login service (systemd-logind) can't be reached: there is no message bus"
+        );
     }
 
     #[test]
@@ -771,6 +787,9 @@ mod tests {
         assert_eq!(run(&session, "profile").unwrap(), "Power saver\nBalanced\nPerformance");
         assert_eq!(run(&session, "profile power").unwrap(), "Power profile: Power saver");
         assert_eq!(run(&session, "profile \"performance\"").unwrap(), "Power profile: Performance");
-        assert_eq!(run(&session, "profile turbo").unwrap_err(), "There is no power profile “turbo”. There are: power-saver, balanced, performance");
+        assert_eq!(
+            run(&session, "profile turbo").unwrap_err(),
+            "There is no power profile “turbo”. There are: power-saver, balanced, performance"
+        );
     }
 }

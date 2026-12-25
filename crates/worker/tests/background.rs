@@ -113,7 +113,11 @@ fn saving() {
     std::fs::write(away.join("main.lua"), "command('work', function() return 'new' end)\nx.y = 1").unwrap();
     let (why, e) = by_itself(&l);
     assert!(why == "it was saved" && matches!(&e.state, State::Failed(t) if t.starts_with("Work: main.lua:2:")), "{e:?}");
-    std::fs::write(away.join("main.lua"), "command('work', function() return 'new' end)\ncommand('more', function() exec('sleep', { 10 }) end)").unwrap();
+    std::fs::write(
+        away.join("main.lua"),
+        "command('work', function() return 'new' end)\ncommand('more', function() exec('sleep', { 10 }) end)",
+    )
+    .unwrap();
     quiet(&l);
     assert_eq!(l.text("work"), "new");
     // Editors save beside the file and rename it. A new command is there at once.
@@ -146,7 +150,12 @@ fn saving() {
     }
 
     // A plugin that somebody copies into the folder is there, and asks.
-    write(&l.dir.join("launcher/plugins/copied"), "copied", "[[command]]\nname = 'copied'\n", &[("main.js", "command('copied', () => 'yes')")]);
+    write(
+        &l.dir.join("launcher/plugins/copied"),
+        "copied",
+        "[[command]]\nname = 'copied'\n",
+        &[("main.js", "command('copied', () => 'yes')")],
+    );
     std::thread::sleep(Duration::from_millis(400));
     assert!(l.asks("copied") && l.error("copied").contains("needs your permission first"));
 }
@@ -156,7 +165,11 @@ fn saving() {
 fn switched_off_while_running() {
     let l = Launcher::new(folder(), Http::default());
     let lua = "command('spin', function() while true do end end) on('opened', function() log('hello') end) command('fine', function() return 'fine' end)";
-    l.install("busy", "events = ['opened']\n[search]\nprefix = 'b'\n[[command]]\nname = 'spin'\n[[command]]\nname = 'fine'\n", &[("main.lua", lua)]);
+    l.install(
+        "busy",
+        "events = ['opened']\n[search]\nprefix = 'b'\n[[command]]\nname = 'spin'\n[[command]]\nname = 'fine'\n",
+        &[("main.lua", lua)],
+    );
     l.text("plugin allow busy");
     assert_eq!(l.text("fine"), "fine");
     let spin = l.engine.submit("spin").unwrap();
@@ -173,7 +186,15 @@ fn switched_off_while_running() {
     quiet(&l);
     for text in ["busy", "b x", "weather"] {
         let n = l.engine.search(text);
-        assert!(l.wait(|e| if let Event::Results { search, items, .. } = e && *search == n { Some(items.is_empty()) } else { None }));
+        assert!(l.wait(|e| {
+            if let Event::Results { search, items, .. } = e
+                && *search == n
+            {
+                Some(items.is_empty())
+            } else {
+                None
+            }
+        }));
     }
     // And on again.
     l.engine.set_config(Config::default());

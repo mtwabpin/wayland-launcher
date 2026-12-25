@@ -45,8 +45,17 @@ fn no_room_for_threads() {
     let (tell, told) = channel();
     let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Some_(tell))]);
     let item = Item {
-        id: String::new(), title: "Thing".into(), subtitle: String::new(), icon: Icon::None, kind: Kind::App, matched: vec![], score: 0,
-        action: Action::Activate(Value::Null), more: vec![], choice: Default::default(), provider: "some".into(),
+        id: String::new(),
+        title: "Thing".into(),
+        subtitle: String::new(),
+        icon: Icon::None,
+        kind: Kind::App,
+        matched: vec![],
+        score: 0,
+        action: Action::Activate(Value::Null),
+        more: vec![],
+        choice: Default::default(),
+        provider: "some".into(),
     };
     let page = Page { provider: "some".into(), ..Page::default() };
     let before = getrlimit(Resource::Nproc);

@@ -8,7 +8,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const LINES: [&str; 9] = [
-    "xyzzy", "xyzzy one two", "help && xyzzy", "xyzzy | calc", "calc 1 && typo xyzzy", "help|xyzzy", "help \"xyzzy", "help xyzzy &&", "calc 1 && && help xyzzy",
+    "xyzzy", "xyzzy one two", "help && xyzzy", "xyzzy | calc", "calc 1 && typo xyzzy", "help|xyzzy", "help \"xyzzy", "help xyzzy &&",
+    "calc 1 && && help xyzzy",
 ];
 
 fn everything(folder: &Path, word: &str) -> Vec<PathBuf> {
@@ -43,7 +44,10 @@ fn launcher() {
     let finished = |line: &str| {
         let id = engine.submit(line).unwrap();
         loop {
-            if let Event::Entry(e) = events.recv_blocking().unwrap() && e.id == id && e.state != State::Running {
+            if let Event::Entry(e) = events.recv_blocking().unwrap()
+                && e.id == id
+                && e.state != State::Running
+            {
                 assert_eq!(e.input, line, "the window shows it");
                 return matches!(e.state, State::Failed(_));
             }
@@ -78,10 +82,21 @@ fn they_never_reach_the_disk() {
     }
     fs::write(home.join("config/launcher/config.toml"), "[aliases]\ntypo = 'hlep'\n").unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args(["they_never_reach_the_disk", "--exact", "--nocapture"]).env_clear().env("UNKNOWN_LAUNCHER", "1").env("WAYLAND_DISPLAY", "unknown");
+    command
+        .args(["they_never_reach_the_disk", "--exact", "--nocapture"])
+        .env_clear()
+        .env("UNKNOWN_LAUNCHER", "1")
+        .env("WAYLAND_DISPLAY", "unknown");
     for (name, dir) in [
-        ("HOME", ""), ("TMPDIR", ""), ("XDG_RUNTIME_DIR", "run"), ("XDG_CONFIG_DIRS", "etc"), ("XDG_DATA_DIRS", "etc"), ("XDG_CONFIG_HOME", "config"),
-        ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache"),
+        ("HOME", ""),
+        ("TMPDIR", ""),
+        ("XDG_RUNTIME_DIR", "run"),
+        ("XDG_CONFIG_DIRS", "etc"),
+        ("XDG_DATA_DIRS", "etc"),
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_STATE_HOME", "state"),
+        ("XDG_CACHE_HOME", "cache"),
     ] {
         command.env(name, home.join(dir));
     }

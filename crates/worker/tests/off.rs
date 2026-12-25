@@ -4,7 +4,10 @@ mod common;
 use common::{Launcher, Web, folder, wait, write};
 use launcher_core::State;
 use launcher_plugins::{Http, testing};
-use std::sync::{Arc, atomic::{AtomicBool, Ordering::SeqCst}};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering::SeqCst},
+};
 
 const ROUNDS: usize = 10;
 
@@ -14,7 +17,12 @@ const RIGHTS: &str = "[search]\nwhy = 'x'\n[permissions]\ninternet = { hosts = [
 fn launcher(id: &str, code: &str, http: Http) -> Launcher {
     let l = Launcher::bare(folder(), http);
     write(&l.dir.join("code").join(id), id, RIGHTS, &[("main.lua", code)]);
-    write(&l.dir.join("code/other"), "other", "[[command]]\nname = 'other'\n", &[("main.lua", "command('other', function() return 'here' end)")]);
+    write(
+        &l.dir.join("code/other"),
+        "other",
+        "[[command]]\nname = 'other'\n",
+        &[("main.lua", "command('other', function() return 'here' end)")],
+    );
     l.text(&format!("plugin add {}", l.dir.join("code/other").display()));
     l.text("plugin allow other");
     l

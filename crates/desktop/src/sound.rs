@@ -39,7 +39,9 @@ impl Sound {
     fn ask(&self, args: &[&str]) -> Result<String, String> {
         let command: Vec<&str> = self.wpctl.iter().map(String::as_str).chain(args.iter().copied()).collect();
         program::run(&command, PATIENCE).map_err(|failed| match failed {
-            Failed::Missing => "The launcher controls sound through the program wpctl, a part of WirePlumber, and it isn't installed".into(),
+            Failed::Missing => {
+                "The launcher controls sound through the program wpctl, a part of WirePlumber, and it isn't installed".into()
+            }
             Failed::Said(why) if why.contains("connect to PipeWire") => "PipeWire, which plays the sound, isn't running".into(),
             Failed::Said(why) => format!("wpctl can't do this: {why}"),
         })
@@ -84,11 +86,14 @@ impl Sound {
                 return Err(if side == Side::Output { "There is no sound output" } else { "There is no microphone" }.into());
             }
             devices.sort_by_key(|d| !d.chosen);
-            let about = |d: &Device| [if d.chosen { "in use, " } else { "" }, &if d.muted { "muted".into() } else { format!("{} %", d.volume) }].concat();
+            let about = |d: &Device| {
+                [if d.chosen { "in use, " } else { "" }, &if d.muted { "muted".into() } else { format!("{} %", d.volume) }].concat()
+            };
             out.block(Block::List(devices.iter().map(|d| row(command, &d.name, about(d))).collect()));
             return Ok(());
         }
-        let found = called(&devices, |d| &d.name, name).ok_or_else(|| format!("Nothing here is called “{name}”. “{command}” lists what there is"))?;
+        let found = called(&devices, |d| &d.name, name)
+            .ok_or_else(|| format!("Nothing here is called “{name}”. “{command}” lists what there is"))?;
         self.ask(&["set-default", &found.id.to_string()])?;
         // PipeWire changes over a moment later, or not at all when the launcher runs with limited rights.
         let mut tries = 0..10;
@@ -201,7 +206,8 @@ Settings
 
     /// A pretended wpctl that writes down what it is asked.
     fn sound(log: &Log, status: &str, answer: &str) -> Sound {
-        let script = format!("echo \"$*\" >> '{0}'; [ $1 = status ] && cat <<'END' && exit\n{status}\nEND\n:; {answer}", log.path().display());
+        let script =
+            format!("echo \"$*\" >> '{0}'; [ $1 = status ] && cat <<'END' && exit\n{status}\nEND\n:; {answer}", log.path().display());
         Sound { wpctl: ["sh", "-c", &script, "wpctl"].map(String::from).into() }
     }
 
@@ -233,7 +239,9 @@ Settings
         let log = Log::new();
         let not_there = Sound { wpctl: vec!["/nowhere/wpctl".into()] };
         assert!(run(&not_there, "volume").unwrap_err().contains("wpctl, a part of WirePlumber, and it isn't installed"));
-        let broken = Sound { wpctl: ["sh", "-c", "echo 'E 12:00 noise' >&2; echo 'Could not connect to PipeWire' >&2; exit 2"].map(String::from).into() };
+        let broken = Sound {
+            wpctl: ["sh", "-c", "echo 'E 12:00 noise' >&2; echo 'Could not connect to PipeWire' >&2; exit 2"].map(String::from).into(),
+        };
         assert_eq!(run(&broken, "volume").unwrap_err(), "PipeWire, which plays the sound, isn't running");
         assert_eq!(run(&sound(&log, "Audio", ""), "volume").unwrap_err(), "There is no sound output");
         assert_eq!(run(&sound(&log, STATUS, "echo no >&2; exit 3"), "volume 5").unwrap_err(), "wpctl can't do this: no");

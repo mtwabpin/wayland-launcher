@@ -30,6 +30,8 @@ pub fn run(command: &[&str], patience: Duration) -> Result<String, Failed> {
     };
     match child.wait().map_err(said)?.success() {
         true => Ok(text),
-        false => Err(Failed::Said(errors.lines().chain(text.lines()).rfind(|l| !l.trim().is_empty()).unwrap_or("it gives no reason").trim().into())),
+        false => Err(Failed::Said(
+            errors.lines().chain(text.lines()).rfind(|l| !l.trim().is_empty()).unwrap_or("it gives no reason").trim().into(),
+        )),
     }
 }

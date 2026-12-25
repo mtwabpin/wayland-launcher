@@ -23,9 +23,9 @@ pub mod theme;
 mod turn;
 pub mod watch;
 
-pub use engine::{Engine, Event};
 pub use commands::Commands;
 pub use database::Database;
+pub use engine::{Engine, Event};
 pub use entry::{Block, Entry, EntryId, Line, Source, Span, State, Tone};
 pub use item::{Action, Choice, Icon, Item, Kind};
 pub use page::{Page, PageEvent};

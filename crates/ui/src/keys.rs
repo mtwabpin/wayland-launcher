@@ -122,7 +122,9 @@ impl Keys {
         let late = |time| wait.recv_timeout(time).is_err();
         // A surface that comes after the window would also take the keyboard from it. So once it is on its way, it is worth a longer wait.
         if late(FIRST) && (!taken.swap(true, Relaxed) || late(4 * FIRST)) {
-            launcher_core::complain("the window opens without waiting any longer for the keyboard. A click beside it won't hide it this time");
+            launcher_core::complain(
+                "the window opens without waiting any longer for the keyboard. A click beside it won't hide it this time",
+            );
         }
         self.grabs.fetch_add(1, Relaxed); // Not before: a window that opens meanwhile may lie below.
     }
@@ -478,7 +480,14 @@ impl Cover {
 }
 
 impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
-    fn event(state: &mut State, layer: &ZwlrLayerSurfaceV1, event: zwlr_layer_surface_v1::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
+    fn event(
+        state: &mut State,
+        layer: &ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<State>,
+    ) {
         let Some(i) = state.covers.iter().position(|c| c.layer == *layer) else { return };
         match event {
             zwlr_layer_surface_v1::Event::Configure { serial, width, height } => {
@@ -591,9 +600,18 @@ impl Dispatch<ZxdgOutputV1, u32> for State {
 }
 
 impl Dispatch<WlRegistry, GlobalListContents> for State {
-    fn event(state: &mut State, registry: &WlRegistry, event: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<State>) {
+    fn event(
+        state: &mut State,
+        registry: &WlRegistry,
+        event: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<State>,
+    ) {
         match event {
-            wl_registry::Event::Global { name, interface, version } if interface == WlOutput::interface().name => state.plugged(registry, name, version),
+            wl_registry::Event::Global { name, interface, version } if interface == WlOutput::interface().name => {
+                state.plugged(registry, name, version)
+            }
             wl_registry::Event::GlobalRemove { name } => state.unplugged(name),
             _ => {}
         }

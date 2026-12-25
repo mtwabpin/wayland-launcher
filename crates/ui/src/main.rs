@@ -15,9 +15,9 @@ mod wanted;
 mod wayland;
 
 use gpui_kit::{QuitMode, layer_shell::KeyboardInteractivity, prelude::*};
-use launcher_core::{Engine, Event, NAME};
 use icons::Icons;
 use keys::{Found, Keys};
+use launcher_core::{Engine, Event, NAME};
 use panel::Panel;
 use std::io::Write;
 use std::sync::atomic::AtomicBool;
@@ -143,7 +143,9 @@ fn main() {
         _ => None,
     };
     let wanted = Arc::new(AtomicBool::new(args.show));
-    if args.show && let Some(keys) = &keys {
+    if args.show
+        && let Some(keys) = &keys
+    {
         keys.grab();
         // Whoever started us types as soon as we listen.
         let (ready, wait) = std::sync::mpsc::sync_channel(1);
@@ -230,7 +232,13 @@ fn main() {
 
 /// Looks at the events on a thread of its own before the window gets them, so that a busy window can't delay taking the keyboard.
 /// Toggle becomes Show or Hide on the way, and Reveal becomes Show.
-fn on_time(events: async_channel::Receiver<Event>, engine: Arc<Engine>, wanted: Arc<AtomicBool>, keys: Option<Keys>, icons: Icons) -> queue::Receiver {
+fn on_time(
+    events: async_channel::Receiver<Event>,
+    engine: Arc<Engine>,
+    wanted: Arc<AtomicBool>,
+    keys: Option<Keys>,
+    icons: Icons,
+) -> queue::Receiver {
     let (to, out) = queue::new(engine.unseen());
     std::thread::spawn(move || {
         while let Ok(event) = events.recv_blocking() {

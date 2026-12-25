@@ -154,7 +154,9 @@ impl Inner {
         if names().any(|name| known.get(name) != icons.get(name)) {
             self.publish(apps.iter().cloned(), &icons);
         }
-        if old != icons && let Err(e) = icons::remember(&self.icons, &icons) {
+        if old != icons
+            && let Err(e) = icons::remember(&self.icons, &icons)
+        {
             complain(format!("can't save where the icons are in {}: {e}", self.icons.display()));
         }
         *found = now; // Only now: if something goes wrong before, the next look tries again.
@@ -270,7 +272,8 @@ impl Inner {
             }
         };
         let terminal = lock(&self.terminal).clone();
-        start_app(&self.env, &terminal, app, exec, None, activation.token.as_deref()).map_err(|why| format!("{what} couldn't start: {why}"))?;
+        start_app(&self.env, &terminal, app, exec, None, activation.token.as_deref())
+            .map_err(|why| format!("{what} couldn't start: {why}"))?;
         // Without room for another thread this start isn't counted. The app is running, and that is what matters.
         let (me, id) = (self.clone(), app.id.clone());
         let _ = std::thread::Builder::new().spawn(move || {
@@ -288,7 +291,14 @@ pub fn child_environment(dir: &Path) -> Vec<(OsString, OsString)> {
 }
 
 /// Runs an Exec line of an app.
-fn start_app(ours: &Env, terminal: &[String], app: &App, exec: &str, opens: Option<exec::Opens>, token: Option<&str>) -> Result<(), String> {
+fn start_app(
+    ours: &Env,
+    terminal: &[String],
+    app: &App,
+    exec: &str,
+    opens: Option<exec::Opens>,
+    token: Option<&str>,
+) -> Result<(), String> {
     let file = app.file.to_string_lossy();
     let mut args = exec::expand(exec, &exec::Fields { icon: &app.icon, name: &app.name, file: &file, opens })?;
     let path = ours.dirs("PATH", "");
@@ -319,7 +329,9 @@ fn explain(failed: start::Failed, program: &Path, dir: &Path) -> String {
         start::Failed::Folder(e) if e.kind() == ErrorKind::NotFound => format!("its folder {} doesn't exist", dir.display()),
         start::Failed::Folder(e) => format!("its folder {} can't be used ({e})", dir.display()),
         // The file was there a moment ago, so this is about what it needs to run.
-        start::Failed::Program(e) if e.kind() == ErrorKind::NotFound => format!("{program} needs a program loader or interpreter that isn't installed"),
+        start::Failed::Program(e) if e.kind() == ErrorKind::NotFound => {
+            format!("{program} needs a program loader or interpreter that isn't installed")
+        }
         start::Failed::Program(e) if e.raw_os_error() == Some(libc::ENOEXEC) => format!("{program} isn't made for this system"),
         start::Failed::Program(e) => format!("{program}: {e}"),
     }
@@ -418,8 +430,13 @@ mod tests {
     fn apps(t: &Folder) -> Apps {
         let dir = |name: &str| t.path(name).into_os_string();
         let env = [
-            ("HOME", dir("home")), ("XDG_DATA_HOME", dir("own")), ("XDG_DATA_DIRS", [dir("one"), dir("two"), dir("one")].join(":".as_ref())),
-            ("PATH", dir("bin")), ("XDG_CONFIG_HOME", dir("config")), ("XDG_CONFIG_DIRS", dir("none")), ("DESKTOP_STARTUP_ID", "old".into()),
+            ("HOME", dir("home")),
+            ("XDG_DATA_HOME", dir("own")),
+            ("XDG_DATA_DIRS", [dir("one"), dir("two"), dir("one")].join(":".as_ref())),
+            ("PATH", dir("bin")),
+            ("XDG_CONFIG_HOME", dir("config")),
+            ("XDG_CONFIG_DIRS", dir("none")),
+            ("DESKTOP_STARTUP_ID", "old".into()),
             ("XDG_CURRENT_DESKTOP", "umbriel".into()),
         ];
         std::fs::create_dir_all(t.path("home")).unwrap();
@@ -505,11 +522,16 @@ mod tests {
     }
 
     #[test]
+    #[rustfmt::skip]
     fn knows_whose_window_it_is() {
         let t = Folder::new("windows");
         for (id, name, rest) in [
-            ("org.mozilla.firefox", "Firefox", "Exec=a\nIcon=fox"), ("code", "Editor", "Exec=a\nStartupWMClass=Code - OSS"), ("Calc", "Calculator", "Exec=a"),
-            ("org.a.viewer", "Viewer A", "Exec=a"), ("helper", "Helper", "Exec=a\nNoDisplay=true"), ("hidden", "Hidden", "Exec=a\nHidden=true"),
+            ("org.mozilla.firefox", "Firefox", "Exec=a\nIcon=fox"),
+            ("code", "Editor", "Exec=a\nStartupWMClass=Code - OSS"),
+            ("Calc", "Calculator", "Exec=a"),
+            ("org.a.viewer", "Viewer A", "Exec=a"),
+            ("helper", "Helper", "Exec=a\nNoDisplay=true"),
+            ("hidden", "Hidden", "Exec=a\nHidden=true"),
             ("wrapped", "Wrapped", "Exec=a\nStartupWMClass=calc"),
         ] {
             entry(&t, &format!("one/applications/{id}.desktop"), name, rest);
@@ -541,7 +563,14 @@ mod tests {
         let crash = std::thread::scope(|s| {
             let hold = || {
                 let inner = &apps.0;
-                let _held = (lock(&inner.found), lock(&inner.apps), lock(&inner.helpers), lock(&inner.memory), lock(&inner.saving), lock(&inner.terminal));
+                let _held = (
+                    lock(&inner.found),
+                    lock(&inner.apps),
+                    lock(&inner.helpers),
+                    lock(&inner.memory),
+                    lock(&inner.saving),
+                    lock(&inner.terminal),
+                );
                 panic!("on purpose");
             };
             s.spawn(hold).join()
@@ -603,7 +632,8 @@ mod tests {
                 continue;
             }
             let said = wait(&out);
-            let fds: Vec<_> = said.lines().filter(|l| l.contains(" -> ") && !l.contains("bin/show")).map(|l| l.rsplit(' ').next().unwrap()).collect();
+            let fds: Vec<_> =
+                said.lines().filter(|l| l.contains(" -> ") && !l.contains("bin/show")).map(|l| l.rsplit(' ').next().unwrap()).collect();
             assert_eq!(fds, ["/dev/null"; 3], "{free}");
             std::fs::remove_file(&out).unwrap();
             started += 1;
@@ -636,7 +666,9 @@ mod tests {
         let best = |text: &str| {
             let search = engine.search(text);
             loop {
-                if let launcher_core::Event::Results { search: s, items, whole: true } = events.recv_blocking().unwrap() && s == search {
+                if let launcher_core::Event::Results { search: s, items, whole: true } = events.recv_blocking().unwrap()
+                    && s == search
+                {
                     break items[0].id.clone();
                 }
             }
@@ -668,7 +700,9 @@ mod tests {
         // Through the engine, as the window does it.
         let search = engine.search("a & $(b)");
         let items = loop {
-            if let launcher_core::Event::Results { search: s, items, .. } = events.recv_blocking().unwrap() && s == search {
+            if let launcher_core::Event::Results { search: s, items, .. } = events.recv_blocking().unwrap()
+                && s == search
+            {
                 break items;
             }
         };
@@ -679,7 +713,10 @@ mod tests {
         // A line that nobody knows is never sent, however it gets here.
         let id = engine.submit("what's new?").unwrap();
         let end = loop {
-            if let launcher_core::Event::Entry(e) = events.recv_blocking().unwrap() && e.id == id && e.state != launcher_core::State::Running {
+            if let launcher_core::Event::Entry(e) = events.recv_blocking().unwrap()
+                && e.id == id
+                && e.state != launcher_core::State::Running
+            {
                 break e;
             }
         };
@@ -720,7 +757,9 @@ mod tests {
             while lists.last().is_none_or(|l| l != ready) {
                 let start = Instant::now();
                 match events.try_recv() {
-                    Ok(launcher_core::Event::Results { items, .. }) if !items.is_empty() => lists.push(items.into_iter().map(|i| i.icon).collect()),
+                    Ok(launcher_core::Event::Results { items, .. }) if !items.is_empty() => {
+                        lists.push(items.into_iter().map(|i| i.icon).collect())
+                    }
                     _ => std::thread::sleep(Duration::from_millis(1)),
                 }
                 assert!(start.elapsed() < Duration::from_secs(5) && lists.len() < 10, "{lists:?}");
@@ -770,8 +809,14 @@ mod tests {
         // A command by name doesn't choose one of them silently. By id it does.
         let list = apps.0.apps();
         let named = |text: &str| apps.0.named(&list, text, false).map(|r| r.app.id.as_str());
-        assert_eq!(named("Firefox"), Err("there are several apps called Firefox. Name one by its id: aaa.desktop, org.mozilla.firefox.desktop".into()));
-        assert_eq!((named("aaa"), named("org.mozilla.firefox"), named("other")), (Ok("aaa.desktop"), Ok("org.mozilla.firefox.desktop"), Ok("other.desktop")));
+        assert_eq!(
+            named("Firefox"),
+            Err("there are several apps called Firefox. Name one by its id: aaa.desktop, org.mozilla.firefox.desktop".into())
+        );
+        assert_eq!(
+            (named("aaa"), named("org.mozilla.firefox"), named("other")),
+            (Ok("aaa.desktop"), Ok("org.mozilla.firefox.desktop"), Ok("other.desktop"))
+        );
         // Once one of them is hidden, the name is clear again.
         apps.0.change(|m| assert!(m.hidden.insert("aaa.desktop".into()))).unwrap();
         let list = apps.0.apps();
@@ -874,8 +919,20 @@ mod tests {
         let out = witness(&t, "bin/show");
         // A systemd that takes note of whether the program was still held back. The process is a copy of ours until then.
         let (sh, readlink) = (std::fs::canonicalize("/bin/sh").unwrap(), tool("readlink"));
-        t.script("bin/busctl", &format!("#!{}\nfor p; do case $last in 1) {readlink} /proc/$p/exe >> '{}' ;; esac; last=$p; done; exit 1\n", sh.display(), t.path("held").display()));
-        entry(&t, "one/applications/show.desktop", "Show \"$HOME\"", "Icon=pic\nExec=show \"a  b\" ; $(x) %U %c %i 100%%\nActions=two;\n[Desktop Action two]\nName=Two\nExec=show two");
+        t.script(
+            "bin/busctl",
+            &format!(
+                "#!{}\nfor p; do case $last in 1) {readlink} /proc/$p/exe >> '{}' ;; esac; last=$p; done; exit 1\n",
+                sh.display(),
+                t.path("held").display()
+            ),
+        );
+        entry(
+            &t,
+            "one/applications/show.desktop",
+            "Show \"$HOME\"",
+            "Icon=pic\nExec=show \"a  b\" ; $(x) %U %c %i 100%%\nActions=two;\n[Desktop Action two]\nName=Two\nExec=show two",
+        );
         let apps = apps(&t);
         apps.opened();
         let item = apps.search(&Query::new("show")).remove(0);
@@ -892,7 +949,8 @@ mod tests {
         assert_eq!(lines("arg:")[1..], ["a  b", ";", "$(x)", "Show \"$HOME\"", "--icon", "pic", "100%"]);
         assert_eq!(lines("cwd:"), [std::fs::canonicalize(t.path("home")).unwrap().to_str().unwrap()]);
         assert!(said.contains("XDG_ACTIVATION_TOKEN=") && said.contains("token-1") && !said.contains("old"), "{said}");
-        let fds: Vec<_> = said.lines().filter(|l| l.contains(" -> ") && !l.contains("bin/show")).map(|l| l.rsplit(' ').next().unwrap()).collect();
+        let fds: Vec<_> =
+            said.lines().filter(|l| l.contains(" -> ") && !l.contains("bin/show")).map(|l| l.rsplit(' ').next().unwrap()).collect();
         assert_eq!(fds, ["/dev/null"; 3]);
         let status = |name: &str| lines("stat:").iter().find_map(|l| l.strip_prefix(name)).unwrap().trim().to_string();
         // The shell of the script ignores SIGQUIT (4) by itself.
@@ -966,8 +1024,13 @@ mod tests {
         t.script("bin/noloader", "#!/nowhere/interpreter\n");
         t.script("bin/garbage", "\u{1}\u{2}garbage");
         for (name, rest) in [
-            ("missing", "Exec=not-there"), ("full", "Exec=/nowhere/x"), ("data", "Exec=/etc/passwd"), ("loader", "Exec=noloader"),
-            ("garbage", "Exec=garbage"), ("folder", "Exec=garbage\nPath=/nowhere/at all"), ("term", "Exec=garbage\nTerminal=true"),
+            ("missing", "Exec=not-there"),
+            ("full", "Exec=/nowhere/x"),
+            ("data", "Exec=/etc/passwd"),
+            ("loader", "Exec=noloader"),
+            ("garbage", "Exec=garbage"),
+            ("folder", "Exec=garbage\nPath=/nowhere/at all"),
+            ("term", "Exec=garbage\nTerminal=true"),
         ] {
             entry(&t, &format!("one/applications/{name}.desktop"), name, rest);
         }
@@ -977,13 +1040,22 @@ mod tests {
             ("missing", "missing couldn't start: the program not-there isn't installed"),
             ("full", "full couldn't start: the program /nowhere/x isn't installed"),
             ("data", "data couldn't start: /etc/passwd isn't a program"),
-            ("loader", "interpreter that isn't installed"), ("garbage", "isn't made for this system"),
-            ("folder", "its folder /nowhere/at all doesn't exist"), ("term", "Set one with `terminal` in the settings"), ("../x", "no longer installed"),
+            ("loader", "interpreter that isn't installed"),
+            ("garbage", "isn't made for this system"),
+            ("folder", "its folder /nowhere/at all doesn't exist"),
+            ("term", "Set one with `terminal` in the settings"),
+            ("../x", "no longer installed"),
         ] {
             let error = apps.activate(&json!({ "app": format!("{id}.desktop") }), &Activation::default()).unwrap_err();
             assert!(error.ends_with(said), "{id}: {error}");
         }
-        for data in [json!(null), json!(3), json!({ "app": ["missing.desktop"] }), json!({ "exec": "sh" }), json!({ "app": "missing.desktop", "action": "x" })] {
+        for data in [
+            json!(null),
+            json!(3),
+            json!({ "app": ["missing.desktop"] }),
+            json!({ "exec": "sh" }),
+            json!({ "app": "missing.desktop", "action": "x" }),
+        ] {
             assert!(apps.activate(&data, &Activation::default()).is_err());
         }
         assert!(!t.path("state/apps.json").exists()); // What didn't start isn't counted.
@@ -1001,7 +1073,10 @@ mod tests {
         let say = |line: &str| {
             let id = engine.submit(line).unwrap();
             loop {
-                if let launcher_core::Event::Entry(e) = events.recv_blocking().unwrap() && e.id == id && e.state != launcher_core::State::Running {
+                if let launcher_core::Event::Entry(e) = events.recv_blocking().unwrap()
+                    && e.id == id
+                    && e.state != launcher_core::State::Running
+                {
                     return (e.state == launcher_core::State::Done, e.text());
                 }
             }
@@ -1036,7 +1111,11 @@ mod tests {
 
         good(&more("web two", "Hide"));
         assert_eq!((titles(&apps, "two").len(), good("apps"), good("unhide")), (0, "Mail\nWeb".into(), "Web Two".into()));
-        assert!(bad("pin web two").contains("is hidden") && bad("unhide web").contains("isn't hidden") && bad("hide nonsense").contains("No app fits"));
+        assert!(
+            bad("pin web two").contains("is hidden")
+                && bad("unhide web").contains("isn't hidden")
+                && bad("hide nonsense").contains("No app fits")
+        );
         assert!(good(&format!("{}Net Zwei\u{7}", more("web", "Rename…"))).contains("called Net Zwei"));
         assert_eq!((titles(&apps, "zwei"), titles(&apps, "web")), (vec!["Net Zwei".to_string()], vec!["Net Zwei".into()]));
 
@@ -1060,7 +1139,9 @@ mod tests {
             panic!("shows {last:?} and not {wanted:?}");
         };
         shows(&["Mail"]);
-        for (line, after) in [("rename mail Post", &["Post"][..]), ("hide mail", &[]), ("unhide mail", &["Post"]), ("rename mail", &["Mail"])] {
+        for (line, after) in
+            [("rename mail Post", &["Post"][..]), ("hide mail", &[]), ("unhide mail", &["Post"]), ("rename mail", &["Mail"])]
+        {
             engine.submit(line).unwrap();
             shows(after);
         }
@@ -1080,7 +1161,11 @@ mod tests {
         assert!(wait(&out).contains("arg:"));
         settle(&apps);
         assert_eq!(apps.search(&Query::new("open we"))[0].title, "Web");
-        assert!(bad("open mail").contains("program a isn't installed") && bad("open file:///etc/passwd").contains("Only http") && bad("open https://a.example").contains("no browser"));
+        assert!(
+            bad("open mail").contains("program a isn't installed")
+                && bad("open file:///etc/passwd").contains("Only http")
+                && bad("open https://a.example").contains("no browser")
+        );
     }
 
     /// Reads the real folders of this machine, changes nothing and starts nothing: `cargo test -p launcher-apps real -- --ignored --nocapture`
@@ -1099,7 +1184,12 @@ mod tests {
         time("load", &mut || apps.opened());
         time("look again", &mut || apps.opened());
         let all = apps.0.apps();
-        println!("{} files, {} apps, {} with an icon", lock(&apps.0.found).as_ref().unwrap().0.len(), all.len(), all.iter().filter(|r| matches!(r.icon, Icon::File(_))).count());
+        println!(
+            "{} files, {} apps, {} with an icon",
+            lock(&apps.0.found).as_ref().unwrap().0.len(),
+            all.len(),
+            all.iter().filter(|r| matches!(r.icon, Icon::File(_))).count()
+        );
         for r in all.iter().filter(|r| !matches!(r.icon, Icon::File(_))) {
             println!("  no icon file: {} wants {:?}", r.app.id, r.app.icon);
         }
@@ -1112,7 +1202,10 @@ mod tests {
         }
         for text in ["", "f", "fire", "ff", "vsc", "term", "files", "set", "code"] {
             time(text, &mut || drop(apps.search(&Query::new(text))));
-            println!("  {:?}", apps.search(&Query::new(text)).iter().take(6).map(|i| format!("{} {}", i.score, i.title)).collect::<Vec<_>>());
+            println!(
+                "  {:?}",
+                apps.search(&Query::new(text)).iter().take(6).map(|i| format!("{} {}", i.score, i.title)).collect::<Vec<_>>()
+            );
         }
     }
 }

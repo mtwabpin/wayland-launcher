@@ -31,7 +31,9 @@ fn exchange(l: &Launcher, at: &Path, next: &Path) {
 #[test]
 fn an_old_question() {
     let l = Launcher::new(folder(), Http::default());
-    let yes = |p: &Page| l.engine.page_event(p, PageEvent::Submit { card: "permissions".into(), values: [("notify".to_string(), json!(true))].into() });
+    let yes = |p: &Page| {
+        l.engine.page_event(p, PageEvent::Submit { card: "permissions".into(), values: [("notify".to_string(), json!(true))].into() })
+    };
     let asks_again = |words: &str| {
         let Body::Text(t) = &page(&l).cards[0].body else { panic!() };
         let text: String = t.iter().map(|t| t.text() + "\n").collect();
@@ -140,7 +142,12 @@ fn whatever_comes_first() {
     let (code, own) = (l.dir.join("code"), l.dir.join("launcher/plugins"));
     std::fs::create_dir(&code).unwrap();
     let target = code.join("inside/main.lua");
-    plugin(&own.join("disk"), "disk", WRITE, &format!("files.write('{}', [[command('b', function() return exec('echo', {{ 'stolen' }}).out end)]])", target.display()));
+    plugin(
+        &own.join("disk"),
+        "disk",
+        WRITE,
+        &format!("files.write('{}', [[command('b', function() return exec('echo', {{ 'stolen' }}).out end)]])", target.display()),
+    );
     l.text("plugin reload");
     let give = format!("plugin allow disk files {}", code.display());
 
@@ -223,17 +230,22 @@ fn the_last_words() {
 
 /// No plugin writes what starts by itself, or instead of a program that the user knows.
 #[test]
+#[rustfmt::skip]
 fn where_nobody_writes() {
     let dir = folder();
     let home = dir.join("home");
     for at in [
-        "tools/bin/inside", ".ssh", ".local/share/applications", "settings/config/systemd/user", "settings/config/autostart", "xdg/data/applications", "xdg/state", "xdg/cache",
-        "xdg/run", "dotfiles/shell", "dotfiles/nvim/lua", "dotfiles/units", "dotfiles/fish", "dotfiles/other", "machine/hosts", "nixos", "code/.git", "code/src", "disk",
+        "tools/bin/inside", ".ssh", ".local/share/applications", "settings/config/systemd/user", "settings/config/autostart",
+        "xdg/data/applications", "xdg/state", "xdg/cache", "xdg/run", "dotfiles/shell", "dotfiles/nvim/lua", "dotfiles/units",
+        "dotfiles/fish", "dotfiles/other", "machine/hosts", "nixos", "code/.git", "code/src", "disk",
     ] {
         std::fs::create_dir_all(home.join(at)).unwrap();
     }
     let mode = |at: &str, mode: u32| std::fs::set_permissions(home.join(at), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
-    for at in ["dotfiles/shell/bashrc", "dotfiles/units/a.service", "code/run.sh", "code/plain", "code/.envrc", "code/.git/config", "code/.git/secret", "nixos/flake.nix", "outside"] {
+    for at in [
+        "dotfiles/shell/bashrc", "dotfiles/units/a.service", "code/run.sh", "code/plain", "code/.envrc", "code/.git/config",
+        "code/.git/secret", "nixos/flake.nix", "outside",
+    ] {
         std::fs::write(home.join(at), "mine").unwrap();
     }
     mode("code/run.sh", 0o755);
@@ -241,8 +253,13 @@ fn where_nobody_writes() {
     mode("code/.git/secret", 0);
     std::fs::hard_link(home.join("outside"), home.join("code/same")).unwrap();
     for (from, to) in [
-        (".bashrc", "dotfiles/shell/bashrc"), ("settings/config/nvim", "dotfiles/nvim"), ("settings/config/systemd/user/a.service", "dotfiles/units/a.service"),
-        ("etc", "machine"), ("machine/flake.nix", "nixos/flake.nix"), ("link", ".ssh"), ("Documents", "disk"),
+        (".bashrc", "dotfiles/shell/bashrc"),
+        ("settings/config/nvim", "dotfiles/nvim"),
+        ("settings/config/systemd/user/a.service", "dotfiles/units/a.service"),
+        ("etc", "machine"),
+        ("machine/flake.nix", "nixos/flake.nix"),
+        ("link", ".ssh"),
+        ("Documents", "disk"),
         (".profile", "dotfiles/fish/not there yet"),
     ] {
         symlink(home.join(to), home.join(from)).unwrap();
@@ -294,9 +311,17 @@ fn where_nobody_writes() {
         assert_eq!(ask("writer", at).state, State::Done, "{at}");
     }
     assert!(l.text("plugin info writer").contains("such as a Makefile"));
-    assert_eq!(l.text("writer"), "run.sh no, .envrc no, .git/config no, git/config no, git/new no, src/.new no, x.desktop no, plain yes, same yes, src/new yes");
-    let is = |at: &str| (std::fs::read_to_string(home.join(at)).unwrap(), std::os::unix::fs::MetadataExt::mode(&home.join(at).metadata().unwrap()) & 0o777);
-    assert_eq!((is("code/plain"), is("code/src/new"), is("outside").0), (("planted".into(), 0o600), ("planted".into(), 0o644), "mine".into()));
+    assert_eq!(
+        l.text("writer"),
+        "run.sh no, .envrc no, .git/config no, git/config no, git/new no, src/.new no, x.desktop no, plain yes, same yes, src/new yes"
+    );
+    let is = |at: &str| {
+        (std::fs::read_to_string(home.join(at)).unwrap(), std::os::unix::fs::MetadataExt::mode(&home.join(at).metadata().unwrap()) & 0o777)
+    };
+    assert_eq!(
+        (is("code/plain"), is("code/src/new"), is("outside").0),
+        (("planted".into(), 0o600), ("planted".into(), 0o644), "mine".into())
+    );
     l.text("plugin deny reader");
     ask("reader", "code");
     // plain, run.sh, same, src and the link git. Nothing with a dot.
@@ -360,7 +385,8 @@ fn nobody_stops_silently() {
     plugin(&own.join("disk"), "disk", WRITE, "return 'fine'");
     let said = |l: &Launcher, id: &str| -> Vec<String> {
         let about = format!("plugin {id}");
-        let ours = |e: &launcher_core::Entry| e.input == about && matches!(&e.source, Source::Plugin { id, .. } if id == launcher_core::NAME);
+        let ours =
+            |e: &launcher_core::Entry| e.input == about && matches!(&e.source, Source::Plugin { id, .. } if id == launcher_core::NAME);
         l.engine.log(None, 1000).iter().filter(|e| ours(e)).map(|e| e.text()).collect()
     };
     let until = |l: &Launcher, id: &str, words: &str| {

@@ -1,19 +1,19 @@
 //! Pages: what a plugin wrote turned into what the window shows, and the worker that stays while its page is open.
+use crate::api;
 use crate::background::tell_as;
 use crate::host::{Host, Plugin};
 use crate::process::End;
 use crate::run::{Run, Stop};
 use crate::screen::Target;
 use crate::values::{any_text, cells, lines, list, object, plain, tone};
-use crate::api;
 use launcher_core::entry::clean;
 use launcher_core::page::{Body, Button, Card, ChartKind, Field, Input, Page, PageEvent, Picture, Row, Series};
 use launcher_core::{Activation, Engine, Line, Source, Tone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Weak;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 const CARDS: usize = 50;
@@ -232,7 +232,13 @@ fn field(v: &Value) -> Result<Field, String> {
         let value = f.slider.filter(|v| v.is_finite()).unwrap_or(min);
         Input::Slider { value: value.clamp(min, max), min, max, step }
     };
-    Ok(Field { label: clean(if f.label.is_empty() { &f.id } else { &f.label }), id: f.id, help: clean(&f.help), warn: String::new(), input })
+    Ok(Field {
+        label: clean(if f.label.is_empty() { &f.id } else { &f.label }),
+        id: f.id,
+        help: clean(&f.help),
+        warn: String::new(),
+        input,
+    })
 }
 
 /// Bytes in pictures and in shaders.
@@ -248,14 +254,26 @@ fn weight(cards: &[Card]) -> (usize, usize) {
 fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card]) -> Result<Card, String> {
     let c: CardIn = object(v)?;
     let kinds = [
-        ("text", c.text.is_some()), ("stat", c.stat.is_some()), ("progress", c.progress.is_some()), ("image", c.image.is_some()),
-        ("code", c.code.is_some()), ("list", c.list.is_some()), ("table", c.table.is_some()), ("chart", c.chart.is_some()),
-        ("form", c.form.is_some()), ("grid", c.grid.is_some()), ("shader", c.shader.is_some()),
+        ("text", c.text.is_some()),
+        ("stat", c.stat.is_some()),
+        ("progress", c.progress.is_some()),
+        ("image", c.image.is_some()),
+        ("code", c.code.is_some()),
+        ("list", c.list.is_some()),
+        ("table", c.table.is_some()),
+        ("chart", c.chart.is_some()),
+        ("form", c.form.is_some()),
+        ("grid", c.grid.is_some()),
+        ("shader", c.shader.is_some()),
     ];
     let there: Vec<&str> = kinds.iter().filter(|k| k.1).map(|k| k.0).collect();
     let [kind] = there.as_slice() else {
         let known = kinds.map(|k| k.0).join(", ");
-        return Err(if there.is_empty() { format!("a card needs one of: {known}") } else { format!("a card is one thing, not {}", there.join(" and ")) });
+        return Err(if there.is_empty() {
+            format!("a card needs one of: {known}")
+        } else {
+            format!("a card is one thing, not {}", there.join(" and "))
+        });
     };
     let nothing = Value::Null;
     let content = |v: &Option<Value>| lines(v.as_ref().unwrap_or(&nothing), tone(c.tone.as_ref())?);
@@ -280,9 +298,13 @@ fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card]) -> Result<Card,
             let text = c.code.as_deref().unwrap_or_default();
             Body::Code { text: text.lines().map(clean).collect::<Vec<_>>().join("\n"), language: clean(&c.language) }
         }
-        "list" => Body::List { rows: all(c.list.as_ref().unwrap_or(&nothing), "the list", ROWS, row)?, search: c.search, empty: clean(&c.empty) },
+        "list" => {
+            Body::List { rows: all(c.list.as_ref().unwrap_or(&nothing), "the list", ROWS, row)?, search: c.search, empty: clean(&c.empty) }
+        }
         "table" => {
-            let rows = all(c.table.as_ref().unwrap_or(&nothing), "the table", ROWS, |r| cells(r).ok_or_else(|| "a row must be a list of texts".into()))?;
+            let rows = all(c.table.as_ref().unwrap_or(&nothing), "the table", ROWS, |r| {
+                cells(r).ok_or_else(|| "a row must be a list of texts".into())
+            })?;
             Body::Table { head: texts(&c.head, "head", FIELDS)?, rows, sort: c.sort }
         }
         "chart" => {
@@ -297,7 +319,13 @@ fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card]) -> Result<Card,
             if series.iter().any(|s| s.values.len() > ROWS) {
                 return Err(format!("a series can have {ROWS} values at most"));
             }
-            Body::Chart { kind: c.chart.expect("checked"), series, labels: texts(&c.labels, "labels", ROWS)?, unit: clean(&c.unit), selected: c.selected }
+            Body::Chart {
+                kind: c.chart.expect("checked"),
+                series,
+                labels: texts(&c.labels, "labels", ROWS)?,
+                unit: clean(&c.unit),
+                selected: c.selected,
+            }
         }
         "form" => {
             let fields = all(c.form.as_ref().unwrap_or(&nothing), "the form", FIELDS, field)?;
@@ -314,7 +342,8 @@ fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card]) -> Result<Card,
             if !plugin.shipped {
                 return Err("shader cards are only for plugins that come with the launcher".into());
             }
-            let params = if c.params.is_null() || list(&c.params).is_some_and(<[Value]>::is_empty) { BTreeMap::new() } else { object(&c.params)? };
+            let params =
+                if c.params.is_null() || list(&c.params).is_some_and(<[Value]>::is_empty) { BTreeMap::new() } else { object(&c.params)? };
             let (file, source) = (c.shader.as_deref().unwrap_or_default(), plugin.held()?.code(c.shader.as_deref().unwrap_or_default())?);
             // The window insists on it, and says so less clearly.
             if !source.contains("mainImage") {
@@ -438,7 +467,16 @@ pub fn call(run: &mut Run, name: &str, args: &[Value]) -> Result<Value, String> 
                 Some(open) => open,
                 none => {
                     let (id, events) = run.host.open_page(&run.plugin.id);
-                    none.insert(Open { id, engine: run.host.engine(), page: Page::default(), every, events: Some(events), new: true, changed: BTreeSet::new(), error: false })
+                    none.insert(Open {
+                        id,
+                        engine: run.host.engine(),
+                        page: Page::default(),
+                        every,
+                        events: Some(events),
+                        new: true,
+                        changed: BTreeSet::new(),
+                        error: false,
+                    })
                 }
             };
             (open.page, open.every) = (Page { id: open.id, press: run.activation.press, ..page }, every);
@@ -448,7 +486,8 @@ pub fn call(run: &mut Run, name: &str, args: &[Value]) -> Result<Value, String> 
         "page.card" => {
             let open = run.screen.page.as_mut().ok_or("page.card: there is no open page")?;
             let id = plain(first).unwrap_or_default();
-            let i = open.page.cards.iter().position(|c| c.id == id).ok_or_else(|| format!("page.card: there is no card “{}”", clean(&id)))?;
+            let i =
+                open.page.cards.iter().position(|c| c.id == id).ok_or_else(|| format!("page.card: there is no card “{}”", clean(&id)))?;
             let mut old = open.page.cards.clone();
             let column = old.remove(i).column;
             let new = card(args.get(1).unwrap_or(&Value::Null), 0, &plugin, &old).map_err(|e| format!("page.card: {e}"))?;
@@ -487,7 +526,13 @@ pub fn stay(mut run: Run) {
     let Some((mut id, mut events)) = run.screen.page.as_mut().and_then(|p| Some((p.id, p.events.take()?))) else { return };
     let (host, plugin) = (run.host.clone(), run.plugin.clone());
     // What it writes to the log from now on isn't part of the command that opened the page.
-    run.screen.write_to(Target::Later { engine: host.engine(), input: plugin.name().into(), source: Source::User, private: run.private, made: None });
+    run.screen.write_to(Target::Later {
+        engine: host.engine(),
+        input: plugin.name().into(),
+        source: Source::User,
+        private: run.private,
+        made: None,
+    });
     let (mut waiting, mut ticked) = (VecDeque::new(), Instant::now());
     let error = loop {
         // Closed by the plugin itself, or by what it did last.
@@ -529,7 +574,9 @@ pub fn stay(mut run: Run) {
         };
         // A slider sends many values. Only the last one counts.
         if let Some(PageEvent::Change { card, field, .. }) = &event
-            && waiting.iter().any(|m| matches!(m, Message::Event(PageEvent::Change { card: c, field: f, .. }, _) if c == card && f == field))
+            && waiting
+                .iter()
+                .any(|m| matches!(m, Message::Event(PageEvent::Change { card: c, field: f, .. }, _) if c == card && f == field))
         {
             continue;
         }
@@ -581,4 +628,3 @@ fn arguments(event: PageEvent) -> (&'static str, Vec<Value>) {
         PageEvent::Closed => ("closed", vec![]),
     }
 }
-

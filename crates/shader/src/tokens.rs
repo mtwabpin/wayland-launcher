@@ -52,9 +52,8 @@ pub fn tokens(source: &str) -> Vec<Token<'_>> {
     out
 }
 
-const SIGNS: [&str; 22] = [
-    "<<=", ">>=", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "==", "!=", "<=", ">=", "&&", "||", "^^", "<<", ">>", "##",
-];
+const SIGNS: [&str; 22] =
+    ["<<=", ">>=", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "==", "!=", "<=", ">=", "&&", "||", "^^", "<<", ">>", "##"];
 
 fn word(b: &[u8]) -> usize {
     b.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap_or(b.len())
@@ -83,8 +82,8 @@ pub fn is_name(text: &str) -> bool {
 }
 
 const TYPES: [&str; 20] = [
-    "float", "int", "uint", "bool", "vec2", "vec3", "vec4", "ivec2", "ivec3", "ivec4", "uvec2", "uvec3", "uvec4", "bvec2", "bvec3", "bvec4", "mat2",
-    "mat3", "mat4", "void",
+    "float", "int", "uint", "bool", "vec2", "vec3", "vec4", "ivec2", "ivec3", "ivec4", "uvec2", "uvec3", "uvec4", "bvec2", "bvec3",
+    "bvec4", "mat2", "mat3", "mat4", "void",
 ];
 
 /// Names the shader defines itself outside any function. The launcher must not declare them again. `all` are its words without macros.
@@ -140,7 +139,9 @@ mod tests {
 
     #[test]
     fn knows_what_a_shader_declares() {
-        let t = texts("const float scale = 2., other = f(3.);\nfloat dim(vec2 fg){ float accent = 1.; return accent; }\nvec3 list[2];\nvoid main(){}");
+        let t = texts(
+            "const float scale = 2., other = f(3.);\nfloat dim(vec2 fg){ float accent = 1.; return accent; }\nvec3 list[2];\nvoid main(){}",
+        );
         let mut d: Vec<_> = declared(&t).into_iter().collect();
         d.sort();
         assert_eq!(d, ["dim", "list", "main", "other", "scale"]);

@@ -33,8 +33,15 @@ unsafe impl GlobalAlloc for Counted {
 
 fn order(size: (u32, u32), at: f64) -> Order {
     Order {
-        shader: "".into(), size, params: BTreeMap::new(), values: BTreeMap::new(), photo: None, look: Look::from(&Theme::default()), at: Some(at),
-        hour: Some(9.0), transparent: false,
+        shader: "".into(),
+        size,
+        params: BTreeMap::new(),
+        values: BTreeMap::new(),
+        photo: None,
+        look: Look::from(&Theme::default()),
+        at: Some(at),
+        hour: Some(9.0),
+        transparent: false,
     }
 }
 
@@ -56,7 +63,9 @@ fn pixels(s: &Studio, text: &str, photo: Option<&Photo>, o: &Order) -> Result<Ve
 fn shaders_of_android() {
     // SAFETY: this is the only test in this program, and nothing else runs yet.
     unsafe {
-        for (name, value) in [("LIBGL_ALWAYS_SOFTWARE", "1"), ("GALLIUM_DRIVER", "llvmpipe"), ("LP_NUM_THREADS", "2"), ("MESA_SHADER_CACHE_DISABLE", "1")] {
+        for (name, value) in
+            [("LIBGL_ALWAYS_SOFTWARE", "1"), ("GALLIUM_DRIVER", "llvmpipe"), ("LP_NUM_THREADS", "2"), ("MESA_SHADER_CACHE_DISABLE", "1")]
+        {
             std::env::set_var(name, value);
         }
     }
@@ -85,7 +94,10 @@ fn samples(s: &Studio) {
     assert_eq!(gives("half4 c = half4(0); c.a = 1; c.r += 2 * .5; float x = 1; return x > 0 ? c.r0ba : c;"), [255, 0, 0, 255]);
     assert_eq!(gives("half x = 1; return x.xx01.gbra * max(1, 0);"), [255, 0, 255, 255]);
     assert_eq!(gives("half2x2 m = half2x2(0, 1, 1, 0); float2 v = m * float2(1, 0) * 1; return v.xy01;"), [0, 255, 0, 255]);
-    assert_eq!(gives("float a[2] = float[2](1, 0); int n = 1; n = min(n * 2, 1); return half4(a[n], a[0], pow(1, 2), 1);"), [0, 255, 255, 255]);
+    assert_eq!(
+        gives("float a[2] = float[2](1, 0); int n = 1; n = min(n * 2, 1); return half4(a[n], a[0], pow(1, 2), 1);"),
+        [0, 255, 255, 255]
+    );
     // The functions that only Android has.
     assert_eq!(gives("return half4(saturate(half2(-1, 7)), saturate(2), 1);"), [0, 255, 255, 255]);
     assert_eq!(gives("return half4(toLinearSrgb(half3(.5)), 1);"), [55, 55, 55, 255]);
@@ -93,7 +105,9 @@ fn samples(s: &Studio) {
     assert_eq!(gives("return half4(unpremul(half4(.2, .1, 0, .4)).rgb, 1);"), [128, 64, 0, 255]);
     // The colour comes multiplied by its alpha, and the theme shows through.
     let bg = o.look.colors[0].map(|v| v * 255.0);
-    let near = |got: [u8; 4], want: [f32; 4]| assert!(got.iter().zip(want).all(|(g, w)| (*g as f32 - w).abs() <= 1.0), "{got:?} instead of {want:?}");
+    let near = |got: [u8; 4], want: [f32; 4]| {
+        assert!(got.iter().zip(want).all(|(g, w)| (*g as f32 - w).abs() <= 1.0), "{got:?} instead of {want:?}")
+    };
     near(gives("return half4(.5, 0, 0, .5);"), [127.5 + bg[0] / 2.0, bg[1] / 2.0, bg[2] / 2.0, 255.0]);
     // Behind a wallpaper there is the colour of the theme, and nothing behind what plays once.
     let page = "uniform shader content; half4 main(float2 p) { return content.eval(p + 100); }";
@@ -106,8 +120,14 @@ fn samples(s: &Studio) {
                   float is(bool x) { return x ? 1 : 0; }\n";
     let is = |what: &str| first(&format!("{inputs}half4 main(float2 p) {{ return half4(is({what})); }}"))[0] == 255;
     for what in [
-        "battery == 1 && charging == 1", "progress > .3 && progress < .7", "seed == 0 && tilt == half2(0)", "wallpaper == 1", "touch == half2(-1) && touchAge > 50",
-        "time == 0", "resolution == half2(8, 4)", "abs(grid.x * cell.x + origin.x * 2 - 8) < .001 && origin.x >= 0",
+        "battery == 1 && charging == 1",
+        "progress > .3 && progress < .7",
+        "seed == 0 && tilt == half2(0)",
+        "wallpaper == 1",
+        "touch == half2(-1) && touchAge > 50",
+        "time == 0",
+        "resolution == half2(8, 4)",
+        "abs(grid.x * cell.x + origin.x * 2 - 8) < .001 && origin.x >= 0",
     ] {
         assert!(is(what), "{what}");
     }
@@ -128,18 +148,26 @@ fn samples(s: &Studio) {
     let photo = s.renderer.photo(&[[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [9, 9, 9, 255]].concat(), (2, 2)).unwrap();
     let picture = "// @image back Photo\nuniform shader back;\nuniform float2 backSize;\nhalf4 main(float2 p) { return half4(back.eval(float2(1.5, .5)).rg, back.eval(float2(.5, 1.5)).b, backSize.x / 2); }";
     assert_eq!(pixels(s, picture, Some(&photo), &o).unwrap()[..4], [0, 255, 255, 255]);
-    assert_eq!(first(&picture.replace("return", "if (backSize.x == 0) return half4(1);\n return")), [255; 4], "without a photo its size is 0");
+    assert_eq!(
+        first(&picture.replace("return", "if (backSize.x == 0) return half4(1);\n return")),
+        [255; 4],
+        "without a photo its size is 0"
+    );
     s.renderer.delete_photo(photo);
 
     // The driver's messages, with the line as it is in the file.
-    let e = pixels(s, "// a\nuniform shader content; // b\nhalf4 main(float2 p) {\n  half4 c = nothere;\n  return c;\n}", None, &o).unwrap_err();
+    let e = pixels(s, "// a\nuniform shader content; // b\nhalf4 main(float2 p) {\n  half4 c = nothere;\n  return c;\n}", None, &o)
+        .unwrap_err();
     assert!(e.contains("test:4:") && e.contains("half4 c = nothere;"), "{e}");
     let e = pixels(s, "\n#define A 1\nhalf4 main(float2 p) { return half4(1); }", None, &o).unwrap_err();
     assert!(e.starts_with("test: line 2: "), "{e}");
     assert!(pixels(s, "// @text\nhalf4 main(float2 p) { return half4(1); }", None, &o).unwrap_err().contains("text on the page behind it"));
 
     // The budget counts here too, also when a file has names like those of the budget.
-    for code in ["while (true) {}", "for (;;) { float _left = 1; }", "int _left = 9; while (true) _left = 9;", "for (int i = 0; i < 9; i++) i--;", "do {} while (p.x > -1);"] {
+    for code in [
+        "while (true) {}", "for (;;) { float _left = 1; }", "int _left = 9; while (true) _left = 9;", "for (int i = 0; i < 9; i++) i--;",
+        "do {} while (p.x > -1);",
+    ] {
         let start = Instant::now();
         assert_eq!(gives(&format!("{code} return half4(1);")), [255; 4], "{code}");
         assert!(start.elapsed() < Duration::from_secs(5), "{code}");
@@ -152,7 +180,11 @@ const TILE: (u32, u32) = (240, 150);
 
 fn files(folder: &Path, out: &mut Vec<PathBuf>) {
     for f in std::fs::read_dir(folder).into_iter().flatten().flatten().map(|f| f.path()) {
-        if f.is_dir() { files(&f, out) } else if f.extension().is_some_and(|e| e == "agsl") { out.push(f) }
+        if f.is_dir() {
+            files(&f, out)
+        } else if f.extension().is_some_and(|e| e == "agsl") {
+            out.push(f)
+        }
     }
 }
 
@@ -160,7 +192,9 @@ fn table(s: &Studio, folder: &Path) {
     let mut all = vec![];
     files(folder, &mut all);
     all.sort();
-    let photo: Vec<u8> = (0..300 * 200).flat_map(|i| [(i % 300 * 255 / 300) as u8, (i / 300 * 255 / 200) as u8, if (i / 20 + i / 6000) % 2 == 0 { 200 } else { 40 }, 255]).collect();
+    let photo: Vec<u8> = (0..300 * 200)
+        .flat_map(|i| [(i % 300 * 255 / 300) as u8, (i / 300 * 255 / 200) as u8, if (i / 20 + i / 6000) % 2 == 0 { 200 } else { 40 }, 255])
+        .collect();
     let photo = s.renderer.photo(&photo, (300, 200)).unwrap();
     let (mut results, mut pictures): (BTreeMap<String, usize>, Vec<Vec<u8>>) = (BTreeMap::new(), vec![]);
     let (mut slowest, mut largest) = ((Duration::ZERO, String::new()), (0, String::new()));
@@ -197,7 +231,13 @@ fn table(s: &Studio, folder: &Path) {
                 }
             }
         };
-        println!("{name:44} {:>8.2} {:>8} {:>8.0}  {group}{}{why}", took.as_secs_f64() * 1e3, memory / 1024, start.elapsed().as_secs_f64() * 1e3, if why.is_empty() { "" } else { ": " });
+        println!(
+            "{name:44} {:>8.2} {:>8} {:>8.0}  {group}{}{why}",
+            took.as_secs_f64() * 1e3,
+            memory / 1024,
+            start.elapsed().as_secs_f64() * 1e3,
+            if why.is_empty() { "" } else { ": " }
+        );
         *results.entry(group.into()).or_default() += 1;
         pictures.push(picture);
     }

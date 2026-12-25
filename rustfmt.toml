@@ -1,0 +1,7 @@
+# `cargo fmt` writes the code this way. Tables that are easier to read by hand have #[rustfmt::skip].
+edition = "2024"
+max_width = 140
+# What fits into a line stays in one.
+use_small_heuristics = "Max"
+# Lists of short texts share lines.
+short_array_element_width_threshold = 60

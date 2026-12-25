@@ -19,7 +19,9 @@ fn launcher() {
     let (engine, events) = launcher_assembly::start().unwrap_or_else(|e| panic!("{e}"));
     drop(std::panic::take_hook()); // Its own hides the messages below.
     engine.opened();
-    for line in ["plugin reload", "plugin allow hello", "plugin enable hello", "hello", "plugin", "plugin new other", "other", "plugin info hello"] {
+    for line in
+        ["plugin reload", "plugin allow hello", "plugin enable hello", "hello", "plugin", "plugin new other", "other", "plugin info hello"]
+    {
         let id = engine.submit(line).unwrap();
         let end = Instant::now() + Duration::from_secs(20);
         loop {
@@ -68,11 +70,18 @@ impl Home {
         std::fs::write(self.0.join("config/launcher/config.toml"), settings).unwrap();
         let _ = std::fs::remove_file(self.0.join("starts"));
         let mut command = Command::new(self.0.join("bin/launcher-ui"));
-        command.args(["nothing_of_a_plugin_runs", "--exact", "--nocapture"]).env_clear().env("OFF_LAUNCHER", "1").env("WAYLAND_DISPLAY", "off");
-        for (name, dir) in [("HOME", ""), ("TMPDIR", ""), ("XDG_RUNTIME_DIR", "run"), ("XDG_CONFIG_DIRS", "etc"), ("XDG_DATA_DIRS", "etc")] {
+        command
+            .args(["nothing_of_a_plugin_runs", "--exact", "--nocapture"])
+            .env_clear()
+            .env("OFF_LAUNCHER", "1")
+            .env("WAYLAND_DISPLAY", "off");
+        for (name, dir) in [("HOME", ""), ("TMPDIR", ""), ("XDG_RUNTIME_DIR", "run"), ("XDG_CONFIG_DIRS", "etc"), ("XDG_DATA_DIRS", "etc")]
+        {
             command.env(name, self.0.join(dir));
         }
-        for (name, dir) in [("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache")] {
+        for (name, dir) in
+            [("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache")]
+        {
             command.env(name, self.0.join(dir));
         }
         let out = command.output().unwrap();

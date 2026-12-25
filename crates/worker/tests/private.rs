@@ -61,7 +61,15 @@ fn kept(space: &str) -> Vec<String> {
     l.engine.page_event(&p, PageEvent::Key("s".into()));
     done("Look");
     l.engine.page_event(&p, PageEvent::Key("f".into()));
-    let p = l.wait(|e| if let Event::Page(p) = e && p.cards.len() == 2 { Some(p.clone()) } else { None });
+    let p = l.wait(|e| {
+        if let Event::Page(p) = e
+            && p.cards.len() == 2
+        {
+            Some(p.clone())
+        } else {
+            None
+        }
+    });
     l.engine.page_event(&p, PageEvent::Closed);
     l.engine.opened();
     let found = l.search(&format!("{space}look xyzzy")).into_iter().find(|i| i.title == "found").unwrap();
@@ -74,7 +82,12 @@ fn kept(space: &str) -> Vec<String> {
 
 fn on_the_disk(l: &Launcher) -> Vec<String> {
     let log: String = l.log.load(None, 10_000).iter().map(|e| format!("{} {} {:?}\n", e.input, e.text(), e.state)).collect();
-    let disk: String = std::fs::read_dir(l.dir.join("launcher")).unwrap().flatten().filter_map(|f| std::fs::read(f.path()).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).collect();
+    let disk: String = std::fs::read_dir(l.dir.join("launcher"))
+        .unwrap()
+        .flatten()
+        .filter_map(|f| std::fs::read(f.path()).ok())
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .collect();
     let mut all: Vec<String> = l.log.history(10_000).iter().map(|h| format!("history: {h}")).filter(|h| h.contains("xyzzy")).collect();
     let words = |text: &str| -> std::collections::BTreeSet<String> {
         text.match_indices("xyzzy").map(|(i, _)| text[i..].chars().take_while(|c| c.is_ascii_lowercase() || *c == '-').collect()).collect()
@@ -89,7 +102,11 @@ fn on_the_disk(l: &Launcher) -> Vec<String> {
 fn nothing_of_a_private_line_stays() {
     let all = kept("");
     println!("{all:#?}");
-    for place in ["history: look xyzzy", "log: xyzzy", "log: xyzzy-row", "log: xyzzy-data", "log: xyzzy-fail", "log: xyzzy-command", "log: xyzzy-said", "log: xyzzy-found", "plugins: xyzzy-command", "plugins: xyzzy-web", "plugins: xyzzy-page", "plugins: xyzzy-searched"] {
+    for place in [
+        "history: look xyzzy", "log: xyzzy", "log: xyzzy-row", "log: xyzzy-data", "log: xyzzy-fail", "log: xyzzy-command",
+        "log: xyzzy-said", "log: xyzzy-found", "plugins: xyzzy-command", "plugins: xyzzy-web", "plugins: xyzzy-page",
+        "plugins: xyzzy-searched",
+    ] {
         assert!(all.iter().any(|a| a == place), "this test doesn't see {place}: {all:?}");
     }
     assert_eq!(kept(" "), Vec::<String>::new());
@@ -107,7 +124,9 @@ fn nothing_that_is_only_typed_stays() {
         l.search("look xyzzy");
     }
     assert_eq!(web.count("/xyzzy-typed"), 1); // Kept in memory, or every key would ask the web again.
-    let failed = |times: usize| l.wait(|e| matches!(e, Event::Entry(e) if matches!(&e.state, State::Failed(t) if t.contains("xyzzy-bad-broke") && t.contains("5 times") == (times == 5))).then_some(()));
+    let failed = |times: usize| {
+        l.wait(|e| matches!(e, Event::Entry(e) if matches!(&e.state, State::Failed(t) if t.contains("xyzzy-bad-broke") && t.contains("5 times") == (times == 5))).then_some(()))
+    };
     for times in 1..=5 {
         l.engine.search("look xyzzy-bad");
         if times == 1 || times == 5 {

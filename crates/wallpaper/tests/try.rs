@@ -30,7 +30,8 @@ fn attempt(text: &str, memory: u64) -> Result<Tried, String> {
 fn code(kind: &str, n: u32) -> String {
     let many = |s: &str| (0..n).map(|i| s.replace('#', &format!("{i}.0"))).collect::<String>();
     let vectors = |s: &str| format!("void mainImage(out vec4 c, in vec2 p) {{ c = vec4(p, p); {} }}", many(s));
-    let matrices = |s: &str| format!("void mainImage(out vec4 c, in vec2 p) {{ mat4 m = mat4(p.x); {} c = m[0] + m[1] + m[2] + m[3]; }}", many(s));
+    let matrices =
+        |s: &str| format!("void mainImage(out vec4 c, in vec2 p) {{ mat4 m = mat4(p.x); {} c = m[0] + m[1] + m[2] + m[3]; }}", many(s));
     match kind {
         // Each calls the one before it twice.
         "tree" => {
@@ -48,12 +49,24 @@ fn code(kind: &str, n: u32) -> String {
         "textures" => vectors("c += texture(photo, c.xy * #);"),
         "pow" => vectors("c = pow(c, c.wzyx * #);"),
         "plain" => vectors("c = c.wzyx * c.x - normalize(c.yzwx + #);"),
-        "arrays" => format!("void mainImage(out vec4 c, in vec2 p) {{ float a[400], b[400]; a[int(p.x)] = p.y; {} c = vec4(b[int(p.y)]); }}", many("b = a; a[int(p.y)] = #;")),
-        "big arrays" => format!("void mainImage(out vec4 c, in vec2 p) {{ float a[1400], b[1400]; a[int(p.x)] = p.y; {} c = vec4(b[int(p.y)]); }}", many("b = a; a[int(p.y)] = #;")),
-        "elements" => format!("void mainImage(out vec4 c, in vec2 p) {{ float a[1400]; {} c = vec4(a[int(p.y)]); }}", many("a[int(p.x * #)] = a[int(p.y * #)];")),
+        "arrays" => format!(
+            "void mainImage(out vec4 c, in vec2 p) {{ float a[400], b[400]; a[int(p.x)] = p.y; {} c = vec4(b[int(p.y)]); }}",
+            many("b = a; a[int(p.y)] = #;")
+        ),
+        "big arrays" => format!(
+            "void mainImage(out vec4 c, in vec2 p) {{ float a[1400], b[1400]; a[int(p.x)] = p.y; {} c = vec4(b[int(p.y)]); }}",
+            many("b = a; a[int(p.y)] = #;")
+        ),
+        "elements" => format!(
+            "void mainImage(out vec4 c, in vec2 p) {{ float a[1400]; {} c = vec4(a[int(p.y)]); }}",
+            many("a[int(p.x * #)] = a[int(p.y * #)];")
+        ),
         "tables" => {
             let numbers: Vec<String> = (0..n).map(|i| format!("{i}.5")).collect();
-            format!("const float t[{n}] = float[{n}]({});\nvoid mainImage(out vec4 c, in vec2 p) {{ c = vec4(t[int(p.x)]); }}", numbers.join(","))
+            format!(
+                "const float t[{n}] = float[{n}]({});\nvoid mainImage(out vec4 c, in vec2 p) {{ c = vec4(t[int(p.x)]); }}",
+                numbers.join(",")
+            )
         }
         "nests" => format!(
             "void mainImage(out vec4 c, in vec2 p) {{ float a[32]; {} c = vec4(a[int(p.y)]); }}",
@@ -79,6 +92,7 @@ fn a_shader_that_needs_too_much_stops_only_its_own_process() {
 
 #[test]
 #[ignore = "for people: it prints a table"]
+#[rustfmt::skip]
 fn table() {
     quiet();
     let print = |kind: &str, n: u32, text: &str, empty: f64| {
@@ -108,5 +122,4 @@ fn table() {
             print(kind, n, &code(kind, n), empty as f64);
         }
     }
-
 }

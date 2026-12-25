@@ -50,7 +50,17 @@ fn id(c: &Choice) -> &str {
 impl State {
     pub fn new(list: Vec<(Entry, Small)>, monitors: Vec<String>, saved: Saved, values: BTreeMap<String, f32>) -> State {
         let mut s = State {
-            pictures: vec![None; list.len()], list, monitors, monitor: None, saved, values, at: 0, sent: 0, changed: BTreeMap::new(), round: 0, message: None,
+            pictures: vec![None; list.len()],
+            list,
+            monitors,
+            monitor: None,
+            saved,
+            values,
+            at: 0,
+            sent: 0,
+            changed: BTreeMap::new(),
+            round: 0,
+            message: None,
         };
         if !s.saved.monitors.is_empty() {
             s.monitor = s.monitors.iter().find(|m| s.saved.wanted(m).is_some()).cloned();
@@ -173,7 +183,9 @@ impl State {
             Choice { photo: None, .. } if e.header.needs_photo => Err("Choose a photo first, in the settings below.".into()),
             _ if e.header.needs_page => Err(NO_PAGE.into()),
             // As the command `wallpaper` does it, so that both mean the same picture.
-            Choice { photo: Some(p), params, .. } if e.id == PHOTO => Ok(Choice { shader: format!("photo:{}", p.display()), params, photo: None }),
+            Choice { photo: Some(p), params, .. } if e.id == PHOTO => {
+                Ok(Choice { shader: format!("photo:{}", p.display()), params, photo: None })
+            }
             c => Ok(c),
         }
     }
@@ -237,8 +249,10 @@ impl State {
             columns: 2,
             cards: vec![self.gallery(), self.about(), self.preview(), self.settings()],
             buttons: vec![
-                button("use", "Use as wallpaper", Tone::Accent), button("image", "Make an image", Tone::Normal),
-                button("desktop", "See the desktop", Tone::Normal), button("reset", "Reset the settings", Tone::Normal),
+                button("use", "Use as wallpaper", Tone::Accent),
+                button("image", "Make an image", Tone::Normal),
+                button("desktop", "See the desktop", Tone::Normal),
+                button("reset", "Reset the settings", Tone::Normal),
                 button("off", "Turn off", Tone::Normal),
             ],
             ..Page::default()
@@ -246,8 +260,11 @@ impl State {
     }
 
     pub fn gallery(&self) -> Card {
-        let tiles = self.list.iter().zip(&self.pictures).map(|((e, _), picture)| {
-            Tile { id: e.id.clone(), title: e.title.clone(), picture: picture.clone(), note: self.note(e) }
+        let tiles = self.list.iter().zip(&self.pictures).map(|((e, _), picture)| Tile {
+            id: e.id.clone(),
+            title: e.title.clone(),
+            picture: picture.clone(),
+            note: self.note(e),
         });
         card("gallery", 0, "", Body::Gallery { tiles: tiles.collect(), selected: Some(self.sent) })
     }
@@ -299,7 +316,9 @@ impl State {
 
     pub fn settings(&self) -> Card {
         let (choice, mut fields) = (self.choice(), vec![]);
-        let mut field = |id: &str, label: &str, help: String, input| fields.push(Field { id: id.into(), label: label.into(), help, warn: String::new(), input });
+        let mut field = |id: &str, label: &str, help: String, input| {
+            fields.push(Field { id: id.into(), label: label.into(), help, warn: String::new(), input })
+        };
         if self.monitors.len() > 1 {
             let options = std::iter::once(EVERY.to_string()).chain(self.monitors.iter().cloned()).collect();
             field("monitor", "Where", String::new(), Input::Choice { value: self.monitor.clone().unwrap_or(EVERY.into()), options });
@@ -313,7 +332,8 @@ impl State {
             for p in &e.header.params {
                 let own = choice.params.get(&p.id);
                 let live = p.follow.as_ref().filter(|_| own.is_none());
-                let value = own.copied().or_else(|| live.and_then(|(value, factor)| Some(self.values.get(value)? * factor))).unwrap_or(p.default);
+                let value =
+                    own.copied().or_else(|| live.and_then(|(value, factor)| Some(self.values.get(value)? * factor))).unwrap_or(p.default);
                 let value = value.clamp(p.min, p.max);
                 let help = live.map(|(value, _)| format!("Follows “{value}” until you change it")).unwrap_or_default();
                 let input = if p.choices.is_empty() {
@@ -324,7 +344,8 @@ impl State {
                 field(&name(&p.id), &p.label, help, input);
             }
             if self.saved.any() {
-                let help = if e.header.animated { format!("Up to {} pictures a second", e.header.fps.unwrap_or(30.0)) } else { String::new() };
+                let help =
+                    if e.header.animated { format!("Up to {} pictures a second", e.header.fps.unwrap_or(30.0)) } else { String::new() };
                 field("animate", "Animate", help, Input::Switch(!self.saved.still));
             }
         }
@@ -399,7 +420,14 @@ mod tests {
     fn broken_values_change_nothing() {
         let mut s = state(&[], Saved::default());
         s.select_id("koi");
-        for (field, value) in [("0/koi/nope", json!(1)), ("0/koi/speed", json!("fast")), ("0/koi/speed", json!(null)), ("", json!(1)), ("0/koi", json!(1)), ("monitor", json!(5))] {
+        for (field, value) in [
+            ("0/koi/nope", json!(1)),
+            ("0/koi/speed", json!("fast")),
+            ("0/koi/speed", json!(null)),
+            ("", json!(1)),
+            ("0/koi", json!(1)),
+            ("monitor", json!(5)),
+        ] {
             assert_eq!(s.change(field, &value), Change::Nothing, "{field} {value}");
         }
         s.change("0/koi/speed", &json!(1e9));
@@ -451,7 +479,10 @@ mod tests {
 
     #[test]
     fn each_monitor_can_have_its_own() {
-        let mut s = state(&["A", "B"], Saved { all: Some(choice("koi", &[])), monitors: [("B".into(), choice("pond", &[]))].into(), ..Saved::default() });
+        let mut s = state(
+            &["A", "B"],
+            Saved { all: Some(choice("koi", &[])), monitors: [("B".into(), choice("pond", &[]))].into(), ..Saved::default() },
+        );
         assert_eq!(notes(&s), [("koi".into(), "On A".into()), ("pond".into(), "On B".into())]);
         assert_eq!((s.monitor(), s.entry().unwrap().id.as_str(), s.in_use()), (Some("A".into()), "koi", true));
         assert_eq!(s.change("monitor", &json!(EVERY)), Change::Monitor);

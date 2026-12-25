@@ -46,8 +46,9 @@ impl Panel {
             Body::Grid(lines) => self.page_grid(lines, width, look).into_any_element(),
             Body::Shader { .. } => {
                 let shader = open.shaders.get(&card.id);
-                let problem =
-                    shader.and_then(|s| s.problem.as_ref()).map(|p| div().mt(px(6.)).text_color(look.dim).child(launcher_core::sentence(p)));
+                let problem = shader
+                    .and_then(|s| s.problem.as_ref())
+                    .map(|p| div().mt(px(6.)).text_color(look.dim).child(launcher_core::sentence(p)));
                 let image = shader.and_then(|s| s.image.clone()).map(|i| img(i).size_full().rounded(px(10.)));
                 let nothing = problem.is_some() && image.is_none();
                 let picture = div().w(px(width)).h(px(shader_height(width))).rounded(px(10.)).bg(soft(look)).children(image);
@@ -75,7 +76,8 @@ impl Panel {
             let picture = open.pictures.get(&picture::tile(card, &tile.id));
             let image = picture.and_then(|p| p.image.clone()).map(|p| img(p).w(px(w)).h(px(h)).rounded(px(7.)));
             let title = div().px(px(2.)).flex().gap(px(6.)).child(div().flex_1().min_w_0().truncate().child(tile.title.clone()));
-            let note = (!tile.note.is_empty()).then(|| div().flex_none().text_size(px(13.)).text_color(look.accent).child(tile.note.clone()));
+            let note =
+                (!tile.note.is_empty()).then(|| div().flex_none().text_size(px(13.)).text_color(look.accent).child(tile.note.clone()));
             // One without a picture is a frame around its note. A grey area is a picture that is on its way.
             let empty = tile.picture.is_none() || picture.is_some_and(|p| p.broken);
             let frame = div().w(px(w)).h(px(h)).mb(px(5.)).rounded(px(7.)).overflow_hidden().flex().items_center().justify_center();

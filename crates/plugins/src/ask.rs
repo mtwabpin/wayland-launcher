@@ -117,7 +117,14 @@ pub fn event(host: &Host, id: u64, question: &Question, event: PageEvent, activa
             // `decide` makes sure that this is still the plugin when the answer counts.
             if shown(&p).as_ref() != Some(&question.shown) {
                 crate::page::close(host, id);
-                return show_with(host, &p, question.line.clone(), activation.press, question.private, Some("The plugin changed while you were reading. Please look again."));
+                return show_with(
+                    host,
+                    &p,
+                    question.line.clone(),
+                    activation.press,
+                    question.private,
+                    Some("The plugin changed while you were reading. Please look again."),
+                );
             }
             match agree(host, &p, &values) {
                 Err(problem) => page(host, &p, id, activation.press, Some(&problem)),
@@ -158,7 +165,8 @@ fn agree(host: &Host, p: &Plugin, values: &BTreeMap<String, Value>) -> Result<()
         (c.on, c.paused, c.failures, c.agreed) = (true, false, 0, Some(m.permissions.clone()));
         // The folders after the first were given with a command; they stay as long as files are allowed and it can do no more with them.
         let fits = |f: &&PathBuf| host.user.fit(&files::existing(f), m.permissions.writes()).is_ok();
-        let more = c.folders.iter().skip(1).filter(|f| !new.contains(&"files") && !folders.contains(f)).filter(fits).cloned().collect::<Vec<_>>();
+        let more =
+            c.folders.iter().skip(1).filter(|f| !new.contains(&"files") && !folders.contains(f)).filter(fits).cloned().collect::<Vec<_>>();
         c.folders = if folders.is_empty() { vec![] } else { folders.into_iter().chain(more).collect() };
     })?;
     manage::refresh(host);

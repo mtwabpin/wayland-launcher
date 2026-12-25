@@ -31,7 +31,17 @@ impl Theme {
     /// The first one is the default.
     pub fn built_in() -> Vec<Theme> {
         let theme = |name: &str, light, [bg, surface, fg, dim, accent, good, warn, error, info]: [u32; 9]| Theme {
-            name: name.into(), light, bg, surface, fg, dim, accent, good, warn, error, info,
+            name: name.into(),
+            light,
+            bg,
+            surface,
+            fg,
+            dim,
+            accent,
+            good,
+            warn,
+            error,
+            info,
         };
         vec![
             theme("gruvbox", false, [0x1d2021, 0x3c3836, 0xfbf1c7, 0xbdae93, 0x8ec07c, 0xb8bb26, 0xfabd2f, 0xfb4934, 0x83a598]),

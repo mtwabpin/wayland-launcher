@@ -57,7 +57,9 @@ impl Room {
                 room.values = room.values.saturating_sub(values(series));
             }
             let (lines, letters) = match &card.body {
-                Body::Text(lines) | Body::Grid(lines) => (lines.len(), lines.iter().flat_map(|l| &l.0).map(|s| s.text.chars().count()).sum()),
+                Body::Text(lines) | Body::Grid(lines) => {
+                    (lines.len(), lines.iter().flat_map(|l| &l.0).map(|s| s.text.chars().count()).sum())
+                }
                 Body::Code { text, .. } => (text.lines().count(), text.chars().count()),
                 _ => (0, 0),
             };
@@ -164,7 +166,10 @@ fn one(card: &mut Card, room: &mut Room) {
         Body::List { rows, empty, .. } => {
             title(empty);
             for row in rows {
-                [&mut row.title, &mut row.subtitle, &mut row.note].into_iter().chain(row.buttons.iter_mut().map(|b| &mut b.label)).for_each(title);
+                [&mut row.title, &mut row.subtitle, &mut row.note]
+                    .into_iter()
+                    .chain(row.buttons.iter_mut().map(|b| &mut b.label))
+                    .for_each(title);
             }
         }
         Body::Table { head, rows, .. } => head.iter_mut().chain(rows.iter_mut().flatten()).for_each(title),
@@ -240,7 +245,9 @@ mod tests {
         };
         // Title, values of each series, number of labels.
         let sizes = |card: &Card| match &card.body {
-            Body::Chart { series, labels, .. } => (card.title.clone(), series.iter().map(|s| s.values.len()).collect::<Vec<_>>(), labels.len()),
+            Body::Chart { series, labels, .. } => {
+                (card.title.clone(), series.iter().map(|s| s.values.len()).collect::<Vec<_>>(), labels.len())
+            }
             _ => unreachable!(),
         };
         let cut = |cards: Vec<Card>| {
@@ -254,7 +261,10 @@ mod tests {
 
         // With a name for each value they still belong together, and of the months of two years the first twelve stay.
         let all = cut(vec![chart(19, 2000, 0), chart(2, 2000, 2000), chart(1, 2, 2)]);
-        assert_eq!(all, [whole(19, 2000, 0), ("Rain  … 2000 more values".into(), vec![1000; 2], 1000), ("Rain  … 2 more values".into(), vec![0], 0)]);
+        assert_eq!(
+            all,
+            [whole(19, 2000, 0), ("Rain  … 2000 more values".into(), vec![1000; 2], 1000), ("Rain  … 2 more values".into(), vec![0], 0)]
+        );
         assert_eq!(cut(vec![chart(19, 2000, 0), chart(2, 2000, 24)])[1].2, 12);
         // The worst that a plugin can send.
         let total: usize = cut(vec![chart(20, 2000, 5); 50]).iter().flat_map(|c| &c.1).sum();
@@ -287,6 +297,8 @@ mod tests {
         all.cards[0].body = Body::Table { head: vec![long.clone()], rows: vec![vec![long]], sort: false };
         page(&mut all);
         assert_eq!(all.title.chars().count(), 301);
-        assert!(matches!(&all.cards[0].body, Body::Table { head, rows, .. } if head[0].chars().count() + rows[0][0].chars().count() == 602));
+        assert!(
+            matches!(&all.cards[0].body, Body::Table { head, rows, .. } if head[0].chars().count() + rows[0][0].chars().count() == 602)
+        );
     }
 }

@@ -23,7 +23,9 @@ pub fn place(env: &Env, id: &str, pid: i32) -> bool {
         .args(["CollectMode", "s", "inactive-or-failed", "0"])
         .env_clear()
         .envs(env.0.iter().map(|(n, v)| (n, v)))
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn();
     let Ok(mut child) = child else { return false };
     let accepted = loop {

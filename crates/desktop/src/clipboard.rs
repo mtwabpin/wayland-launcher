@@ -191,7 +191,11 @@ impl Provider for Clipboard {
         self.switch(config.clipboard);
     }
     fn commands(&self) -> Vec<CommandInfo> {
-        vec![CommandInfo { name: NAME.into(), usage: "[<words> | clear]".into(), about: "What was copied before: search it and copy it again".into() }]
+        vec![CommandInfo {
+            name: NAME.into(),
+            usage: "[<words> | clear]".into(),
+            about: "What was copied before: search it and copy it again".into(),
+        }]
     }
 
     fn search(&self, query: &Query) -> Vec<Item> {
@@ -207,7 +211,11 @@ impl Provider for Clipboard {
             state.copies.clear();
             out.text("The clipboard history is empty. What is in the clipboard now stays there");
         } else if state.find(&text).is_empty() {
-            out.text(if text.is_empty() { "The clipboard history is empty. It holds what was copied since the launcher started" } else { "Nothing that was copied has these words" });
+            out.text(if text.is_empty() {
+                "The clipboard history is empty. It holds what was copied since the launcher started"
+            } else {
+                "Nothing that was copied has these words"
+            });
         } else if let Some(engine) = self.engine.get().and_then(Weak::upgrade) {
             // The results show them.
             engine.send(Event::Fill(format!("{NAME} {text}")));
@@ -276,7 +284,13 @@ mod tests {
     #[test]
     fn only_when_asked() {
         for (typed, want) in [
-            ("clipboard", Some("")), ("clipboard  Foo b ", Some("Foo b")), (" clipboard x", Some("x")), ("clipboards", None), ("clip", None), ("x clipboard", None), ("", None),
+            ("clipboard", Some("")),
+            ("clipboard  Foo b ", Some("Foo b")),
+            (" clipboard x", Some("x")),
+            ("clipboards", None),
+            ("clip", None),
+            ("x clipboard", None),
+            ("", None),
         ] {
             assert_eq!(wanted(typed), want, "{typed}");
         }

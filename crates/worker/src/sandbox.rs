@@ -11,15 +11,9 @@
 //! 4. Landlock, which needs a descriptor and system calls that seccomp then forbids. It also sets no_new_privs: without that, the kernel
 //!    takes neither this nor step 5 from a process that has no capabilities.
 //! 5. Close the last descriptors, then seccomp as the final step.
-use landlock::{
-    ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetStatus,
-    Scope,
-};
-use seccompiler::{
-    BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
-    SeccompRule,
-};
+use landlock::{ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetStatus, Scope};
 use launcher_wire as wire;
+use seccompiler::{BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter, SeccompRule};
 use std::ffi::{c_char, c_ulong};
 use std::io::Error;
 use std::os::unix::fs::MetadataExt;
@@ -192,8 +186,7 @@ fn seccomp() -> Result<(), String> {
         SeccompAction::Allow,
         std::env::consts::ARCH.try_into().map_err(|e| format!("seccomp: {e}"))?,
     );
-    let program: BpfProgram =
-        filter.and_then(|f| f.try_into()).map_err(|e| format!("seccomp: {e}"))?;
+    let program: BpfProgram = filter.and_then(|f| f.try_into()).map_err(|e| format!("seccomp: {e}"))?;
     // All threads: there is only one, and if that is ever wrong this covers or refuses the others.
     seccompiler::apply_filter_all_threads(&program).map_err(|e| format!("seccomp: {e}"))
 }

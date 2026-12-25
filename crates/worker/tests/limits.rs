@@ -45,7 +45,10 @@ fn many_plugins_at_once() {
     let start = Instant::now();
     l.install("quick", "[[timer]]\nname = 'now'\nevery = '1h'\n", &[("main.lua", "timer('now', function() log('here') end)")]);
     l.text("plugin allow quick");
-    l.wait(|e| matches!(e, Event::Entry(e) if e.state == State::Done && e.text() == "here" && matches!(e.source, Source::Plugin { .. })).then_some(()));
+    l.wait(|e| {
+        matches!(e, Event::Entry(e) if e.state == State::Done && e.text() == "here" && matches!(e.source, Source::Plugin { .. }))
+            .then_some(())
+    });
     assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
     for id in ["slow-a", "slow-b", "slow-c"] {
         l.text(&format!("plugin disable {id}"));
@@ -55,7 +58,11 @@ fn many_plugins_at_once() {
     l.engine.opened();
     for i in 0..8 {
         let lua = "search(function(t) return { { title = t .. settings.n, copy = t } } end)";
-        l.install(&format!("s{i}"), &format!("[search]\nwhy = 'x'\n[[setting]]\nname = 'n'\ndefault = {i}\n[permissions.copy]\nwhy = 'x'\n"), &[("main.lua", lua)]);
+        l.install(
+            &format!("s{i}"),
+            &format!("[search]\nwhy = 'x'\n[[setting]]\nname = 'n'\ndefault = {i}\n[permissions.copy]\nwhy = 'x'\n"),
+            &[("main.lua", lua)],
+        );
         l.text(&format!("plugin allow s{i}"));
     }
     for text in ["one", "two", "three"] {
@@ -63,7 +70,14 @@ fn many_plugins_at_once() {
         let mut most = 0;
         let mut items = l.wait(|e| {
             most = most.max(workers());
-            if let Event::Results { search, items, .. } = e && *search == n && items.len() == 8 { Some(items.clone()) } else { None }
+            if let Event::Results { search, items, .. } = e
+                && *search == n
+                && items.len() == 8
+            {
+                Some(items.clone())
+            } else {
+                None
+            }
         });
         items.sort_by(|a, b| a.title.cmp(&b.title));
         assert_eq!(items[7].title, format!("{text}7"));
@@ -72,8 +86,14 @@ fn many_plugins_at_once() {
     l.engine.closed();
 
     // Commands that hang fill their places. Then the next one says so.
-    l.install("cmd", &("[[command]]\nname = 'hang'\n[[command]]\nname = 'show'\n".to_string() + web), &[("main.lua",
-        &format!("command('hang', function() {hang} end) command('show', function(a) page.open {{ title = a[1], cards = {{}} }} end)"))]);
+    l.install(
+        "cmd",
+        &("[[command]]\nname = 'hang'\n[[command]]\nname = 'show'\n".to_string() + web),
+        &[(
+            "main.lua",
+            &format!("command('hang', function() {hang} end) command('show', function(a) page.open {{ title = a[1], cards = {{}} }} end)"),
+        )],
+    );
     l.text("plugin allow cmd");
     let all: Vec<i64> = (0..6).map(|_| l.engine.submit("hang").unwrap()).collect();
     becomes(6);
@@ -99,7 +119,11 @@ fn many_plugins_at_once() {
     for i in 0..8 {
         l.text(&format!("plugin disable s{i}"));
     }
-    l.install("stuck", &("[search]\nwhy = 'x'\n".to_string() + web), &[("main.lua", &format!("{hang} search(function(t) return {{ t }} end)"))]);
+    l.install(
+        "stuck",
+        &("[search]\nwhy = 'x'\n".to_string() + web),
+        &[("main.lua", &format!("{hang} search(function(t) return {{ t }} end)"))],
+    );
     l.text("plugin allow stuck");
     l.engine.opened();
     let mut most = 0;
@@ -133,7 +157,12 @@ fn large_answers(at: std::net::SocketAddr) {
     let toml: String = ["text", "objects", "fill", "keys", "page"].map(|c| format!("[[command]]\nname = '{c}'\n")).concat();
     let shader = format!("void mainImage{}", "/".repeat(1000 << 10));
     // It comes with the launcher, or it couldn't have shader cards.
-    write(&dir.join("shipped/large"), "large", &(toml + "[permissions.internet]\nhosts = ['api.example.org']\nwhy = 'x'\n"), &[("main.lua", lua), ("a.frag", &shader)]);
+    write(
+        &dir.join("shipped/large"),
+        "large",
+        &(toml + "[permissions.internet]\nhosts = ['api.example.org']\nwhy = 'x'\n"),
+        &[("main.lua", lua), ("a.frag", &shader)],
+    );
     let l = Launcher::beside(Some(dir.join("shipped")), dir, Http::with_server(at), common::worker(), Duration::from_millis(500));
     l.text("plugin add large");
     l.text("plugin allow large");

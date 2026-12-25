@@ -74,7 +74,8 @@ fn a_day_with_the_launcher() {
     home.expect(&["status"], 0, "shown");
     home.expect(&["quit"], 0, "");
     home.expect(&["status"], 1, "isn't running");
-    let expected = [r#"Toggle { token: Some("t2") }"#, r#"Show { token: None, text: Some("fire fox") }"#, "Hide", "Reveal(SyncSender { .. })"];
+    let expected =
+        [r#"Toggle { token: Some("t2") }"#, r#"Show { token: None, text: Some("fire fox") }"#, "Hide", "Reveal(SyncSender { .. })"];
     assert_eq!(home.events()[1..], expected);
 
     // Started for a line: hidden, so that the line opens the window. Without --show nothing is started.

@@ -104,7 +104,9 @@ async fn vpns(bus: &Bus) -> zbus::Result<Vec<Known>> {
     let mut known = vec![];
     for path in paths {
         let Ok(sections) = bus.call::<_, Sections>((NM, path.as_str(), CONNECTION), "GetSettings", &()).await else { continue };
-        if let Some((name, kind, _)) = settings(&sections) && matches!(kind.as_str(), "vpn" | "wireguard") {
+        if let Some((name, kind, _)) = settings(&sections)
+            && matches!(kind.as_str(), "vpn" | "wireguard")
+        {
             known.push(Known { name, connected: active.contains_key(&path), path, device: nowhere(), level: None });
         }
     }
@@ -119,11 +121,19 @@ async fn bluetooth(bus: &Bus) -> zbus::Result<(Vec<(OwnedObjectPath, bool)>, Vec
     for (path, mut interfaces) in objects {
         if let Some(adapter) = interfaces.remove("org.bluez.Adapter1") {
             adapters.push((path, Properties(adapter).get("Powered") == Some(true)));
-        } else if let Some(device) = interfaces.remove("org.bluez.Device1").map(Properties) && device.get("Paired") == Some(true) {
+        } else if let Some(device) = interfaces.remove("org.bluez.Device1").map(Properties)
+            && device.get("Paired") == Some(true)
+        {
             let battery = interfaces.remove("org.bluez.Battery1").and_then(|b| Properties(b).get("Percentage"));
             let name = device.get("Alias").or_else(|| device.get("Address")).unwrap_or_else(|| "A device".to_string());
             let connected = device.get("Connected") == Some(true);
-            known.push(Known { name: clean(&name), path, device: device.get("Adapter").unwrap_or_else(nowhere), connected, level: battery });
+            known.push(Known {
+                name: clean(&name),
+                path,
+                device: device.get("Adapter").unwrap_or_else(nowhere),
+                connected,
+                level: battery,
+            });
         }
     }
     known.retain(|d| adapters.iter().any(|(path, on)| *on && *path == d.device));
@@ -132,7 +142,9 @@ async fn bluetooth(bus: &Bus) -> zbus::Result<(Vec<(OwnedObjectPath, bool)>, Vec
 
 /// Those in use first, then the strongest.
 fn list(command: &str, mut known: Vec<Known>, what: &str, out: &Output) {
-    known.sort_by(|a, b| (!a.connected, u8::MAX - a.level.unwrap_or(0), &a.name).cmp(&(!b.connected, u8::MAX - b.level.unwrap_or(0), &b.name)));
+    known.sort_by(|a, b| {
+        (!a.connected, u8::MAX - a.level.unwrap_or(0), &a.name).cmp(&(!b.connected, u8::MAX - b.level.unwrap_or(0), &b.name))
+    });
     let about = |k: &Known| {
         let level = k.level.map(|n| format!("{what} {n} %"));
         let about = [k.connected.then(|| "connected".to_string()), level].into_iter().flatten().collect::<Vec<_>>().join(", ");
@@ -176,8 +188,9 @@ impl Network {
             }
             return Ok(());
         }
-        let network = called(&known, |k| &k.name, text)
-            .ok_or_else(|| format!("No known network in reach is called “{text}”. A new one needs its password first: add it in the network settings"))?;
+        let network = called(&known, |k| &k.name, text).ok_or_else(|| {
+            format!("No known network in reach is called “{text}”. A new one needs its password first: add it in the network settings")
+        })?;
         if network.connected {
             out.text(&format!("Already connected to {}", network.name));
             return Ok(());
@@ -211,11 +224,16 @@ impl Network {
     fn connect(&self, to: &Known, out: &Output) -> Result<(), String> {
         let line = |text: String| Block::Text(vec![Line::plain(&text)]);
         let block = out.block(line(format!("Connecting to {} …", to.name)));
-        let path: OwnedObjectPath = self.ask(async |bus| bus.call(MANAGER, "ActivateConnection", &(&to.path, &to.device, nowhere())).await)?;
+        let path: OwnedObjectPath =
+            self.ask(async |bus| bus.call(MANAGER, "ActivateConnection", &(&to.path, &to.device, nowhere())).await)?;
         let end = Instant::now() + PATIENCE;
         while Instant::now() < end && !out.stopped() {
             // It is gone when it failed.
-            let state = self.buses.on_system(async |bus| bus.properties((NM, path.as_str(), ACTIVE)).await).ok().and_then(|p| p.get::<u32>("State"));
+            let state = self
+                .buses
+                .on_system(async |bus| bus.properties((NM, path.as_str(), ACTIVE)).await)
+                .ok()
+                .and_then(|p| p.get::<u32>("State"));
             match state {
                 Some(2) => {
                     out.set(block, line(format!("Connected to {}", to.name)));
@@ -264,7 +282,8 @@ impl Network {
             .ok_or_else(|| format!("No paired device is called “{text}”. A new one has to be paired first, in the Bluetooth settings"))?;
         let (method, done) = if device.connected { ("Disconnect", "Disconnected from") } else { ("Connect", "Connected to") };
         let patient = Buses { patience: PATIENCE, ..self.buses.clone() };
-        let result: zbus::Result<()> = patient.on_system(async |bus| bus.call((BLUEZ, device.path.as_str(), "org.bluez.Device1"), method, &()).await);
+        let result: zbus::Result<()> =
+            patient.on_system(async |bus| bus.call((BLUEZ, device.path.as_str(), "org.bluez.Device1"), method, &()).await);
         match result {
             Ok(()) => out.text(&format!("{done} {}", device.name)),
             // BlueZ has many names for this, such as "br-connection-page-timeout".
@@ -570,7 +589,10 @@ mod tests {
         assert_eq!(said("bluetooth head"), "Connected to Headphones");
         assert_eq!(rows(&desk, "bluetooth")[0], "Headphones | connected, battery 64 %");
         assert_eq!(said("bluetooth \"Headphones\""), "Disconnected from Headphones");
-        assert_eq!(desk.run("bluetooth keyboard", Source::User).state, State::Failed("Keyboard doesn't answer. Is it switched on and near?".into()));
+        assert_eq!(
+            desk.run("bluetooth keyboard", Source::User).state,
+            State::Failed("Keyboard doesn't answer. Is it switched on and near?".into())
+        );
         assert!(said("bluetooth tv").starts_with("No paired device is called “tv”"));
         assert_eq!(said("bluetooth off"), "Bluetooth is off");
         drop(bluez);

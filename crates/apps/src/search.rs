@@ -44,6 +44,7 @@ mod tests {
     }
 
     #[test]
+    #[rustfmt::skip]
     fn puts_the_expected_app_first() {
         for (text, first) in [
             ("fire", "Firefox"), ("FIRE", "Firefox"), ("firefox", "Firefox"), ("ff", "Firefox"), ("fox", "Firefox"), ("frefox", "Firefox"),

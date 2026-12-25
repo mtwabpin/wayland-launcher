@@ -83,7 +83,14 @@ mod tests {
         }
         #[allow(clippy::too_many_arguments)]
         async fn notify(
-            &self, app: String, _replaces: u32, _icon: String, title: String, text: String, _actions: Vec<String>, _hints: HashMap<String, zbus::OwnedVariant>,
+            &self,
+            app: String,
+            _replaces: u32,
+            _icon: String,
+            title: String,
+            text: String,
+            _actions: Vec<String>,
+            _hints: HashMap<String, zbus::OwnedVariant>,
             timeout: i32,
         ) -> u32 {
             if self.hangs {
@@ -101,7 +108,9 @@ mod tests {
 
     #[test]
     fn arrives_as_it_was_written() {
-        for (markup, text) in [(true, "1 &lt; 2 &amp; &lt;b&gt;bold&lt;/b&gt;\nsecond    line"), (false, "1 < 2 & <b>bold</b>\nsecond    line")] {
+        for (markup, text) in
+            [(true, "1 &lt; 2 &amp; &lt;b&gt;bold&lt;/b&gt;\nsecond    line"), (false, "1 < 2 & <b>bold</b>\nsecond    line")]
+        {
             let bus = TestBus::start();
             let (_server, seen) = server(&bus, markup, false);
             show(&bus.buses(), "Tea\u{0} is\n ready", "1 < 2 & <b>bold</b>\r\nsecond\tline\u{1b}\u{202e}").unwrap();

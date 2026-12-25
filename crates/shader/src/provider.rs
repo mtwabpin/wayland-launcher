@@ -1,11 +1,18 @@
 //! The commands `wallpaper` and `shader`, wallpapers among the search results, and everything the wallpaper process has to be told.
 use crate::page::{self, Change};
-use crate::{Choice, Gallery, Look, Saved, client, gallery::{Entry, is_shader}, settings, size, thumbs::{self, Small}, why};
+use crate::{
+    Choice, Gallery, Look, Saved, client,
+    gallery::{Entry, is_shader},
+    settings, size,
+    thumbs::{self, Small},
+    why,
+};
 use launcher_core::config::Config;
 use launcher_core::ipc::Wallpaper;
 use launcher_core::page::Card;
 use launcher_core::{
-    Action, Activation, Block, Call, CommandInfo, Engine, Event, Icon, Item, Kind, Line, Output, Page, PageEvent, Provider, Query, Tone, paths,
+    Action, Activation, Block, Call, CommandInfo, Engine, Event, Icon, Item, Kind, Line, Output, Page, PageEvent, Provider, Query, Tone,
+    paths,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -122,8 +129,16 @@ impl Provider for Shaders {
 
     fn commands(&self) -> Vec<CommandInfo> {
         [
-            ("wallpaper", "[<name>|<picture>|off] [on <monitor>]", "Opens the gallery, or shows a shader or picture right away: “wallpaper koi speed=0.5”"),
-            ("shader", "list | set <setting>=<value> | export <name>", "Shaders: all of them, settings of the wallpaper, and images made from them"),
+            (
+                "wallpaper",
+                "[<name>|<picture>|off] [on <monitor>]",
+                "Opens the gallery, or shows a shader or picture right away: “wallpaper koi speed=0.5”",
+            ),
+            (
+                "shader",
+                "list | set <setting>=<value> | export <name>",
+                "Shaders: all of them, settings of the wallpaper, and images made from them",
+            ),
         ]
         .map(|(name, usage, about)| CommandInfo { name: name.into(), usage: usage.into(), about: about.into() })
         .into()
@@ -139,20 +154,27 @@ impl Provider for Shaders {
         };
         let shared = &self.shared;
         let list = shared.list.lock().unwrap().clone();
-        let mut found: Vec<(usize, u32, &(Entry, Small))> = list.iter().filter_map(|e| {
-            let at = matches(&e.0, wanted)?;
-            Some((at.0, at.1, e))
-        }).collect();
+        let mut found: Vec<(usize, u32, &(Entry, Small))> = list
+            .iter()
+            .filter_map(|e| {
+                let at = matches(&e.0, wanted)?;
+                Some((at.0, at.1, e))
+            })
+            .collect();
         found.sort_by_key(|f| f.0);
         if score == LISTED && shared.old_monitors.swap(false, Relaxed) {
             self.tell(Job::Monitors);
         }
         let monitors = shared.monitors.lock().unwrap().clone();
         let letters = wanted.chars().count() as u32;
-        let mut items: Vec<Item> = found.iter().enumerate().map(|(i, (_, at, e))| {
-            let matched = if wanted.is_empty() || *at == u32::MAX { vec![] } else { (*at..at + letters).collect() };
-            Item { matched, score: score - i as i32, ..item(e, &monitors) }
-        }).collect();
+        let mut items: Vec<Item> = found
+            .iter()
+            .enumerate()
+            .map(|(i, (_, at, e))| {
+                let matched = if wanted.is_empty() || *at == u32::MAX { vec![] } else { (*at..at + letters).collect() };
+                Item { matched, score: score - i as i32, ..item(e, &monitors) }
+            })
+            .collect();
         if score == LISTED && "off".starts_with(wanted) {
             items.push(Item { score: score - items.len() as i32, ..off() });
         }
@@ -204,15 +226,33 @@ fn item((e, small): &(Entry, Small), monitors: &[Monitor]) -> Item {
         more.push(("Save as an image".into(), Action::Run(format!("shader export {}", e.id))));
     }
     Item {
-        id: format!("shader:{}", e.id), title: e.title.clone(), subtitle: String::new(), kind: Kind::Wallpaper, matched: vec![], score: 0, action, more,
-        icon: if small.path.exists() { Icon::File(small.path.clone()) } else { Icon::Builtin("command".into()) }, choice: Default::default(), provider: String::new(),
+        id: format!("shader:{}", e.id),
+        title: e.title.clone(),
+        subtitle: String::new(),
+        kind: Kind::Wallpaper,
+        matched: vec![],
+        score: 0,
+        action,
+        more,
+        icon: if small.path.exists() { Icon::File(small.path.clone()) } else { Icon::Builtin("command".into()) },
+        choice: Default::default(),
+        provider: String::new(),
     }
 }
 
 fn off() -> Item {
     Item {
-        id: "shader:off".into(), title: "No wallpaper".into(), subtitle: "Turns it off on every monitor".into(), icon: Icon::Builtin("command".into()),
-        kind: Kind::Wallpaper, matched: vec![], score: 0, action: Action::Run("wallpaper off".into()), more: vec![], choice: Default::default(), provider: String::new(),
+        id: "shader:off".into(),
+        title: "No wallpaper".into(),
+        subtitle: "Turns it off on every monitor".into(),
+        icon: Icon::Builtin("command".into()),
+        kind: Kind::Wallpaper,
+        matched: vec![],
+        score: 0,
+        action: Action::Run("wallpaper off".into()),
+        more: vec![],
+        choice: Default::default(),
+        provider: String::new(),
     }
 }
 
@@ -307,7 +347,10 @@ impl Shared {
         let status = client::ask(&Wallpaper::Status).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
         let another = status["screens"].as_array().is_some_and(|all| all.iter().any(|s| s["instead"] == true));
         let why = status["error"].as_str().filter(|_| another).unwrap_or_default();
-        if !why.is_empty() && why != told.as_str() && let Some(engine) = self.engine() {
+        if !why.is_empty()
+            && why != told.as_str()
+            && let Some(engine) = self.engine()
+        {
             let first = "Your wallpaper doesn't work, so another one is on for now:";
             engine.notice("wallpaper", [first].into_iter().chain(why.lines().take(5)).map(|l| Line::toned(l, Tone::Warn)).collect());
         }
@@ -439,7 +482,8 @@ impl Shared {
         drop(engine);
         let others = self.page.lock().unwrap().as_ref().map(page::State::others).unwrap_or_default();
         let of_others = others.iter().filter_map(|o| Small::find(&self.gallery, o, &Look::from(&theme)));
-        let wanted: Vec<PathBuf> = self.list.lock().unwrap().iter().map(|e| e.1.clone()).chain(of_others).filter(|s| !s.is_ready()).map(|s| s.path).collect();
+        let wanted: Vec<PathBuf> =
+            self.list.lock().unwrap().iter().map(|e| e.1.clone()).chain(of_others).filter(|s| !s.is_ready()).map(|s| s.path).collect();
         if std::mem::replace(&mut *self.pictured.lock().unwrap(), wanted.clone()) == wanted {
             return;
         }
@@ -502,7 +546,8 @@ impl Shared {
             Wallpaper::Set { output, shader: now.shader.clone(), params, photo: photo.take().or(now.photo.clone()) }
         } else {
             let shader = spec(&self.list.lock().unwrap(), &words);
-            let shader = shader.ok_or_else(|| format!("There is no wallpaper called “{}”. “wallpaper” alone shows them all", words.join(" ")))?;
+            let shader =
+                shader.ok_or_else(|| format!("There is no wallpaper called “{}”. “wallpaper” alone shows them all", words.join(" ")))?;
             let params = settings(&self.gallery.find(&shader)?.header(), &pairs)?;
             Wallpaper::Set { output, shader, params, photo }
         };
@@ -831,7 +876,10 @@ mod tests {
 
     fn shaders() -> Shaders {
         let state = Some("/nowhere/wallpaper.json".into());
-        let s = Shaders { shared: Arc::new(Shared { gallery: Gallery { folders: vec![] }, state, ..Shared::default() }), jobs: OnceLock::new() };
+        let s = Shaders {
+            shared: Arc::new(Shared { gallery: Gallery { folders: vec![] }, state, ..Shared::default() }),
+            jobs: OnceLock::new(),
+        };
         s.shared.look(&Config::default());
         s
     }
@@ -839,7 +887,8 @@ mod tests {
     #[test]
     fn finds_wallpapers_by_what_people_type() {
         let s = shaders();
-        let found = |text: &str| s.search(&Query::new(text)).iter().map(|i| i.id.trim_start_matches("shader:").to_string()).collect::<Vec<_>>();
+        let found =
+            |text: &str| s.search(&Query::new(text)).iter().map(|i| i.id.trim_start_matches("shader:").to_string()).collect::<Vec<_>>();
         assert_eq!(found("ko"), [""; 0]);
         assert_eq!(found("koi")[0], "koi");
         assert_eq!(found("rain")[0], "rain");

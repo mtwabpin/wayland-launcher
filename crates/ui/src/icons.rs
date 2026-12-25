@@ -198,11 +198,22 @@ mod tests {
         RgbaImage::from_pixel(64, 64, image::Rgba([0, 255, 0, 255])).save(&good).unwrap();
         std::fs::write(&bad, "x").unwrap();
         let item = |id: &str, kind, icon: Icon| Item {
-            id: id.into(), title: id.into(), subtitle: String::new(), icon, kind, matched: vec![], score: 0,
-            action: Action::Fill(String::new()), more: vec![], provider: String::new(), choice: Default::default(),
+            id: id.into(),
+            title: id.into(),
+            subtitle: String::new(),
+            icon,
+            kind,
+            matched: vec![],
+            score: 0,
+            action: Action::Fill(String::new()),
+            more: vec![],
+            provider: String::new(),
+            choice: Default::default(),
         };
         let items = [
-            item("a", Kind::App, Icon::File(good.clone())), item("web", Kind::Web, Icon::None), item("b", Kind::App, Icon::File(bad.clone())),
+            item("a", Kind::App, Icon::File(good.clone())),
+            item("web", Kind::Web, Icon::None),
+            item("b", Kind::App, Icon::File(bad.clone())),
             item("c", Kind::App, Icon::Builtin(String::new())),
         ];
         let (icons, news) = Icons::new();
@@ -236,7 +247,10 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             path
         };
-        let wide = file("wide.svg", br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 4"><rect width="8" height="4" fill="#f00"/></svg>"##);
+        let wide = file(
+            "wide.svg",
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 4"><rect width="8" height="4" fill="#f00"/></svg>"##,
+        );
         let image = draw(&wide, Room::Square(40)).unwrap();
         let pixel = |x: usize, y: usize| image.as_bytes(0).unwrap()[(y * 40 + x) * 4..][..4].to_vec();
         assert_eq!((pixel(20, 20), pixel(20, 2)), (vec![0, 0, 255, 255], vec![0, 0, 0, 0]), "red in the middle as BGRA, nothing above");

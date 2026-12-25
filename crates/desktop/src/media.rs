@@ -74,7 +74,9 @@ impl Media {
     }
 
     fn tell(&self, player: &Player, method: &str) -> Result<(), String> {
-        self.buses.on_session(async |bus| bus.call((&player.service, PATH, PLAYER), method, &()).await).map_err(|e| explain(&format!("The player {}", player.name), &e))
+        self.buses
+            .on_session(async |bus| bus.call((&player.service, PATH, PLAYER), method, &()).await)
+            .map_err(|e| explain(&format!("The player {}", player.name), &e))
     }
 }
 
@@ -157,7 +159,13 @@ impl Group for Media {
         // As for a command: its name, or its beginning.
         let score = if text == NEXT { 1500 } else { 790 };
         let matched = (0..text.len() as u32).collect();
-        vec![Item { title: NEXT.into(), matched, score, action: Action::Run(NEXT.into()), ..row(NEXT, "", "The next song or video".into()) }]
+        vec![Item {
+            title: NEXT.into(),
+            matched,
+            score,
+            action: Action::Run(NEXT.into()),
+            ..row(NEXT, "", "The next song or video".into())
+        }]
     }
 
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
@@ -260,10 +268,18 @@ mod tests {
         let media = Media::new(&bus.buses());
         assert_eq!(run(&media, "pause").unwrap_err(), "No player is open");
 
-        let song = vec![("xesam:title", Variant::from("Blue\u{202e} Train\n")), ("xesam:artist", Variant::from(vec!["John Coltrane", "Lee Morgan"]))];
+        let song = vec![
+            ("xesam:title", Variant::from("Blue\u{202e} Train\n")),
+            ("xesam:artist", Variant::from(vec!["John Coltrane", "Lee Morgan"])),
+        ];
         let tape = Pretended { status: "Paused", metadata: song, ..Default::default() };
         // As some browsers do it: one name instead of a list, and nothing else.
-        let film = Pretended { status: "Playing", metadata: vec![("xesam:artist", Variant::from("Somebody"))], no_next: true, ..Default::default() };
+        let film = Pretended {
+            status: "Playing",
+            metadata: vec![("xesam:artist", Variant::from("Somebody"))],
+            no_next: true,
+            ..Default::default()
+        };
         let (_a, _b) = (serve(&bus, "tape", &tape), serve(&bus, "firefox.instance_1", &film));
         let _c = serve(&bus, "playerctld", &film);
         let asked = |p: &Pretended| std::mem::take(&mut *p.asked.lock().unwrap());

@@ -2,7 +2,8 @@
 mod pages;
 
 use launcher_core::{
-    Action, Activation, Choice, After, Block, Call, Engine, Event, Icon, Item, Kind, Line, Output, Page, PageEvent, Provider, Query, Span, Tone, config::Config, store::Memory, theme::Theme,
+    Action, Activation, After, Block, Call, Choice, Engine, Event, Icon, Item, Kind, Line, Output, Page, PageEvent, Provider, Query, Span,
+    Tone, config::Config, store::Memory, theme::Theme,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock, Weak};
@@ -12,7 +13,8 @@ pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
     let wanted = std::env::var("SAMPLE_THEME").unwrap_or_default();
     let theme = Theme::built_in().into_iter().find(|t| t.name == wanted).unwrap_or_default();
     let key = icons.join("toggle");
-    let started = Engine::new(Config { theme, ..Config::default() }, Arc::new(Memory::default()), vec![Arc::new(Sample(icons, OnceLock::new()))]);
+    let started =
+        Engine::new(Config { theme, ..Config::default() }, Arc::new(Memory::default()), vec![Arc::new(Sample(icons, OnceLock::new()))]);
     // There is no socket. Whoever makes this file presses the launcher's key.
     let engine = Arc::downgrade(&started.0);
     std::thread::spawn(move || {
@@ -119,7 +121,9 @@ impl Provider for Sample {
         out
     }
     fn accepts(&self, line: &str) -> bool {
-        line.starts_with('$') || ["page ", "later ", "slow ", "again "].iter().any(|p| line.starts_with(p)) || ["12 * 7.5", "off", "off now"].contains(&line)
+        line.starts_with('$')
+            || ["page ", "later ", "slow ", "again "].iter().any(|p| line.starts_with(p))
+            || ["12 * 7.5", "off", "off now"].contains(&line)
     }
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
         println!("ran {}", call.line);
@@ -178,11 +182,20 @@ impl Provider for Sample {
             }
             "$ everything" => {
                 out.text("Rain from 14:00, heaviest around 18:00. Take an umbrella, because this line is long enough to be wrapped onto a second one in the log.");
-                out.block(Block::Output(vec![Line::plain("On branch main"), Line(vec![span("nothing to commit", Tone::Good), span(", ", Tone::Normal), span("working tree clean", Tone::Info)])]));
+                out.block(Block::Output(vec![
+                    Line::plain("On branch main"),
+                    Line(vec![span("nothing to commit", Tone::Good), span(", ", Tone::Normal), span("working tree clean", Tone::Info)]),
+                ]));
                 out.block(Block::Progress { value: 0.72, label: "72%, about 4 h 10 min left".into() });
                 let row = |a: &str, b: &str, c: &str| vec![a.to_string(), b.into(), c.into()];
-                out.block(Block::Table { head: row("Name", "Size", "Changed"), rows: vec![row("Cargo.toml", "1.2 KB", "today"), row("target", "4.8 GB", "yesterday")] });
-                out.block(Block::List(vec![self.app("Firefox", "Web browser", vec![], 0), self.app("Notes", "Write things down", vec![], 0)]));
+                out.block(Block::Table {
+                    head: row("Name", "Size", "Changed"),
+                    rows: vec![row("Cargo.toml", "1.2 KB", "today"), row("target", "4.8 GB", "yesterday")],
+                });
+                out.block(Block::List(vec![
+                    self.app("Firefox", "Web browser", vec![], 0),
+                    self.app("Notes", "Write things down", vec![], 0),
+                ]));
                 return Err("and one error".into());
             }
             _ => out.text("Done."),
@@ -190,7 +203,11 @@ impl Provider for Sample {
         Ok(())
     }
     fn activate(&self, data: &Value, activation: &Activation) -> Result<After, String> {
-        println!("activated {} with a token of {} characters", data.as_str().unwrap_or_default(), activation.token.as_ref().map_or(0, String::len));
+        println!(
+            "activated {} with a token of {} characters",
+            data.as_str().unwrap_or_default(),
+            activation.token.as_ref().map_or(0, String::len)
+        );
         Ok(After::Hide)
     }
 }

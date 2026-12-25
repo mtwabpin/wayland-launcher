@@ -218,12 +218,17 @@ fn is_host_rule(rule: &str) -> bool {
     }
     let name = rule.strip_prefix("*.").unwrap_or(rule);
     let label = |l: &str| {
-        !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
             && l.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
     };
     let labels: Vec<&str> = name.split('.').collect();
     let last = labels.last().copied().unwrap_or_default();
-    labels.len() >= 2 && labels.iter().all(|l| label(l)) && last.chars().any(|c| c.is_ascii_lowercase())
+    labels.len() >= 2
+        && labels.iter().all(|l| label(l))
+        && last.chars().any(|c| c.is_ascii_lowercase())
         && !["local", "localhost", "internal", "lan", "home", "arpa"].contains(&last)
 }
 
@@ -249,8 +254,8 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     let raw: Raw = toml::from_str(text).map_err(|e| {
         let mut why = crate::values::in_words(e.message());
         let lines = [
-            r#"id = "hello""#, r#"name = "Hello""#, r#"version = "1.0.0""#, "api = 1", r#"main = "main.lua""#, r#"why = "Gets the forecast""#,
-            r#"hosts = ["api.example.org"]"#, r#"programs = ["ffmpeg"]"#,
+            r#"id = "hello""#, r#"name = "Hello""#, r#"version = "1.0.0""#, "api = 1", r#"main = "main.lua""#,
+            r#"why = "Gets the forecast""#, r#"hosts = ["api.example.org"]"#, r#"programs = ["ffmpeg"]"#,
         ];
         if let Some(name) = why.strip_suffix(" is missing")
             && let Some(line) = lines.iter().find(|l| l.split(' ').next() == Some(name.trim_matches(['“', '”'])))
@@ -308,9 +313,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                 Some(_) => return Err(r.inside(at, e, "a timer can run once a minute at most: every = \"1m\"")),
                 None => return Err(r.inside(at, e, format!("“{e}” isn't a duration. Write “30m”, “2h” or “1d”"))),
             },
-            (None, Some(a)) => {
-                When::At(time_of_day(a).ok_or_else(|| r.inside(at, a, format!("“{a}” isn't a time. Write “08:00”")))?)
-            }
+            (None, Some(a)) => When::At(time_of_day(a).ok_or_else(|| r.inside(at, a, format!("“{a}” isn't a time. Write “08:00”")))?),
             _ => return Err(r.error(at, "a timer needs either every = \"30m\" or at = \"08:00\"")),
         };
         timers.push(Timer { name: t.name.clone(), when });
@@ -357,7 +360,10 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         }
         let why = launcher_core::entry::clean(&s.why);
         if s.prefix.is_empty() && why.trim().is_empty() || why.chars().count() > 200 {
-            return Err(r.error(at, "without a prefix the plugin sees everything the user types. Give a prefix, or a reason: why = \"Finds your notes\""));
+            return Err(r.error(
+                at,
+                "without a prefix the plugin sees everything the user types. Give a prefix, or a reason: why = \"Finds your notes\"",
+            ));
         }
         permissions.search = Some(Sees { prefix: s.prefix.clone(), why });
     }
@@ -510,7 +516,10 @@ why = "Gets the forecast"
         for good in ["*", "example.org", "a.b.example.org", "*.example.org", "xn--bcher-kva.example"] {
             assert!(is_host_rule(good), "{good}");
         }
-        for bad in ["", "**", "*.com", "com", "Example.org", "example.org:80", "https://example.org", "example.org/", "a@example.org", "[::1]", "10.0.0.1", "*.*.org", "a..org", "x.localhost", "example.org."] {
+        for bad in [
+            "", "**", "*.com", "com", "Example.org", "example.org:80", "https://example.org", "example.org/", "a@example.org", "[::1]",
+            "10.0.0.1", "*.*.org", "a..org", "x.localhost", "example.org.",
+        ] {
             assert!(!is_host_rule(bad), "{bad}");
         }
     }

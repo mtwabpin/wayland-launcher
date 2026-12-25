@@ -5,10 +5,10 @@ use crate::pace::{MS, Ns, now};
 use crate::server::{self, Ask, done, failed};
 use crate::view::{Next, Rules, Scene, Tools, View};
 use crate::wake::Wake;
+use launcher_core::NAME;
 use launcher_core::config::OnBattery;
 use launcher_core::ipc::{Response, Wallpaper};
 use launcher_core::theme::Theme;
-use launcher_core::NAME;
 use launcher_shader::egl::{Egl, Target};
 use launcher_shader::gallery::INSTEAD;
 use launcher_shader::{Choice, Gallery, Look, Renderer, Saved, Source, client};
@@ -23,10 +23,16 @@ use std::rc::Rc;
 use std::sync::mpsc::{SyncSender, channel};
 use std::time::Duration;
 use wayland_client::globals::{GlobalList, registry_queue_init};
-use wayland_client::protocol::{wl_compositor::WlCompositor, wl_output::WlOutput, wl_pointer::WlPointer, wl_registry::WlRegistry, wl_seat::WlSeat};
+use wayland_client::protocol::{
+    wl_compositor::WlCompositor, wl_output::WlOutput, wl_pointer::WlPointer, wl_registry::WlRegistry, wl_seat::WlSeat,
+};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
-use wayland_protocols::ext::idle_notify::v1::client::{ext_idle_notification_v1::ExtIdleNotificationV1, ext_idle_notifier_v1::ExtIdleNotifierV1};
-use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1::WpCursorShapeDeviceV1, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1};
+use wayland_protocols::ext::idle_notify::v1::client::{
+    ext_idle_notification_v1::ExtIdleNotificationV1, ext_idle_notifier_v1::ExtIdleNotifierV1,
+};
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1::WpCursorShapeDeviceV1, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+};
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::presentation_time::client::wp_presentation::WpPresentation;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
@@ -148,7 +154,12 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
     let renderer = Renderer::new(egl.gl())?;
     let gallery = Gallery::default();
     let compiler = Compiler::start(&egl, gallery.clone(), wake.clone())?;
-    let source = Source { name: "plain".into(), text: "void mainImage(out vec4 color, in vec2 p) { color = bg; }".into(), path: None, builtin: true };
+    let source = Source {
+        name: "plain".into(),
+        text: "void mainImage(out vec4 color, in vec2 p) { color = bg; }".into(),
+        path: None,
+        builtin: true,
+    };
     let stand_in = Rc::new(Compiled { shader: renderer.compile(&source)?, source, photo: None, cost: 0.1 });
     let (saved, damaged) = Saved::open(&options.state);
     if let Some(e) = &damaged {
@@ -262,7 +273,15 @@ impl App {
 
     pub fn add_screen(&mut self, registry: &WlRegistry, global: u32, version: u32) {
         let output: WlOutput = registry.bind(global, version.min(4), &self.qh, global);
-        self.screens.push(Screen { global, output, name: format!("monitor-{global}"), mode: (0, 0, 0), turned: false, known: false, view: None });
+        self.screens.push(Screen {
+            global,
+            output,
+            name: format!("monitor-{global}"),
+            mode: (0, 0, 0),
+            turned: false,
+            known: false,
+            view: None,
+        });
     }
 
     pub fn remove_screen(&mut self, global: u32) {
@@ -282,7 +301,10 @@ impl App {
     }
 
     fn open_view(&mut self, i: usize) {
-        use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity}};
+        use wayland_protocols_wlr::layer_shell::v1::client::{
+            zwlr_layer_shell_v1::Layer,
+            zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity},
+        };
         let (qh, screen) = (&self.qh, &self.screens[i]);
         let surface = self.compositor.create_surface(qh, ());
         // Nothing under the wallpaper needs drawing, and clicks go past it.
@@ -293,7 +315,8 @@ impl App {
         all.destroy();
         none.destroy();
         let namespace = format!("{NAME}-wallpaper");
-        let layer: ZwlrLayerSurfaceV1 = self.layer_shell.get_layer_surface(&surface, Some(&screen.output), Layer::Background, namespace, qh, screen.global);
+        let layer: ZwlrLayerSurfaceV1 =
+            self.layer_shell.get_layer_surface(&surface, Some(&screen.output), Layer::Background, namespace, qh, screen.global);
         layer.set_anchor(Anchor::all());
         layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -386,7 +409,13 @@ impl App {
         }
     }
 
-    fn compile(&mut self, key: Key, params: &BTreeMap<String, f32>, reply: Option<SyncSender<Response>>, choice: Option<(Option<String>, Choice)>) {
+    fn compile(
+        &mut self,
+        key: Key,
+        params: &BTreeMap<String, f32>,
+        reply: Option<SyncSender<Response>>,
+        choice: Option<(Option<String>, Choice)>,
+    ) {
         self.next_id += 1;
         let pixels = |s: &Screen| (s.mode.0.max(64) as u32, s.mode.1.max(64) as u32);
         let size = self.screens.iter().map(pixels).max_by_key(|s| s.0 as u64 * s.1 as u64).unwrap_or((1920, 1080));
@@ -566,7 +595,8 @@ impl App {
     }
 
     fn new_values(&mut self, values: BTreeMap<String, f32>) {
-        let changed: Vec<String> = values.iter().filter(|(k, v)| v.is_finite() && self.values.get(*k) != Some(*v)).map(|(k, _)| k.clone()).collect();
+        let changed: Vec<String> =
+            values.iter().filter(|(k, v)| v.is_finite() && self.values.get(*k) != Some(*v)).map(|(k, _)| k.clone()).collect();
         self.remember(|v| v.scene.as_ref().is_some_and(|s| changed.iter().any(|name| s.compiled.shader.follows(name, &s.params))));
         self.values.extend(values.into_iter().filter(|(_, v)| v.is_finite()).take(1000));
     }
@@ -604,7 +634,8 @@ impl App {
             }
         }
         for key in again.into_iter().filter(|k| !self.pending.iter().any(|p| p.key == *k)).collect::<Vec<_>>() {
-            let params = self.screens.iter().filter_map(|s| s.view.as_ref()?.scene.as_ref()).find(|s| s.key == key).map(|s| s.params.clone());
+            let params =
+                self.screens.iter().filter_map(|s| s.view.as_ref()?.scene.as_ref()).find(|s| s.key == key).map(|s| s.params.clone());
             self.compile(key, &params.unwrap_or_default(), None, None);
         }
     }
@@ -617,7 +648,8 @@ impl App {
 
     /// One monitor's view and what it needs to draw.
     fn split(&mut self, i: usize) -> (Option<&mut View>, Tools<'_>) {
-        let tools = Tools { egl: &self.egl, renderer: &mut self.renderer, timing: &mut self.timing, look: &self.look, values: &self.values };
+        let tools =
+            Tools { egl: &self.egl, renderer: &mut self.renderer, timing: &mut self.timing, look: &self.look, values: &self.values };
         (self.screens[i].view.as_mut(), tools)
     }
 
@@ -645,7 +677,11 @@ impl App {
                     message = Some(if v.governor.stopped() {
                         format!("{name} is too slow for this computer, so it is a still picture now")
                     } else {
-                        format!("{name} is slowed down to {:.0} pictures a second at {:.0}% size", v.governor.fps(asked), v.governor.scale() * 100.0)
+                        format!(
+                            "{name} is slowed down to {:.0} pictures a second at {:.0}% size",
+                            v.governor.fps(asked),
+                            v.governor.scale() * 100.0
+                        )
                     });
                 }
             }

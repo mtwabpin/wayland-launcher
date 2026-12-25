@@ -3,7 +3,7 @@ use crate::examples::{self, Did};
 use crate::icons::{APPS, Icons, Picture, Room};
 use crate::keys::{Found, Keys};
 use crate::log::{Log, items};
-use crate::look::{MONO, Look, SANS, icon};
+use crate::look::{Look, MONO, SANS, icon};
 use crate::menu::Menu;
 use crate::wayland::{Shape, Wayland};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -11,7 +11,13 @@ use gpui_kit::layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::{prelude::*, *};
 use launcher_core::{Action, Activation, Choice, Engine, EntryId, Event, Icon, Item, Kind, NAME, Source, State};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::{Duration, Instant}};
+use std::{
+    cell::RefCell,
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const WIDTH: f32 = 840.;
 const HEIGHT: f32 = 620.;
@@ -390,7 +396,9 @@ impl Panel {
             self.caught(&key, window, cx);
         }
         self.take_found(window, cx);
-        if let (Some(wayland), Some(open)) = (&self.wayland, &self.window) && let Some(shape) = &open.shape {
+        if let (Some(wayland), Some(open)) = (&self.wayland, &self.window)
+            && let Some(shape) = &open.shape
+        {
             let surface = &shape.borrow().surface;
             wayland.tell_when_shown(surface);
             wayland.forget_enters();
@@ -415,7 +423,9 @@ impl Panel {
     /// Lets go of the keyboard for the window, after taking what was typed before.
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.window else { return };
-        if let Some(keys) = &self.keys && !std::mem::replace(&mut open.settled, true) {
+        if let Some(keys) = &self.keys
+            && !std::mem::replace(&mut open.settled, true)
+        {
             keys.settle();
             crate::trace("settled");
             self.take_found(window, cx);
@@ -597,7 +607,9 @@ impl Panel {
         let kept = chosen.and_then(|id| self.items.iter().position(|i| i.id == id));
         self.picked = kept.is_some();
         self.selected = kept.or_else(|| self.first());
-        if self.answered != search && let Some(open) = &self.window {
+        if self.answered != search
+            && let Some(open) = &self.window
+        {
             open.results.scroll_to_item(0, ScrollStrategy::Top);
         }
         self.answered = search;
@@ -644,7 +656,10 @@ impl Panel {
         if self.filled.is_some() && self.answered != self.search {
             return;
         }
-        if let Some(row) = self.selected.filter(|_| self.answered == self.search) && self.items.get(row).is_some_and(careful) && !self.read(row) {
+        if let Some(row) = self.selected.filter(|_| self.answered == self.search)
+            && self.items.get(row).is_some_and(careful)
+            && !self.read(row)
+        {
             return;
         }
         // Results of another text say nothing about this one. And a line that is run as it stands keeps the space it may start with, which
@@ -749,7 +764,12 @@ impl Panel {
         let at = open.iter().position(|i| Some(*i) == self.selected);
         // It may also lie below what is shown. Then this key shows it, and the next one can choose it.
         let edge = if down { at.is_none_or(|at| at + 1 == open.len()) } else { at.is_none_or(|at| at == 0) };
-        if arrow && edge && let Some(row) = row && self.drawn(row).is_none() && let Some(open) = &self.window {
+        if arrow
+            && edge
+            && let Some(row) = row
+            && self.drawn(row).is_none()
+            && let Some(open) = &self.window
+        {
             open.results.scroll_to_item(row, ScrollStrategy::Nearest);
             return cx.notify();
         }
@@ -840,7 +860,10 @@ impl Panel {
         }
         // The key that opens the launcher may still be held. We have no shortcuts with it, so a letter is a letter.
         let letter = (key.key.chars().count() == 1).then(|| if m.shift { key.key.to_uppercase() } else { key.key.clone() });
-        if std::mem::take(&mut m.platform) && !m.control && let Some(typed) = key.key_char.clone().or(letter) {
+        if std::mem::take(&mut m.platform)
+            && !m.control
+            && let Some(typed) = key.key_char.clone().or(letter)
+        {
             let text = field.update(cx, |input, cx| {
                 input.insert(typed, window, cx);
                 input.value().to_string()
@@ -887,7 +910,9 @@ impl Panel {
             (false, false, "escape") => self.hide(Some(window), cx),
             (false, false, "up") | (true, false, "p") if list => self.step(false, !m.control, cx),
             (false, false, "down") | (true, false, "n") if list => self.step(true, !m.control, cx),
-            (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && !self.log.entries.is_empty() => self.choose_entry(0, cx),
+            (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && !self.log.entries.is_empty() => {
+                self.choose_entry(0, cx)
+            }
             (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && !self.examples().is_empty() => {
                 (self.pin, self.example) = (None, Some(0));
             }
@@ -1141,9 +1166,14 @@ impl Panel {
             .when(web && !chosen && self.pointing(), |r| r.hover(|r| r.bg(look.hover)))
             .child(self.tile(&item, 32., 8., if chosen { look.bg } else { look.surface }, window, cx))
             .child(
-                div().flex_1().min_w_0().flex().items_baseline().gap(px(10.)).child(title).child(
-                    div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(look.dim).child(item.subtitle.clone()),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(10.))
+                    .child(title)
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(look.dim).child(item.subtitle.clone())),
             )
             .child(div().flex_none().text_size(px(13.)).text_color(look.dim).child(kind))
             // Only when the pointer really moves. One that rests where the window or the list appears also reports itself, and Enter would
@@ -1155,11 +1185,14 @@ impl Panel {
                     cx.notify();
                 }
             }))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
-                if let Some(item) = this.items.get(i).cloned() {
-                    this.open_menu(item, cx);
-                }
-            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(item) = this.items.get(i).cloned() {
+                        this.open_menu(item, cx);
+                    }
+                }),
+            )
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 // The second click of two that were meant for what was here before.
                 if this.filled.is_some() && click.click_count() > 1 {
@@ -1232,7 +1265,9 @@ impl Panel {
         if self.menu.is_some() {
             return hints(&[("↑ ↓", "choose"), ("Enter", "do it"), ("←", "back")], look);
         }
-        if let Some((id, item)) = self.entry && let Ok(at) = self.log.find(id) {
+        if let Some((id, item)) = self.entry
+            && let Ok(at) = self.log.find(id)
+        {
             let entry = &self.log.entries[at];
             let enter = if item.is_some() { "open" } else { "use it again" };
             let copy = match self.copied == Some(id) {
@@ -1240,7 +1275,8 @@ impl Panel {
                 true => "copied",
                 false => "copy",
             };
-            let some = [("↑ ↓", "choose"), ("Enter", enter), ("Tab", "what is in it"), ("Ctrl+C", copy), ("Del", "remove"), ("Esc", "back")];
+            let some =
+                [("↑ ↓", "choose"), ("Enter", enter), ("Tab", "what is in it"), ("Ctrl+C", copy), ("Del", "remove"), ("Esc", "back")];
             let some: Vec<_> = some.into_iter().filter(|(key, _)| *key != "Tab" || items(entry).next().is_some()).collect();
             return hints(&some, look);
         }
@@ -1352,27 +1388,37 @@ impl Render for Panel {
             (_, true) => content.child(self.bar(&input, &look)).child(self.home(cx)).children(late).child(self.foot(&look)),
             (_, false) => content.child(self.bar(&input, &look)).child(self.list(&results, cx)).children(late).child(self.foot(&look)),
         };
-        div().size_full().flex().flex_col().items_center().p(px(EDGE)).font_family(SANS).text_size(px(15.)).line_height(relative(1.45)).text_color(look.fg).child(
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                .w(most.width)
-                .max_h(most.height)
-                .child(
-                    canvas(
-                        move |panel, _, _| {
-                            if let Some(shape) = &shape {
-                                shape.borrow_mut().set(panel, RADIUS);
-                            }
-                        },
-                        |panel, _, window, _| shadow(panel, window),
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .p(px(EDGE))
+            .font_family(SANS)
+            .text_size(px(15.))
+            .line_height(relative(1.45))
+            .text_color(look.fg)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .w(most.width)
+                    .max_h(most.height)
+                    .child(
+                        canvas(
+                            move |panel, _, _| {
+                                if let Some(shape) = &shape {
+                                    shape.borrow_mut().set(panel, RADIUS);
+                                }
+                            },
+                            |panel, _, window, _| shadow(panel, window),
+                        )
+                        .absolute()
+                        .inset_0(),
                     )
-                    .absolute()
-                    .inset_0(),
-                )
-                .child(content),
-        )
+                    .child(content),
+            )
     }
 }
 

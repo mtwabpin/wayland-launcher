@@ -168,13 +168,7 @@ mod tests {
     #[test]
     fn plugins_cant_name_files() {
         let files = [
-            "photo:/etc/passwd",
-            "rain photo:/etc/passwd",
-            "/etc/passwd",
-            "/tmp/x.frag",
-            "../x",
-            "~/x",
-            "file:///etc/passwd",
+            "photo:/etc/passwd", "rain photo:/etc/passwd", "/etc/passwd", "/tmp/x.frag", "../x", "~/x", "file:///etc/passwd",
             "https://example.org/x",
         ];
         for bad in files.into_iter().chain(["color:#112233", "", "a b", "a\nb"]) {

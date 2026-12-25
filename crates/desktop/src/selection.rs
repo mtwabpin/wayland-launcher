@@ -227,7 +227,15 @@ impl Dispatch<WlCallback, ()> for Follower {
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Follower {
-    fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 
 delegate_noop!(Follower: ignore WlSeat);

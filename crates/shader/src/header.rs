@@ -141,7 +141,8 @@ fn param(s: &str) -> Option<Param> {
 fn follow(s: &str) -> Option<(String, f32)> {
     let (name, factor) = s.split_once('*').unwrap_or((s, "1"));
     let name = name.trim();
-    (!name.is_empty() && !name.contains(char::is_whitespace) && clean(name) == name).then_some((name.into(), factor.trim().parse().ok().filter(|f: &f32| f.is_finite())?))
+    (!name.is_empty() && !name.contains(char::is_whitespace) && clean(name) == name)
+        .then_some((name.into(), factor.trim().parse().ok().filter(|f: &f32| f.is_finite())?))
 }
 
 #[cfg(test)]
@@ -161,7 +162,8 @@ mod tests {
 
     #[test]
     fn choices_and_live_values() {
-        let h = Header::parse("// @param fit fill|edges|whole = edges Photo\n// @param wet 0.0..1.0 = 0.2 How wet @follow weather.rain * 0.1");
+        let h =
+            Header::parse("// @param fit fill|edges|whole = edges Photo\n// @param wet 0.0..1.0 = 0.2 How wet @follow weather.rain * 0.1");
         assert_eq!(h.problems, vec![]);
         let [fit, wet] = &h.params[..] else { panic!() };
         assert_eq!((fit.default, fit.max, fit.label.as_str()), (1.0, 2.0, "Photo"));
@@ -173,8 +175,13 @@ mod tests {
 
     #[test]
     fn what_cannot_be_seen_does_not_reach_the_page() {
-        let h = Header::parse("// @image a My \u{202e}photo\n// @param b on\u{200b}|off = on\u{200b} Way\n// @param c 0..1 = 1 C @follow x\u{202e}y\n// @fps \u{202e}a");
-        assert_eq!((h.photo.as_deref(), &h.params[0].choices[..], h.params.len()), (Some("My photo"), &["on".to_string(), "off".into()][..], 1));
+        let h = Header::parse(
+            "// @image a My \u{202e}photo\n// @param b on\u{200b}|off = on\u{200b} Way\n// @param c 0..1 = 1 C @follow x\u{202e}y\n// @fps \u{202e}a",
+        );
+        assert_eq!(
+            (h.photo.as_deref(), &h.params[0].choices[..], h.params.len()),
+            (Some("My photo"), &["on".to_string(), "off".into()][..], 1)
+        );
         assert!(h.problems.len() == 2 && !h.problems.iter().any(|p| p.1.contains('\u{202e}')), "{:?}", h.problems);
         // A label of which nothing is left.
         let h = Header::parse("// @image a \u{202e} \u{200b}\n// @param speed 0..1 = 1 \u{202e}");

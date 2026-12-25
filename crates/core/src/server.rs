@@ -81,10 +81,7 @@ pub struct Server {
 
 impl Claim {
     /// Answer each request with `answer`, which runs on a thread for each client.
-    pub fn serve<R: DeserializeOwned>(
-        self,
-        answer: impl Fn(R, &mut Client) -> Response + Send + Sync + 'static,
-    ) -> Result<Server, Error> {
+    pub fn serve<R: DeserializeOwned>(self, answer: impl Fn(R, &mut Client) -> Response + Send + Sync + 'static) -> Result<Server, Error> {
         // Whatever is at the path is left over from a crash, since we hold the lock. The new socket takes its place in one step, and only
         // after its rights are set, so nobody ever finds a half-made one.
         let new = self.socket.with_extension("new");
@@ -273,7 +270,9 @@ fn answer(engine: &Arc<Engine>, request: Request, client: &mut Client) -> Respon
             }
             // Without `show` it can be a status bar, which knows nothing of the user, so nobody has pressed anything.
             let press = if show { reveal(engine) } else { 0 };
-            let Some(out) = engine.launch(&line, Source::User, Activation { token, press }) else { return error("there is nothing to run") };
+            let Some(out) = engine.launch(&line, Source::User, Activation { token, press }) else {
+                return error("there is nothing to run");
+            };
             if show {
                 ready(engine);
             }
@@ -281,7 +280,11 @@ fn answer(engine: &Arc<Engine>, request: Request, client: &mut Client) -> Respon
                 if let Some(entry) = out.0.wait(Duration::from_millis(250)) {
                     text = entry.text();
                     if entry.state != State::Done {
-                        return Response { ok: false, text: if text.is_empty() { "stopped".into() } else { text }, visible: engine.visible() };
+                        return Response {
+                            ok: false,
+                            text: if text.is_empty() { "stopped".into() } else { text },
+                            visible: engine.visible(),
+                        };
                     }
                     break;
                 }
@@ -496,24 +499,29 @@ mod tests {
 
         // Waiting for a command doesn't take a place away, and ends when the client goes.
         let line = serde_json::to_vec(&Request::Run { line: "wait".into(), wait: true, token: None }).unwrap();
-        let waiting: Vec<_> = (0..MAX_CLIENTS + 5).map(|_| {
-            let (before, s) = (engine.running().len(), raw(&line));
-            s.shutdown(std::net::Shutdown::Write).unwrap();
-            while engine.running().len() == before {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            s
-        }).collect();
+        let waiting: Vec<_> = (0..MAX_CLIENTS + 5)
+            .map(|_| {
+                let (before, s) = (engine.running().len(), raw(&line));
+                s.shutdown(std::net::Shutdown::Write).unwrap();
+                while engine.running().len() == before {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                s
+            })
+            .collect();
         // Half a line, and then nothing.
         let mut slow: Vec<_> = (0..MAX_CLIENTS - 1).map(|_| raw(b"{\"do\":")).collect();
         let before = Instant::now();
         assert!(dir.ask(&Request::Status).ok);
         assert!(before.elapsed() < Duration::from_millis(500));
         // The answer above arrives a moment before its place is free again, so one more client may still be turned away.
-        let r = (0..200).map(|_| {
-            slow.push(raw(b"x"));
-            dir.ask(&Request::Status)
-        }).find(|r| !r.ok).expect("there is no limit");
+        let r = (0..200)
+            .map(|_| {
+                slow.push(raw(b"x"));
+                dir.ask(&Request::Status)
+            })
+            .find(|r| !r.ok)
+            .expect("there is no limit");
         assert!(!r.ok && r.text.contains("too many"), "{r:?}");
         drop(slow);
         std::thread::sleep(Duration::from_millis(100));

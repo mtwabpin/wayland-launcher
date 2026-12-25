@@ -130,7 +130,8 @@ impl Log {
         self.follow = None;
         let mut row = self.starts[entry];
         if let Some(n) = item {
-            let is_item = |row: &usize| matches!(self.row(*row), Row::Body(e, part) if matches!(self.entries[e].blocks[part.block], Block::List(_)));
+            let is_item =
+                |row: &usize| matches!(self.row(*row), Row::Body(e, part) if matches!(self.entries[e].blocks[part.block], Block::List(_)));
             row = (row..self.starts[entry + 1]).filter(is_item).nth(n).unwrap_or(row);
         }
         let view = self.list.viewport_bounds();

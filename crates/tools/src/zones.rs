@@ -18,7 +18,10 @@ const PLACES: &[(&str, &str)] = &[
     ("Asia/Jerusalem", "tel aviv|haifa"),
     ("Asia/Riyadh", "jeddah|mecca"),
     ("Asia/Karachi", "lahore|islamabad"),
-    ("Europe/London", "uk|england|scotland|wales|great britain|bst|edinburgh|glasgow|manchester|birmingham|liverpool|leeds|bristol|cambridge|oxford|cardiff"),
+    (
+        "Europe/London",
+        "uk|england|scotland|wales|great britain|bst|edinburgh|glasgow|manchester|birmingham|liverpool|leeds|bristol|cambridge|oxford|cardiff",
+    ),
     ("Europe/Paris", "cet|cest|marseille|lyon|nice|toulouse|bordeaux|strasbourg"),
     ("Europe/Berlin", "munich|munchen|frankfurt|hamburg|cologne|koln|stuttgart|dusseldorf|leipzig|dresden"),
     ("Europe/Amsterdam", "holland|rotterdam|the hague|den haag|utrecht|eindhoven"),
@@ -32,10 +35,19 @@ const PLACES: &[(&str, &str)] = &[
     ("Europe/Helsinki", "eet|eest|tampere"),
     ("Europe/Moscow", "russia|msk|st petersburg|saint petersburg"),
     ("Europe/Kyiv", "ukraine|kiev|lviv|odesa"),
-    ("America/New_York", "est|edt|et|eastern|usa|nyc|new york city|washington|washington dc|boston|philadelphia|miami|atlanta|orlando|baltimore|pittsburgh|charlotte"),
-    ("America/Chicago", "cst|cdt|ct|central|houston|dallas|austin|san antonio|minneapolis|new orleans|nashville|st louis|kansas city|milwaukee"),
+    (
+        "America/New_York",
+        "est|edt|et|eastern|usa|nyc|new york city|washington|washington dc|boston|philadelphia|miami|atlanta|orlando|baltimore|pittsburgh|charlotte",
+    ),
+    (
+        "America/Chicago",
+        "cst|cdt|ct|central|houston|dallas|austin|san antonio|minneapolis|new orleans|nashville|st louis|kansas city|milwaukee",
+    ),
     ("America/Denver", "mst|mdt|mt|mountain|salt lake city|albuquerque"),
-    ("America/Los_Angeles", "pst|pdt|pt|pacific|san francisco|sf|la|seattle|san diego|las vegas|portland|san jose|sacramento|oakland|silicon valley|california"),
+    (
+        "America/Los_Angeles",
+        "pst|pdt|pt|pacific|san francisco|sf|la|seattle|san diego|las vegas|portland|san jose|sacramento|oakland|silicon valley|california",
+    ),
     ("Pacific/Honolulu", "hawaii|hst"),
     ("America/Anchorage", "alaska"),
     ("America/Toronto", "ottawa|montreal|quebec"),
@@ -84,8 +96,12 @@ pub fn prepare() {
 fn countries() -> Vec<(String, String)> {
     let folders = std::env::var("TZDIR").into_iter().chain(["/usr/share/zoneinfo".into(), "/etc/zoneinfo".into()]);
     let read = |folder: &str, file: &str| std::fs::read_to_string(format!("{folder}/{file}")).ok();
-    let Some((codes, zones)) = folders.into_iter().find_map(|f| Some((read(&f, "iso3166.tab")?, read(&f, "zone1970.tab")?))) else { return vec![] };
-    let rows = |text: &str| text.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').map(String::from).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let Some((codes, zones)) = folders.into_iter().find_map(|f| Some((read(&f, "iso3166.tab")?, read(&f, "zone1970.tab")?))) else {
+        return vec![];
+    };
+    let rows = |text: &str| {
+        text.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').map(String::from).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
     let zones = rows(&zones);
     let zone = |code: &str| {
         // Their lists start with an island far away.
@@ -101,30 +117,49 @@ fn countries() -> Vec<(String, String)> {
 
 /// Small letters without accents.
 fn plain(text: &str) -> String {
-    text.to_lowercase().chars().filter(|c| !matches!(c, '.' | ',' | '’' | '\'')).map(|c| match c {
-        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
-        'é' | 'è' | 'ê' | 'ë' => 'e',
-        'í' | 'ì' | 'î' | 'ï' => 'i',
-        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' => 'o',
-        'ú' | 'ù' | 'û' | 'ü' => 'u',
-        'ç' => 'c',
-        'ñ' | 'ń' => 'n',
-        'ł' => 'l',
-        '-' | '_' => ' ',
-        c => c,
-    }).collect()
+    text.to_lowercase()
+        .chars()
+        .filter(|c| !matches!(c, '.' | ',' | '’' | '\''))
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' | 'ń' => 'n',
+            'ł' => 'l',
+            '-' | '_' => ' ',
+            c => c,
+        })
+        .collect()
 }
 
 fn place(text: &str) -> Option<Place> {
     let key = plain(text.trim());
     let key = key.strip_suffix(" time").unwrap_or(&key);
     // "utc+2", "gmt-5:30"
-    if let Some(rest) = text.trim().to_lowercase().strip_prefix("utc").or(text.trim().to_lowercase().strip_prefix("gmt")).filter(|r| !r.is_empty()) {
-        let sign = match rest.chars().next()? { '+' => 1, '-' | '−' => -1, _ => return None };
-        let (hours, minutes) = rest.trim_start_matches(['+', '-', '−']).split_once(':').unwrap_or((rest.trim_start_matches(['+', '-', '−']), "0"));
-        let (hours, minutes): (i32, i32) = (hours.parse().ok().filter(|h| (0..=14).contains(h))?, minutes.parse().ok().filter(|m| (0..60).contains(m))?);
+    if let Some(rest) =
+        text.trim().to_lowercase().strip_prefix("utc").or(text.trim().to_lowercase().strip_prefix("gmt")).filter(|r| !r.is_empty())
+    {
+        let sign = match rest.chars().next()? {
+            '+' => 1,
+            '-' | '−' => -1,
+            _ => return None,
+        };
+        let (hours, minutes) =
+            rest.trim_start_matches(['+', '-', '−']).split_once(':').unwrap_or((rest.trim_start_matches(['+', '-', '−']), "0"));
+        let (hours, minutes): (i32, i32) =
+            (hours.parse().ok().filter(|h| (0..=14).contains(h))?, minutes.parse().ok().filter(|m| (0..60).contains(m))?);
         let offset = Offset::from_seconds(sign * (hours * 3600 + minutes * 60)).ok()?;
-        return Some(Place { name: format!("UTC{}{hours}{}", if sign > 0 { "+" } else { "-" }, if minutes > 0 { format!(":{minutes:02}") } else { String::new() }), zone: TimeZone::fixed(offset) });
+        return Some(Place {
+            name: format!(
+                "UTC{}{hours}{}",
+                if sign > 0 { "+" } else { "-" },
+                if minutes > 0 { format!(":{minutes:02}") } else { String::new() }
+            ),
+            zone: TimeZone::fixed(offset),
+        });
     }
     let zone = TimeZone::get(KNOWN.get(key)?).ok()?;
     // Short ones are abbreviations: EST, UK, NYC.
@@ -180,7 +215,10 @@ pub fn answer(line: &str, now: &ZonedDateTime) -> Option<Answer> {
         return None;
     }
     let line = line.trim().trim_end_matches('?').to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
-    let asked = ["what time is it in ", "what is the time in ", "whats the time in ", "what's the time in ", "current time in ", "time in ", "time at ", "now in ", "time "];
+    let asked = [
+        "what time is it in ", "what is the time in ", "whats the time in ", "what's the time in ", "current time in ", "time in ",
+        "time at ", "now in ", "time ",
+    ];
     if let Some(rest) = asked.iter().find_map(|a| line.strip_prefix(a)) {
         return Some(now_in(&place(rest)?, now));
     }
@@ -210,7 +248,13 @@ pub fn answer(line: &str, now: &ZonedDateTime) -> Option<Answer> {
         "tomorrow" => "the next day, ".into(),
         _ => "the day before, ".into(),
     };
-    Some(Answer { shown: shown(&there), copied: shown(&there), about: format!("{to}, {day}{}", difference(&there, &start)), explain: true, more: vec![] })
+    Some(Answer {
+        shown: shown(&there),
+        copied: shown(&there),
+        about: format!("{to}, {day}{}", difference(&there, &start)),
+        explain: true,
+        more: vec![],
+    })
 }
 
 fn line_splits<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
@@ -255,7 +299,10 @@ mod tests {
 
     #[test]
     fn other_lines_have_no_place() {
-        for line in ["", "time", "tokyo", "time in", "time in nowhere", "time machine", "15:00", "15:00 meeting", "3pm to", "screen time", "utc+99 time", "in tokyo", "timer 10m", "5 km in tokyo", "time utc+é"] {
+        for line in [
+            "", "time", "tokyo", "time in", "time in nowhere", "time machine", "15:00", "15:00 meeting", "3pm to", "screen time",
+            "utc+99 time", "in tokyo", "timer 10m", "5 km in tokyo", "time utc+é",
+        ] {
             assert!(answer(line, &test_now()).is_none(), "{line}");
         }
     }

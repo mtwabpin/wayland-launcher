@@ -59,7 +59,9 @@ mod tests {
     #[test]
     fn only_for_lines_that_do_not_run() {
         let offered = |line: &str| offers(line, |word| ["open", "copy", "gs"].contains(&word));
-        for line in ["rust traits", "open", "opening times", "what's new", "say \"hi", "2+2", "AT&T", "a|b", " cats ", "Open day", "5 $ in €"] {
+        for line in
+            ["rust traits", "open", "opening times", "what's new", "say \"hi", "2+2", "AT&T", "a|b", " cats ", "Open day", "5 $ in €"]
+        {
             assert!(offered(line), "{line}");
         }
         for line in ["", "  ", "$", "$ ls", "  $ls", "open firefox", "gs -s", "open \"never closed", "2+2 | copy", "2+2 && 3+3"] {

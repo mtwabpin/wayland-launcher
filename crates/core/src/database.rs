@@ -172,7 +172,17 @@ impl From<io::Error> for Problem {
 impl Work {
     /// Also the highest number in the file. It is read here and not asked for later, because a disk that hangs gives no answer.
     fn new(folder: &Path, limits: Limits) -> (Work, EntryId, Option<String>) {
-        let mut work = Work { folder: folder.into(), limits, lock: None, db: memory(), replaced: 0, waiting: vec![], tried: Instant::now(), tell: None, told: None };
+        let mut work = Work {
+            folder: folder.into(),
+            limits,
+            lock: None,
+            db: memory(),
+            replaced: 0,
+            waiting: vec![],
+            tried: Instant::now(),
+            tell: None,
+            told: None,
+        };
         let mut last = 0;
         let problem = match lock(folder) {
             Err(e) => Some(work.give_up(&e.to_string())),
@@ -339,7 +349,9 @@ impl Work {
                 // Not for every attempt.
                 if self.told.is_none_or(|t| t.elapsed() > LONGEST) {
                     self.told = Some(Instant::now());
-                    self.say(format!("The log can't be saved ({e}). It is kept in memory and tried again, but ending the launcher now would lose it."));
+                    self.say(format!(
+                        "The log can't be saved ({e}). It is kept in memory and tried again, but ending the launcher now would lose it."
+                    ));
                 }
                 false
             }
@@ -417,7 +429,9 @@ fn open(path: &Path) -> Result<Connection, Problem> {
     OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(path)?;
     let db = Connection::open(path)?;
     version(&db)?;
-    db.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON;")?;
+    db.execute_batch(
+        "PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON;",
+    )?;
     prepare(&db)?;
     Ok(db)
 }
@@ -452,8 +466,18 @@ fn write(db: &Connection, ops: &[Op]) -> Result<(), Problem> {
         match op {
             Op::Save(e) => {
                 let blocks = blocks(e);
-                t.prepare_cached("INSERT OR REPLACE INTO entry (id, at, input, source, state, blocks, size) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
-                    .execute(params![e.id, e.at, e.input, json(&e.source), json(&e.state), blocks, (blocks.len() + e.input.len()) as i64])?;
+                t.prepare_cached(
+                    "INSERT OR REPLACE INTO entry (id, at, input, source, state, blocks, size) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                )?
+                .execute(params![
+                    e.id,
+                    e.at,
+                    e.input,
+                    json(&e.source),
+                    json(&e.state),
+                    blocks,
+                    (blocks.len() + e.input.len()) as i64
+                ])?;
             }
             Op::Typed(line) => {
                 t.prepare_cached("INSERT OR REPLACE INTO typed (line) VALUES (?1)")?.execute([line])?;
@@ -498,7 +522,9 @@ fn load(db: &Connection, before: Option<EntryId>, limit: usize) -> Result<Vec<En
     let mut find = db.prepare_cached("SELECT id, at, input, source, state, blocks FROM entry WHERE id < ?1 ORDER BY id DESC")?;
     let mut rows = find.query([before.unwrap_or(EntryId::MAX)])?;
     let mut out = vec![];
-    while out.len() < limit && let Some(r) = rows.next()? {
+    while out.len() < limit
+        && let Some(r) = rows.next()?
+    {
         fn part<T: serde::de::DeserializeOwned>(r: &rusqlite::Row, i: usize) -> Option<T> {
             serde_json::from_str(r.get_ref(i).ok()?.as_str().ok()?).ok()
         }
@@ -565,7 +591,8 @@ mod tests {
         let dir = Folder::new();
         let state = dir.0.join("deep/state");
         let db = good(&state);
-        let plugin = Entry { source: Source::Plugin { id: "w".into(), why: "every 30 min".into() }, ..entry(2, State::Failed("no".into()), 1) };
+        let plugin =
+            Entry { source: Source::Plugin { id: "w".into(), why: "every 30 min".into() }, ..entry(2, State::Failed("no".into()), 1) };
         db.save(&entry(1, State::Running, 0));
         db.save(&entry(1, State::Done, 3));
         db.save(&plugin);
@@ -657,8 +684,17 @@ mod tests {
         let db = good(&dir.0);
         let path = PathBuf::from(std::ffi::OsStr::from_bytes(b"/pictures/caf\xe9.png"));
         let item = crate::Item {
-            id: String::new(), title: "row".into(), subtitle: String::new(), icon: crate::Icon::File(path.clone()), kind: crate::Kind::App,
-            matched: vec![], score: 0, action: crate::Action::Run("row".into()), more: vec![], choice: Default::default(), provider: String::new(),
+            id: String::new(),
+            title: "row".into(),
+            subtitle: String::new(),
+            icon: crate::Icon::File(path.clone()),
+            kind: crate::Kind::App,
+            matched: vec![],
+            score: 0,
+            action: crate::Action::Run("row".into()),
+            more: vec![],
+            choice: Default::default(),
+            provider: String::new(),
         };
         db.save(&Entry { blocks: vec![Block::Image(path), Block::List(vec![item])], ..entry(1, State::Done, 0) });
         db.save(&entry(2, State::Done, 1));
@@ -804,7 +840,10 @@ mod tests {
         assert!(told.recv_timeout(Duration::from_secs(5)).unwrap().contains("full"));
         let there = |db: &Database| {
             assert_eq!((ids(&db.load(None, 9)), ids(&db.load(Some(3), 9)), ids(&db.load(None, 1))), (vec![3, 2], vec![2], vec![3]));
-            assert_eq!((db.load(None, 1)[0].text().lines().count(), db.history(9), db.history(1)), (5000, vec!["new".into(), "old".into()], vec!["new".into()]));
+            assert_eq!(
+                (db.load(None, 1)[0].text().lines().count(), db.history(9), db.history(1)),
+                (5000, vec!["new".into(), "old".into()], vec!["new".into()])
+            );
         };
         there(&db);
         db.flush();

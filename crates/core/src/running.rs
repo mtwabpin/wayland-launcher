@@ -99,7 +99,9 @@ impl Running {
 
     pub(crate) fn set(self: &Arc<Self>, number: usize, block: Block) {
         let mut inner = self.lock();
-        if inner.entry.state == State::Running && let Some(b) = inner.entry.blocks.get_mut(number) {
+        if inner.entry.state == State::Running
+            && let Some(b) = inner.entry.blocks.get_mut(number)
+        {
             *b = block;
             self.whole(&mut inner);
         }
@@ -343,7 +345,9 @@ mod tests {
             model[b].truncate(keep);
             model[b].extend(lines.iter().cloned());
             out.rewrite(b, last, lines);
-            if random(3) == 0 && let Ok(e) = events.try_recv() {
+            if random(3) == 0
+                && let Ok(e) = events.try_recv()
+            {
                 window.apply(e);
             }
             if random(400) == 0 {

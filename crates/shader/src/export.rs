@@ -54,12 +54,26 @@ impl Studio {
     }
 
     /// Draws one picture from top to bottom and hands over RGBA rows, colour multiplied by alpha, a band at a time.
-    pub fn draw(&self, order: &Order, shader: &Shader, photo: Option<&Photo>, mut rows: impl FnMut(Vec<u8>) -> Result<(), String>) -> Result<(), String> {
+    pub fn draw(
+        &self,
+        order: &Order,
+        shader: &Shader,
+        photo: Option<&Photo>,
+        mut rows: impl FnMut(Vec<u8>) -> Result<(), String>,
+    ) -> Result<(), String> {
         let r = &self.renderer;
         let (width, height) = order.size;
         let time = order.at.or(shader.header.still).unwrap_or(START);
         let frame = Frame {
-            width, height, time, date: date(order.hour), scale: 1.0, look: &order.look, params: &order.params, values: &order.values, photo,
+            width,
+            height,
+            time,
+            date: date(order.hour),
+            scale: 1.0,
+            look: &order.look,
+            params: &order.params,
+            values: &order.values,
+            photo,
             pointer: Pointer::default(),
         };
         r.cost(shader, &frame)?;

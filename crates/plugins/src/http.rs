@@ -49,6 +49,7 @@ pub fn is_public(ip: IpAddr) -> bool {
     }
 }
 
+#[rustfmt::skip]
 fn public4(ip: Ipv4Addr) -> bool {
     let n = u32::from(ip);
     let within = |net: [u8; 4], bits: u32| (n ^ u32::from_be_bytes(net)) >> (32 - bits) == 0;
@@ -141,7 +142,9 @@ impl Http {
         }
         match url.host() {
             Some(url::Host::Domain(host)) if host_allowed(rules, host) => Ok(()),
-            Some(host @ (url::Host::Ipv4(_) | url::Host::Ipv6(_))) => Err(format!("not allowed: {host} is a number and not a name. Computers in your own network can't be reached")),
+            Some(host @ (url::Host::Ipv4(_) | url::Host::Ipv6(_))) => {
+                Err(format!("not allowed: {host} is a number and not a name. Computers in your own network can't be reached"))
+            }
             Some(host) => Err(format!("not allowed: {host} isn't among the hosts in plugin.toml ({})", rules.join(", "))),
             None => Err("the address has no host".into()),
         }
@@ -179,7 +182,15 @@ impl Http {
         Err(format!("{}: too many redirects", r.url))
     }
 
-    fn one(&self, plugin: &str, url: &Url, method: &str, headers: &[(String, String)], body: Option<&[u8]>, end: Instant) -> Result<Answer, String> {
+    fn one(
+        &self,
+        plugin: &str,
+        url: &Url,
+        method: &str,
+        headers: &[(String, String)],
+        body: Option<&[u8]>,
+        end: Instant,
+    ) -> Result<Answer, String> {
         let host = url.host_str().unwrap_or_default();
         let uri: Uri = url.as_str().parse().map_err(|e| format!("{url}: {e}"))?;
         // Two readers of addresses have to agree on the host, or the check would be worth nothing.
@@ -264,10 +275,10 @@ mod tests {
             assert!(is_public(ip.parse().unwrap()), "{ip}");
         }
         for ip in [
-            "0.0.0.0", "127.0.0.1", "127.8.9.1", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "100.64.0.1",
-            "224.0.0.1", "255.255.255.255", "240.0.0.1", "192.0.0.1", "198.18.0.1", "::", "::1", "::ffff:127.0.0.1", "::ffff:1.1.1.1", "::1.1.1.1",
-            "fe80::1", "fc00::1", "fd12::1", "ff02::1", "64:ff9b::7f00:1", "64:ff9b::c0a8:101", "64:ff9b:1::1", "2002:7f00:1::", "2001::1",
-            "2001:db8::1", "3fff::1", "5f00::1",
+            "0.0.0.0", "127.0.0.1", "127.8.9.1", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254",
+            "100.64.0.1", "224.0.0.1", "255.255.255.255", "240.0.0.1", "192.0.0.1", "198.18.0.1", "::", "::1", "::ffff:127.0.0.1",
+            "::ffff:1.1.1.1", "::1.1.1.1", "fe80::1", "fc00::1", "fd12::1", "ff02::1", "64:ff9b::7f00:1", "64:ff9b::c0a8:101",
+            "64:ff9b:1::1", "2002:7f00:1::", "2001::1", "2001:db8::1", "3fff::1", "5f00::1",
         ] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
         }
@@ -278,14 +289,18 @@ mod tests {
         let rules = ["api.example.org".to_string(), "*.example.net".to_string()];
         let http = Http::default();
         let check = |u: &str| Url::parse(u).map_err(|e| e.to_string()).and_then(|u| http.check(&u, &rules));
-        for good in ["https://api.example.org/x?y", "https://API.example.org", "https://a.example.net", "https://a.b.example.net/", "https://api.example.org:443/"] {
+        for good in [
+            "https://api.example.org/x?y", "https://API.example.org", "https://a.example.net", "https://a.b.example.net/",
+            "https://api.example.org:443/",
+        ] {
             check(good).unwrap_or_else(|e| panic!("{good}: {e}"));
         }
         for bad in [
             "http://api.example.org", "ftp://api.example.org", "file:///etc/hostname", "https://example.org", "https://example.net",
-            "https://xexample.net", "https://api.example.org.evil.example", "https://evil.example/api.example.org", "https://api.example.org@evil.example",
-            "https://user@api.example.org", "https://user:pw@api.example.org", "https://api.example.org:8080", "https://127.0.0.1", "https://[::1]",
-            "https://2130706433", "https://evil.example#api.example.org", "https://evil.example\\@api.example.org", "https://api.example.org.", "nonsense",
+            "https://xexample.net", "https://api.example.org.evil.example", "https://evil.example/api.example.org",
+            "https://api.example.org@evil.example", "https://user@api.example.org", "https://user:pw@api.example.org",
+            "https://api.example.org:8080", "https://127.0.0.1", "https://[::1]", "https://2130706433",
+            "https://evil.example#api.example.org", "https://evil.example\\@api.example.org", "https://api.example.org.", "nonsense",
         ] {
             assert!(check(bad).is_err(), "{bad}");
         }
@@ -301,7 +316,8 @@ mod tests {
     #[ignore = "needs the internet"]
     fn certificates() {
         let get = |host: &str| {
-            let r = Request { method: "GET".into(), url: format!("https://{host}/"), timeout: Duration::from_secs(20), ..Request::default() };
+            let r =
+                Request { method: "GET".into(), url: format!("https://{host}/"), timeout: Duration::from_secs(20), ..Request::default() };
             Http::default().fetch(&[host.into()], &r)
         };
         let a = get("example.org").unwrap();
@@ -319,7 +335,8 @@ mod tests {
     fn a_name_that_points_home() {
         let home = ["127.0.0.1:80", "[::1]:80", "192.168.1.1:80", "169.254.169.254:80"].map(|a| a.parse().unwrap()).to_vec();
         let http = Http::with_addresses(home);
-        let r = Request { method: "GET".into(), url: "https://api.example.org/".into(), timeout: Duration::from_secs(2), ..Request::default() };
+        let r =
+            Request { method: "GET".into(), url: "https://api.example.org/".into(), timeout: Duration::from_secs(2), ..Request::default() };
         let e = http.fetch(&["api.example.org".into()], &r).unwrap_err();
         assert!(e.contains("local network"), "{e}");
     }

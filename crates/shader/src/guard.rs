@@ -180,8 +180,16 @@ impl<'w> Code<'w> {
             return Err(format!("line {}: this “{}” isn't closed", words[i].line, words[i].text));
         }
         let mut code = Code {
-            words, pair, around, functions: vec![], named: HashMap::new(), promised: HashSet::new(), changing: HashSet::from(["modf"]),
-            sizes: HashMap::new(), constants: HashMap::new(), arrays: HashMap::new(),
+            words,
+            pair,
+            around,
+            functions: vec![],
+            named: HashMap::new(),
+            promised: HashSet::new(),
+            changing: HashSet::from(["modf"]),
+            sizes: HashMap::new(),
+            constants: HashMap::new(),
+            arrays: HashMap::new(),
         };
         code.find_functions();
         code.find_constants();
@@ -297,7 +305,8 @@ impl<'w> Code<'w> {
             // `struct S {...} name;` declares a variable as well.
             let t = if t == "}" { self.before(self.pair[i]) } else { t };
             let Some(one) = numbers(t).or(types.get(t).copied()) else { continue };
-            let constant = self.before(i) == "const" || (matches!(self.before(i), "highp" | "mediump" | "lowp") && self.before(i - 1) == "const");
+            let constant =
+                self.before(i) == "const" || (matches!(self.before(i), "highp" | "mediump" | "lowp") && self.before(i - 1) == "const");
             let most = if constant { TABLE } else { NUMBERS };
             let (mut k, mut each) = (i + 1, one);
             let brackets = |k: &mut usize, each: &mut f64| -> Result<bool, String> {
@@ -333,7 +342,10 @@ impl<'w> Code<'w> {
                 if self.text(k) == "," {
                     k += 1;
                     let next = self.text(k);
-                    if numbers(next).is_some() || types.contains_key(next) || matches!(next, "in" | "out" | "inout" | "const" | "highp" | "mediump" | "lowp") {
+                    if numbers(next).is_some()
+                        || types.contains_key(next)
+                        || matches!(next, "in" | "out" | "inout" | "const" | "highp" | "mediump" | "lowp")
+                    {
                         break;
                     }
                 }
@@ -514,7 +526,9 @@ impl Check<'_, '_> {
                 "for" => {
                     let (open, close) = code.head(i)?;
                     let mut parts = (open + 1..close).filter(|&k| code.text(k) == ";" && code.around[k] == open);
-                    let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next()) else { return Err(code.odd(i, "this loop doesn't have three parts")) };
+                    let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next()) else {
+                        return Err(code.odd(i, "this loop doesn't have three parts"));
+                    };
                     let end = code.end(close + 1, 0)?;
                     all += self.work(open + 1, a, by)?;
                     turn += self.work(a + 1, close, by)?;
@@ -596,8 +610,8 @@ impl Check<'_, '_> {
                 "fwidth" | "dFdx" | "dFdy" | "refract" => (w.steps, w.size) = (25.0, 161.0),
                 // Drivers without an instruction for these work them out.
                 "pow" => (w.steps, w.size) = (4.0, 60.0),
-                "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "exp" | "exp2"
-                | "log" | "log2" => (w.steps, w.size) = (4.0, 25.0),
+                "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "exp"
+                | "exp2" | "log" | "log2" => (w.steps, w.size) = (4.0, 25.0),
                 _ => match numbers(text).or(self.code.returned(text)) {
                     Some(n) => parts(n),
                     None => w.steps += 3.0,
@@ -720,7 +734,10 @@ mod tests {
         assert_eq!(asks(&("void z(inout int a) { a = 0; }".to_string() + &body("for (int i = 0; i < 9; i++) z(i);"))).unwrap().0, 1);
         assert_eq!(asks(&("void z(int a) { a = 0; }".to_string() + &body("for (int i = 0; i < 9; i++) z(i);"))).unwrap().0, 0);
         // The loop comes from a macro, whole or in parts, or its word is cut in two.
-        for s in ["#define W while\nX W(true) {}", "#define LOOP(n) for (int i = 0; i < n; i++)\nX LOOP(k) {}", "#define L while(\nX L true) {}", "X whi\\\nle(true) {}"] {
+        for s in [
+            "#define W while\nX W(true) {}", "#define LOOP(n) for (int i = 0; i < n; i++)\nX LOOP(k) {}", "#define L while(\nX L true) {}",
+            "X whi\\\nle(true) {}",
+        ] {
             let (lines, code) = s.split_once('X').unwrap();
             assert_eq!(asks(&(lines.to_string() + &body(code))).unwrap().0, 1, "{s}");
         }
@@ -741,7 +758,11 @@ mod tests {
         let promise = "float a(float x);\n".to_string() + &body("for (int i = 0; i < 9; i++) c.x = a(p.x);") + &a;
         assert_eq!(add(&promise).0, 1);
         // An overload that calls another one.
-        assert!(add(&("float h(float x) { return x; } float h(vec2 x) { return h(x.x); } float h(vec3 x) { return h(x.xy); }".to_string() + &body("c.x = h(p);"))).0 == 0);
+        assert!(
+            add(&("float h(float x) { return x; } float h(vec2 x) { return h(x.x); } float h(vec3 x) { return h(x.xy); }".to_string()
+                + &body("c.x = h(p);")))
+            .0 == 0
+        );
         // Heavy turns cost more.
         let cost = |s: &str| guard(&body(s)).unwrap().text.split_once("_go(").unwrap().1.split_once(')').unwrap().0.parse::<f64>().unwrap();
         assert!(cost("while (true) { c += textureLod(photo, p, 0.); }") > 25.0);
@@ -779,7 +800,8 @@ mod tests {
         assert!(guard(&body(&format!("float a[32]; {} a[i] += a[i] * p.x;", nest(2)))).is_ok());
         assert!(guard(&body(&format!("float a; {} a += a * p.x;", nest(4)))).is_ok());
         refused(&body(&format!("mat4 m; {}", "m = m * m;".repeat(2000))), "too large");
-        for s in ["for (int i = 0)", "while true {}", "for (int i = 0; bool b = true;) {}", "do {} if (true);", "for (int i = 0; i < 9) {}"] {
+        for s in ["for (int i = 0)", "while true {}", "for (int i = 0; bool b = true;) {}", "do {} if (true);", "for (int i = 0; i < 9) {}"]
+        {
             assert!(guard(&body(s)).is_err(), "{s}");
         }
         for s in ["}", "(", "( ]", "void mainImage() { _left = 9; }", "#define A _go\nA"] {

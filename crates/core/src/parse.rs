@@ -33,7 +33,9 @@ fn word(text: &str, from: usize) -> Result<Option<Word>, String> {
             }
             (None, '"') => quote = Some((c, at)),
             (None, '\'') if at == start => quote = Some((c, at)),
-            (None, '\\') if next.is_some_and(|n| n.is_whitespace() || "\"'\\|&$".contains(n)) => word.text.extend(chars.next().map(|n| n.1)),
+            (None, '\\') if next.is_some_and(|n| n.is_whitespace() || "\"'\\|&$".contains(n)) => {
+                word.text.extend(chars.next().map(|n| n.1))
+            }
             (None, c) => {
                 word.text.push(c);
                 continue;
@@ -42,7 +44,10 @@ fn word(text: &str, from: usize) -> Result<Option<Word>, String> {
         word.plain = false;
     }
     match quote {
-        Some((q, at)) => Err(format!("the quote {q} before “{}” is never closed. A backslash before it makes it an ordinary sign", short(&text[at + 1..]))),
+        Some((q, at)) => Err(format!(
+            "the quote {q} before “{}” is never closed. A backslash before it makes it an ordinary sign",
+            short(&text[at + 1..])
+        )),
         None => Ok(Some(word)),
     }
 }
@@ -181,8 +186,13 @@ mod tests {
         is("a | $ grep 'x | wc && y ", &[&["a", "$ grep 'x | wc && y"]]);
         is("a $5 | b", &[&["a $5", "b"]]);
         for (text, part) in [
-            ("", "nothing to run"), ("|", "before “|”"), ("a |", "after the last “|”"), ("a && ", "after the last “&&”"),
-            ("a | | b", "between “|” and “|”"), ("a && | b", "between “&&” and “|”"), ("a | \"b", "never closed"),
+            ("", "nothing to run"),
+            ("|", "before “|”"),
+            ("a |", "after the last “|”"),
+            ("a && ", "after the last “&&”"),
+            ("a | | b", "between “|” and “|”"),
+            ("a && | b", "between “&&” and “|”"),
+            ("a | \"b", "never closed"),
         ] {
             let e = pipes(text).unwrap_err();
             assert!(e.contains(part), "{text}: {e}");

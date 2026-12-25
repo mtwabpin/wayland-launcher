@@ -230,7 +230,9 @@ fn start(show: bool) -> Result<(), End> {
         if Connection::open("").is_ok() {
             return Ok(());
         }
-        if ended.is_none() && let Ok(Some(status)) = child.try_wait() {
+        if ended.is_none()
+            && let Ok(Some(status)) = child.try_wait()
+        {
             // Perhaps another one started at the same moment and is just about to listen.
             ended = Some(status);
             until = Instant::now() + Duration::from_secs(1);

@@ -19,6 +19,7 @@ pub use crate::running::{MAX_LINES, Running};
 const PATIENCE: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug)]
+#[rustfmt::skip]
 pub enum Event {
     /// Results for search number `search`, best first. May come more than once for one search, when slow providers answer.
     /// Ignore numbers older than the newest one `Engine::search` returned. While `whole` is false, one of the providers that are usually
@@ -444,7 +445,9 @@ impl Engine {
         }
         match self.providers.iter().find(|p| p.accepts(text)) {
             Some(p) => p.run(&call, &out.of(p.id())),
-            None if word.contains(['|', '&']) => Err(format!("“{word}” isn't a command or an app. “|” and “&&” need a space on both sides")),
+            None if word.contains(['|', '&']) => {
+                Err(format!("“{word}” isn't a command or an app. “|” and “&&” need a space on both sides"))
+            }
             None => {
                 let (commands, config) = (self.commands(), self.config());
                 let names = commands.iter().map(|c| &c.name).chain(config.aliases.keys()).map(String::as_str);
@@ -799,12 +802,23 @@ mod tests {
         }
         fn search(&self, q: &Query) -> Vec<Item> {
             vec![Item {
-                id: q.text.clone(), title: q.text.clone(), subtitle: String::new(), icon: Icon::None, kind: Kind::Command, matched: vec![],
-                score: 1, action: Action::Run(format!("echo {}", q.text)), more: vec![], choice: Default::default(), provider: String::new(),
+                id: q.text.clone(),
+                title: q.text.clone(),
+                subtitle: String::new(),
+                icon: Icon::None,
+                kind: Kind::Command,
+                matched: vec![],
+                score: 1,
+                action: Action::Run(format!("echo {}", q.text)),
+                more: vec![],
+                choice: Default::default(),
+                provider: String::new(),
             }]
         }
         fn commands(&self) -> Vec<CommandInfo> {
-            ["echo", "count", "wait", "crash", "bar"].map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() }).into()
+            ["echo", "count", "wait", "crash", "bar"]
+                .map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() })
+                .into()
         }
         fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
             match call.name.as_str() {
@@ -859,7 +873,9 @@ mod tests {
         }
         let last = engine.search("fire");
         let items = loop {
-            if let Event::Results { search, items, whole: true } = rx.recv_blocking().unwrap() && search == last {
+            if let Event::Results { search, items, whole: true } = rx.recv_blocking().unwrap()
+                && search == last
+            {
                 break items;
             }
         };
@@ -892,7 +908,9 @@ mod tests {
             "words"
         }
         fn commands(&self) -> Vec<CommandInfo> {
-            ["say", "up", "args", "fail", "wait", "forget", "$"].map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() }).into()
+            ["say", "up", "args", "fail", "wait", "forget", "$"]
+                .map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() })
+                .into()
         }
         fn accepts(&self, line: &str) -> bool {
             line.starts_with('$') || line.starts_with(|c: char| c.is_ascii_digit())
@@ -925,9 +943,18 @@ mod tests {
     #[test]
     fn lines() {
         let aliases = [
-            ("gs", "$ git status"), ("loud", "up"), ("both", "say x && up"), ("say", "say hello"), ("me", "me too"), ("a", "b b"), ("b", "a a"),
-            ("bomb", "bomb1 && bomb1 && bomb1"), ("bomb1", "bomb2 && bomb2 && bomb2"), ("bomb2", "bomb3 && bomb3 && bomb3"),
-            ("bomb3", "bomb4 && bomb4 && bomb4"), ("bomb4", "args 1 && args 2 && args 3"),
+            ("gs", "$ git status"),
+            ("loud", "up"),
+            ("both", "say x && up"),
+            ("say", "say hello"),
+            ("me", "me too"),
+            ("a", "b b"),
+            ("b", "a a"),
+            ("bomb", "bomb1 && bomb1 && bomb1"),
+            ("bomb1", "bomb2 && bomb2 && bomb2"),
+            ("bomb2", "bomb3 && bomb3 && bomb3"),
+            ("bomb3", "bomb4 && bomb4 && bomb4"),
+            ("bomb4", "args 1 && args 2 && args 3"),
         ];
         let aliases = aliases.map(|(a, b)| (a.to_string(), b.to_string())).into();
         let config = crate::config::Config { aliases, ..Default::default() };
@@ -957,9 +984,16 @@ mod tests {
             }
         }
         for (line, part) in [
-            ("say a | fail | up", "Failed"), ("fail && say a", "Failed"), ("args \"a", "never closed"), ("args a |", "after the last"),
-            ("me", "“me too”"), ("a 1", "“a "), ("args|up", "space on both sides"), ("bomb", "more than 100"),
-            ("wether tokyo", "isn't a command"), ("weather tokyo", "Type “plugin add weather” first"),
+            ("say a | fail | up", "Failed"),
+            ("fail && say a", "Failed"),
+            ("args \"a", "never closed"),
+            ("args a |", "after the last"),
+            ("me", "“me too”"),
+            ("a 1", "“a "),
+            ("args|up", "space on both sides"),
+            ("bomb", "more than 100"),
+            ("wether tokyo", "isn't a command"),
+            ("weather tokyo", "Type “plugin add weather” first"),
         ] {
             let State::Failed(e) = run(line).1 else { panic!("{line}") };
             assert!(e.contains(part), "{line}: {e}");
@@ -995,8 +1029,16 @@ mod tests {
             }
             fn run(&self, _: &Call, out: &Output) -> Result<(), String> {
                 let row = |provider: &str| Item {
-                    id: String::new(), title: "row".into(), subtitle: String::new(), icon: Icon::None, kind: Kind::App, matched: vec![], score: 0,
-                    action: Action::Activate(json!(1)), more: vec![("More".into(), Action::Activate(json!(2)))], choice: Default::default(),
+                    id: String::new(),
+                    title: "row".into(),
+                    subtitle: String::new(),
+                    icon: Icon::None,
+                    kind: Kind::App,
+                    matched: vec![],
+                    score: 0,
+                    action: Action::Activate(json!(1)),
+                    more: vec![("More".into(), Action::Activate(json!(2)))],
+                    choice: Default::default(),
                     provider: provider.into(),
                 };
                 let block = out.block(Block::List(vec![row("")]));
@@ -1017,7 +1059,9 @@ mod tests {
         let all = rows("one && two");
         assert_eq!(of(&all), ["one", "one", "two", "gone", "two", "two", "two", "gone"]);
         assert_eq!(of(&rows("$ two")), ["one", "one", "two", "gone"], "the first one that accepts it");
-        for (row, action, answer) in [(0, 0, "1 for one"), (0, 1, "2 for one"), (2, 0, "1 for two"), (3, 0, "isn't there"), (3, 1, "isn't there")] {
+        for (row, action, answer) in
+            [(0, 0, "1 for one"), (0, 1, "2 for one"), (2, 0, "1 for two"), (3, 0, "isn't there"), (3, 1, "isn't there")]
+        {
             engine.activate(&all[row], action, Activation::default());
             let start = Instant::now();
             let said = loop {
@@ -1205,12 +1249,14 @@ mod tests {
         let dir = crate::testing::Folder::new();
         let (store, problem) = crate::Database::open(&dir.0);
         assert_eq!(problem, None);
-        let aliases = [("l", "look"), ("ll", "echo 1 && l"), ("loop", "loop2 && loop2"), ("loop2", "echo 2")].map(|(a, b)| (a.to_string(), b.to_string())).into();
+        let aliases = [("l", "look"), ("ll", "echo 1 && l"), ("loop", "loop2 && loop2"), ("loop2", "echo 2")]
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .into();
         let config = crate::config::Config { aliases, ..Default::default() };
         let (engine, rx) = Engine::new(config, Arc::new(store), vec![Arc::new(Echo), Arc::new(Secret)]);
         for line in [
-            "look xyzzy", "l xyzzy", "ll xyzzy", "echo xyzzy && look 1", "echo 1 && look xyzzy", "look xyzzy | echo", "look \"xyzzy", "echo 1 && && l xyzzy", " echo xyzzy",
-            "lo\u{1}ok xyzzy", "\u{1} echo xyzzy",
+            "look xyzzy", "l xyzzy", "ll xyzzy", "echo xyzzy && look 1", "echo 1 && look xyzzy", "look xyzzy | echo", "look \"xyzzy",
+            "echo 1 && && l xyzzy", " echo xyzzy", "lo\u{1}ok xyzzy", "\u{1} echo xyzzy",
         ] {
             let clean = line.replace('\u{1}', "");
             assert!(!engine.keeps(&clean), "{line}");
@@ -1224,10 +1270,18 @@ mod tests {
             done(&rx, engine.submit(line).unwrap());
         }
         for kind in [Kind::File, Kind::Web] {
-            let row = Item { kind, action: Action::Activate(Value::Null), provider: "secret".into(), ..Echo.search(&Query::new("xyzzy.pdf")).remove(0) };
+            let row = Item {
+                kind,
+                action: Action::Activate(Value::Null),
+                provider: "secret".into(),
+                ..Echo.search(&Query::new("xyzzy.pdf")).remove(0)
+            };
             engine.activate(&row, 0, Activation::default());
             let failed = loop {
-                if let Event::Entry(e) = rx.recv_blocking().unwrap() && e.input == "xyzzy.pdf" && e.state != State::Running {
+                if let Event::Entry(e) = rx.recv_blocking().unwrap()
+                    && e.input == "xyzzy.pdf"
+                    && e.state != State::Running
+                {
                     break e;
                 }
             };
@@ -1287,17 +1341,23 @@ mod tests {
             }
         }
         let aliases = [
-            ("two", "say 1 && up"), ("typo", "sya"), ("deep", "say 1 && typo"), ("long", "two && two && two && two && two"),
-            ("longer", "long && long && long && long && long"), ("longest", "longer && longer && longer"), ("me", "me"), ("say", "say hello"),
+            ("two", "say 1 && up"),
+            ("typo", "sya"),
+            ("deep", "say 1 && typo"),
+            ("long", "two && two && two && two && two"),
+            ("longer", "long && long && long && long && long"),
+            ("longest", "longer && longer && longer"),
+            ("me", "me"),
+            ("say", "say hello"),
         ];
         let aliases = aliases.map(|(a, b)| (a.to_string(), b.to_string())).into();
         let store = Arc::new(Spy::default());
         let providers: Vec<Arc<dyn Provider>> = vec![Arc::new(Words::default()), Arc::new(Broken)];
         let (engine, rx) = Engine::new(crate::config::Config { aliases, ..Default::default() }, store.clone(), providers);
         for line in [
-            "xyzzy", "xyzzy one two", "Say xyzzy", "say 1 && xyzzy", "xyzzy && say 1", "say 1 | xyzzy | up", "say 1 && fail && xyzzy", "typo xyzzy", "deep xyzzy",
-            "say|xyzzy", "xyzzy&&say", "say \"xyzzy", "say xyzzy |", "say xyzzy && && say 1", "| xyzzy", "me xyzzy", "xyzzy $ ls", "xyzzy\n",
-            "say 1 && weather tokyo && xyzzy", "broken xyzzy",
+            "xyzzy", "xyzzy one two", "Say xyzzy", "say 1 && xyzzy", "xyzzy && say 1", "say 1 | xyzzy | up", "say 1 && fail && xyzzy",
+            "typo xyzzy", "deep xyzzy", "say|xyzzy", "xyzzy&&say", "say \"xyzzy", "say xyzzy |", "say xyzzy && && say 1", "| xyzzy",
+            "me xyzzy", "xyzzy $ ls", "xyzzy\n", "say 1 && weather tokyo && xyzzy", "broken xyzzy",
         ] {
             assert!(engine.keeps(line), "{line}: the arrow key brings it back");
             for source in [Source::User, Source::Timer] {
@@ -1311,8 +1371,8 @@ mod tests {
         assert_eq!((store.1.lock().unwrap().as_str(), engine.history(9).len(), engine.log(None, 9).len()), ("", 0, 0));
         // These have somebody who runs them, or who knows what to do about them.
         let known = [
-            "say 1", "two 1", "say a | up", "say \"xyzzy && sya\"", "$ xyzzy | sya", "say 1 && $ xyzzy && sya", "$xyzzy", "2 && xyzzy", "weather tokyo",
-            "say 1 && weather tokyo", "long 1", "fail xyzzy",
+            "say 1", "two 1", "say a | up", "say \"xyzzy && sya\"", "$ xyzzy | sya", "say 1 && $ xyzzy && sya", "$xyzzy", "2 && xyzzy",
+            "weather tokyo", "say 1 && weather tokyo", "long 1", "fail xyzzy",
         ];
         for line in known {
             done(&rx, engine.submit(line).unwrap());
@@ -1365,7 +1425,8 @@ mod tests {
             }
         }
         let (go, wait) = std::sync::mpsc::channel();
-        let (engine, rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Stuck(Mutex::new(wait))), Arc::new(Echo)]);
+        let (engine, rx) =
+            Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Stuck(Mutex::new(wait))), Arc::new(Echo)]);
         for text in ["a", "b"] {
             let (number, before) = (engine.search(text), Instant::now());
             let title = loop {
@@ -1388,12 +1449,16 @@ mod tests {
     fn text_is_cleaned() {
         assert_eq!(Line::plain("a\x1b[31m\tb\u{202e}c\r\n").text(), "a[31m    bc");
         let same = [
-            "Firefox", "Firefox\u{200b}", "Fire\u{ad}fox", "\u{200f}Firefox", "Fire\u{2028}fox", "\u{3164}Firefox", "Firefox\u{e0041}", "\u{2067}Firefox",
-            "Fire\u{200d}fox", "Fire\u{200c}fox", "Firefox\u{fe0f}", "Fire\u{34f}fox", "\u{feff}Firefox", "Firefox\u{200d}\u{200d}",
+            "Firefox", "Firefox\u{200b}", "Fire\u{ad}fox", "\u{200f}Firefox", "Fire\u{2028}fox", "\u{3164}Firefox", "Firefox\u{e0041}",
+            "\u{2067}Firefox", "Fire\u{200d}fox", "Fire\u{200c}fox", "Firefox\u{fe0f}", "Fire\u{34f}fox", "\u{feff}Firefox",
+            "Firefox\u{200d}\u{200d}",
         ];
         assert!(same.iter().all(|s| Line::plain(s).text() == "Firefox"));
         // Persian, Hindi, a family, a flag, the flag of Wales, a heart, a key, Arabic with a mark, Korean, Chinese.
-        for whole in ["می\u{200c}خواهم", "क्\u{200d}ष", "👨\u{200d}👩\u{200d}👧", "🏳\u{fe0f}\u{200d}🌈", "🏴\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}", "❤\u{fe0f}", "1\u{fe0f}\u{20e3}", "مُحَمَّد", "한국어", "火狐 é"] {
+        for whole in [
+            "می\u{200c}خواهم", "क्\u{200d}ष", "👨\u{200d}👩\u{200d}👧", "🏳\u{fe0f}\u{200d}🌈",
+            "🏴\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}", "❤\u{fe0f}", "1\u{fe0f}\u{20e3}", "مُحَمَّد", "한국어", "火狐 é",
+        ] {
             assert_eq!(Line::plain(whole).text(), whole);
         }
         assert_eq!(Line::plain("👨\u{200d}\u{200d}👩\u{200c}👧 می\u{200c}").text(), "👨\u{200d}👩👧 می", "one joiner is enough");

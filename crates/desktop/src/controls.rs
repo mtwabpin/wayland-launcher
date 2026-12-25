@@ -81,7 +81,11 @@ impl Provider for Controls {
         self.0.iter().all(|g| g.keeps(line))
     }
     fn commands(&self) -> Vec<CommandInfo> {
-        let info = |(name, usage, about): &(&str, &str, &str)| CommandInfo { name: (*name).into(), usage: (*usage).into(), about: (*about).into() };
+        let info = |(name, usage, about): &(&str, &str, &str)| CommandInfo {
+            name: (*name).into(),
+            usage: (*usage).into(),
+            about: (*about).into(),
+        };
         self.0.iter().flat_map(|g| g.commands().iter().map(info)).collect()
     }
     fn search(&self, query: &Query) -> Vec<Item> {
@@ -108,6 +112,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[rustfmt::skip]
     fn percents() {
         for (text, now, want) in [
             ("30", 50, Some(30)), ("30%", 50, Some(30)), ("+5", 50, Some(55)), ("+ 5 %", 98, Some(100)), ("-5", 3, Some(0)), ("0", 9, Some(0)),

@@ -39,6 +39,7 @@ pub struct Card {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[rustfmt::skip]
 pub enum Body {
     Text(Vec<Line>),
     Stat { value: String, label: String, tone: Tone },
@@ -126,6 +127,7 @@ pub struct Field {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[rustfmt::skip]
 pub enum Input {
     Text { value: String, hint: String, lines: u8 },
     Choice { value: String, options: Vec<String> },
@@ -140,6 +142,7 @@ pub enum Input {
 /// What the user does on a page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[rustfmt::skip]
 pub enum PageEvent {
     Tab(usize),
     Button(String),

@@ -129,7 +129,8 @@ impl Joined {
         }
         p.expand(code, &mut out, 0)?;
         // What isn't GLSL could mean something else to the driver than here.
-        let known = |w: &Word| w.is_directive() || w.text.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.+-/*%<>[](){}^|&~=!:;,?".contains(&c));
+        let known =
+            |w: &Word| w.is_directive() || w.text.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.+-/*%<>[](){}^|&~=!:;,?".contains(&c));
         match out.iter().find(|w| !known(w)) {
             Some(w) => Err(format!("line {}: “{}” isn't part of GLSL", w.line, w.text.escape_debug())),
             None => Ok(out),
@@ -155,7 +156,9 @@ impl<'a> Preprocessor<'a> {
         if body.first().is_some_and(|b| b.text == "(" && b.at == name.at + name.text.len()) {
             let end = body.iter().position(|t| t.text == ")")?;
             let list = &body[1..end];
-            if !list.iter().enumerate().all(|(i, t)| if i % 2 == 0 { is_name(t.text) } else { t.text == "," }) || (!list.is_empty() && list.len() % 2 == 0) {
+            if !list.iter().enumerate().all(|(i, t)| if i % 2 == 0 { is_name(t.text) } else { t.text == "," })
+                || (!list.is_empty() && list.len() % 2 == 0)
+            {
                 return None;
             }
             parameters = Some(list.iter().step_by(2).map(|t| t.text).collect());
@@ -179,7 +182,12 @@ impl<'a> Preprocessor<'a> {
             if deep > DEEP || deeper > DEEP {
                 return Err(odd("has too many others inside"));
             }
-            let from = |w: &Word<'a>, next| Word { from: Some(Rc::new(Origin { name: w.text, next, deep: deeper })), column: None, line: w.line, text: w.text };
+            let from = |w: &Word<'a>, next| Word {
+                from: Some(Rc::new(Origin { name: w.text, next, deep: deeper })),
+                column: None,
+                line: w.line,
+                text: w.text,
+            };
             let made = from(&w, w.from.clone());
             let mut body = vec![];
             match &m.parameters {
@@ -410,7 +418,10 @@ mod tests {
         same("#define A B\n#define B A\nA B", "\n\nA B");
         same("#define N 1\n#undef N\nN\n#define E\nE x E;", "\n\nN\n\nx ;");
         same("#define TWICE(a, \\\n  b) a \\\n  b b\nTWICE(x,\n y) z", "\n\n\nx y y\n z");
-        for bad in ["#define F(a) a\nF(1", "#define F(a) a\nF(1,2)", "#define F(a a)", "#define A b##c", "#define 1 2", "#define defined 1", "#what", "#error no"] {
+        for bad in [
+            "#define F(a) a\nF(1", "#define F(a) a\nF(1,2)", "#define F(a a)", "#define A b##c", "#define 1 2", "#define defined 1",
+            "#what", "#error no",
+        ] {
             assert!(done(bad).is_err(), "{bad}");
         }
     }
@@ -433,8 +444,12 @@ mod tests {
 
     #[test]
     fn conditions() {
-        let yes = |c: &str| done(&format!("#define N 3\n#define TWO(x) (x*2)\n#if {c}\nyes\n#else\nno\n#endif")).map(|s| s.trim().to_string());
-        for c in ["N == 3 && !defined(X)", "defined N", "TWO(N) - 1 > 4", "1 + 2 * 3 == 7", "(1 + 2) * 3 == 9", "-1 < 0 || 0", "0x10 >> 2 == 4", "GL_ES", "1 - 1 - 1 == -1"] {
+        let yes =
+            |c: &str| done(&format!("#define N 3\n#define TWO(x) (x*2)\n#if {c}\nyes\n#else\nno\n#endif")).map(|s| s.trim().to_string());
+        for c in [
+            "N == 3 && !defined(X)", "defined N", "TWO(N) - 1 > 4", "1 + 2 * 3 == 7", "(1 + 2) * 3 == 9", "-1 < 0 || 0", "0x10 >> 2 == 4",
+            "GL_ES", "1 - 1 - 1 == -1",
+        ] {
             assert_eq!(yes(c), Ok("yes".into()), "{c}");
         }
         for c in ["0", "X", "N < 3", "!N", "defined(X) || N != 3", "010 == 10"] {

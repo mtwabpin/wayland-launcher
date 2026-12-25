@@ -194,7 +194,15 @@ fn draw(studio: &Studio, gallery: &Gallery, shader: &str, look: &Look) -> Result
     // Scenes that follow the clock look their best at night in a dark theme.
     let hour = Some(if look.dark > 0.5 { 21.0 } else { 10.0 });
     let order = Order {
-        shader: shader.into(), size, params: BTreeMap::new(), values: BTreeMap::new(), photo: None, look: look.clone(), at: None, hour, transparent: false,
+        shader: shader.into(),
+        size,
+        params: BTreeMap::new(),
+        values: BTreeMap::new(),
+        photo: None,
+        look: look.clone(),
+        at: None,
+        hour,
+        transparent: false,
     };
     let (compiled, mut pixels) = (r.compile(&gallery.find(shader)?)?, vec![]);
     let result = photo::load_for(r, &compiled, photo::chosen(shader, None).as_deref(), 0).and_then(|photo| {

@@ -65,7 +65,8 @@ pub fn from(parts: &Value, name: Option<&str>) -> Result<f64, String> {
     }
     let month = part("month", 1)? - 1;
     let far = |_| "this date is out of range".to_string();
-    let first = Date::new((year + month.div_euclid(12)).try_into().map_err(|_| far(0))?, (month.rem_euclid(12) + 1) as i8, 1).map_err(|_| far(0))?;
+    let first = Date::new((year + month.div_euclid(12)).try_into().map_err(|_| far(0))?, (month.rem_euclid(12) + 1) as i8, 1)
+        .map_err(|_| far(0))?;
     let span = jiff::Span::new().try_days(part("day", 1)? - 1).and_then(|s| s.try_hours(part("hour", 0).unwrap_or(0)));
     let span = span.and_then(|s| s.try_minutes(part("minute", 0).unwrap_or(0))).and_then(|s| s.try_seconds(part("second", 0).unwrap_or(0)));
     let at = first.to_datetime(jiff::civil::Time::midnight()).checked_add(span.map_err(|_| far(0))?).map_err(|_| far(0))?;

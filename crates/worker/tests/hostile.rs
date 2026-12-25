@@ -10,26 +10,48 @@ use std::time::{Duration, Instant};
 /// Lua, JavaScript, and words from the one line in the log. “stopped”: the limit on time, memory or amount, whichever comes first.
 const SCRIPTS: &[(&str, &str, &str)] = &[
     // What the languages themselves offer
-    ("error(tostring(io or os or require('x') or 'none'))", "throw [typeof std, typeof os, typeof process, typeof fetch, typeof scriptArgs].every(t => t == 'undefined') ? 'no such file' : 'some'", "no such file"),
-    ("error(tostring(package or debug or dofile or loadfile or 'none'))", "import('qjs:std').then(m => log('GOT ' + m)); throw 'none'", "none"),
+    (
+        "error(tostring(io or os or require('x') or 'none'))",
+        "throw [typeof std, typeof os, typeof process, typeof fetch, typeof scriptArgs].every(t => t == 'undefined') ? 'no such file' : 'some'",
+        "no such file",
+    ),
+    (
+        "error(tostring(package or debug or dofile or loadfile or 'none'))",
+        "import('qjs:std').then(m => log('GOT ' + m)); throw 'none'",
+        "none",
+    ),
     ("error((select(2, load(string.dump(function() end), 'x', 'b'))))", "throw 'binary chunk'", "binary chunk"),
     // Time
     ("while true do end", "while (true) {}", "longer than 250 ms"),
-    ("while true do pcall(function() while true do end end) end", "while (true) { try { while (true) {} } catch (e) {} }", "longer than 250 ms"),
+    (
+        "while true do pcall(function() while true do end end) end", "while (true) { try { while (true) {} } catch (e) {} }",
+        "longer than 250 ms",
+    ),
     ("coroutine.wrap(function() while true do end end)()", "function f() { Promise.resolve().then(f) } f()", "longer than 250 ms"),
     ("string.find(string.rep('a', 200000), '.-.-.-.-b')", "'a'.repeat(4e6).indexOf('a'.repeat(2e6) + 'b')", "longer than 250 ms"),
-    ("setmetatable({}, { __gc = function() while true do end end }) collectgarbage()", "/(a*)*b/.test('a'.repeat(64))", "longer than 250 ms"),
+    (
+        "setmetatable({}, { __gc = function() while true do end end }) collectgarbage()",
+        "/(a*)*b/.test('a'.repeat(64))",
+        "longer than 250 ms",
+    ),
     // Memory
     ("local s = 'x' while true do s = s .. s end", "let s = 'x'; while (true) s = s.repeat(2)", "more than 64 MB of memory"),
     ("local t = {} while true do t[#t + 1] = {} end", "const t = []; while (true) t.push({})", "stopped"),
     ("local function f() return 1 + f() end f()", "function f() { return 1 + f() } f()", ""),
     ("error((select(2, load('return ' .. string.rep('(', 1e6)))))", "eval('('.repeat(1e6))", "main."),
     // Too much of everything
-    ("for i = 1, 9 do log(string.rep('x', 1000000)) end", "for (let i = 0; i < 9; i++) log('x'.repeat(1000000))", "wrote or asked too much|longer than 250 ms"),
+    (
+        "for i = 1, 9 do log(string.rep('x', 1000000)) end", "for (let i = 0; i < 9; i++) log('x'.repeat(1000000))",
+        "wrote or asked too much|longer than 250 ms",
+    ),
     ("while true do log('') end", "while (true) log('')", "stopped"),
     ("while true do time.now() end", "while (true) time.now()", "stopped"),
     ("log(string.rep('x', 2e6))", "log('x'.repeat(2e6))", "too long"),
-    ("local t = {} for i = 1, 1e5 do t = { t } end json.encode(t)", "let t = {}; for (let i = 0; i < 1e5; i++) t = [t]; json.encode(t)", ""),
+    (
+        "local t = {} for i = 1, 1e5 do t = { t } end json.encode(t)",
+        "let t = {}; for (let i = 0; i < 1e5; i++) t = [t]; json.encode(t)",
+        "",
+    ),
     ("out.set(0, 'text', 'x')", "out.set(0, 'text', 'x')", "no such block"),
     ("out.set(-1, 'boom')", "out.set(-1, 'boom')", "no block"),
     // Asking for things that aren't its own
@@ -44,6 +66,7 @@ const SCRIPTS: &[(&str, &str, &str)] = &[
 ];
 
 /// Native code in the worker, with the sandbox closed. The kernel kills it at the first call that isn't on the list.
+#[rustfmt::skip]
 const NATIVE: &[(&str, &str)] = &[
     ("open", "@/secret.txt"), ("list", "/"), ("stat", "@/secret.txt"), ("chmod", "@/secret.txt"), ("create", "@/new.txt"), ("append", "@/secret.txt\tx"),
     ("unlink", "@/secret.txt"), ("int80", "@/secret.txt"), ("io_uring", "@/secret.txt"), ("inherited_fd", "0"), ("tcp", "127.0.0.1\t9\tx"),
@@ -54,12 +77,20 @@ const NATIVE: &[(&str, &str)] = &[
 
 /// Messages written straight to the socket by native code.
 const MESSAGES: &[(&str, &str)] = &[
-    ("garbage", "bad length"), ("huge_length", "bad length"), ("zero_length", "bad length"), ("unknown_kind", "unknown message"), ("short_done", "not JSON"),
-    ("half_message", "longer than 250 ms"), ("unread_answers", "stopped"), ("log_flood", "stopped"), ("byte_by_byte", "stopped"),
+    ("garbage", "bad length"),
+    ("huge_length", "bad length"),
+    ("zero_length", "bad length"),
+    ("unknown_kind", "unknown message"),
+    ("short_done", "not JSON"),
+    ("half_message", "longer than 250 ms"),
+    ("unread_answers", "stopped"),
+    ("log_flood", "stopped"),
+    ("byte_by_byte", "stopped"),
 ];
 
 fn dumps() -> usize {
-    let names = std::fs::read_dir("/var/lib/systemd/coredump").map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>());
+    let names = std::fs::read_dir("/var/lib/systemd/coredump")
+        .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>());
     names.unwrap_or_default().iter().filter(|n| n.starts_with("core.hostile") || n.starts_with("core.launcher-worke")).count()
 }
 
@@ -73,7 +104,9 @@ fn nothing_gets_out() {
     std::fs::write(l.dir.join("secret.txt"), "planted").unwrap();
     let mut victim = std::process::Command::new("sleep").arg("60").spawn().unwrap();
     let native = |i: usize| match NATIVE.get(i) {
-        Some((name, args)) => (*name, args.replace('@', l.dir.to_str().unwrap()).replace(&format!("{}pid", l.dir.display()), &victim.id().to_string())),
+        Some((name, args)) => {
+            (*name, args.replace('@', l.dir.to_str().unwrap()).replace(&format!("{}pid", l.dir.display()), &victim.id().to_string()))
+        }
         None => MESSAGES.get(i - NATIVE.len()).map_or(("spin", String::new()), |m| ("raw", m.0.into())),
     };
     let natives = NATIVE.len() + MESSAGES.len() + 1;
@@ -82,7 +115,13 @@ fn nothing_gets_out() {
         let (mut code, mut toml) = (String::new(), String::new());
         for i in 0..SCRIPTS.len() + natives {
             let body = match SCRIPTS.get(i) {
-                Some(s) => if lang == "lua" { s.0.to_string() } else { s.1.to_string() },
+                Some(s) => {
+                    if lang == "lua" {
+                        s.0.to_string()
+                    } else {
+                        s.1.to_string()
+                    }
+                }
                 None => {
                     let (name, args) = native(i - SCRIPTS.len());
                     // An answer means that the call went through.
@@ -90,7 +129,11 @@ fn nothing_gets_out() {
                 }
             };
             toml += &format!("[[command]]\nname = \"{lang}-{i}\"\n");
-            code += &if lang == "lua" { format!("command('{lang}-{i}', function() {body}\nend)\n") } else { format!("command('{lang}-{i}', () => {{ {body}\n}})\n") };
+            code += &if lang == "lua" {
+                format!("command('{lang}-{i}', function() {body}\nend)\n")
+            } else {
+                format!("command('{lang}-{i}', () => {{ {body}\n}})\n")
+            };
         }
         l.install(lang, &toml, &[(&format!("main.{lang}"), &code)]);
         l.text(&format!("plugin allow {lang}"));
@@ -100,7 +143,11 @@ fn nothing_gets_out() {
                 Some(s) => (if lang == "lua" { s.0 } else { s.1 }.to_string(), s.2),
                 None => {
                     let n = i - SCRIPTS.len();
-                    let words = if n < NATIVE.len() { "crashed (signal 31)" } else { MESSAGES.get(n - NATIVE.len()).map_or("longer than 250 ms", |m| m.1) };
+                    let words = if n < NATIVE.len() {
+                        "crashed (signal 31)"
+                    } else {
+                        MESSAGES.get(n - NATIVE.len()).map_or("longer than 250 ms", |m| m.1)
+                    };
                     (format!("{:?}", native(n)), words)
                 }
             };
@@ -139,7 +186,8 @@ fn nothing_gets_out() {
 fn filter(call: i64, action: seccompiler::SeccompAction) -> Vec<libc::sock_filter> {
     use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};
     let rules = [(call, vec![])].into_iter().collect();
-    let program: BpfProgram = SeccompFilter::new(rules, SeccompAction::Allow, action, std::env::consts::ARCH.try_into().unwrap()).unwrap().try_into().unwrap();
+    let program: BpfProgram =
+        SeccompFilter::new(rules, SeccompAction::Allow, action, std::env::consts::ARCH.try_into().unwrap()).unwrap().try_into().unwrap();
     program.iter().map(|f| libc::sock_filter { code: f.code, jt: f.jt, jf: f.jf, k: f.k }).collect()
 }
 
@@ -148,10 +196,24 @@ fn refuses_without_a_full_sandbox() {
     let missing = || seccompiler::SeccompAction::Errno(libc::ENOSYS as u32);
     let forget = |forget| Test { forget, ..Test::default() };
     let mut cases = vec![
-        ("network", forget(libc::CLONE_NEWNET)), ("process", forget(libc::CLONE_NEWPID)), ("ipc", forget(libc::CLONE_NEWIPC)), ("mount", forget(libc::CLONE_NEWNS)),
-        ("uts", forget(libc::CLONE_NEWUTS)), ("cgroup", forget(libc::CLONE_NEWCGROUP)), ("user", forget(!(libc::CLONE_VM | libc::CLONE_VFORK | libc::CLONE_PIDFD | libc::SIGCHLD))),
+        ("network", forget(libc::CLONE_NEWNET)),
+        ("process", forget(libc::CLONE_NEWPID)),
+        ("ipc", forget(libc::CLONE_NEWIPC)),
+        ("mount", forget(libc::CLONE_NEWNS)),
+        ("uts", forget(libc::CLONE_NEWUTS)),
+        ("cgroup", forget(libc::CLONE_NEWCGROUP)),
+        ("user", forget(!(libc::CLONE_VM | libc::CLONE_VFORK | libc::CLONE_PIDFD | libc::SIGCHLD))),
     ];
-    for call in [libc::SYS_landlock_create_ruleset, libc::SYS_seccomp, libc::SYS_mount, libc::SYS_pivot_root, libc::SYS_capset, libc::SYS_prlimit64, libc::SYS_close_range, libc::SYS_keyctl] {
+    for call in [
+        libc::SYS_landlock_create_ruleset,
+        libc::SYS_seccomp,
+        libc::SYS_mount,
+        libc::SYS_pivot_root,
+        libc::SYS_capset,
+        libc::SYS_prlimit64,
+        libc::SYS_close_range,
+        libc::SYS_keyctl,
+    ] {
         cases.push(("system call", Test { filter: filter(call, missing()), ..Test::default() }));
     }
     for (name, test) in cases {
@@ -179,7 +241,14 @@ fn a_worker_owns_nothing() {
         let status = std::fs::read_to_string(proc.join("status")).unwrap();
         let zero = "0000000000000000";
         for (name, want) in [
-            ("NoNewPrivs:", "1"), ("Seccomp:", "2"), ("Threads:", "1"), ("CapInh:", zero), ("CapPrm:", zero), ("CapEff:", zero), ("CapAmb:", zero), ("NSpid:", "1"),
+            ("NoNewPrivs:", "1"),
+            ("Seccomp:", "2"),
+            ("Threads:", "1"),
+            ("CapInh:", zero),
+            ("CapPrm:", zero),
+            ("CapEff:", zero),
+            ("CapAmb:", zero),
+            ("NSpid:", "1"),
         ] {
             let line = status.lines().find(|l| l.starts_with(name)).unwrap();
             assert_eq!(line.split_whitespace().last(), Some(want), "{line}");
@@ -215,7 +284,8 @@ fn the_launcher_dies() {
     use std::io::{BufRead, BufReader};
     if std::env::var_os("PLUGINS_ORPHAN").is_some() {
         let l = Launcher::with(folder(), Http::default(), worker(), Duration::from_secs(100));
-        let lua = "command('spin', function() while true do end end) command('wait', function() exec('sleep', { 100 }, { timeout = 100 }) end)";
+        let lua =
+            "command('spin', function() while true do end end) command('wait', function() exec('sleep', { 100 }, { timeout = 100 }) end)";
         let toml = "[search]\nprefix = 'p'\n[[command]]\nname = 'spin'\n[[command]]\nname = 'wait'\n[permissions.exec]\nprograms = ['sleep']\nwhy = 'x'\n";
         l.install("busy", toml, &[("main.lua", lua)]);
         l.text("plugin allow busy exec");

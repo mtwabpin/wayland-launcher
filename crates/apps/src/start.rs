@@ -20,9 +20,9 @@ pub struct Start<'a> {
 const OURS: &[&str] = &[
     "XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID", "GIO_LAUNCHED_DESKTOP_FILE", "GIO_LAUNCHED_DESKTOP_FILE_PID", "WAYLAND_SOCKET",
     "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "MANAGERPID", "MANAGERPIDFDID", "NOTIFY_SOCKET", "LISTEN_FDS", "LISTEN_FDNAMES",
-    "LISTEN_PID", "LISTEN_PIDFDID", "WATCHDOG_PID", "WATCHDOG_USEC", "MEMORY_PRESSURE_WATCH", "MEMORY_PRESSURE_WRITE", "CREDENTIALS_DIRECTORY",
-    "RUNTIME_DIRECTORY", "STATE_DIRECTORY", "CACHE_DIRECTORY", "LOGS_DIRECTORY", "CONFIGURATION_DIRECTORY", "RUST_LOG", "RUST_BACKTRACE",
-    // These describe the terminal or the shell that the launcher was started from.
+    "LISTEN_PID", "LISTEN_PIDFDID", "WATCHDOG_PID", "WATCHDOG_USEC", "MEMORY_PRESSURE_WATCH", "MEMORY_PRESSURE_WRITE",
+    "CREDENTIALS_DIRECTORY", "RUNTIME_DIRECTORY", "STATE_DIRECTORY", "CACHE_DIRECTORY", "LOGS_DIRECTORY", "CONFIGURATION_DIRECTORY",
+    "RUST_LOG", "RUST_BACKTRACE", // These describe the terminal or the shell that the launcher was started from.
     "COLUMNS", "LINES", "OLDPWD", "SHLVL", "_",
 ];
 
@@ -121,7 +121,15 @@ const PROGRAM: i32 = 2;
 /// # Safety
 /// Only for a process that was just forked: it closes all files and never comes back. `argv` and `envp` must end with a null pointer, and
 /// everything before it must point to a C string that is still there.
-unsafe fn child(null: RawFd, tell: RawFd, wait: RawFd, program: &CString, argv: &[*const c_char], envp: &[*const c_char], dir: &CString) -> ! {
+unsafe fn child(
+    null: RawFd,
+    tell: RawFd,
+    wait: RawFd,
+    program: &CString,
+    argv: &[*const c_char],
+    envp: &[*const c_char],
+    dir: &CString,
+) -> ! {
     // SAFETY: nothing here takes memory or needs a lock of the launcher. All but two of these functions are on the list in
     // signal-safety(7). `syscall` goes straight to the kernel. `fork` was on that list, but POSIX no longer promises it. With glibc it
     // holds: the first fork has opened glibc's own locks again in this process, so the second finds none closed. What libraries registered
@@ -200,6 +208,7 @@ fn above_stdio(fd: OwnedFd) -> io::Result<OwnedFd> {
 }
 
 /// Terminals and what they want before the command, in the order we look for them.
+#[rustfmt::skip]
 const TERMINALS: &[(&str, &[&str])] = &[
     ("xdg-terminal-exec", &[]), ("ghostty", &["-e"]), ("kitty", &[]), ("foot", &[]), ("alacritty", &["-e"]), ("wezterm", &["start", "--"]),
     ("konsole", &["-e"]), ("ptyxis", &["--"]), ("kgx", &["--"]), ("gnome-terminal", &["--"]), ("xfce4-terminal", &["-x"]), ("xterm", &["-e"]),
@@ -229,16 +238,32 @@ mod tests {
     #[test]
     fn passes_on_only_what_is_not_ours() {
         let ours = env(&[
-            ("HOME", "/h"), ("LANG", ""), ("XDG_ACTIVATION_TOKEN", "old"), ("DESKTOP_STARTUP_ID", "old"), ("NOTIFY_SOCKET", "/n"), ("X_LAUNCH_TOKEN", "t"),
-            ("LD_LIBRARY_PATH", "/ours"), ("LAUNCHER_ORIG_LD_LIBRARY_PATH", "/theirs"), ("GDK_BACKEND", "ours"), ("LAUNCHER_ORIG_GDK_BACKEND", ""),
-            ("LD_PRELOAD", "/theirs.so"), ("PWD", "/ours"), ("COLUMNS", "80"),
+            ("HOME", "/h"),
+            ("LANG", ""),
+            ("XDG_ACTIVATION_TOKEN", "old"),
+            ("DESKTOP_STARTUP_ID", "old"),
+            ("NOTIFY_SOCKET", "/n"),
+            ("X_LAUNCH_TOKEN", "t"),
+            ("LD_LIBRARY_PATH", "/ours"),
+            ("LAUNCHER_ORIG_LD_LIBRARY_PATH", "/theirs"),
+            ("GDK_BACKEND", "ours"),
+            ("LAUNCHER_ORIG_GDK_BACKEND", ""),
+            ("LD_PRELOAD", "/theirs.so"),
+            ("PWD", "/ours"),
+            ("COLUMNS", "80"),
         ]);
         let mut got = environment(&ours, Path::new("/h"), Some("new")).0;
         got.sort();
         let mut want = env(&[
-            ("HOME", "/h"), ("LANG", ""), ("LD_LIBRARY_PATH", "/theirs"), ("LD_PRELOAD", "/theirs.so"), ("PWD", "/h"), ("XDG_ACTIVATION_TOKEN", "new"),
+            ("HOME", "/h"),
+            ("LANG", ""),
+            ("LD_LIBRARY_PATH", "/theirs"),
+            ("LD_PRELOAD", "/theirs.so"),
+            ("PWD", "/h"),
+            ("XDG_ACTIVATION_TOKEN", "new"),
             ("DESKTOP_STARTUP_ID", "new"),
-        ]).0;
+        ])
+        .0;
         want.sort();
         assert_eq!(got, want);
         for bad in [None, Some(""), Some("a b"), Some("a\nb"), Some("\u{e9}")] {

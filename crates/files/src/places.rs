@@ -11,7 +11,12 @@ pub struct Places {
 
 /// Their names in user-dirs.dirs, and what they are called when there is no such file.
 const OWN: [(&str, &str); 6] = [
-    ("DOCUMENTS", "Documents"), ("DOWNLOAD", "Downloads"), ("PICTURES", "Pictures"), ("MUSIC", "Music"), ("VIDEOS", "Videos"), ("DESKTOP", "Desktop"),
+    ("DOCUMENTS", "Documents"),
+    ("DOWNLOAD", "Downloads"),
+    ("PICTURES", "Pictures"),
+    ("MUSIC", "Music"),
+    ("VIDEOS", "Videos"),
+    ("DESKTOP", "Desktop"),
 ];
 
 impl Places {
@@ -24,13 +29,20 @@ impl Places {
     /// The ones from the settings, or else the user's own. Only names: this looks at none of them.
     pub fn folders(&self, chosen: Option<&[String]>) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = match chosen {
-            Some(all) => all.iter().map(|f| f.strip_prefix('~').map_or(f.into(), |rest| self.home.join(rest.trim_start_matches('/')))).collect(),
+            Some(all) => {
+                all.iter().map(|f| f.strip_prefix('~').map_or(f.into(), |rest| self.home.join(rest.trim_start_matches('/')))).collect()
+            }
             None => self.own(),
         };
         // Relative without a home.
         out.retain(|f| f.is_absolute());
         let mut seen = vec![];
-        out.retain(|f| !seen.contains(f) && { seen.push(f.clone()); true });
+        out.retain(|f| {
+            !seen.contains(f) && {
+                seen.push(f.clone());
+                true
+            }
+        });
         out
     }
 
@@ -40,7 +52,8 @@ impl Places {
         let text = if file.is_file() { fs::read_to_string(file).unwrap_or_default() } else { String::new() };
         let folder = |(key, name): &(&str, &str)| {
             let start = format!("XDG_{key}_DIR=");
-            let value = text.lines().rev().find_map(|l| l.trim().strip_prefix(&start)).map(|v| v.trim().trim_matches('"').replace("\\", ""));
+            let value =
+                text.lines().rev().find_map(|l| l.trim().strip_prefix(&start)).map(|v| v.trim().trim_matches('"').replace("\\", ""));
             match value.as_deref().map(|v| (v, v.strip_prefix("$HOME"))) {
                 None => self.home.join(name),
                 Some((_, Some(rest))) => self.home.join(rest.trim_start_matches('/')),
@@ -89,7 +102,8 @@ impl Mounts {
         self.0.lines().any(|line| {
             let (Some((left, right)), Some((id, _))) = (line.split_once(" - "), line.split_once(' ')) else { return false };
             let (place, kind) = (left.split(' ').nth(4).unwrap_or_default(), right.split(' ').next().unwrap_or_default());
-            id.parse() == Ok(mount) && (FAR.contains(&kind) || kind.starts_with("fuse.") || ["/run/media/", "/media/"].iter().any(|p| place.starts_with(p)))
+            id.parse() == Ok(mount)
+                && (FAR.contains(&kind) || kind.starts_with("fuse.") || ["/run/media/", "/media/"].iter().any(|p| place.starts_with(p)))
         })
     }
 }
@@ -119,7 +133,9 @@ mod tests {
         let odd = "XDG_DESKTOP_DIR=\"$HOME/\"\nXDG_MUSIC_DIR=\"/\"\nXDG_VIDEOS_DIR=\"$HOME/Papers/..\"\nXDG_PICTURES_DIR=\"$HOME/Self\"\n";
         assert_eq!(own(odd), ["~/Documents", "~/Downloads"]);
         assert_eq!(
-            own("XDG_DOCUMENTS_DIR=\"$HOME/Papers\"\n XDG_DOWNLOAD_DIR=\"/data/a \\$b\"\nXDG_PICTURES_DIR=\"$HOME/Papers\"\nXDG_MUSIC_DIR=\"music\"")[..3],
+            own(
+                "XDG_DOCUMENTS_DIR=\"$HOME/Papers\"\n XDG_DOWNLOAD_DIR=\"/data/a \\$b\"\nXDG_PICTURES_DIR=\"$HOME/Papers\"\nXDG_MUSIC_DIR=\"music\""
+            )[..3],
             ["~/Papers", "/data/a $b", "~/Videos"]
         );
         let chosen = ["~", "~/A b", "/data", "~/A b", "~//x"].map(String::from);

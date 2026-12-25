@@ -24,7 +24,8 @@ impl Bank {
         let (at, b) = (listener.local_addr().unwrap(), bank.clone());
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
-                let head: Vec<String> = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+                let head: Vec<String> =
+                    BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
                 let Some(path) = head.first().and_then(|l| l.split(' ').nth(1)) else { continue };
                 let mut b = b.0.lock().unwrap();
                 b.0.push(path.to_string());
@@ -33,7 +34,11 @@ impl Bank {
                     Some(text) => ("200 OK", text.clone()),
                     None => ("503 Service Unavailable", "{}".into()),
                 };
-                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
             }
         });
         (bank, at)
@@ -63,14 +68,31 @@ fn converts() {
     assert_eq!(bank.asked(), [""; 0]);
     l.text("plugin allow currency");
     for (line, answer) in [
-        ("20 usd to eur", "16.00 EUR\n1 USD = 0.80000 EUR, 24 December 2026"), ("20 usd", "16.00 EUR"), ("€1,000 in dollars", "1,250.00 USD"), ("1.234,60 eur in usd", "1,543.25 USD"),
-        ("2,5 € to £", "2.00 GBP"), ("usd gbp", "0.64 GBP"), ("20usd=eur", "16.00 EUR"), ("5 pounds into yen", "1,000 JPY"), ("1 yen to euros", "0.00625 EUR"),
-        ("1 eur to bitcoin", "0.0000100 BTC\n1 EUR = 0.000010000 BTC"), ("1000000 btc to usd", "125,000,000,000.00 USD"), ("0 usd", "0.00 EUR"), ("3 cup to cup", "3.00 CUP"),
+        ("20 usd to eur", "16.00 EUR\n1 USD = 0.80000 EUR, 24 December 2026"),
+        ("20 usd", "16.00 EUR"),
+        ("€1,000 in dollars", "1,250.00 USD"),
+        ("1.234,60 eur in usd", "1,543.25 USD"),
+        ("2,5 € to £", "2.00 GBP"),
+        ("usd gbp", "0.64 GBP"),
+        ("20usd=eur", "16.00 EUR"),
+        ("5 pounds into yen", "1,000 JPY"),
+        ("1 yen to euros", "0.00625 EUR"),
+        ("1 eur to bitcoin", "0.0000100 BTC\n1 EUR = 0.000010000 BTC"),
+        ("1000000 btc to usd", "125,000,000,000.00 USD"),
+        ("0 usd", "0.00 EUR"),
+        ("3 cup to cup", "3.00 CUP"),
     ] {
         let text = l.text(&format!("currency {line}"));
         assert!(text.starts_with(answer), "{line}: {text}");
     }
-    for (line, error) in [("20 usd to xyz", "“xyz” isn't"), ("20", "Write it like this"), ("20 30 usd", "“30”"), ("1 usd eur gbp", "“gbp”"), ("99999999999999999999 usd", "“99999999999999999999”"), ("to in", "Write it like this")] {
+    for (line, error) in [
+        ("20 usd to xyz", "“xyz” isn't"),
+        ("20", "Write it like this"),
+        ("20 30 usd", "“30”"),
+        ("1 usd eur gbp", "“gbp”"),
+        ("99999999999999999999 usd", "“99999999999999999999”"),
+        ("to in", "Write it like this"),
+    ] {
         let said = l.error(&format!("currency {line}"));
         assert!(said.contains(error) && !said.contains("main.lua"), "{line}: {said}");
     }
@@ -101,7 +123,14 @@ fn while_typing() {
 fn bad_answers() {
     let (l, bank) = launcher();
     l.text("plugin allow currency");
-    for answer in [None, Some("[]"), Some("{}"), Some("7"), Some("nonsense"), Some(r#"[{"quote": 5, "rate": "x"}, 3, null, {"quote": "USD", "rate": -1}]"#)] {
+    for answer in [
+        None,
+        Some("[]"),
+        Some("{}"),
+        Some("7"),
+        Some("nonsense"),
+        Some(r#"[{"quote": 5, "rate": "x"}, 3, null, {"quote": "USD", "rate": -1}]"#),
+    ] {
         bank.says(answer);
         let said = l.error("currency 20 usd");
         assert!(!said.contains("main.lua"), "{said}");
@@ -125,7 +154,17 @@ fn on_a_page() {
     assert!(matches!(&card(&p, "form").body, Body::Form { .. }), "{p:?}");
     let asked = bank.asked();
     assert!(asked.len() == 2 && ["base=usd", "quotes=eur", "from=20"].iter().all(|q| asked[1].contains(q)), "{asked:?}");
-    let next = |id: &str| l.wait(|e| if let Event::Card { card, .. } = e && card.id == id { Some(format!("{:?}", card.body)) } else { None });
+    let next = |id: &str| {
+        l.wait(|e| {
+            if let Event::Card { card, .. } = e
+                && card.id == id
+            {
+                Some(format!("{:?}", card.body))
+            } else {
+                None
+            }
+        })
+    };
     let change = |field: &str, value: &str| {
         l.engine.page_event(&p, PageEvent::Change { card: "form".into(), field: field.into(), value: json!(value) });
         next("result")
@@ -134,7 +173,13 @@ fn on_a_page() {
     assert!(change("to", "g").contains("isn't a currency"));
     assert!(change("to", "gbp").contains("12.80 GBP"));
     assert_eq!(bank.asked().len(), 0);
-    l.engine.page_event(&p, PageEvent::Submit { card: "form".into(), values: [("amount", "5"), ("from", "usd"), ("to", "gbp")].map(|(k, v)| (k.to_string(), json!(v))).into() });
+    l.engine.page_event(
+        &p,
+        PageEvent::Submit {
+            card: "form".into(),
+            values: [("amount", "5"), ("from", "usd"), ("to", "gbp")].map(|(k, v)| (k.to_string(), json!(v))).into(),
+        },
+    );
     assert!(next("result").contains("3.20 GBP"));
     let chart = next("chart");
     assert!(["0.62", "\"22 Dec\"", "\"23 Dec\""].iter().all(|part| chart.contains(part)), "{chart}");

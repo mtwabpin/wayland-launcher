@@ -143,7 +143,8 @@ mod tests {
         assert_eq!((m.use_of("never", 1), m.use_of("daily", 0)), (0.0, m.use_of("daily", 128 * DAY)));
         (129..=300).for_each(|day| open(&file, "daily", day * DAY));
         assert_eq!(Memory::read(&file).unwrap().used.len(), 1); // What was used long ago doesn't stay in the file for ever.
-        let mut names: Vec<_> = fs::read_dir(file.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        let mut names: Vec<_> =
+            fs::read_dir(file.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         assert_eq!(names, ["apps.json", "apps.lock"]);
     }
@@ -158,7 +159,13 @@ mod tests {
             m.opened("clock", wrong);
             for at in [now, now + DAY, wrong] {
                 let of = |id: &str| m.use_of(id, at);
-                assert!(of("firefox") > 20.0 && of("mail") > 10.0 && of("clock") <= 1.0, "{wrong} {at}: {} {} {}", of("firefox"), of("mail"), of("clock"));
+                assert!(
+                    of("firefox") > 20.0 && of("mail") > 10.0 && of("clock") <= 1.0,
+                    "{wrong} {at}: {} {} {}",
+                    of("firefox"),
+                    of("mail"),
+                    of("clock")
+                );
             }
             (1..=100).for_each(|day| m.opened("other", now + day * DAY));
             assert!(m.use_of("clock", now + 100 * DAY) < 0.1);
@@ -199,7 +206,10 @@ mod tests {
     #[test]
     fn reads_the_file_of_the_first_version() {
         let t = Folder::new("memory-old");
-        let file = t.file("apps.json", &format!(r#"{{"used":{{"a":{{"count":4.0,"at":{0}}},"b":{{"count":4.0,"at":{1}}}}},"pinned":["a"]}}"#, 1000 * DAY, 986 * DAY));
+        let file = t.file(
+            "apps.json",
+            &format!(r#"{{"used":{{"a":{{"count":4.0,"at":{0}}},"b":{{"count":4.0,"at":{1}}}}},"pinned":["a"]}}"#, 1000 * DAY, 986 * DAY),
+        );
         let m = Memory::read(&file).unwrap();
         assert_eq!((m.use_of("a", 1000 * DAY), m.use_of("b", 1000 * DAY), m.pinned.len()), (4.0, 2.0, 1));
     }

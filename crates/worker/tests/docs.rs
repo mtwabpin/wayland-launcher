@@ -46,7 +46,8 @@ fn the_examples_work() {
 
 #[test]
 fn every_function_is_there() {
-    let missing: Vec<&str> = launcher_worker::FUNCTIONS.iter().copied().filter(|f| *f != "out.set" && !DOCS.contains(&format!("{f}("))).collect();
+    let missing: Vec<&str> =
+        launcher_worker::FUNCTIONS.iter().copied().filter(|f| *f != "out.set" && !DOCS.contains(&format!("{f}("))).collect();
     let missing: Vec<&str> = missing.into_iter().filter(|f| *f != "page.open" || !DOCS.contains("page.open {")).collect();
     assert!(missing.is_empty(), "{missing:?}");
 }

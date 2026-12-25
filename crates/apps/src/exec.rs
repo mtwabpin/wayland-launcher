@@ -101,7 +101,9 @@ impl<'a> Opens<'a> {
     fn path(self) -> Result<&'a str, String> {
         match self {
             Opens::Link(address) => Ok(address),
-            Opens::File(_, path) => path.ok_or_else(|| "its path has signs that aren't text, and this app can't be given such a path".into()),
+            Opens::File(_, path) => {
+                path.ok_or_else(|| "its path has signs that aren't text, and this app can't be given such a path".into())
+            }
         }
     }
 }
@@ -110,7 +112,9 @@ impl<'a> Opens<'a> {
 /// own around the code. So an address or a path that becomes part of a longer argument may only have signs that mean nothing to a shell.
 fn harmless(what: &str) -> Result<(), String> {
     match what.chars().find(|c| !c.is_ascii_alphanumeric() && !":/?=._~%+,@#-".contains(*c)) {
-        Some(c) => Err(format!("its desktop file puts the name into a longer command, where the “{}” in it could do harm", c.escape_debug())),
+        Some(c) => {
+            Err(format!("its desktop file puts the name into a longer command, where the “{}” in it could do harm", c.escape_debug()))
+        }
         None => Ok(()),
     }
 }
@@ -196,13 +200,18 @@ mod tests {
         assert_eq!(run(r#""/opt/my app/run" "a b" "" x"#), ["/opt/my app/run", "a b", "", "x"]);
         assert_eq!(run(r#"a "q\"q" "b\`b" "d\$d" "s\\s" "n\n""#), ["a", "q\"q", "b`b", "d$d", "s\\s", "n\\n"]);
         // Shell syntax is just text.
-        assert_eq!(run("a ; rm $HOME `x` $(y) > z | w && ~ * #c"), ["a", ";", "rm", "$HOME", "`x`", "$(y)", ">", "z", "|", "w", "&&", "~", "*", "#c"]);
+        assert_eq!(
+            run("a ; rm $HOME `x` $(y) > z | w && ~ * #c"),
+            ["a", ";", "rm", "$HOME", "`x`", "$(y)", ">", "z", "|", "w", "&&", "~", "*", "#c"]
+        );
     }
 
     #[test]
     fn reads_what_wine_and_others_write() {
-        assert_eq!(run(r#"env WINEPREFIX="/w p/.wine" wine C:\\windows\\start.exe /Unix"#),
-            ["env", "WINEPREFIX=/w p/.wine", "wine", r"C:\windows\start.exe", "/Unix"]);
+        assert_eq!(
+            run(r#"env WINEPREFIX="/w p/.wine" wine C:\\windows\\start.exe /Unix"#),
+            ["env", "WINEPREFIX=/w p/.wine", "wine", r"C:\windows\start.exe", "/Unix"]
+        );
         assert_eq!(run(r#"sh -c 'echo "a b"; exec c'"#), ["sh", "-c", "echo \"a b\"; exec c"]);
     }
 
@@ -259,7 +268,9 @@ mod tests {
 
     #[test]
     fn names_the_program() {
-        for (line, name) in [("/opt/a/x --y", "x"), ("\"/opt/a b/x y\" --z", "x y"), ("/bin/env -i A=/b/c prog", "prog"), ("env", ""), ("a \"", "")] {
+        for (line, name) in
+            [("/opt/a/x --y", "x"), ("\"/opt/a b/x y\" --z", "x y"), ("/bin/env -i A=/b/c prog", "prog"), ("env", ""), ("a \"", "")]
+        {
             assert_eq!(program_name(line), name, "{line}");
         }
     }

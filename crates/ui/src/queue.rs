@@ -113,7 +113,12 @@ mod tests {
         Event::Card { provider: provider.into(), page: 1, card: card(id, text) }
     }
     fn page(texts: &[(&str, &str)]) -> Event {
-        Event::Page(Arc::new(Page { id: 1, provider: "a".into(), cards: texts.iter().map(|(id, text)| card(id, text)).collect(), ..Page::default() }))
+        Event::Page(Arc::new(Page {
+            id: 1,
+            provider: "a".into(),
+            cards: texts.iter().map(|(id, text)| card(id, text)).collect(),
+            ..Page::default()
+        }))
     }
     /// "a page x=1 y=2", "a x=1", "close", "-" for anything else.
     fn left(events: impl IntoIterator<Item = Event>) -> Vec<String> {

@@ -99,14 +99,26 @@ mod tests {
     #[test]
     fn lines() {
         for (line, id) in [
-            ("weather tokyo", "weather"), ("note", "notes"), ("notes", "notes"), ("20 usd to eur", "currency"), ("20usd=eur", "currency"), ("$20 in euros", "currency"),
-            ("2,5 € to £", "currency"), ("usd eur", "currency"), ("1.234,50 EUR", "currency"),
+            ("weather tokyo", "weather"),
+            ("note", "notes"),
+            ("notes", "notes"),
+            ("20 usd to eur", "currency"),
+            ("20usd=eur", "currency"),
+            ("$20 in euros", "currency"),
+            ("2,5 € to £", "currency"),
+            ("usd eur", "currency"),
+            ("1.234,50 EUR", "currency"),
         ] {
             assert_eq!(ours(line).map(|o| o.0), Some(id), "{line}");
         }
-        for line in ["", "weathers", "my weather", "20 km to mi", "euro", "to", "20", "20 30 usd", "usd eur gbp", "try firefox", "$ echo 20", "pound cake", "20 usd to paris"] {
+        for line in [
+            "", "weathers", "my weather", "20 km to mi", "euro", "to", "20", "20 30 usd", "usd eur gbp", "try firefox", "$ echo 20",
+            "pound cake", "20 usd to paris",
+        ] {
             assert_eq!(ours(line), None, "{line}");
         }
-        assert!(off("20 usd to eur").unwrap().starts_with("Currency does this") && off("weather tokyo").unwrap().contains("plugins = false"));
+        assert!(
+            off("20 usd to eur").unwrap().starts_with("Currency does this") && off("weather tokyo").unwrap().contains("plugins = false")
+        );
     }
 }

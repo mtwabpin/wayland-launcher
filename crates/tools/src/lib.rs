@@ -67,10 +67,14 @@ fn asked(command: &str, text: &str) -> Option<Result<Answer, String>> {
             Some(sum) => return Some(sum.map(sum_answer)),
             None => calc::value(text).map(|value| sum_answer(calc::Sum { value, base: 10 })),
         },
-        ("convert", _) => return units::convert(text).map(|c| c.map(unit_answer)).or(Some(Err("Write it like this: convert 5 mi to km".into()))),
+        ("convert", _) => {
+            return units::convert(text).map(|c| c.map(unit_answer)).or(Some(Err("Write it like this: convert 5 mi to km".into())));
+        }
         ("date", _) => dates::answer(text, &now, true),
         // "time until 18:00" is about a date.
-        ("time", _) => zones::asked(text, &now).or_else(|| dates::answer(&format!("time {text}"), &now, true)).or_else(|| dates::answer(text, &now, true)),
+        ("time", _) => zones::asked(text, &now)
+            .or_else(|| dates::answer(&format!("time {text}"), &now, true))
+            .or_else(|| dates::answer(text, &now, true)),
         _ => return None,
     };
     Some(found.ok_or_else(|| match command {
@@ -86,7 +90,13 @@ fn sum_answer(sum: calc::Sum) -> Answer {
 }
 
 fn unit_answer(c: units::Converted) -> Answer {
-    Answer { shown: c.shown(), copied: c.with(&c.number), more: vec![(format!("Copy {}", c.number), c.number)], about: c.about, explain: false }
+    Answer {
+        shown: c.shown(),
+        copied: c.with(&c.number),
+        more: vec![(format!("Copy {}", c.number), c.number)],
+        about: c.about,
+        explain: false,
+    }
 }
 
 fn shell_command(line: &str) -> Option<&str> {
@@ -123,15 +133,31 @@ impl Provider for Tools {
             info("convert", "<amount> to <unit>", "Convert units. Also without the word: 5 ft 3 in to cm, 20 c to f, 1 GB in MiB"),
             info("date", "[<date>]", "A date, or a sum with dates: next friday, today + 3 weeks, days until 24 dec"),
             info("time", "[<city>]", "The time here or in another place: time tokyo, 15:00 london in new york"),
-            info("timer", "[<length> [<name>] | stop [<name>]]", "Count down in the log: timer 10m tea. Alone, it lists all. A space in front keeps it out of the saved log"),
-            info("remind", "<when> <what>", "At a time: remind 15:30 call, remind tomorrow 9:00 rent. A space in front keeps it out of the saved log"),
+            info(
+                "timer",
+                "[<length> [<name>] | stop [<name>]]",
+                "Count down in the log: timer 10m tea. Alone, it lists all. A space in front keeps it out of the saved log",
+            ),
+            info(
+                "remind",
+                "<when> <what>",
+                "At a time: remind 15:30 call, remind tomorrow 9:00 rent. A space in front keeps it out of the saved log",
+            ),
             info("stopwatch", "[<name>]", "Count up until you stop it"),
         ]
     }
 
     fn search(&self, query: &Query) -> Vec<Item> {
         let item = |id: &str, icon: &str, kind, title: String, subtitle: &str, action, more| Item {
-            id: id.into(), title, subtitle: subtitle.into(), icon: Icon::Builtin(icon.into()), kind, matched: vec![], score: 2000, action, more,
+            id: id.into(),
+            title,
+            subtitle: subtitle.into(),
+            icon: Icon::Builtin(icon.into()),
+            kind,
+            matched: vec![],
+            score: 2000,
+            action,
+            more,
             choice: Default::default(),
             provider: String::new(),
         };
@@ -173,7 +199,9 @@ impl Provider for Tools {
         if matches!(call.name.as_str(), "timer" | "remind" | "stopwatch") {
             return self.timers.run(&call.name, &call.rest, &call.line, out);
         }
-        let found = if call.name.is_empty() { answer(&call.line, false) } else {
+        let found = if call.name.is_empty() {
+            answer(&call.line, false)
+        } else {
             // "$ cat amounts | convert" asks about what comes through the pipe.
             asked(&call.name, call.input.as_deref().filter(|_| call.rest.is_empty()).unwrap_or(&call.rest))
         };
@@ -198,7 +226,11 @@ mod tests {
     #[test]
     fn nothing_outlives_the_launcher() {
         let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(tools())]);
-        engine.submit("$ trap '' TERM; timeout 60 sh -c \"trap '' TERM; echo \\$\\$; sleep 60; sleep 60\" & echo $$; while :; do sleep 0.2; done").unwrap();
+        engine
+            .submit(
+                "$ trap '' TERM; timeout 60 sh -c \"trap '' TERM; echo \\$\\$; sleep 60; sleep 60\" & echo $$; while :; do sleep 0.2; done",
+            )
+            .unwrap();
         let pids = || -> Vec<String> {
             let log = engine.log(None, 1);
             let Some(Block::Output(lines)) = log[0].blocks.first() else { return vec![] };
@@ -209,7 +241,9 @@ mod tests {
         }
         // Z and X are dead: nobody has asked how it ended yet, or somebody is doing it right now.
         let dead = |stat: &String| [") Z ", ") X "].iter().any(|state| stat.contains(state));
-        let alive = || -> Vec<String> { pids().iter().filter_map(|pid| std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()).filter(|s| !dead(s)).collect() };
+        let alive = || -> Vec<String> {
+            pids().iter().filter_map(|pid| std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()).filter(|s| !dead(s)).collect()
+        };
         assert_eq!(alive().len(), 2);
         engine.end();
         assert_eq!(alive(), [""; 0]);
@@ -226,7 +260,13 @@ mod tests {
         assert_eq!(first("$ ls  -l").unwrap().action, Action::Run("$ ls  -l".into()));
         assert_eq!(first("$").unwrap().action, Action::Fill("$ ".into()));
         assert_eq!((first("firefox"), first(""), first("1/0")), (None, None, None));
-        for (text, title) in [("5 mi to km", "8.04672 km"), ("calc 42", "42"), ("convert 1 kg to g", "1,000 g"), ("time 15:00 utc to gmt", "15:00"), ("days until today", "0 days")] {
+        for (text, title) in [
+            ("5 mi to km", "8.04672 km"),
+            ("calc 42", "42"),
+            ("convert 1 kg to g", "1,000 g"),
+            ("time 15:00 utc to gmt", "15:00"),
+            ("days until today", "0 days"),
+        ] {
             assert_eq!(first(text).map(|i| i.title).as_deref(), Some(title), "{text}");
         }
 
@@ -247,7 +287,17 @@ mod tests {
             let entry = engine.log(None, 1).remove(0);
             assert_eq!((entry.state, &entry.blocks[0]), (state, &block), "{line}");
         }
-        for (line, error) in [("1/0", "divided by 0"), ("5 km to kg", "one is length"), ("time nowhere", "No city"), ("convert x", "Write it like this"), ("calc", "Write a sum"), ("date x", "isn't a date"), ("timer soon", "timer 10m tea"), ("remind x", "remind 15:30 call"), ("stopwatch stop", "Nothing to stop")] {
+        for (line, error) in [
+            ("1/0", "divided by 0"),
+            ("5 km to kg", "one is length"),
+            ("time nowhere", "No city"),
+            ("convert x", "Write it like this"),
+            ("calc", "Write a sum"),
+            ("date x", "isn't a date"),
+            ("timer soon", "timer 10m tea"),
+            ("remind x", "remind 15:30 call"),
+            ("stopwatch stop", "Nothing to stop"),
+        ] {
             let id = engine.submit(line).unwrap();
             while engine.running().contains(&id) {
                 std::thread::sleep(std::time::Duration::from_millis(5));

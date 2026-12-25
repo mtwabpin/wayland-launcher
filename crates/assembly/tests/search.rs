@@ -9,8 +9,9 @@ fn search_is_fast() {
     std::fs::create_dir_all(&apps).unwrap();
     for i in 0..500 {
         let (a, b) = (["Fire", "Text", "Photo", "Mail", "Disk"][i % 5], ["Viewer", "Editor", "Manager", "Player"][i % 4]);
-        let text =
-            format!("[Desktop Entry]\nType=Application\nName={a} {b} {i}\nComment=Looks at {b} number {i}\nKeywords=thing;{a}{i};\nExec=true\n");
+        let text = format!(
+            "[Desktop Entry]\nType=Application\nName={a} {b} {i}\nComment=Looks at {b} number {i}\nKeywords=thing;{a}{i};\nExec=true\n"
+        );
         std::fs::write(apps.join(format!("app{i}.desktop")), text).unwrap();
     }
     // SAFETY: the only test in this program, and nothing else runs yet that reads the environment.
@@ -50,7 +51,8 @@ fn search_is_fast() {
         (first.expect("results"), last, count)
     };
     search("warm up");
-    let times: Vec<_> = ["f", "fi", "fire", "fire viewer", "zzz", "2+2", "12 km in mi", "help", "$ ls", ""].iter().map(|t| search(t)).collect();
+    let times: Vec<_> =
+        ["f", "fi", "fire", "fire viewer", "zzz", "2+2", "12 km in mi", "help", "$ ls", ""].iter().map(|t| search(t)).collect();
     engine.end();
     let _ = std::fs::remove_dir_all(&folder);
     assert!(times[2].2 > 0 && times[5].2 > 0);

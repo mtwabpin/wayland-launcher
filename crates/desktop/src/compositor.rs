@@ -66,7 +66,12 @@ struct Known<T, H> {
 enum Link {
     #[default]
     Starting,
-    Up { connection: Connection, seat: Option<WlSeat>, windows: bool, workspaces: Option<ExtWorkspaceManagerV1> },
+    Up {
+        connection: Connection,
+        seat: Option<WlSeat>,
+        windows: bool,
+        workspaces: Option<ExtWorkspaceManagerV1>,
+    },
     /// Why there is none.
     Down(String),
 }
@@ -287,7 +292,8 @@ impl Dispatch<ExtWorkspaceHandleV1, ()> for Follower {
                         WEnum::Unknown(bits) => workspace::State::from_bits_truncate(bits),
                     };
                     let has = |what| state.contains(what);
-                    (is.active, is.urgent, is.hidden) = (has(workspace::State::Active), has(workspace::State::Urgent), has(workspace::State::Hidden));
+                    (is.active, is.urgent, is.hidden) =
+                        (has(workspace::State::Active), has(workspace::State::Urgent), has(workspace::State::Hidden));
                 }
                 workspace::Event::Removed => {
                     s.workspaces.remove(at);
@@ -308,7 +314,15 @@ impl Dispatch<Group, ()> for Follower {
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Follower {
-    fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 
 delegate_noop!(Follower: ignore WlSeat);

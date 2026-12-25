@@ -10,7 +10,9 @@ use crate::run::{Limits, Run, Stop};
 use crate::screen::Target;
 use crate::{api, ask, files, hint, manage, page, values};
 use launcher_core::config::Config;
-use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, PageEvent, Provider, Query, Source, paths};
+use launcher_core::{
+    Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, PageEvent, Provider, Query, Source, paths,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -88,7 +90,10 @@ impl Plugins {
     fn command(&self, plugin: &Arc<Plugin>, name: &str, args: Vec<Value>, activation: &Activation, out: &Output) -> Result<(), String> {
         plugin.ready()?;
         let wake = Wake::new()?;
-        let run = self.host.place(For::User).and_then(|place| Run::new(&self.host, plugin, Target::Entry(out.clone()), wake, place, self.host.limits()));
+        let run = self
+            .host
+            .place(For::User)
+            .and_then(|place| Run::new(&self.host, plugin, Target::Entry(out.clone()), wake, place, self.host.limits()));
         let result = run.and_then(|mut run| {
             (run.activation, run.asked) = (activation.clone(), true);
             let value = run.event("command", name, args, self.host.limits()).inspect_err(|_| leave(&run))?;
@@ -111,9 +116,11 @@ impl Plugins {
                 }
                 None if out.stopped() => Ok(()),
                 // Often the plugin in the list now can say more than that.
-                None => Err(self.host.plugin(&plugin.id).and_then(|p| self.host.trouble(&p)).unwrap_or_else(|| {
-                    format!("{} was stopped, because it was switched off or changed", plugin.name())
-                })),
+                None => Err(self
+                    .host
+                    .plugin(&plugin.id)
+                    .and_then(|p| self.host.trouble(&p))
+                    .unwrap_or_else(|| format!("{} was stopped, because it was switched off or changed", plugin.name()))),
             },
             Ok(()) => Ok(()),
         }
@@ -172,7 +179,9 @@ fn search_one(host: &Arc<Host>, plugin: &Arc<Plugin>, text: &str, private: bool,
             if host.current(&run.plugin) { Ok(run) } else { Err(Stop::Worker(End::Stopped)) }
         }
         None => match host.place_for_search(end, wake) {
-            Some(place) => Run::new(host, plugin, Target::Nowhere, wake.clone(), place, Limits { total: Limits::SEARCH.total, ..host.limits() }),
+            Some(place) => {
+                Run::new(host, plugin, Target::Nowhere, wake.clone(), place, Limits { total: Limits::SEARCH.total, ..host.limits() })
+            }
             None => return vec![],
         },
     };
@@ -220,7 +229,9 @@ fn prepare(host: &Arc<Host>, plugin: &Arc<Plugin>) {
     }
     let Some(mine) = host.prepare(&plugin.id) else { return };
     let limits = Limits { total: Limits::PREPARE, ..host.limits() };
-    if let Ok(place) = host.place(For::Search) && let Ok(run) = Run::new(host, plugin, Target::Nowhere, mine.wake.clone(), place, limits) {
+    if let Ok(place) = host.place(For::Search)
+        && let Ok(run) = Run::new(host, plugin, Target::Nowhere, mine.wake.clone(), place, limits)
+    {
         host.park(run);
     }
     drop(mine);
@@ -385,7 +396,11 @@ impl Plugins {
 
     fn enter(&self, data: &Value, private: bool, activation: &Activation) -> Result<After, String> {
         if let Some(id) = data["add"].as_str() {
-            self.host.engine().upgrade().ok_or("the launcher is ending")?.submit_with(&format!("{} add {id}", manage::COMMAND), activation.clone());
+            self.host
+                .engine()
+                .upgrade()
+                .ok_or("the launcher is ending")?
+                .submit_with(&format!("{} add {id}", manage::COMMAND), activation.clone());
             return Ok(After::Stay);
         }
         let Some(id) = data["plugin"].as_str() else { return Ok(After::Stay) }; // It does nothing.
@@ -419,16 +434,19 @@ impl Plugins {
         }
         let target = Target::Later { engine: self.host.engine(), input: plugin.name().into(), source: Source::User, private, made: None };
         let wake = Wake::new()?;
-        let result = self.host.place(For::User).and_then(|place| Run::new(&self.host, &plugin, target, wake, place, self.host.limits())).and_then(|mut run| {
-            (run.activation, run.asked) = (activation.clone(), true);
-            let result = run.event("event", "activate", vec![todo["data"].clone()], self.host.limits());
-            run.screen.finish(None);
-            match &result {
-                Ok(_) => stay(run),
-                Err(_) => leave(&run),
-            }
-            result
-        });
+        let result =
+            self.host.place(For::User).and_then(|place| Run::new(&self.host, &plugin, target, wake, place, self.host.limits())).and_then(
+                |mut run| {
+                    (run.activation, run.asked) = (activation.clone(), true);
+                    let result = run.event("event", "activate", vec![todo["data"].clone()], self.host.limits());
+                    run.screen.finish(None);
+                    match &result {
+                        Ok(_) => stay(run),
+                        Err(_) => leave(&run),
+                    }
+                    result
+                },
+            );
         match result {
             Ok(_) | Err(Stop::Worker(End::Stopped)) => Ok(After::Stay),
             Err(stop) => Err(stop.describe(plugin.name()).unwrap_or_default()),

@@ -84,7 +84,8 @@ impl Gallery {
     fn files(&self) -> Vec<PathBuf> {
         let mut out = vec![];
         for folder in &self.folders {
-            let mut files: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| is_shader(p)).collect();
+            let mut files: Vec<PathBuf> =
+                std::fs::read_dir(folder).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| is_shader(p)).collect();
             files.sort();
             out.append(&mut files);
         }
@@ -158,7 +159,10 @@ mod tests {
             assert_eq!(h.problems, vec![], "{name}");
             assert!(h.name.is_some() && h.description.is_some(), "{name}");
             if h.license.as_deref() == Some("MIT") {
-                assert!(text.contains("Permission is hereby granted") && text.contains("Copyright (c) 2026"), "{name} has lost its licence");
+                assert!(
+                    text.contains("Permission is hereby granted") && text.contains("Copyright (c) 2026"),
+                    "{name} has lost its licence"
+                );
                 assert!(h.author.is_some(), "{name}");
             } else {
                 assert_eq!(h.license.as_deref(), Some("GPL-3.0-or-later"), "{name}");

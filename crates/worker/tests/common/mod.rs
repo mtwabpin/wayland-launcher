@@ -6,8 +6,8 @@ use launcher_plugins::{Http, Options, Plugins, User};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub struct Launcher {
@@ -69,9 +69,25 @@ impl Launcher {
         let shipped = Some(dir.join("shipped")).filter(|s| s.is_dir());
         Launcher::start(user, shipped, dir, Http::default(), worker(), Duration::from_secs(5), log)
     }
-    fn start(user: User, shipped: Option<PathBuf>, dir: PathBuf, http: Http, worker: PathBuf, work: Duration, log: Arc<Memory>) -> Launcher {
+    fn start(
+        user: User,
+        shipped: Option<PathBuf>,
+        dir: PathBuf,
+        http: Http,
+        worker: PathBuf,
+        work: Duration,
+        log: Arc<Memory>,
+    ) -> Launcher {
         let home = dir.join("launcher");
-        let options = Options { folder: home.join("plugins"), shipped, database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
+        let options = Options {
+            folder: home.join("plugins"),
+            shipped,
+            database: Some(home.join("plugins.sqlite")),
+            own: vec![home],
+            worker,
+            http,
+            work,
+        };
         let plugins = Arc::new(Plugins::of(user, options).unwrap());
         let (engine, events) = Engine::new(Config::default(), log.clone(), vec![plugins.clone()]);
         Launcher { engine, plugins, events, dir, others: Default::default(), log }
@@ -175,7 +191,10 @@ pub struct Web {
 }
 impl Web {
     pub fn start(answer: &'static str) -> (Arc<Web>, Http) {
-        let (web, listener) = (Arc::new(Web { asked: Mutex::default(), hold: AtomicBool::new(false), answer: Mutex::new(answer) }), TcpListener::bind("127.0.0.1:0").unwrap());
+        let (web, listener) = (
+            Arc::new(Web { asked: Mutex::default(), hold: AtomicBool::new(false), answer: Mutex::new(answer) }),
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+        );
         let (me, at) = (web.clone(), listener.local_addr().unwrap());
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -248,7 +267,9 @@ fn answer(mut out: impl Write, head: &str, body: &[u8]) -> Option<()> {
         out.write_all(&[head.as_bytes(), body].concat()).ok()
     };
     match path.split_once('?').unwrap_or((path, "")) {
-        ("/json", _) => reply("200 OK", "Content-Type: application/json\r\nSet-Cookie: a=b\r\n", br#"{"rain": [0, null, 2.5], "ok": true}"#),
+        ("/json", _) => {
+            reply("200 OK", "Content-Type: application/json\r\nSet-Cookie: a=b\r\n", br#"{"rain": [0, null, 2.5], "ok": true}"#)
+        }
         ("/to", target) => reply("302 Found", &format!("Location: {target}\r\n"), b""),
         ("/keep", target) => reply("307 Temporary Redirect", &format!("Location: {target}\r\n"), b""),
         ("/loop", _) => reply("302 Found", "Location: /loop\r\n", b""),
@@ -277,7 +298,8 @@ fn answer(mut out: impl Write, head: &str, body: &[u8]) -> Option<()> {
         }
         ("/broken", _) => out.write_all(b"\xff\x00 nonsense\r\n\r\n").ok().and(None),
         ("/chunked", _) => {
-            write!(out, "HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n").ok()?;
+            write!(out, "HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")
+                .ok()?;
             std::thread::sleep(Duration::from_millis(20));
             write!(out, "7;x=y\r\n, world\r\n0\r\n\r\n").ok()
         }
@@ -300,10 +322,21 @@ fn answer(mut out: impl Write, head: &str, body: &[u8]) -> Option<()> {
         ("/v1/search", query) if query.contains("name=Broken") => reply("500 Internal Server Error", "", b""),
         ("/v1/search", query) => {
             let name = if query.contains("name=New+York") { "New York" } else { "Utrecht" };
-            reply("200 OK", "", format!(r#"{{"results":[{{"id":1,"name":"{name}","latitude":52.09083,"longitude":5.12222,"country":"The Netherlands"}}]}}"#).as_bytes())
+            reply(
+                "200 OK",
+                "",
+                format!(
+                    r#"{{"results":[{{"id":1,"name":"{name}","latitude":52.09083,"longitude":5.12222,"country":"The Netherlands"}}]}}"#
+                )
+                .as_bytes(),
+            )
         }
         ("/v1/forecast", _) => reply("200 OK", "", forecast().as_bytes()),
-        ("/website", _) => reply("200 OK", "", br#"<html><link rel="stylesheet" href="x"><link rel="alternate" type="application/rss+xml" href="/feed"></html>"#),
+        ("/website", _) => reply(
+            "200 OK",
+            "",
+            br#"<html><link rel="stylesheet" href="x"><link rel="alternate" type="application/rss+xml" href="/feed"></html>"#,
+        ),
         ("/feed", _) => reply("200 OK", "", FEED.as_bytes()),
         // A good feed, then for a moment an empty one, then something else. Slow from the second time on.
         ("/moment", _) => {
@@ -322,7 +355,14 @@ fn answer(mut out: impl Write, head: &str, body: &[u8]) -> Option<()> {
 fn forecast() -> String {
     let hour = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() / 3600 * 3600;
     let times: Vec<u64> = (0..48).map(|i| hour + i * 3600 - 7200).collect();
-    let rain: Vec<f64> = (0..48).map(|i| match i { 4 => 0.5, 5 => 2.5, 6 => 1.0, _ => 0.0 }).collect();
+    let rain: Vec<f64> = (0..48)
+        .map(|i| match i {
+            4 => 0.5,
+            5 => 2.5,
+            6 => 1.0,
+            _ => 0.0,
+        })
+        .collect();
     serde_json::json!({
         "timezone": "UTC", "current": { "time": hour, "temperature_2m": 11.4, "apparent_temperature": 9.0, "weather_code": 61, "wind_speed_10m": 18.4 },
         "hourly": { "time": times, "temperature_2m": vec![10.6; 48], "precipitation": rain, "weather_code": vec![3; 48] },

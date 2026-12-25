@@ -1,6 +1,6 @@
 //! What all runs share: the plugins that are there, what the user decided about them, and the parts that do things for them.
-use crate::db::{Choice, Db};
 use crate::ask::{self, Question};
+use crate::db::{Choice, Db};
 use crate::files::{self, Held, User};
 use crate::http::Http;
 use crate::manage;
@@ -77,7 +77,12 @@ impl Plugin {
     /// Why no other plugin can lie here: this one may use the folder, now or when the user switches it on again.
     fn reaches(&self, real: &Path) -> Option<String> {
         let given = self.choice().folders.into_iter().find(|f| files::near(real, f))?;
-        Some(format!("{} may use {}, so it could change this plugin. Choose another folder, or type “plugin deny {} files” first", self.name(), given.display(), self.id))
+        Some(format!(
+            "{} may use {}, so it could change this plugin. Choose another folder, or type “plugin deny {} files” first",
+            self.name(),
+            given.display(),
+            self.id
+        ))
     }
     /// Its folder was gone in between, but not what it stored.
     pub fn leftover(&self) -> Option<String> {
@@ -106,8 +111,12 @@ impl Plugin {
         match self.status() {
             Status::On => Ok(self.manifest.as_ref().expect("checked by status")),
             Status::Off => Err(format!("{name} is switched off. Type “plugin enable {id}” to switch it on")),
-            Status::Asks(_) => Err(format!("{name} needs your permission first. Type “plugin info {id}” to see what it wants, and “plugin allow {id}” to agree")),
-            Status::Paused => Err(format!("{name} is paused because it failed {TRIES} times in a row. “plugin log {id}” shows why, “plugin enable {id}” starts it again")),
+            Status::Asks(_) => Err(format!(
+                "{name} needs your permission first. Type “plugin info {id}” to see what it wants, and “plugin allow {id}” to agree"
+            )),
+            Status::Paused => Err(format!(
+                "{name} is paused because it failed {TRIES} times in a row. “plugin log {id}” shows why, “plugin enable {id}” starts it again"
+            )),
             Status::Broken(e) => Err(format!("{name} can't be used: {e}")),
         }
     }
@@ -147,10 +156,37 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn new(folder: PathBuf, shipped: Option<PathBuf>, own: Vec<PathBuf>, user: User, db: Db, http: Http, worker: &Path, work: Duration) -> Result<Host, String> {
+    pub fn new(
+        folder: PathBuf,
+        shipped: Option<PathBuf>,
+        own: Vec<PathBuf>,
+        user: User,
+        db: Db,
+        http: Http,
+        worker: &Path,
+        work: Duration,
+    ) -> Result<Host, String> {
         Ok(Host {
-            folder, shipped, own, user, db, http, work, spawner: Spawner::new(worker), places: Arc::default(), off: AtomicBool::new(true), engine: OnceLock::new(), plugins: RwLock::default(), waiting: Mutex::default(), preparing: Mutex::default(),
-            pages: Mutex::default(), last_page: AtomicU64::new(0), active: Mutex::default(), changing: Mutex::default(), said: Mutex::default(), bell: Wake::new()?,
+            folder,
+            shipped,
+            own,
+            user,
+            db,
+            http,
+            work,
+            spawner: Spawner::new(worker),
+            places: Arc::default(),
+            off: AtomicBool::new(true),
+            engine: OnceLock::new(),
+            plugins: RwLock::default(),
+            waiting: Mutex::default(),
+            preparing: Mutex::default(),
+            pages: Mutex::default(),
+            last_page: AtomicU64::new(0),
+            active: Mutex::default(),
+            changing: Mutex::default(),
+            said: Mutex::default(),
+            bell: Wake::new()?,
         })
     }
 
@@ -259,7 +295,8 @@ impl Host {
             }
             found.push(p);
         }
-        let mut folders: Vec<PathBuf> = std::fs::read_dir(&self.folder).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
+        let mut folders: Vec<PathBuf> =
+            std::fs::read_dir(&self.folder).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
         folders.sort();
         found.extend(folders.into_iter().map(|f| self.read(f, PathBuf::new(), "")));
         let reach = |p: &Plugin| {
@@ -283,11 +320,17 @@ impl Host {
         for mut p in found {
             if let Some(first) = all.get(&p.id) {
                 let error = format!("there is another plugin with the id “{}”, in {}", p.id, first.folder.display());
-                let free = (2..).map(|n| format!("{}-{n}", p.id)).find(|id| !all.contains_key(id) && self.db.choice(id) == Choice::default());
+                let free =
+                    (2..).map(|n| format!("{}-{n}", p.id)).find(|id| !all.contains_key(id) && self.db.choice(id) == Choice::default());
                 p = Plugin { id: free.expect("one of them is free"), manifest: None, error, choice: Mutex::default(), ..p };
             }
             // The same one goes on, with its runs. One that changed or is gone stops.
-            let old = self.plugin(&p.id).filter(|o| o.there() && o.home.is_some() == p.home.is_some() && o.choice() == p.choice() && (&o.folder, &o.place, &o.manifest, &o.error) == (&p.folder, &p.place, &p.manifest, &p.error));
+            let old = self.plugin(&p.id).filter(|o| {
+                o.there()
+                    && o.home.is_some() == p.home.is_some()
+                    && o.choice() == p.choice()
+                    && (&o.folder, &o.place, &o.manifest, &o.error) == (&p.folder, &p.place, &p.manifest, &p.error)
+            });
             all.insert(p.id.clone(), old.unwrap_or_else(|| Arc::new(p)));
         }
         self.replace(all);
@@ -303,7 +346,9 @@ impl Host {
         match p.status() {
             Status::Asks(_) if choice.agreed.is_none() => Some(format!(
                 "{} is off until you agree again: its folder is another one now, or an older {} didn't remember which one it was. Type “plugin info {}” to see what it wants",
-                p.name(), launcher_core::NAME, p.id
+                p.name(),
+                launcher_core::NAME,
+                p.id
             )),
             Status::Asks(_) | Status::Broken(_) => p.ready().err(),
             _ => self.unfit(p),
@@ -321,7 +366,9 @@ impl Host {
                 continue;
             }
             // The number can belong to something else after the log was cleared.
-            let ours = |e: &Entry| e.id == entry && e.input == about(&id) && matches!(&e.source, Source::Plugin { id, .. } if id == launcher_core::NAME);
+            let ours = |e: &Entry| {
+                e.id == entry && e.input == about(&id) && matches!(&e.source, Source::Plugin { id, .. } if id == launcher_core::NAME)
+            };
             if engine.log(Some(entry + 1), 1).iter().any(ours) {
                 engine.remove(entry);
             }
@@ -400,14 +447,19 @@ impl Host {
         let (own, held) = (place.as_os_str().is_empty(), Held::open(&folder));
         let stamp = held.as_ref().map(Held::stamp).unwrap_or_default();
         let mut read = held.as_ref().map_err(String::clone).and_then(Held::manifest).and_then(|t| manifest::parse(&t));
-        if let Ok(m) = &mut read && self.official(&place.to_string_lossy()).is_none() && self.borrowed(&m.name) {
+        if let Ok(m) = &mut read
+            && self.official(&place.to_string_lossy()).is_none()
+            && self.borrowed(&m.name)
+        {
             m.name = m.id.clone();
         }
         // What it may do and has stored belongs to its id. So the id can't change, and nobody else can have it.
         let read = read.and_then(|m| match id {
             "" if own && m.id != base => Err(format!("its folder must have the name of its id, “{}”", m.id)),
             "" => Ok(m),
-            id if m.id != id => Err(format!("its id is “{}” now and was “{id}” when you added it. If this is right, remove it and add it again", m.id)),
+            id if m.id != id => {
+                Err(format!("its id is “{}” now and was “{id}” when you added it. If this is right, remove it and add it again", m.id))
+            }
             _ => Ok(m),
         });
         let id = match &read {
@@ -416,7 +468,9 @@ impl Host {
         };
         let mut choice = self.db.choice(&id);
         let read = read.and_then(|m| match &choice.place {
-            Some(p) if *p != place => Err(format!("an earlier plugin “{id}” left its data here. Type “plugin forget {id} yes” to delete that first")),
+            Some(p) if *p != place => {
+                Err(format!("an earlier plugin “{id}” left its data here. Type “plugin forget {id} yes” to delete that first"))
+            }
             None if own => self.reserved(&id).map_or(Ok(m), Err),
             _ => Ok(m),
         });
@@ -496,7 +550,9 @@ impl Host {
         let (name, id) = (plugin.name(), &plugin.id);
         match failures + 1 {
             1 => Some(error.into()),
-            TRIES => Some(format!("{error}\n{name} failed {TRIES} times in a row and is paused. Type “plugin enable {id}” to start it again")),
+            TRIES => {
+                Some(format!("{error}\n{name} failed {TRIES} times in a row and is paused. Type “plugin enable {id}” to start it again"))
+            }
             _ => None,
         }
     }
@@ -504,7 +560,9 @@ impl Host {
     // ---------- runs ----------
 
     pub fn place(&self, what: For) -> Result<Place, Stop> {
-        self.places.take(what).ok_or_else(|| Stop::NoStart("too many plugins are busy. Close a page, or try again when one has finished".into()))
+        self.places
+            .take(what)
+            .ok_or_else(|| Stop::NoStart("too many plugins are busy. Close a page, or try again when one has finished".into()))
     }
     /// None when all are busy until `end`, or nobody wants this search any more.
     pub fn place_for_search(&self, end: Instant, wake: &Wake) -> Option<Place> {
@@ -641,7 +699,9 @@ mod tests {
         std::fs::write(dir.join("bank/plugin.toml"), "id = 'bank'\nname = 'Bank'\nversion = '1'\napi = 1\nmain = 'main.lua'\n").unwrap();
         let db = Db::open(None).unwrap();
         db.choose("bank", &Choice { on: true, agreed: Some(Default::default()), ..Choice::default() }).unwrap();
-        let host = Host::new(dir.clone(), None, vec![], User::default(), db, Http::default(), Path::new("/nowhere"), Duration::from_secs(1)).unwrap();
+        let host =
+            Host::new(dir.clone(), None, vec![], User::default(), db, Http::default(), Path::new("/nowhere"), Duration::from_secs(1))
+                .unwrap();
         assert!(host.switch(true));
         let p = host.plugin("bank").unwrap();
         assert!(matches!(p.status(), Status::Asks(_)) && p.leftover().is_some(), "{:?}", p.status());

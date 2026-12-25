@@ -264,8 +264,16 @@ impl Preview {
 
 fn frame<'a>(scene: &'a Scene, look: &'a Look, c: &'a Compiled, time: f64) -> Frame<'a> {
     Frame {
-        width: scene.width, height: scene.height, time, date: date(None), scale: scene.scale, look, params: &scene.params, values: &scene.values,
-        photo: c.photo.as_ref(), pointer: Pointer::default(),
+        width: scene.width,
+        height: scene.height,
+        time,
+        date: date(None),
+        scale: scene.scale,
+        look,
+        params: &scene.params,
+        values: &scene.values,
+        photo: c.photo.as_ref(),
+        pointer: Pointer::default(),
     }
 }
 

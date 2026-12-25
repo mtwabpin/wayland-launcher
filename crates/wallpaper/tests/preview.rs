@@ -14,8 +14,16 @@ const PROGRAM: &str = env!("CARGO_BIN_EXE_launcher-wallpaper");
 
 fn scene(text: &str) -> Scene {
     Scene {
-        shader: "test".into(), text: Some(text.into()), params: BTreeMap::new(), values: BTreeMap::new(), photo: None, theme: Theme::default(),
-        width: 64, height: 40, scale: 1.0, fps: 60.0,
+        shader: "test".into(),
+        text: Some(text.into()),
+        params: BTreeMap::new(),
+        values: BTreeMap::new(),
+        photo: None,
+        theme: Theme::default(),
+        width: 64,
+        height: 40,
+        scale: 1.0,
+        fps: 60.0,
     }
 }
 
@@ -123,7 +131,8 @@ fn mistakes_are_reported_and_the_next_one_works() {
 #[test]
 fn nothing_comes_of_the_shader_before() {
     let Some((p, shots)) = start(true) else { return };
-    let plain = |level: f32| scene(&format!("void mainImage(out vec4 c, in vec2 p) {{ c = vec4(vec3({level:?} + 0.0001 * fract(time)), 1.); }}"));
+    let plain =
+        |level: f32| scene(&format!("void mainImage(out vec4 c, in vec2 p) {{ c = vec4(vec3({level:?} + 0.0001 * fract(time)), 1.); }}"));
     assert!(p.show(&plain(0.0)));
     let Shot::Buffers { buffers, .. } = wait(&shots) else { panic!("buffers first") };
     wait(&shots);
@@ -154,7 +163,11 @@ fn a_new_one_takes_the_place_of_a_stuck_one() {
     let dir = std::env::temp_dir().join(format!("again-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let program = dir.join("program");
-    std::fs::write(&program, format!("#!/bin/sh\nmkdir '{}/first' 2> /dev/null && exec sleep 30\nexec '{PROGRAM}' \"$@\"\n", dir.display())).unwrap();
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\nmkdir '{}/first' 2> /dev/null && exec sleep 30\nexec '{PROGRAM}' \"$@\"\n", dir.display()),
+    )
+    .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     let (tx, shots) = channel();
     let p = Preview::start_as(&program, true, move |shot| drop(tx.send(shot))).unwrap();

@@ -98,7 +98,15 @@ pub fn answer(memory: u64) -> String {
         let shader = r.compile(&Source { name, text, path: None, builtin: false })?;
         let photo = r.photo(&[128; 16], (2, 2))?;
         let frame = Frame {
-            width: 320, height: 200, time: START, date: date(None), scale: 1.0, look: &look, params: &none, values: &none, photo: Some(&photo),
+            width: 320,
+            height: 200,
+            time: START,
+            date: date(None),
+            scale: 1.0,
+            look: &look,
+            params: &none,
+            values: &none,
+            photo: Some(&photo),
             pointer: Pointer::default(),
         };
         // The driver finishes the machine code only when something is drawn. How long a whole picture takes isn't a question for here.

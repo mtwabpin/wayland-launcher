@@ -71,9 +71,12 @@ impl Panel {
                 .when(self.pointing(), |b| b.hover(|b| b.bg(look.hover)))
                 .child(self.tile(item, 42., 11., look.surface, window, cx))
                 .child(div().w_full().truncate().text_center().text_size(px(13.)).child(item.title.clone()))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
-                    this.open_menu(other.clone(), cx);
-                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_menu(other.clone(), cx);
+                    }),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| this.activate(own.clone(), 0, window, cx)))
         };
         let buttons: Vec<_> = pins.iter().enumerate().map(button).collect();
@@ -151,10 +154,7 @@ impl Panel {
     fn body(&mut self, at: usize, part: Part, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let e = &self.log.entries[at];
         let block = &e.blocks[part.block];
-        let row = div()
-            .px(px(18.))
-            .pl(px(36.))
-            .when(part.last, |r| r.pb(px(12.)));
+        let row = div().px(px(18.)).pl(px(36.)).when(part.last, |r| r.pb(px(12.)));
         let mono = |r: Div| r.font_family(MONO).text_size(px(14.)).line_height(px(21.));
         let row = match block {
             Block::Text(lines) => row.child(text(&lines[part.at], look)),
@@ -172,12 +172,11 @@ impl Panel {
                     let some = std::iter::once(head).chain(rows.iter().take(50)).filter_map(|r| r.get(column));
                     some.map(|c| c.chars().count()).max().unwrap_or(0).clamp(3, 40) as f32
                 };
-                let cells = cells.iter().enumerate().map(|(i, c)| {
-                    div().flex_grow(wide(i)).flex_shrink(1.).flex_basis(px(0.)).min_w_0().truncate().child(c.clone())
-                });
-                row.child(
-                    div().flex().gap(px(16.)).py(px(2.)).text_size(px(14.)).children(cells).when(is_head, |r| r.text_color(look.dim)),
-                )
+                let cells = cells
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| div().flex_grow(wide(i)).flex_shrink(1.).flex_basis(px(0.)).min_w_0().truncate().child(c.clone()));
+                row.child(div().flex().gap(px(16.)).py(px(2.)).text_size(px(14.)).children(cells).when(is_head, |r| r.text_color(look.dim)))
             }
             Block::List(items) => {
                 let (item, look) = (items[part.at].clone(), *look);

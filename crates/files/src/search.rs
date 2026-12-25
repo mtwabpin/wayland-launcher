@@ -23,12 +23,15 @@ impl Index {
         }
         let finders: Vec<Finder> = words.iter().map(Finder::new).collect();
         // One bit for each word.
-        let within = |name: &[u8]| finders.iter().enumerate().filter(|(_, f)| f.find(name).is_some()).fold(0u32, |all, (i, _)| all | 1 << i);
+        let within =
+            |name: &[u8]| finders.iter().enumerate().filter(|(_, f)| f.find(name).is_some()).fold(0u32, |all, (i, _)| all | 1 << i);
         let every = u32::MAX >> (WORDS - words.len());
         let mut search = Search::new(text);
         // Better names have the higher score. Of equal ones the shorter comes first, and then the one nearer to the top.
         let mut hits: Vec<(i32, usize, u32)> = vec![];
-        let mut rank = |i: usize, entry: &Entry, name: bool| search.hit(&self.texts(entry, name).1).map(|hit| (-hit.score, self.name(entry).len(), i as u32));
+        let mut rank = |i: usize, entry: &Entry, name: bool| {
+            search.hit(&self.texts(entry, name).1).map(|hit| (-hit.score, self.name(entry).len(), i as u32))
+        };
         // What is in the names of a folder and of those above it.
         let mut above: Vec<u32> = self.roots.iter().map(|r| within(folded(&root_name(r)).as_bytes())).collect();
         for (i, entry) in self.entries.iter().enumerate() {
@@ -114,17 +117,28 @@ mod tests {
     #[test]
     fn best_first() {
         let index = index(&[
-            "tax.pdf", "tax/", "old/", "2025/", "VisualStudioCode.txt", "Größe.md", "tax/notes.txt", "old/tax", "2025/tax.pdf", "2025/syntax.txt",
-            "2025/Tax Letter.odt", "2025/holiday.jpg",
+            "tax.pdf", "tax/", "old/", "2025/", "VisualStudioCode.txt", "Größe.md", "tax/notes.txt", "old/tax", "2025/tax.pdf",
+            "2025/syntax.txt", "2025/Tax Letter.odt", "2025/holiday.jpg",
         ]);
         let find = |text: &str| -> Vec<String> {
-            index.find(text, 50, || false).iter().map(|f| {
-                let entry = &index.entries[f.entry];
-                let marked = f.title.chars().enumerate().map(|(i, c)| if f.matched.contains(&(i as u32)) { c } else { '.' }).collect::<String>();
-                format!("{}/{} {marked}", index.folder(entry).strip_prefix("/r/Papers").unwrap().display(), f.title)
-            }).collect()
+            index
+                .find(text, 50, || false)
+                .iter()
+                .map(|f| {
+                    let entry = &index.entries[f.entry];
+                    let marked =
+                        f.title.chars().enumerate().map(|(i, c)| if f.matched.contains(&(i as u32)) { c } else { '.' }).collect::<String>();
+                    format!("{}/{} {marked}", index.folder(entry).strip_prefix("/r/Papers").unwrap().display(), f.title)
+                })
+                .collect()
         };
-        assert_eq!(find("tax"), ["/tax tax", "old/tax tax", "/tax.pdf tax....", "2025/tax.pdf tax....", "2025/Tax Letter.odt Tax...........", "2025/syntax.txt ...tax...."]);
+        assert_eq!(
+            find("tax"),
+            [
+                "/tax tax", "old/tax tax", "/tax.pdf tax....", "2025/tax.pdf tax....", "2025/Tax Letter.odt Tax...........",
+                "2025/syntax.txt ...tax...."
+            ]
+        );
         // A word may be the name of a folder, but not all of them.
         assert_eq!(find("2025 tax"), ["2025/tax.pdf tax....", "2025/Tax Letter.odt Tax...........", "2025/syntax.txt ...tax...."]);
         assert_eq!(find("papers holi"), ["2025/holiday.jpg holi......."]);
@@ -142,7 +156,10 @@ mod tests {
     /// The quick way must find what the slow one does: ask `matching` about every name.
     #[test]
     fn leaves_nothing_out() {
-        let pieces = ["a", "tax", "Tax", " ", "-", ".", "ß", "İ", "é", "e\u{301}", "\u{1f600}", "漢字", "\n", "\u{200d}", "20", "25", "OFF", "report", "\u{202e}"];
+        let pieces = [
+            "a", "tax", "Tax", " ", "-", ".", "ß", "İ", "é", "e\u{301}", "\u{1f600}", "漢字", "\n", "\u{200d}", "20", "25", "OFF",
+            "report", "\u{202e}",
+        ];
         let mut seed = 7_u32;
         let mut next = || {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);

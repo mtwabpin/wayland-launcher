@@ -27,7 +27,10 @@ pub fn outside(event: &Event) {
 /// are the same every time.
 fn crashes_tell_no_secrets() {
     std::panic::set_hook(Box::new(|crash| {
-        let what = crash.payload().downcast_ref::<&str>().unwrap_or(&"the message isn't written down, because it may have something in it that was typed");
+        let what = crash
+            .payload()
+            .downcast_ref::<&str>()
+            .unwrap_or(&"the message isn't written down, because it may have something in it that was typed");
         let place = crash.location().map(|l| l.to_string()).unwrap_or_default();
         launcher_core::complain(format!("crashed at {place}: {what}"));
     }));

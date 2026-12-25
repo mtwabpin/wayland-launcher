@@ -93,8 +93,16 @@ fn compile(r: &Renderer, gallery: &Gallery, job: &Job) -> Result<Compiled, Strin
         let file = photo::chosen(&job.key.shader, job.key.photo.as_deref());
         let photo = photo::load_for(r, &shader, file.as_deref(), 2 * job.size.0.max(job.size.1))?;
         let frame = Frame {
-            width: job.size.0, height: job.size.1, time: START, date: date(None), scale: 1.0, look: &job.look, params: &job.params,
-            values: &BTreeMap::new(), photo: photo.as_ref(), pointer: Pointer::default(),
+            width: job.size.0,
+            height: job.size.1,
+            time: START,
+            date: date(None),
+            scale: 1.0,
+            look: &job.look,
+            params: &job.params,
+            values: &BTreeMap::new(),
+            photo: photo.as_ref(),
+            pointer: Pointer::default(),
         };
         // This also makes the driver finish the machine code, which it otherwise does when a shader first draws.
         match r.cost(&shader, &frame) {

@@ -6,8 +6,8 @@ use launcher_core::{Action, After, Call, Engine, Entry, Event, Item, Provider, S
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use zbus::Connection;
 use zbus::connection::Builder;
@@ -79,7 +79,11 @@ impl Drop for TestBus {
 /// Runs a command as the engine would, and gives the text it left in the log.
 pub fn run(group: &impl Group, line: &str) -> Result<String, String> {
     let (name, rest) = line.split_once(' ').unwrap_or((line, ""));
-    let args = if rest.starts_with('"') { vec![rest[1..rest.len() - 1].replace("\\\"", "\"")] } else { rest.split_whitespace().map(String::from).collect() };
+    let args = if rest.starts_with('"') {
+        vec![rest[1..rest.len() - 1].replace("\\\"", "\"")]
+    } else {
+        rest.split_whitespace().map(String::from).collect()
+    };
     let call = Call { line: line.into(), name: name.into(), args, rest: rest.into(), ..Call::default() };
     let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
     let out = engine.entry(line, Source::User);
@@ -118,7 +122,9 @@ impl Desk {
     pub fn search(&self, text: &str) -> Vec<Item> {
         let number = self.0.search(text);
         loop {
-            if let Event::Results { search, items, whole: true } = self.1.recv_blocking().unwrap() && search == number {
+            if let Event::Results { search, items, whole: true } = self.1.recv_blocking().unwrap()
+                && search == number
+            {
                 return items;
             }
         }

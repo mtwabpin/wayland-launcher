@@ -78,7 +78,10 @@ impl Panel {
                 .when(menu.at == i, |r| r.bg(look.surface))
                 .child(div().min_w_0().truncate().child(name))
                 .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                    if this.pointer_moved(event, cx) && let Some(menu) = &mut this.menu && menu.at != i {
+                    if this.pointer_moved(event, cx)
+                        && let Some(menu) = &mut this.menu
+                        && menu.at != i
+                    {
                         menu.at = i;
                         cx.notify();
                     }
@@ -88,7 +91,12 @@ impl Panel {
         let names: Vec<_> = names.enumerate().map(row).collect();
         let title = div().flex_none().h(px(ROW)).flex().items_center().gap(px(12.)).px(px(10.));
         let title = title.child(self.tile(&menu.item, 32., 8., look.surface, window, cx)).child(
-            div().flex_1().min_w_0().flex().items_baseline().gap(px(10.))
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_baseline()
+                .gap(px(10.))
                 .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(menu.item.title.clone()))
                 .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(look.dim).child(menu.item.subtitle.clone())),
         );

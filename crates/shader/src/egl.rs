@@ -78,7 +78,9 @@ impl Egl {
         let dup_fence = has("EGL_ANDROID_native_fence_sync").then(|| api.get_proc_address("eglDupNativeFenceFDANDROID")).flatten();
         // SAFETY: the signature is the extension's.
         let dup_fence = dup_fence.map(|f| unsafe { std::mem::transmute::<extern "system" fn(), DupFence>(f) });
-        let reset_status = ["glGetGraphicsResetStatusKHR", "glGetGraphicsResetStatusEXT", "glGetGraphicsResetStatus"].iter().find_map(|n| api.get_proc_address(n));
+        let reset_status = ["glGetGraphicsResetStatusKHR", "glGetGraphicsResetStatusEXT", "glGetGraphicsResetStatus"]
+            .iter()
+            .find_map(|n| api.get_proc_address(n));
         // SAFETY: as above.
         let reset_status = reset_status.map(|f| unsafe { std::mem::transmute::<extern "system" fn(), ResetStatus>(f) });
         Ok(Egl { api, display, config, context, low_priority, attributes, dup_fence, reset_status })

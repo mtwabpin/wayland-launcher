@@ -54,7 +54,8 @@ impl Permissions {
             add("open", "Links", "Opens web pages in your browser".into(), &p.why, None);
         }
         if let Some(p) = &self.files {
-            let detail = if p.write { "Reads and changes files in the folders you choose" } else { "Reads files in the folders you choose" };
+            let detail =
+                if p.write { "Reads and changes files in the folders you choose" } else { "Reads files in the folders you choose" };
             let warning = "It can change every file in there, also those of projects and what these run, such as a Makefile";
             add("files", "Files", detail.into(), &p.why, p.write.then(|| warning.into()));
         }
@@ -81,7 +82,10 @@ impl Permissions {
         };
         add("internet", self.internet.as_ref().is_some_and(|p| new(&p.hosts, old.internet.as_ref().map(|o| &o.hosts))));
         // Another word is new, because it can be one that something else uses.
-        add("search", self.search.as_ref().is_some_and(|p| old.search.as_ref().is_none_or(|o| p.prefix != o.prefix && !o.prefix.is_empty())));
+        add(
+            "search",
+            self.search.as_ref().is_some_and(|p| old.search.as_ref().is_none_or(|o| p.prefix != o.prefix && !o.prefix.is_empty())),
+        );
         add("notify", self.notify.is_some() && old.notify.is_none());
         add("copy", self.copy.is_some() && old.copy.is_none());
         add("open", self.open.is_some() && old.open.is_none());
@@ -116,7 +120,10 @@ impl Permissions {
     /// And is it switched on, too?
     pub fn check(&self, choice: &Choice, id: &'static str) -> Result<(), String> {
         self.asked(id)?;
-        if !choice.on || !choice.allowed.contains(id) || self.more_than(choice.agreed.as_ref().unwrap_or(&Permissions::default())).contains(&id) {
+        if !choice.on
+            || !choice.allowed.contains(id)
+            || self.more_than(choice.agreed.as_ref().unwrap_or(&Permissions::default())).contains(&id)
+        {
             return Err(format!("not allowed: the permission “{id}” is switched off"));
         }
         Ok(())
@@ -131,16 +138,24 @@ mod tests {
     #[test]
     fn an_update_that_wants_more() {
         let net = |hosts: &[&str]| Some(Internet { hosts: hosts.iter().map(|h| h.to_string()).collect(), why: "x".into() });
-        let old = Permissions { internet: net(&["a.org", "b.org"]), files: Some(Files { write: false, why: "x".into() }), ..Permissions::default() };
+        let old = Permissions {
+            internet: net(&["a.org", "b.org"]),
+            files: Some(Files { write: false, why: "x".into() }),
+            ..Permissions::default()
+        };
         let less = Permissions { internet: net(&["b.org"]), ..Permissions::default() };
         assert!(less.more_than(&old).is_empty() && old.more_than(&old).is_empty());
         let more = Permissions {
-            internet: net(&["b.org", "c.org"]), files: Some(Files { write: true, why: "x".into() }), notify: Some(Plain { why: "x".into() }),
-            exec: Some(Exec { programs: vec!["ls".into()], why: "x".into() }), ..Permissions::default()
+            internet: net(&["b.org", "c.org"]),
+            files: Some(Files { write: true, why: "x".into() }),
+            notify: Some(Plain { why: "x".into() }),
+            exec: Some(Exec { programs: vec!["ls".into()], why: "x".into() }),
+            ..Permissions::default()
         };
         assert_eq!(more.more_than(&old), ["internet", "notify", "files", "exec"]);
 
-        let mut choice = Choice { on: true, agreed: Some(old.clone()), allowed: IDS.iter().map(|i| i.to_string()).collect(), ..Choice::default() };
+        let mut choice =
+            Choice { on: true, agreed: Some(old.clone()), allowed: IDS.iter().map(|i| i.to_string()).collect(), ..Choice::default() };
         assert!(old.check(&choice, "internet").is_ok());
         assert!(more.check(&choice, "internet").is_err() && more.check(&choice, "exec").is_err());
         assert!(old.check(&choice, "notify").unwrap_err().contains("plugin.toml"));
