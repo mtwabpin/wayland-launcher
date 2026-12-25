@@ -20,28 +20,45 @@ pub fn look_up(host: &str, port: u16, plugin: &str, end: Instant) -> Result<Vec<
     limited(plugin, end, move || (name.as_str(), port).to_socket_addrs().map(|a| a.take(16).collect()))
 }
 fn limited<T: Send + 'static>(plugin: &str, end: Instant, work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    // Those that nobody waits for any more count too.
-    static RUNNING: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
-    let plugin = plugin.to_string();
-    let mut running = RUNNING.lock().unwrap();
-    let mine = running.entry(plugin.clone()).or_default();
-    if *mine >= LOOKUPS {
-        return Err(ErrorKind::TimedOut.into());
-    }
-    *mine += 1;
-    drop(running);
+    let lookup = Lookup::begin(plugin).ok_or(ErrorKind::TimedOut)?;
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
+    let work = move || {
         let found = work();
+        drop(lookup);
+        tx.send(found)
+    };
+    // Without room for another thread `work` is dropped here, and the lookup in it.
+    std::thread::Builder::new().spawn(work).map_err(|_| ErrorKind::TimedOut)?;
+    rx.recv_timeout(left(end)?).map_err(|_| Error::from(ErrorKind::TimedOut))?
+}
+
+/// The lookups that are under way, by plugin. Those that nobody waits for any more count too.
+static RUNNING: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+/// One of them, of this plugin. It counts until it is dropped.
+struct Lookup(String);
+
+impl Lookup {
+    /// None: this plugin has too many already.
+    fn begin(plugin: &str) -> Option<Lookup> {
         let mut running = RUNNING.lock().unwrap();
-        let mine = running.entry(plugin.clone()).or_default();
+        let mine = running.entry(plugin.into()).or_default();
+        (*mine < LOOKUPS).then(|| {
+            *mine += 1;
+            Lookup(plugin.into())
+        })
+    }
+}
+
+impl Drop for Lookup {
+    fn drop(&mut self) {
+        let mut running = RUNNING.lock().unwrap();
+        let mine = running.entry(self.0.clone()).or_default();
         *mine -= 1;
         if *mine == 0 {
-            running.remove(&plugin);
+            running.remove(&self.0);
         }
-        tx.send(found)
-    });
-    rx.recv_timeout(left(end)?).map_err(|_| Error::from(ErrorKind::TimedOut))?
+    }
 }
 
 fn left(end: Instant) -> Result<Duration> {
@@ -196,6 +213,7 @@ pub fn ask(addresses: &[SocketAddr], secure: Option<&str>, request: Request<()>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{Limit, alone};
 
     #[test]
     fn a_plugin_with_names_that_never_answer() {
@@ -207,5 +225,20 @@ mod tests {
         assert_eq!(limited("other", soon(), || Ok(5)).unwrap(), 5);
         std::thread::sleep(Duration::from_millis(400));
         assert_eq!(limited("slow", soon(), || Ok(5)).unwrap(), 5);
+    }
+
+    /// A lookup that never began doesn't count as one that is under way.
+    #[test]
+    fn no_room_for_the_thread_of_a_lookup() {
+        if !alone("web::tests::no_room_for_the_thread_of_a_lookup") {
+            return;
+        }
+        let soon = || Instant::now() + Duration::from_secs(5);
+        let none = Limit::no_threads();
+        for _ in 0..=LOOKUPS {
+            assert!(limited("some", soon(), || Ok(5)).is_err());
+        }
+        drop(none);
+        assert_eq!(limited("some", soon(), || Ok(5)).unwrap(), 5);
     }
 }
