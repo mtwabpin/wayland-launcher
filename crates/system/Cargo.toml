@@ -9,3 +9,8 @@ publish.workspace = true
 [dependencies]
 launcher-core.workspace = true
 launcher-apps.workspace = true
+rustix.workspace = true
+serde_json.workspace = true
+# The versions that other parts of the launcher have, with the same features.
+jiff = "=1.1.1"
+zbus = { version = "=6.6.0", default-features = false, features = ["default-rt", "proxy", "service", "object-manager", "tracing"] }
