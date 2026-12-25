@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 struct Waiting {
-    events: Mutex<VecDeque<Event>>,
+    /// With the time they belong to, see `wanted.rs`.
+    events: Mutex<VecDeque<(u32, Event)>>,
     /// How many there are, for `Engine::unseen`.
     count: Arc<AtomicUsize>,
 }
@@ -21,7 +22,7 @@ pub fn new(count: Arc<AtomicUsize>) -> (Sender, Receiver) {
 }
 
 impl Waiting {
-    fn change<T>(&self, how: impl FnOnce(&mut VecDeque<Event>) -> T) -> T {
+    fn change<T>(&self, how: impl FnOnce(&mut VecDeque<(u32, Event)>) -> T) -> T {
         let mut events = self.events.lock().unwrap();
         let result = how(&mut events);
         // While the lock is held, or an older number could replace a newer one.
@@ -32,8 +33,8 @@ impl Waiting {
 
 impl Sender {
     /// False when the window is gone.
-    pub fn send(&self, event: Event) -> bool {
-        self.0.change(|waiting| put(waiting, event));
+    pub fn send(&self, turn: u32, event: Event) -> bool {
+        self.0.change(|waiting| put(waiting, turn, event));
         let _ = self.1.try_send(()); // When it is full, the window has been told already.
         !self.1.is_closed()
     }
@@ -41,7 +42,7 @@ impl Sender {
 
 impl Receiver {
     /// None at the end.
-    pub async fn next(&self) -> Option<Event> {
+    pub async fn next(&self) -> Option<(u32, Event)> {
         loop {
             if let Some(event) = self.now() {
                 return Some(event);
@@ -51,16 +52,16 @@ impl Receiver {
             }
         }
     }
-    pub fn now(&self) -> Option<Event> {
+    pub fn now(&self) -> Option<(u32, Event)> {
         self.0.change(VecDeque::pop_front)
     }
 }
 
 /// News take the place of what they make out of date. A card never gets before the page it belongs to, and nothing gets past the end of a page.
-fn put(waiting: &mut VecDeque<Event>, event: Event) {
+fn put(waiting: &mut VecDeque<(u32, Event)>, turn: u32, event: Event) {
     match event {
         Event::Card { provider, page, card } => {
-            for old in waiting.iter_mut().rev() {
+            for (_, old) in waiting.iter_mut().rev() {
                 match old {
                     Event::Card { provider: p, page: n, card: c } if *p == provider && *n == page && c.id == card.id => {
                         *c = card;
@@ -76,11 +77,11 @@ fn put(waiting: &mut VecDeque<Event>, event: Event) {
                     _ => {}
                 }
             }
-            waiting.push_back(Event::Card { provider, page, card });
+            waiting.push_back((turn, Event::Card { provider, page, card }));
         }
         Event::Page(new) => {
             for i in (0..waiting.len()).rev() {
-                match &mut waiting[i] {
+                match &mut waiting[i].1 {
                     Event::Card { provider, page, .. } if *provider == new.provider && *page == new.id => drop(waiting.remove(i)),
                     Event::Page(p) if p.provider == new.provider && p.id == new.id => {
                         *p = new;
@@ -90,9 +91,9 @@ fn put(waiting: &mut VecDeque<Event>, event: Event) {
                     _ => {}
                 }
             }
-            waiting.push_back(Event::Page(new));
+            waiting.push_back((turn, Event::Page(new)));
         }
-        other => waiting.push_back(other),
+        other => waiting.push_back((turn, other)),
     }
 }
 
@@ -123,7 +124,7 @@ mod tests {
     /// "a page x=1 y=2", "a x=1", "close", "-" for anything else.
     fn left(events: impl IntoIterator<Item = Event>) -> Vec<String> {
         let mut waiting = VecDeque::new();
-        events.into_iter().for_each(|e| put(&mut waiting, e));
+        events.into_iter().for_each(|e| put(&mut waiting, 0, e));
         let one = |c: &Card| match &c.body {
             Body::Code { text, .. } => format!(" {}={text}", c.id),
             _ => unreachable!(),
@@ -134,7 +135,7 @@ mod tests {
             Event::ClosePage { .. } => "close".into(),
             _ => "-".into(),
         };
-        waiting.into_iter().map(say).collect()
+        waiting.into_iter().map(|e| say(e.1)).collect()
     }
 
     #[test]
@@ -171,7 +172,7 @@ mod tests {
             next += 100;
             std::thread::sleep(Duration::from_millis(1));
         }
-        let waiting: Vec<Event> = std::iter::from_fn(|| queue.now()).collect();
+        let waiting: Vec<Event> = std::iter::from_fn(|| Some(queue.now()?.1)).collect();
         assert!(waiting.len() < 70, "{} events wait", waiting.len());
 
         // It goes on, and shows the end of the output without a gap.
@@ -180,7 +181,7 @@ mod tests {
         let end = Instant::now() + Duration::from_secs(10);
         while shown.last().is_none_or(|l| l.text() != (next - 1).to_string()) {
             assert!(Instant::now() < end, "the last line doesn't come");
-            match waiting.next().or_else(|| queue.now()) {
+            match waiting.next().or_else(|| Some(queue.now()?.1)) {
                 None => std::thread::sleep(Duration::from_millis(1)),
                 Some(Event::Entry(e)) => shown = if let Some(Block::Output(l)) = e.blocks.first() { l.clone() } else { vec![] },
                 Some(Event::Lines { lines, dropped, replaced, .. }) => {

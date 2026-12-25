@@ -7,7 +7,7 @@ use launcher_core::NAME;
 use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use wayland_client::{
@@ -65,31 +65,32 @@ pub fn keymap(context: &xkb::Context, fd: OwnedFd, size: u32) -> Option<xkb::Key
     xkb::Keymap::new_from_string(context, text, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS)
 }
 
+/// With the time it belongs to, see `wanted.rs`.
 pub enum Found {
-    Key(Keystroke),
+    Key(u32, Keystroke),
     /// A click beside the window, or no window came.
-    Outside,
+    Outside(u32),
     /// To be answered with `Keys::answer`.
     StillThere,
 }
 
 enum Order {
     /// With who waits for it, and whether somebody was first: this thread, or the window that opens without it.
-    Grab(mpsc::Sender<()>, Arc<AtomicBool>),
-    Settle(mpsc::Sender<()>),
-    Release,
+    Grab(u32, mpsc::Sender<()>, Arc<AtomicBool>),
+    Settle(u32, mpsc::Sender<()>),
+    Release(u32),
     Ready(mpsc::SyncSender<()>),
     Warm,
 }
 
-/// The other end of the thread. Orders are carried out one after the other.
+/// The other end of the thread. Orders are carried out one after the other, and each says which time it is about (`wanted.rs`): the window and
+/// the thread that shows and hides it give them side by side, so the one of an older time may come last.
 #[derive(Clone)]
 pub struct Keys {
     orders: mpsc::Sender<Order>,
     wake: Arc<OwnedFd>,
     screens: Arc<Mutex<Vec<(i32, i32)>>>,
     answered: Arc<AtomicBool>,
-    grabs: Arc<AtomicU32>,
 }
 
 impl Keys {
@@ -97,7 +98,7 @@ impl Keys {
     pub fn start(found: impl Fn(Found) + Send + 'static) -> Option<Keys> {
         let (orders, todo) = mpsc::channel();
         let wake = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).ok()?);
-        let keys = Keys { orders, wake, screens: Arc::default(), answered: Arc::default(), grabs: Arc::default() };
+        let keys = Keys { orders, wake, screens: Arc::default(), answered: Arc::default() };
         let (own, (ready, wait)) = (keys.clone(), mpsc::channel());
         let run = move || {
             let Some((mut state, queue)) = State::new(Box::new(found), &own) else { return };
@@ -116,9 +117,9 @@ impl Keys {
 
     /// When this returns, the compositor shows our surface, and only then may a window open: of two surfaces the later one lies above, and ours
     /// would get every click that is meant for the window. If it takes too long, the window has to do without.
-    pub fn grab(&self) {
+    pub fn grab(&self, turn: u32) {
         let ((done, wait), taken) = (mpsc::channel(), Arc::<AtomicBool>::default());
-        self.order(Order::Grab(done, taken.clone()));
+        self.order(Order::Grab(turn, done, taken.clone()));
         let late = |time| wait.recv_timeout(time).is_err();
         // A surface that comes after the window would also take the keyboard from it. So once it is on its way, it is worth a longer wait.
         if late(FIRST) && (!taken.swap(true, Relaxed) || late(4 * FIRST)) {
@@ -126,18 +127,12 @@ impl Keys {
                 "the window opens without waiting any longer for the keyboard. A click beside it won't hide it this time",
             );
         }
-        self.grabs.fetch_add(1, Relaxed); // Not before: a window that opens meanwhile may lie below.
-    }
-
-    /// How many of our surfaces the compositor has had. A window from before the last one lies below it.
-    pub fn grabs(&self) -> u32 {
-        self.grabs.load(Relaxed)
     }
 
     /// The window is there. When this returns, all keys from before have been handed over, and the window has the keyboard alone.
-    pub fn settle(&self) {
+    pub fn settle(&self, turn: u32) {
         let (done, wait) = mpsc::channel();
-        self.order(Order::Settle(done));
+        self.order(Order::Settle(turn, done));
         let _ = wait.recv_timeout(Duration::from_millis(200));
     }
 
@@ -145,8 +140,8 @@ impl Keys {
         self.answered.store(true, Relaxed);
     }
 
-    pub fn release(&self) {
-        self.order(Order::Release);
+    pub fn release(&self, turn: u32) {
+        self.order(Order::Release(turn));
     }
 
     /// Answers as soon as what is typed comes to us, or at once when nothing is to be shown.
@@ -182,6 +177,8 @@ struct State {
     outputs: Vec<Output>,
     screens: Arc<Mutex<Vec<(i32, i32)>>>,
     covers: Vec<Cover>,
+    /// The time they belong to.
+    turn: u32,
     /// The compositor has given us the keyboard, and who waits for that.
     got: bool,
     waiting: Vec<mpsc::SyncSender<()>>,
@@ -247,6 +244,7 @@ impl State {
             outputs: vec![],
             screens: keys.screens.clone(),
             covers: vec![],
+            turn: 0,
             got: false,
             waiting: vec![],
             since: None,
@@ -274,9 +272,9 @@ impl State {
             queue.dispatch_pending(self).ok()?;
             while let Ok(order) = todo.try_recv() {
                 match order {
-                    Order::Grab(done, taken) => {
+                    Order::Grab(turn, done, taken) => {
                         if !taken.swap(true, Relaxed) {
-                            self.grab();
+                            self.grab(turn);
                             let began = Instant::now();
                             while self.covers.iter().any(|c| !c.there) && began.elapsed() < 3 * FIRST {
                                 queue.roundtrip(self).ok()?;
@@ -289,7 +287,8 @@ impl State {
                             }
                         }
                     }
-                    Order::Release => {
+                    Order::Release(turn) if turn < self.turn => {}
+                    Order::Release(_) => {
                         self.release();
                         if self.shown.take().is_some() && self.asked.is_none() {
                             self.ask();
@@ -297,10 +296,10 @@ impl State {
                     }
                     Order::Ready(done) => self.waiting.push(done),
                     Order::Warm => self.patience = PATIENCE,
-                    Order::Settle(done) => {
+                    Order::Settle(turn, done) => {
                         // Everything the compositor sent us before it gave the keyboard to the window.
                         queue.roundtrip(self).ok()?;
-                        if self.since.take().is_some() {
+                        if turn == self.turn && self.since.take().is_some() {
                             self.patience = PATIENCE;
                             for cover in &self.covers {
                                 cover.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -320,7 +319,7 @@ impl State {
             if self.since.is_some_and(|s| s.elapsed() > self.patience) {
                 crate::trace("no window came");
                 self.release();
-                (self.found)(Found::Outside);
+                (self.found)(Found::Outside(self.turn));
             }
             if self.answered.swap(false, Relaxed) {
                 self.asked = None;
@@ -362,11 +361,10 @@ impl State {
         self.asked = Some(Instant::now());
     }
 
-    fn grab(&mut self) {
-        if !self.covers.is_empty() {
-            return;
-        }
-        crate::trace("grab");
+    fn grab(&mut self, turn: u32) {
+        self.release(); // Those of an older time, if nobody has said so yet.
+        self.turn = turn;
+        crate::trace(&format!("grab {turn}"));
         let now = Instant::now();
         self.since = Some(now);
         self.got = false;
@@ -448,7 +446,9 @@ impl State {
             function: false,
         };
         let key_char = Some(text).filter(|t| !t.is_empty() && !t.chars().any(char::is_control));
-        (self.found)(Found::Key(Keystroke { modifiers, key: name(sym), key_char }));
+        let key = Keystroke { modifiers, key: name(sym), key_char };
+        crate::trace_key("the surface", &key);
+        (self.found)(Found::Key(self.turn, key));
     }
 }
 
@@ -574,7 +574,9 @@ impl Dispatch<WlPointer, ()> for State {
                     shape.set_shape(serial, Shape::Default);
                 }
             }
-            wl_pointer::Event::Button { state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } => (state.found)(Found::Outside),
+            wl_pointer::Event::Button { state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } => {
+                (state.found)(Found::Outside(state.turn))
+            }
             _ => {}
         }
     }
@@ -583,7 +585,7 @@ impl Dispatch<WlPointer, ()> for State {
 impl Dispatch<WlTouch, ()> for State {
     fn event(state: &mut State, _: &WlTouch, event: wl_touch::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
         if let wl_touch::Event::Down { .. } = event {
-            (state.found)(Found::Outside);
+            (state.found)(Found::Outside(state.turn));
         }
     }
 }

@@ -2,11 +2,12 @@
 # Does every click reach the window? The surface that notices a click beside it is made by another thread, and must never lie above it. Here that
 # thread gets only what is left of a busy processor, so that the wrong order, if there is one, comes each time and not one time in twenty.
 #   crates/ui/clicks.sh [folder for screenshots]      after `tools/build`, about a minute
-# UI_BIN: a folder with other programs to test. ROUNDS: how often each, 10 if it isn't set. KINDS: only these of "key text quick page".
-# SLOW=no: without the busy processor.
+# UI_BIN: a folder with other programs to test. ROUNDS: how often each, 10 if it isn't set. KINDS: only these of "key text quick again page".
+# SLOW=no: without the busy processor. TRACE=yes: log-real says what the launcher does and who hears which key, and with
+# TRACE=all also what it and the compositor say to each other, which takes time and so changes what happens.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
-: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build} rounds=${ROUNDS:-10} kinds=${KINDS:-key text quick page}; [[ -d $bin/bin ]] && bin=$bin/bin
+: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build} rounds=${ROUNDS:-10} kinds=${KINDS:-key text quick again page}; [[ -d $bin/bin ]] && bin=$bin/bin
 
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true
@@ -16,20 +17,29 @@ inside() {
   cpu=$(taskset -cp $$ | sed 's/.*[-,: ]//')
   for _ in 1 2 3; do taskset -c "$cpu" timeout 280 bash -c 'while :; do :; done' & done
 
+  # The program below, which must not get what is typed here.
+  foot -c /dev/null sh -c "cat > $shots/below" 2>/dev/null & until_yes 10 eval 'umbriel windows | grep -q foot'
+
   mkdir -p "$XDG_DATA_HOME/applications"; export XDG_DATA_DIRS="$shots/none"
   printf '[Desktop Entry]\nType=Application\nName=Zebra test\nExec=touch %s/started\n' "$shots" > "$XDG_DATA_HOME/applications/zebra.desktop"
-  "$bin/launcher-ui" --seconds 250 > "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
+  local trace=(env); [[ -z ${TRACE:-} ]] || trace+=(LAUNCHER_TRACE=keys); [[ ${TRACE:-} != all ]] || trace+=(WAYLAND_DEBUG=1 WAYLAND_DEBUG_THREAD_ID=1)
+  "${trace[@]}" "$bin/launcher-ui" --seconds 250 >> "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
   "$bin/launcher" show; await 3 mapped; sleep 0.3; click 300 700; say "a click beside it hides it" until_yes 2 not mapped
   slow
   many key "opened by its key" row launcher toggle
   many text "opened with a text" row launcher show ze
   many quick "shown, hidden and shown at once" row thrice
+  many again "hidden and shown at once, sooner or later after it was opened" row again
+  wtype -k Return; sleep 0.3; say "nothing that was typed went to the program below" test "$(tr -d '\0\n' < "$shots/below")" = ""
   # Its thread is starved, so it may not answer in time. That is no fault of the launcher, and the next part must run anyway.
   "$bin/launcher" quit >/dev/null 2>&1 || true
   until_yes 2 not kill -0 $pid 2>/dev/null || kill -KILL $pid; wait $pid 2>/dev/null || true
 
-  many page "a page that opens by itself" page
+  if [[ " $kinds " == *" page "* ]] && ! made_for_tests; then echo "  skipped  a page that opens by itself: only a development build has one"
+  else many page "a page that opens by itself" page; fi
 }
+# Not so in a package.
+made_for_tests() { ("$bin/launcher-ui" --sample 2>&1 || true) | grep -q 'needs a value'; }
 
 # The thread `keys` of our program.
 slow() {
@@ -45,12 +55,14 @@ many() { # which kind, what to say, and how one round goes
 }
 row() { # A click on the first result starts it.
   # Not at once: half a second after a program was started, the launcher empties a prompt that still has the same text.
-  sleep 0.5; rm -f "${shots:?}/started"; "$@"; await 3 mapped; sleep 0.2
-  [[ $* == *ze ]] || wtype ze; sleep 0.3; click 768 220; until_yes 1 test -e "$shots/started" || { shot "lost-$kind-$i"; "$bin/launcher" hide; await 3 not mapped; return 1; }
+  sleep 0.5; rm -f "${shots:?}/started"; note "$kind, round $i"; "$@"; await 3 mapped; sleep 0.2
+  [[ $* == *ze ]] || wtype ze; sleep 0.3; note click; click 768 220; until_yes 1 test -e "$shots/started" || { note lost; shot "lost-$kind-$i"; "$bin/launcher" hide; await 3 not mapped; return 1; }
   await 3 not mapped
 }
+note() { [[ -z ${TRACE:-} ]] || echo "===== $*" >> "$shots/log-real"; }
 launcher() { "$bin/launcher" "$@"; }
 thrice() { local i all=(); for i in 1 2 3; do launcher toggle & all+=($!); done; wait "${all[@]}"; }
+again() { launcher toggle; sleep "$(printf 0.%03d $((i * 30 % 1000)))"; launcher toggle & local first=$!; launcher toggle; wait $first; }
 page() {
   local log="$shots/page-$i.log"; "$bin/launcher-ui" --seconds 30 --show --sample "$shots" > "$log" 2>&1 & pid=$!; await 10 mapped; sleep 0.3; slow
   wtype 'later page permissions'; sleep 0.2; wtype -k Return; await 3 not mapped; await 4 mapped; sleep 0.9
@@ -74,10 +86,10 @@ if [[ ${1:-} == inside ]]; then
   inside; echo "the end"; exit
 fi
 
-export root shots; shots=$(realpath -m "${1:-$TMPDIR/ui-clicks}"); mkdir -p "$shots"
+export root shots; shots=$(realpath -m "${1:-$TMPDIR/ui-clicks}"); mkdir -p "$shots"; : > "$shots/log-real"
 printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$shots/nested.toml"
 "$root/tools/nested" -t 285 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
-grep -E '^  (ok|FAIL)' "$shots/said" || true
+grep -E '^  (ok|FAIL|skipped)' "$shots/said" || true
 grep -q '^the end$' "$shots/said" || { echo "  FAIL  it stopped before the end: $shots/said"; exit 1; }
 echo "screenshots: $shots"
 ! grep -q FAIL "$shots/said"

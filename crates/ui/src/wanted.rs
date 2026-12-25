@@ -1,10 +1,41 @@
-//! Whether the window shall be there. Decided where the events come in, and not by the window itself, which can lag behind.
+//! Whether the window shall be there, and which time this is. Decided where the events come in, and not by the window itself, which can lag
+//! behind: while one is still opening, the user may have hidden the launcher and shown it again.
 use launcher_core::{Engine, Event};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-/// What the event means for the window, and whether that shows or hides it now.
-pub fn decide(event: Event, wanted: &AtomicBool, engine: &Engine) -> (Event, Option<bool>) {
-    let there = wanted.load(Relaxed);
+/// Grows with every change, and is odd while the window shall be there. The surface that takes the keyboard early, the keys it hears and the
+/// window all belong to one such number. What one of an older time still does must not reach those of a newer one: a window that is about to be
+/// replaced once let go of the keyboard for its successor, which wasn't there yet, and what was typed then was lost.
+#[derive(Default)]
+pub struct Wanted(AtomicU32);
+
+impl Wanted {
+    pub fn new(there: bool) -> Wanted {
+        Wanted(AtomicU32::new(there as u32))
+    }
+    pub fn now(&self) -> u32 {
+        self.0.load(Relaxed)
+    }
+    /// The number from now on, and whether this has changed anything.
+    fn set(&self, there: bool) -> (u32, bool) {
+        match self.0.try_update(Relaxed, Relaxed, |n| (is_there(n) != there).then_some(n + 1)) {
+            Ok(before) => (before + 1, true),
+            Err(now) => (now, false),
+        }
+    }
+    /// The window of this time goes. Nothing happens when that time is over already.
+    pub fn end(&self, turn: u32) {
+        let _ = self.0.compare_exchange(turn, turn + 1, Relaxed, Relaxed);
+    }
+}
+
+pub fn is_there(turn: u32) -> bool {
+    turn % 2 == 1
+}
+
+/// What the event means for the window, the number it belongs to, and whether it shows or hides it now.
+pub fn decide(event: Event, wanted: &Wanted, engine: &Engine) -> (Event, u32, bool) {
+    let there = is_there(wanted.now());
     let event = match event {
         Event::Toggle { .. } if there => Event::Hide,
         Event::Toggle { token } => Event::Show { token, text: None },
@@ -16,25 +47,30 @@ pub fn decide(event: Event, wanted: &AtomicBool, engine: &Engine) -> (Event, Opt
         other => other,
     };
     let show = matches!(event, Event::Show { .. });
-    if !(show || matches!(event, Event::Hide | Event::Quit)) || wanted.swap(show, Relaxed) == show {
-        return (event, None);
+    if !show && !matches!(event, Event::Hide | Event::Quit) {
+        return (event, wanted.now(), false);
     }
-    if !show {
+    let (turn, change) = wanted.set(show);
+    if change && !show {
         engine.typed(); // Perhaps there is no window yet that could say so.
     }
-    (event, Some(show))
+    (event, turn, change)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::Wanted;
     use launcher_core::{Engine, Event, store::Memory};
-    use std::sync::{Arc, atomic::AtomicBool, mpsc::sync_channel};
+    use std::sync::{Arc, mpsc::sync_channel};
 
     #[test]
     fn a_line_from_outside_is_a_press_only_while_the_window_is_hidden() {
         let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
-        let wanted = AtomicBool::new(false);
-        let decide = |event| super::decide(event, &wanted, &engine).1;
+        let wanted = Wanted::default();
+        let decide = |event| match super::decide(event, &wanted, &engine) {
+            (_, turn, true) => Some(super::is_there(turn)),
+            _ => None,
+        };
         let toggle = || decide(Event::Toggle { token: None });
         let reveal = || {
             let (press, answer) = sync_channel(1);
@@ -52,5 +88,19 @@ mod tests {
         let (_, press) = reveal();
         assert_eq!([toggle(), toggle()], [Some(false), Some(true)]);
         assert!(!engine.takes(press));
+    }
+
+    #[test]
+    fn a_window_of_an_older_time_decides_nothing() {
+        let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
+        let wanted = Wanted::default();
+        let toggle = || super::decide(Event::Toggle { token: None }, &wanted, &engine).1;
+        let (first, hidden, second) = (toggle(), toggle(), toggle());
+        assert!(first < hidden && hidden < second);
+        wanted.end(first);
+        assert_eq!(wanted.now(), second, "the first one has lost the focus to the second");
+        wanted.end(second);
+        assert!(!super::is_there(wanted.now()));
+        assert_eq!(super::decide(Event::Hide, &wanted, &engine).2, false, "it is hidden already");
     }
 }
