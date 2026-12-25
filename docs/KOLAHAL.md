@@ -55,4 +55,5 @@ These stop the run with a line that says why:
 | --- | --- |
 | `device.dnd`, `device.setDnd`, `device.setWork`, `device.vpn`, `termux.*`, `wallpaper.*`, `backup.*` | Plugins may not see or change it |
 | `http.request` with `save` or `file`, `http.base64`, `files.delete`, `files.zip`, `db.export` | There are no files that last for one run |
+| `http.request` with the methods of WebDAV, such as `PROPFIND` | The launcher doesn't send them |
 | `@on` with anything but `boot`, `@share`, `@web`, `@shaders` | Named in `plugin info`. Nothing runs by itself |
