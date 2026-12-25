@@ -2,11 +2,12 @@
 # Does every click reach the window? The surface that notices a click beside it is made by another thread, and must never lie above it. Here that
 # thread gets only what is left of a busy processor, so that the wrong order, if there is one, comes each time and not one time in twenty.
 #   crates/ui/clicks.sh [folder for screenshots]      after `tools/build`, about a minute
-# UI_BIN: a folder with other programs to test. ROUNDS: how often each, 10 if it isn't set. KINDS: only these of "key text quick page".
-# SLOW=no: without the busy processor. TRACE=yes: log-real says what the launcher and the compositor do and when.
+# UI_BIN: a folder with other programs to test. ROUNDS: how often each, 10 if it isn't set. KINDS: only these of "key text quick again page".
+# SLOW=no: without the busy processor. TRACE=yes: log-real says what the launcher does and when, and with
+# TRACE=all also what it and the compositor say to each other, which takes time and so changes what happens.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
-: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build} rounds=${ROUNDS:-10} kinds=${KINDS:-key text quick page}; [[ -d $bin/bin ]] && bin=$bin/bin
+: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build} rounds=${ROUNDS:-10} kinds=${KINDS:-key text quick again page}; [[ -d $bin/bin ]] && bin=$bin/bin
 
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true
@@ -18,12 +19,14 @@ inside() {
 
   mkdir -p "$XDG_DATA_HOME/applications"; export XDG_DATA_DIRS="$shots/none"
   printf '[Desktop Entry]\nType=Application\nName=Zebra test\nExec=touch %s/started\n' "$shots" > "$XDG_DATA_HOME/applications/zebra.desktop"
-  ${TRACE:+env LAUNCHER_TRACE=1 WAYLAND_DEBUG=1 WAYLAND_DEBUG_THREAD_ID=1} "$bin/launcher-ui" --seconds 250 >> "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
+  local trace=(env); [[ -z ${TRACE:-} ]] || trace+=(LAUNCHER_TRACE=1); [[ ${TRACE:-} != all ]] || trace+=(WAYLAND_DEBUG=1 WAYLAND_DEBUG_THREAD_ID=1)
+  "${trace[@]}" "$bin/launcher-ui" --seconds 250 >> "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
   "$bin/launcher" show; await 3 mapped; sleep 0.3; click 300 700; say "a click beside it hides it" until_yes 2 not mapped
   slow
   many key "opened by its key" row launcher toggle
   many text "opened with a text" row launcher show ze
   many quick "shown, hidden and shown at once" row thrice
+  many again "hidden and shown at once, sooner or later after it was opened" row again
   # Its thread is starved, so it may not answer in time. That is no fault of the launcher, and the next part must run anyway.
   "$bin/launcher" quit >/dev/null 2>&1 || true
   until_yes 2 not kill -0 $pid 2>/dev/null || kill -KILL $pid; wait $pid 2>/dev/null || true
@@ -55,6 +58,7 @@ row() { # A click on the first result starts it.
 note() { [[ -z ${TRACE:-} ]] || echo "===== $*" >> "$shots/log-real"; }
 launcher() { "$bin/launcher" "$@"; }
 thrice() { local i all=(); for i in 1 2 3; do launcher toggle & all+=($!); done; wait "${all[@]}"; }
+again() { launcher toggle; sleep "$(printf 0.%03d $((i * 30 % 1000)))"; launcher toggle & local first=$!; launcher toggle; wait $first; }
 page() {
   local log="$shots/page-$i.log"; "$bin/launcher-ui" --seconds 30 --show --sample "$shots" > "$log" 2>&1 & pid=$!; await 10 mapped; sleep 0.3; slow
   wtype 'later page permissions'; sleep 0.2; wtype -k Return; await 3 not mapped; await 4 mapped; sleep 0.9
