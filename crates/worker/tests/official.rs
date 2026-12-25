@@ -181,7 +181,8 @@ fn what_the_log_says_about_the_question() {
         let said = l.finished(entry).text();
         assert!(said.ends_with("asks for permission") && !said.contains('\n'), "{said}");
         l.engine.page_event(&p, PageEvent::Submit { card: "permissions".into(), values: [(may.to_lowercase(), json!(true)), ("notify".into(), json!(false))].into() });
-        let said = l.wait(|e| if let Event::Entry(e) = e && e.state == State::Done { Some(e.text()) } else { None });
+        // Not the next entry: the page of the plugin before may end now too.
+        let said = l.wait(|e| if let Event::Entry(e) = e && e.state == State::Done && e.text().contains(" may use: ") { Some(e.text()) } else { None });
         assert_eq!(said, format!("{name} is on and may use: {may}"));
         let said = |e: &&Entry| e.text().starts_with(name) && [" asks for permission", " may use: "].iter().any(|part| e.text().contains(part));
         let kept = l.log.load(None, 100).iter().filter(said).count();

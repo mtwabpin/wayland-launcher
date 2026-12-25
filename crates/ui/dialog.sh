@@ -5,7 +5,7 @@
 # UI_BIN: a folder with other programs to test.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
-: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}
+: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
 
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true
