@@ -94,6 +94,18 @@ place, and so does `throw "There is no such city"` in JavaScript, where `e.messa
 | `files.folders()`, `files.list(path)`, `files.read(path)`, `files.write(path, text)` | Paths are inside the first chosen folder, or whole ones inside any of them. Each write looks at all the rules below, so write once with everything and not hundreds of small files |
 | `exec(program, args, { input, folder, timeout })` | Returns `{ ok, code, out, err }` |
 | `copy(text)`, `open(url)`, `notify(title, text)` | |
+| `status(text, { tone, run })`, `status()` | The plugin's one line above the log, until `status()` takes it away or the launcher ends. `run = { "command", "argument" }` is what Enter on it does |
+| `give(name, value)`, `give(name)` | A number that a shader can follow, as `<plugin>.<name>`. Without a value it is taken back |
+| `run(line)` | A line of the launcher, as if the user had typed it, such as `run("theme mono")`. Only right after the user started the plugin, and only harmless commands |
+| `agenda.set(id, { title, day = "2026-12-24", at = "18:30", note })`, `agenda.remove(id)` | A date that `agenda` shows. Without `at` it is the whole day. `remove` returns whether there was one |
+| `schedule.at(time, { name, data })`, `schedule.list()`, `schedule.cancel(name)` | One run at this second, as `on("schedule", function(run) end)` with `run.name`, `run.at` and `run.data`. `at` returns the name; the same name again replaces the run, and without one it gets a number. `list` returns `{ name, at, data }`, the next one first, and `cancel` whether there was one |
+| `secrets.get(name)` | A text that stands for the key which the user typed for this plugin, or `nil` while there is none. The plugin never sees the key |
+| `lists.todos()`, `lists.notes(most)`, `lists.unread(most)` | The user's todos `{ id, text, due, at, done, tags, pin }`, notes `{ id, text, changed, pin }` and unread articles `{ id, feed, title, link, date, text }` |
+| `lists.reminders()`, `lists.events(days)` | Reminders `{ id, text, at, repeats }`, and what is in the calendars `{ id, title, from, to, whole_day, note, source }`. Times are seconds |
+| `lists.add(kind, what)`, `lists.done(id, done)` | Adds a “todo” `{ text, due, at, tags, pin }`, a “note” `{ text, pin }` or a “reminder” `{ text, at, repeats }` and returns its id; ticks a todo, and returns whether that changed something |
+| `db.query(sql, values)` | The rows of a `SELECT` in the plugin's own SQLite database: `{ { day = "2026-12-24", km = 12.5 } }`. `values` is a list, one for each `?` |
+| `db.exec(sql, values)`, `db.batch(sql, rows)`, `db.size()` | One statement that changes something: `{ changes, id }`. The same statement for each list of values in `rows`: how many rows changed. The size in bytes |
+| `db.transaction(f)` | Returns what `f` returns, and keeps all that it changed. After an error in `f` it keeps nothing of it |
 | `require("name")` | `name.lua` or `name.js` beside the main file. JavaScript modules set `exports` |
 
 **Rows** in `out.list` and search results: `title`, `subtitle`, and one of `run = { "command", "argument" }` (its own commands), `copy`, `open` or

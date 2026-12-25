@@ -687,6 +687,7 @@ impl Provider for Dated {
             whole_day,
             note: String::new(),
             source: self.0.into(),
+            provider: String::new(),
             action: None,
         };
         if self.0 == "a" { vec![one("late", 9, false), one("early", 0, false)] } else { vec![one("all day", 0, true)] }
@@ -699,6 +700,9 @@ impl Provider for Dated {
     fn restore(&self, folder: &std::path::Path) -> Result<Option<String>, String> {
         std::fs::read_to_string(folder.join("data")).map(Some).map_err(|e| e.to_string())
     }
+    fn answer(&self, what: &str, data: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
+        (what == "name").then(|| Ok(json!(format!("{} {data}", self.0))))
+    }
     fn values(&self, values: &BTreeMap<String, f32>) {
         self.1.lock().unwrap().push(values.clone());
     }
@@ -708,8 +712,8 @@ impl Provider for Dated {
 fn what_all_providers_share() {
     let (a, b) = (Arc::new(Dated("a", Mutex::default())), Arc::new(Dated("b", Mutex::default())));
     let (engine, rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![a.clone(), b]);
-    let titles: Vec<_> = engine.due(100, 200).into_iter().map(|d| d.title).collect();
-    assert_eq!(titles, ["all day", "early", "late"]);
+    let due: Vec<_> = engine.due(100, 200).into_iter().map(|d| format!("{} of {}", d.title, d.provider)).collect();
+    assert_eq!(due, ["all day of b", "early of a", "late of a"]);
 
     // Lines above the log: only a change is told.
     let line = |text: &str| Some((Line::plain(text), None));
@@ -731,13 +735,31 @@ fn what_all_providers_share() {
     let heard: Vec<_> = a.1.lock().unwrap().iter().map(|v| v.get("rain").copied()).collect();
     assert_eq!(heard, [Some(0.5), Some(0.7), None]);
 
+    // One part asks for what another has.
+    assert_eq!(engine.request("name", &json!(1)), Ok(json!("a 1")));
+    assert_eq!(engine.request("reminders", &json!(null)), Err("nobody here has reminders".into()));
+
+    // Never on the disk and never for a plugin, wherever it stands in the line.
+    for line in ["otpauth://totp/x?secret=ABC", "$ echo 'OTPAUTH://x'", "echo a | cat && qr otpauth-migration://offline?data=x"] {
+        assert!(engine.secret(line) && !engine.keeps(line), "{line}");
+    }
+    assert!(!engine.secret(" what is otpauth"));
+
+    // Complete from the start, then a newer version in its place. The private one isn't saved.
+    let app = || crate::Source::App { id: "mail".into(), name: "Mail".into() };
+    let id = engine.post(None, "", app(), vec![Block::Text(vec![Line::plain("one")])], true);
+    assert_eq!(engine.post(Some(id), "", app(), vec![], true), id);
+    let entries = std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|e| if let Event::Entry(e) = e { Some(e) } else { None });
+    assert_eq!(entries.map(|e| (e.id, e.blocks.len(), e.state.clone())).collect::<Vec<_>>(), [(id, 1, State::Done), (id, 0, State::Done)]);
+
     // A backup: one that crashes doesn't stop the others.
     let place = std::env::temp_dir().join(format!("launcher-save-{}", std::process::id()));
     let folder = |id: &str| std::fs::create_dir_all(place.join(id)).map(|_| place.join(id)).map_err(|e| e.to_string());
     let saved = engine.save(folder);
     assert_eq!(saved[0], ("a".into(), Ok(Some("the keys stay here".into()))));
     assert!(saved[1].1.is_err());
-    let back = engine.restore(|id| Some(place.join(id)).filter(|f| f.join("data").exists()));
+    let back = engine.restore(|id| Some((place.join(id), vec![])).filter(|(f, _)| f.join("data").exists()));
     assert_eq!(back, [("a".into(), Ok(Some("1".into())))]);
+    assert_eq!((engine.look("a", &place), engine.look("x", &place).is_err()), (Ok(vec![]), true));
     std::fs::remove_dir_all(&place).unwrap();
 }
