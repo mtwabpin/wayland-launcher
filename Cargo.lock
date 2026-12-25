@@ -3190,7 +3190,12 @@ dependencies = [
 name = "launcher-backup"
 version = "0.1.0"
 dependencies = [
+ "flate2",
+ "jiff",
  "launcher-core",
+ "rustix",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
