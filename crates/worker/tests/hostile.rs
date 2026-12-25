@@ -182,6 +182,75 @@ fn nothing_gets_out() {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
+/// Reading the time is allowed, also where it is a system call. On most computers it is none, so the calls are made directly here.
+#[test]
+fn the_time() {
+    let hostile = worker().with_file_name("examples").join("hostile");
+    let l = Launcher::with(folder(), Http::default(), hostile, Duration::from_secs(5));
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    for lang in ["lua", "js"] {
+        let calls = ["gettimeofday", "clock_gettime", "settimeofday"];
+        let toml: String = (0..calls.len()).map(|i| format!("[[command]]\nname = \"{lang}-{i}\"\n")).collect();
+        let code: String = calls
+            .iter()
+            .enumerate()
+            .map(|(i, c)| match lang {
+                "lua" => format!("command('{lang}-{i}', function() log(attack('{c}', '')) end)\n"),
+                _ => format!("command('{lang}-{i}', () => log(attack('{c}', '')))\n"),
+            })
+            .collect();
+        l.install(lang, &toml, &[(&format!("main.{lang}"), &code)]);
+        l.text(&format!("plugin allow {lang}"));
+        for (i, call) in calls[..2].iter().enumerate() {
+            let said = l.text(&format!("{lang}-{i}"));
+            let time = said.trim().strip_prefix("OK ").and_then(|t| t.parse::<u64>().ok());
+            assert!(time.is_some_and(|t| now().abs_diff(t) < 60), "{lang} {call}: {said}");
+        }
+        assert!(l.error(&format!("{lang}-2")).contains("crashed (signal 31)"), "{lang}");
+    }
+
+    // This worker is in New York (`ZONE` in examples/hostile). The clock goes ahead on 8 March 2026 and back on 1 November.
+    let code = "
+        const utc = (...t) => new Date(Date.UTC(2026, ...t));
+        const shown = d => d.getHours() + ':' + d.getMinutes() + ' ' + d.getTimezoneOffset();
+        command('zone', () => log([
+            new Date(2026, 0, 15, 12).toISOString(), new Date(2026, 6, 15, 12).toISOString(),
+            shown(utc(2, 8, 6, 59)), shown(utc(2, 8, 7)), shown(utc(10, 1, 5, 30)), shown(utc(10, 1, 6, 30)),
+            String(utc(6, 15, 16)), utc(6, 15, 16).toLocaleString(),
+        ].join('\\n')))
+        command('clock', () => log(new Date().getTime() - Date.now() < 1000 && Math.random() < 1))";
+    l.install("dates", "[[command]]\nname = \"zone\"\n[[command]]\nname = \"clock\"\n", &[("main.js", code)]);
+    l.text("plugin allow dates");
+    let said = l.text("zone");
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines[..2], ["2026-01-15T17:00:00.000Z", "2026-07-15T16:00:00.000Z"], "{said}");
+    assert_eq!(lines[2..6], ["1:59 300", "3:0 240", "1:30 240", "1:30 300"], "{said}");
+    assert!(lines[6].starts_with("Wed Jul 15 2026 12:00:00 GMT-0400") && lines[7].contains("12:00:00"), "{said}");
+    assert!(l.text("clock") == "true");
+}
+
+/// The worker as it goes out reads the zone of the computer before the sandbox closes, whatever that zone is.
+#[test]
+fn the_zone_of_this_computer() {
+    if std::env::var_os("TZ").is_some() {
+        return; // Then this test has another zone than the worker, whose environment is empty.
+    }
+    let l = Launcher::new(folder(), Http::default());
+    let code = "command('ahead', time => { const d = new Date(time * 1000); log(`${d.getTimezoneOffset()} ${d.getHours()} ${String(d).length > 30}`) })";
+    l.install("ahead", "[[command]]\nname = \"ahead\"\n", &[("main.js", code)]);
+    l.text("plugin allow ahead");
+    // January, July and December of 2026.
+    for time in [1_768_478_400i64, 1_784_116_800, 1_798_200_000] {
+        // SAFETY: a `tm` may be all zeros, and the call reads one number and writes one `tm`.
+        let t = unsafe {
+            let mut t: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&time, &mut t);
+            t
+        };
+        assert_eq!(l.text(&format!("ahead {time}")).trim(), format!("{} {} true", -t.tm_gmtoff / 60, t.tm_hour));
+    }
+}
+
 /// A seccomp filter that answers one system call in this way.
 fn filter(call: i64, action: seccompiler::SeccompAction) -> Vec<libc::sock_filter> {
     use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};

@@ -96,8 +96,11 @@ pub fn main() {
     }
 }
 
+/// `zone`: the time zone of this worker, as in the variable TZ, so that a test doesn't depend on the computer's.
 #[cfg(feature = "testing")]
-pub fn main_with(native: Native) {
+pub fn main_with(zone: &str, native: Native) {
+    // SAFETY: this is the first thing that the program does, and it has one thread.
+    unsafe { std::env::set_var("TZ", zone) };
     let add = move |e: &Engine| match e {
         Engine::Lua(l) => l.native(native),
         Engine::Js(j) => j.native(native),
@@ -123,6 +126,12 @@ fn run(prepare: impl Fn(&Engine)) -> Result<(), String> {
     // SAFETY: it reads the environment and sets variables of libc. That would only be wrong beside another thread that uses them, and
     // `enter` below checks that there is none.
     unsafe { tzset() };
+    // What `main_with` has set. A worker must have no environment.
+    // SAFETY: as above.
+    #[cfg(feature = "testing")]
+    unsafe {
+        std::env::remove_var("TZ")
+    };
 
     // The language stops at `mem`. The system limit is the backstop: a growing string needs its old and new copy at once, and the
     // program itself needs some room.
