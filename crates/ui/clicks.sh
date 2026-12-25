@@ -6,7 +6,7 @@
 # SLOW=no: without the busy processor.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
-: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build} rounds=${ROUNDS:-10} kinds=${KINDS:-key text quick page}
+: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build} rounds=${ROUNDS:-10} kinds=${KINDS:-key text quick page}; [[ -d $bin/bin ]] && bin=$bin/bin
 
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true

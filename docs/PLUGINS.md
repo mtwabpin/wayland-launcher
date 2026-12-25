@@ -74,6 +74,9 @@ typed, `args` its words without quotes. Tones: normal, dim, accent, good, warn, 
 A line that begins with a space is private: nothing of it reaches the disk, also not what the plugin shows, its errors, or answers from the web
 that it asked to keep. What you put into the store or a file yourself stays.
 
+The text of a search isn't sent yet, and may be half a password. So the launcher shows the error of a search only in its window, and keeps
+answers from the web only in memory. What you `log` or store in a search does reach the disk: leave out what was typed.
+
 A failed call raises an error, which ends the run and is shown to the user. Catch it with `pcall` or `try`. In Lua its text starts with the place,
 “main.lua:24: ”, which `text:gsub("^[^:]+:%d+: ", "")` takes away. `error("There is no such city", 0)` shows the user this line and no
 place, and so does `throw "There is no such city"` in JavaScript, where `e.message` never has the place.
@@ -123,8 +126,8 @@ The plugin keeps running while its page is open, so variables stay. `page.open` 
 reach it when it is opened again.
 
 A page that comes more than a second after Enter, or after the user typed on, is shown without the keyboard until the user takes it. The window
-shows about 1000 lines and 100,000 letters of text, code and grids together, 2000 letters in a line and 300 in a title or cell, and says how
-much it left out. Values of fields and options are never cut. When several versions of a card wait for the window, only the newest is shown.
+shows about 1000 lines and 100,000 letters of text, code and grids together, 2000 letters in a line, 300 in a title or cell, and 40,000 values
+in all charts together, and says how much it left out. Values of fields and options are never cut. When several versions of a card wait for the window, only the newest is shown.
 
 | Card | With |
 |---|---|
@@ -147,8 +150,8 @@ Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `r
 `change(field, value, card)`, `submit(values, card)`, `tab(number)`, `key(name)`, `tick()` (only while the window is visible) and `closed()`.
 
 ## Limits
-- A run may use 5 seconds of processor time and 64 MB of memory, and take 2 minutes in all; a timer or event 1 minute. A search has 150 ms
-  and 1.5 seconds.
+- A run may use 5 seconds of processor time and 64 MB of memory (its whole process 192 MB at most), and take 2 minutes in all; a timer or
+  event 1 minute. A search has 150 ms and 1.5 seconds.
 - All plugins together: 6 commands and open pages (4 pages at most), 4 timers and events, 4 searches at the same time. One plugin runs one
   timer and one event at a time; the others wait.
 - 50 requests and 20 MB from the web and files, 5 notifications, 3 links and 100 programs in one run. An answer or file has 4 MB at most,

@@ -296,6 +296,36 @@ impl Engine {
         line.starts_with(' ') || self.any_private(line, &self.config().aliases, &mut MAX_COMMANDS.clone())
     }
 
+    /// Whether nobody runs one of the commands of a line, by the rules of `run_text`. Such a line may be a password that was meant for another
+    /// window, so it never reaches the disk. The same goes for one that can't be read to its end. `keeps` doesn't count it: until the program
+    /// ends the window has it, so that a typo can be corrected.
+    fn unknown(&self, text: &str, aliases: &Aliases, left: &mut usize) -> bool {
+        let named = |word: &str| self.commands.lock().unwrap().by_name.contains_key(word);
+        let accepted = |text: &str| self.providers.iter().any(|p| p.accepts(text));
+        let word = parse::first_word(text).0;
+        let whole = is_raw(text) || (!aliases.contains_key(word) && !named(word) && accepted(text));
+        let commands: Vec<&str> = match parse::pipes(text) {
+            _ if whole => vec![text],
+            Ok(all) => all.into_iter().flatten().collect(),
+            Err(_) => return true,
+        };
+        commands.into_iter().any(|command| {
+            let (word, rest) = parse::first_word(command);
+            if let Some(line) = aliases.get(word).filter(|_| !whole) {
+                let mut others = aliases.clone();
+                others.remove(word);
+                return self.unknown(format!("{line} {rest}").trim(), &others, left);
+            }
+            if *left == 0 {
+                return true;
+            }
+            *left -= 1;
+            let known = (named(word) && !command.starts_with('$')) || accepted(command);
+            // With a hint somebody knows what it was meant for: “weather tokyo” without the plugin for it.
+            !known && !self.providers.iter().any(|p| p.hint(command).is_some())
+        })
+    }
+
     /// Goes through the commands as `run_text` does. A line that is broken, or that runs too many of them, only fails, but it would be saved too.
     fn any_private(&self, text: &str, aliases: &Aliases, left: &mut usize) -> bool {
         let commands: Vec<&str> = match parse::pipes(text) {
@@ -318,7 +348,8 @@ impl Engine {
         })
     }
 
-    /// Run a line and get the id of its log entry. None for an empty line. A space in front keeps it out of the history and off the disk.
+    /// Run a line and get the id of its log entry. None for an empty line. A space in front keeps it out of the history and off the disk, and a
+    /// line with a command that nobody knows stays off the disk by itself.
     pub fn submit(self: &Arc<Self>, line: &str) -> Option<EntryId> {
         self.submit_from(line, Source::User)
     }
@@ -338,10 +369,12 @@ impl Engine {
         if line.is_empty() {
             return None;
         }
-        if source == Source::User && keep {
+        // Before anything is saved: what is deleted again can still be found in the files for a while.
+        let unknown = guard(|| Ok(self.unknown(&line, &self.config().aliases, &mut MAX_COMMANDS.clone()))).unwrap_or(true);
+        if source == Source::User && keep && !unknown {
             self.shared.store.typed(&line);
         }
-        let out = self.begin(&line, source, private);
+        let out = self.begin(&line, source, private || unknown);
         let (me, mine) = (self.clone(), out.clone());
         let run = move || {
             let result = guard(|| me.run_line(&line, activation, &mine));
@@ -829,7 +862,7 @@ mod tests {
             let State::Failed(e) = done(&rx, engine.submit(line).unwrap()).0.state else { panic!() };
             assert!(e.contains(part), "{e}");
         }
-        assert_eq!(engine.history(3), ["nonsense x", "crash", "wait"]);
+        assert_eq!(engine.history(3), ["crash", "wait", "bar"], "what nobody knows isn't kept");
     }
 
     /// Commands for lines with pipes and aliases.
@@ -1137,7 +1170,10 @@ mod tests {
                 "secret"
             }
             fn commands(&self) -> Vec<CommandInfo> {
-                vec![CommandInfo { name: "look".into(), usage: String::new(), about: String::new() }]
+                ["look", "alias"].map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() }).into()
+            }
+            fn accepts(&self, line: &str) -> bool {
+                line.starts_with('$')
             }
             fn private(&self, command: &str) -> bool {
                 command.starts_with("look")
@@ -1187,6 +1223,84 @@ mod tests {
         let files: Vec<Vec<u8>> = std::fs::read_dir(&dir.0).unwrap().map(|f| std::fs::read(f.unwrap().path()).unwrap()).collect();
         let on_disk = |word: &str| files.iter().any(|f| f.windows(word.len()).any(|w| w == word.as_bytes()));
         assert!(on_disk("plugh") && !on_disk("xyzzy"));
+    }
+
+    /// Perhaps a password that was meant for another window. The store notes all that it ever gets, because what is deleted later can stay in
+    /// its files.
+    #[test]
+    fn lines_that_nobody_knows() {
+        #[derive(Default)]
+        struct Spy(Memory, Mutex<String>);
+        impl Store for Spy {
+            fn save(&self, entry: &Entry) {
+                *self.1.lock().unwrap() += &format!("{entry:?}\n");
+                self.0.save(entry);
+            }
+            fn typed(&self, line: &str) {
+                *self.1.lock().unwrap() += &format!("typed {line}\n");
+                self.0.typed(line);
+            }
+            fn load(&self, before: Option<EntryId>, limit: usize) -> Vec<Entry> {
+                self.0.load(before, limit)
+            }
+            fn history(&self, limit: usize) -> Vec<String> {
+                self.0.history(limit)
+            }
+            fn remove(&self, id: EntryId) {
+                self.0.remove(id);
+            }
+            fn clear(&self) {
+                self.0.clear();
+            }
+            fn forget(&self, line: Option<&str>) {
+                self.0.forget(line);
+            }
+        }
+        /// Its hint and what it accepts may break.
+        struct Broken;
+        impl Provider for Broken {
+            fn id(&self) -> &str {
+                "broken"
+            }
+            fn hint(&self, line: &str) -> Option<String> {
+                assert!(!line.contains("broken"));
+                None
+            }
+        }
+        let aliases = [
+            ("two", "say 1 && up"), ("typo", "sya"), ("deep", "say 1 && typo"), ("long", "two && two && two && two && two"),
+            ("longer", "long && long && long && long && long"), ("longest", "longer && longer && longer"), ("me", "me"), ("say", "say hello"),
+        ];
+        let aliases = aliases.map(|(a, b)| (a.to_string(), b.to_string())).into();
+        let store = Arc::new(Spy::default());
+        let providers: Vec<Arc<dyn Provider>> = vec![Arc::new(Words::default()), Arc::new(Broken)];
+        let (engine, rx) = Engine::new(crate::config::Config { aliases, ..Default::default() }, store.clone(), providers);
+        for line in [
+            "xyzzy", "xyzzy one two", "Say xyzzy", "say 1 && xyzzy", "xyzzy && say 1", "say 1 | xyzzy | up", "say 1 && fail && xyzzy", "typo xyzzy", "deep xyzzy",
+            "say|xyzzy", "xyzzy&&say", "say \"xyzzy", "say xyzzy |", "say xyzzy && && say 1", "| xyzzy", "me xyzzy", "xyzzy $ ls", "xyzzy\n",
+            "say 1 && weather tokyo && xyzzy", "broken xyzzy",
+        ] {
+            assert!(engine.keeps(line), "{line}: the arrow key brings it back");
+            for source in [Source::User, Source::Timer] {
+                let e = done(&rx, engine.submit_from(line, source).unwrap()).0;
+                assert!(e.input == line.trim() && matches!(e.state, State::Failed(_)), "the window shows it: {e:?}");
+            }
+        }
+        // Nobody can say what is in this one: it runs too many commands. So the arrow key leaves it out too.
+        assert!(!engine.keeps("longest xyzzy"));
+        done(&rx, engine.submit("longest xyzzy").unwrap());
+        assert_eq!((store.1.lock().unwrap().as_str(), engine.history(9).len(), engine.log(None, 9).len()), ("", 0, 0));
+        // These have somebody who runs them, or who knows what to do about them.
+        let known = [
+            "say 1", "two 1", "say a | up", "say \"xyzzy && sya\"", "$ xyzzy | sya", "say 1 && $ xyzzy && sya", "$xyzzy", "2 && xyzzy", "weather tokyo",
+            "say 1 && weather tokyo", "long 1", "fail xyzzy",
+        ];
+        for line in known {
+            done(&rx, engine.submit(line).unwrap());
+        }
+        let saved: Vec<String> = engine.log(None, 99).into_iter().rev().map(|e| e.input).collect();
+        assert_eq!(saved, known);
+        assert_eq!(engine.history(99).into_iter().rev().collect::<Vec<_>>(), known);
     }
 
     #[test]

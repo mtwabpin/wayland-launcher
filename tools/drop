@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the commit that is checked out and puts its programs into drops/<name>, so that they run outside the dev shell too:
+# Builds the commit that is checked out and puts it into drops/<name>, with bin and share as in the package, so that it runs outside the dev shell too:
 #   tools/drop drop-2       run it inside the dev shell. For trying a version before its Nix package is built
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
@@ -8,12 +8,14 @@ out=drops/${1:?name of the drop}
 [[ ! -e $out ]] || { echo "drop: $out is there already" >&2; exit 1; }
 commit=$(git rev-parse HEAD)
 tools/build --fresh
-new=$(mktemp -d drops/new.XXXXXX); chmod 755 "$new"
+new=$(mktemp -d drops/new.XXXXXX); chmod 755 "$new"; mkdir -p "$new/bin" "$new/share/launcher" "$new/share/licenses/launcher/fonts"
 for p in launcher launcher-ui launcher-worker launcher-wallpaper; do
-  cp "drops/build/$p" "$new/$p"
+  cp "drops/build/$p" "$new/bin/$p"
   # Libraries that are opened at run time are found through the program itself, never through LD_LIBRARY_PATH, which every started app would inherit.
-  nix shell nixpkgs#patchelf -c patchelf --set-rpath "$(nix shell nixpkgs#patchelf -c patchelf --print-rpath "$new/$p"):$LD_LIBRARY_PATH" "$new/$p"
-  strip --strip-debug "$new/$p"
+  nix shell nixpkgs#patchelf -c patchelf --set-rpath "$(nix shell nixpkgs#patchelf -c patchelf --print-rpath "$new/bin/$p"):$LD_LIBRARY_PATH" "$new/bin/$p"
+  strip --strip-debug "$new/bin/$p"
 done
+# The plugins that come with it. It looks for them from its own program on.
+cp -r plugins "$new/share/launcher/plugins"; cp crates/ui/fonts/OFL.txt "$new/share/licenses/launcher/fonts/"
 [[ $(git rev-parse HEAD) == "$commit" && -z $(git status --porcelain) ]] || { echo "drop: the checkout changed during the build" >&2; exit 1; }
-echo "$commit" > "$new/COMMIT"; mv "$new" "$out"; ls -la "$out"
+echo "$commit" > "$new/COMMIT"; mv "$new" "$out"; ls -la "$out" "$out/bin" "$out/share/launcher/plugins"

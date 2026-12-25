@@ -20,7 +20,12 @@ command('look', function(args)
   end
 end)
 on('activate', function(data) if data:find('fail') then error(data) end out.text(data) end)
-search(function(text) log(text .. '-searched') return { { title = 'found', run = { 'look', text .. '-found' } } } end)";
+search(function(text)
+  log(text .. '-searched')
+  pcall(http.get, 'https://web.example.org/' .. text .. '-typed', { cache = '1h' })
+  if text:find('bad') then error(text .. '-broke') end
+  return { { title = 'found', run = { 'look', text .. '-found' } } }
+end)";
 
 /// Which of the words are in the history, in the log and in the database of the plugins.
 fn kept(space: &str) -> Vec<String> {
@@ -64,9 +69,13 @@ fn kept(space: &str) -> Vec<String> {
     done("look xyzzy-found");
     wait("something still runs", || l.engine.running().is_empty());
 
-    let log: String = l.log.load(None, 100).iter().map(|e| format!("{} {} {:?}\n", e.input, e.text(), e.state)).collect();
+    on_the_disk(&l)
+}
+
+fn on_the_disk(l: &Launcher) -> Vec<String> {
+    let log: String = l.log.load(None, 10_000).iter().map(|e| format!("{} {} {:?}\n", e.input, e.text(), e.state)).collect();
     let disk: String = std::fs::read_dir(l.dir.join("launcher")).unwrap().flatten().filter_map(|f| std::fs::read(f.path()).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).collect();
-    let mut all: Vec<String> = l.log.history(100).iter().map(|h| format!("history: {h}")).filter(|h| h.contains("xyzzy")).collect();
+    let mut all: Vec<String> = l.log.history(10_000).iter().map(|h| format!("history: {h}")).filter(|h| h.contains("xyzzy")).collect();
     let words = |text: &str| -> std::collections::BTreeSet<String> {
         text.match_indices("xyzzy").map(|(i, _)| text[i..].chars().take_while(|c| c.is_ascii_lowercase() || *c == '-').collect()).collect()
     };
@@ -84,4 +93,29 @@ fn nothing_of_a_private_line_stays() {
         assert!(all.iter().any(|a| a == place), "this test doesn't see {place}: {all:?}");
     }
     assert_eq!(kept(" "), Vec::<String>::new());
+}
+
+/// The text of a search isn't anybody's line yet. Only what the plugin writes down itself reaches the disk.
+#[test]
+fn nothing_that_is_only_typed_stays() {
+    let (web, http) = Web::start("ok");
+    let l = Launcher::bare(folder(), http);
+    l.install("look", &format!("{TOML}{MORE}"), &[("main.lua", MAIN)]);
+    l.text("plugin allow look");
+    l.engine.opened();
+    for _ in 0..3 {
+        l.search("look xyzzy");
+    }
+    assert_eq!(web.count("/xyzzy-typed"), 1); // Kept in memory, or every key would ask the web again.
+    let failed = |times: usize| l.wait(|e| matches!(e, Event::Entry(e) if matches!(&e.state, State::Failed(t) if t.contains("xyzzy-bad-broke") && t.contains("5 times") == (times == 5))).then_some(()));
+    for times in 1..=5 {
+        l.engine.search("look xyzzy-bad");
+        if times == 1 || times == 5 {
+            failed(times); // The window does say why.
+        }
+        wait("a failure isn't noted", || l.text("plugin log look").matches("it stopped with an error").count() == times);
+    }
+    assert!(l.text("plugin").contains("paused"));
+    let all = on_the_disk(&l);
+    assert!(all.iter().all(|a| a.contains("-searched")) && all.contains(&"plugins: xyzzy-bad-searched".into()), "{all:?}");
 }
