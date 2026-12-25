@@ -1316,6 +1316,7 @@ mod tests {
     #[test]
     fn hostile_files_end_soon() {
         let main = "half4 main(float2 p) { return half4(1); }\n";
+        let mut slowest = (Duration::ZERO, 0);
         let many = |s: &str, n: usize| s.repeat(n);
         let deep = |a: &str, b: &str| format!("{main}float x = {}1{};", many(a, 150_000), many(b, 150_000));
         let names: String = (0..60_000).map(|i| format!("a_b_{i} ")).collect();
@@ -1340,7 +1341,9 @@ mod tests {
             // Alone it takes a tenth of this.
             assert!(took < Duration::from_secs(4), "{took:?} for {about:?}");
             assert!(out < 16 << 20, "{out} bytes for {about:?}");
+            slowest = slowest.max((took, out));
         }
+        eprintln!("the slowest took {:?} and gave {} bytes", slowest.0, slowest.1);
         // Words that make sense alone, in an order that doesn't. Always the same ones, so that a mistake can be found again.
         let some: Vec<&str> = "half4 float2 float int main ( ) { } [ ] ; , . = + - * / ? : < && ! ++ 1 0 .5 1. 0x 1e9 .rgb1 .x .000r x p c for if while return \
                                struct S uniform shader content .eval layout color const in out patch gl_x a__b saturate max // /* */ \\ # \n \r é 語 \u{1F600} \" \

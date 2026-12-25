@@ -46,6 +46,16 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **A wallpaper that doesn't work any more is still remembered, and `contour` is on in its place.** The launcher says why when it is opened. At
   the start `contour` also comes after a second if the user's own needs longer than that.
 - **A shader that took too much in the trial is tried again after a day,** because the driver may be a new one by then.
+- **`.agsl` files, the shaders of Kolahal and other Android apps, count wherever a `.frag` file does.** They are translated when they are loaded, and
+  the files stay as they are: so a new version of one can simply be copied over the old one.
+- **The translation goes through the same trial, budget and limits as any other shader of the user's**, and those see it as the driver does. What the
+  translator doesn't understand it leaves alone, so that the driver says what is wrong and in which line, and no guess of ours draws something else.
+- **What only a phone has stands still:** tilt, notch and the seed are 0, and what plays once shows its middle. A setting that follows such a value (how
+  often the phone was unlocked) is a plain slider. Battery, charging and the values of plugins are real here, so settings follow those.
+- **Behind an Android shader is the background colour of the theme**, as in Kolahal's own live wallpaper. Effects that change the text of a page have none
+  here. The gallery says so in words, because on an empty page they would look broken.
+- **Android's time only runs with `@animated` in the file**, as in Kolahal, and never faster than 30 pictures a second: that is what its authors tested.
+- **Without a word about the battery it is full**, also in small pictures and previews. Before, it was empty there.
 - **Pinned apps are the most used ones** until the user pins some. In the mockup they are fixed.
 - **Descriptions count in the search only from four letters on**, and after names: otherwise "the" finds nearly every command.
 - **Keys typed in the first moment after the launcher key can still reach the program below.** The compositor first has to start `launcher toggle`:

@@ -353,6 +353,16 @@ mod tests {
         let list = gallery.list().into_iter().map(|e| (e.clone(), Small::find(&gallery, &e.id, &look).unwrap())).collect();
         State::new(list, monitors.iter().map(|m| m.to_string()).collect(), saved, BTreeMap::new())
     }
+
+    #[test]
+    fn one_that_needs_text_behind_it_says_so() {
+        let (gallery, look) = (Gallery { folders: vec![] }, Look::from(&Theme::default()));
+        let small = Small::find(&gallery, "koi", &look).unwrap();
+        let e = Entry { id: "old-tube".into(), title: "Old tube".into(), header: crate::agsl::header("// @text"), path: None };
+        let s = State::new(vec![(e, small)], vec!["DP-1".into()], Saved::default(), BTreeMap::new());
+        assert_eq!((notes(&s), s.wish()), (vec![("old-tube".into(), "Needs text behind it".into())], Err(NO_PAGE.into())));
+    }
+
     fn choice(shader: &str, params: &[(&str, f32)]) -> Choice {
         Choice { shader: shader.into(), params: params.iter().map(|(k, v)| (k.to_string(), *v)).collect(), photo: None }
     }

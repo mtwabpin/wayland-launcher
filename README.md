@@ -12,7 +12,10 @@ wallpapers. "Launcher" is a working title.
 - **Control the desktop:** volume and microphone, brightness, Wi-Fi, VPN, Bluetooth, power profile, battery, `lock` and `suspend`. `logout`, `reboot` and
   `poweroff` ask first. A clipboard history, off until you set `clipboard = true`
 - **Live wallpapers:** `wallpaper` opens a page with a gallery, a preview and the settings of each one. Shader files from elsewhere work too: each is
-  tried in a process of its own first, and its loops have a limit. That is new, so take only ones you trust. A heavy one can still slow down the desktop
+  tried in a process of its own first, and its loops have a limit. That is new, so take only ones you trust. A heavy one can still slow down the desktop.
+  They go into `~/.local/share/launcher/shaders`, or `wallpaper ~/sky.frag` shows one from anywhere. `.frag` and `.glsl` are GLSL with a `mainImage`,
+  as on Shadertoy, and `.agsl` are Android's, such as those of Kolahal: their sliders work too, the battery is the computer's, and what only a phone
+  has stands still. Effects on the text of a page say that a desktop has none behind them
 - **By keyboard:** `↓` in the empty prompt goes into the log, `→` at the end of the line lists what else can be done with a result
 - **Plugins**, still experimental, for todos, notes, the weather, news and currencies, or your own. Each runs in a sandbox, after you agreed to what
   it asks for

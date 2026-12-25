@@ -845,6 +845,7 @@ mod tests {
         assert_eq!(one(&["~/a b.jpg"]).unwrap(), format!("photo:{home}/a b.jpg"));
         assert_eq!(one(&["photo:/x/y.png"]).unwrap(), "photo:/x/y.png");
         assert_eq!(one(&["/x/sky.frag"]).unwrap(), "/x/sky.frag");
+        assert_eq!(one(&["/x/sky.agsl"]).unwrap(), "/x/sky.agsl");
         assert!(one(&["nothing", "here"]).is_none());
     }
 
