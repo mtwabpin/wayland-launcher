@@ -183,7 +183,9 @@ fn there_and_back_and_there_again() {
     let readme = fs::read_to_string(root.join("README.txt")).unwrap();
     let (_, said) = w.run("backup now");
     for text in [&readme, &said, &about(&page)] {
-        for part in ["Passwords, keys and 2FA codes", "the secret of notes", "holds the log", "Aliases are in it as you wrote them"] {
+        for part in [
+            "Passwords, keys and 2FA codes", "the secret of notes", "holds the log", "Aliases, notes, todos, dates and reminders are in it",
+        ] {
             assert!(text.contains(part), "“{part}” is missing in: {text}");
         }
     }

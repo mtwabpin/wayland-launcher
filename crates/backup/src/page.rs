@@ -1,5 +1,5 @@
 //! The two pages: how backups are made, and what one of them would bring back. Only how they look; what happens on them is in `lib.rs`.
-use crate::make::{self, LEFT_OUT, TYPED, size, time};
+use crate::make::{self, LEFT_OUT, TYPED, WRITTEN, size, time};
 use crate::record::{Made, Record};
 use crate::restore::{self, Opened};
 use launcher_core::config::{self, Every};
@@ -83,6 +83,7 @@ pub fn main(id: u64, press: u64, config: &config::Backup, record: &Record, folde
         Tone::Dim,
     ));
     about.push(Line::toned(&format!("Never in it: {}.", lower(LEFT_OUT)), Tone::Dim));
+    about.push(Line::toned(&format!("{WRITTEN}."), Tone::Dim));
     let shown = if config.folder.is_empty() { "~/Backups".into() } else { config.folder.clone() };
     let keep = config.keep.max(1) as f32;
     let fields = vec![

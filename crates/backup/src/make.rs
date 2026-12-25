@@ -21,11 +21,12 @@ pub const FORMAT: u32 = 1;
 /// What stays out of every backup, whatever the parts say.
 pub const LEFT_OUT: &str = "Passwords, keys and 2FA codes, addresses of calendars, what plugins may do, notifications of other apps, screen time, \
                             and lines that began with a space";
-pub const TYPED: &str =
-    "It holds the log, and with it what you typed and what came out, also a password in a command. Keep it where nobody else reads it";
+pub const TYPED: &str = "It holds the log, and with it what you typed and what came out, also notes, todos and a password in a command. \
+                         Keep it where nobody else reads it";
 
-/// Nobody can see from a line whether there is a secret in it.
-pub const WRITTEN: &str = "Aliases are in it as you wrote them, also with a password in one";
+/// Nobody can see from a text whether there is a secret in it. Notes and todos belong to plugins, so they are in every backup, also without the log.
+pub const WRITTEN: &str =
+    "Aliases, notes, todos, dates and reminders are in it as you wrote them, also a password or a link with a key in one";
 
 /// `about.json`, the first file in a backup. For whoever reads it, all of this may be a lie.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
