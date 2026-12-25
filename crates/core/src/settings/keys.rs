@@ -157,7 +157,7 @@ pub static KEYS: &[Key] = &[
 
     key("plugins", Plugins, "Plugins", "Each one still asks before it may do anything", Switch, Off, |c| &mut c.plugins),
     key("catalogues", Plugins, "More catalogues", "Where “plugin get” looks besides the launcher's own list: https addresses, one in each line",
-        List(rule("a list of https addresses", |a| https(a, 2000))), Off, |c| &mut c.catalogues),
+        List(rule("a list of https addresses such as [\"https://example.org/plugins.json\"]", |a| https(a, 2000))), Off, |c| &mut c.catalogues),
 
     key("clipboard", Private, "Clipboard history", "Only in memory. Some password managers don't mark their passwords, and then they are in it too",
         Switch, Off, |c| &mut c.clipboard),
@@ -329,7 +329,7 @@ impl Key {
     pub fn typed(&self, text: &str) -> Value {
         let text = text.trim();
         if ["none", "\"\"", "''"].contains(&text) && !matches!(self.kind, Kind::Theme) {
-            return if matches!(self.kind, Words(_) | List(_)) { Value::Array(vec![]) } else { "".into() };
+            return self.empty();
         }
         let whole = || match parse::words(text) {
             // "~/My files" in quotes means the same as without.
@@ -375,7 +375,36 @@ impl Key {
         }
     }
 
-    fn part(&self, text: &str) -> String {
+    /// Which values fit, for the user to read.
+    pub fn expected(&self) -> String {
+        match &self.kind {
+            Switch => "on or off".into(),
+            Number { min, max, whole, .. } => format!("{} from {min} to {max}", if *whole { "a whole number" } else { "a number" }),
+            Choice(all) => {
+                let (last, first) = all.split_last().expect("a choice");
+                format!("{} or {last}", first.join(", "))
+            }
+            Kind::Theme => "the name of a theme. “theme” shows them".into(),
+            Font => "the name of a font. “font” shows them".into(),
+            Text(rule) | Folder(rule) | Words(rule) | List(rule) => rule.expected.into(),
+        }
+    }
+
+    /// For the field where one more goes: the first one that `expected` names.
+    pub fn example(&self) -> &'static str {
+        match &self.kind {
+            List(rule) => rule.expected.split('"').nth(1).unwrap_or_default(),
+            _ => "",
+        }
+    }
+
+    /// The value of a field without text.
+    pub fn empty(&self) -> Value {
+        if matches!(self.kind, Words(_) | List(_)) { Value::Array(vec![]) } else { "".into() }
+    }
+
+    /// One entry of a list.
+    pub fn part(&self, text: &str) -> String {
         match text.strip_prefix("https://").and_then(|rest| rest.split_once('/')) {
             Some((host, rest)) if self.guarded() && !rest.is_empty() => {
                 format!("https://{}/…", host.rsplit('@').next().unwrap_or(host))
