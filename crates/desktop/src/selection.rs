@@ -78,7 +78,9 @@ type Seen = Arc<dyn Fn(u64, Content) + Send + Sync>;
 /// Reports everything that is copied, with a number that counts up, until the compositor is gone or `stop` is called. Returns why it ended.
 pub fn follow(seen: Seen, up: impl FnOnce(Link)) -> String {
     let lost = |e: &dyn std::fmt::Display| format!("The connection to the compositor is lost: {e}");
-    let Ok(connection) = Connection::connect_to_env() else { return "This works only in a Wayland session".into() };
+    // Never in our own tests: they would see what the person who runs them has copied.
+    let connection = if cfg!(test) { None } else { Connection::connect_to_env().ok() };
+    let Some(connection) = connection else { return "This works only in a Wayland session".into() };
     let (globals, mut queue) = match registry_queue_init::<Follower>(&connection) {
         Ok(all) => all,
         Err(e) => return lost(&e),

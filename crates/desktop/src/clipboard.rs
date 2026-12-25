@@ -322,7 +322,7 @@ mod tests {
         assert!(clipboard.search(&Query::new("secret")).is_empty());
         assert_eq!(clipboard.search(&Query::new("clipboard sec")).len(), 1);
         assert!(clipboard.activate(&json!({"copy": 1}), &Activation::default()).unwrap_err().contains("is off"));
-        // Off means that nothing is left. There is no compositor in this test.
+        // Off means that nothing is left. `follow` connects to no compositor in a test.
         clipboard.switch(true);
         clipboard.state.lock().unwrap().add(1, text("secret"));
         clipboard.switch(false);
