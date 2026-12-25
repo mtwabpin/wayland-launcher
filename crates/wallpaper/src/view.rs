@@ -4,10 +4,11 @@
 //! only the finished picture goes to the compositor: it would otherwise have to wait for ours before it can draw its own next frame.
 use crate::compiler::{Compiled, Key};
 use crate::governor::Governor;
+use crate::numbers::{Change, Numbers};
 use crate::pace::{MS, Ns, Pace, now};
 use khronos_egl::Surface as EglSurface;
 use launcher_shader::egl::Egl;
-use launcher_shader::{Canvas, Frame, Look, Part, Pointer, Renderer, START, date};
+use launcher_shader::{Canvas, Frame, Header, Look, Part, Pointer, Renderer, START, date};
 use std::collections::{BTreeMap, VecDeque};
 use std::os::fd::OwnedFd;
 use std::rc::Rc;
@@ -23,7 +24,7 @@ const FADE_FPS: f64 = 60.0;
 /// Single jobs for the graphics card, so that other programs get a turn in between. Milliseconds.
 const STRIP: f64 = 1.0;
 /// What is handed over in one go. A frame that takes longer than half of it is drawn the careful way.
-const BATCH: f64 = 8.0;
+pub const BATCH: f64 = 8.0;
 /// The clock starts again after two hours, before 32-bit numbers get too coarse for smooth movement.
 const LONGEST: f64 = 7200.0;
 /// A still picture of a scene that follows the hour is drawn again this often.
@@ -36,7 +37,19 @@ const SETTLE: Ns = 6_000 * MS;
 pub struct Scene {
     pub key: Key,
     pub compiled: Rc<Compiled>,
-    pub params: BTreeMap<String, f32>,
+    pub numbers: Numbers,
+}
+
+impl Scene {
+    pub fn header(&self) -> &Header {
+        &self.compiled.shader.header
+    }
+}
+
+/// One that plays once over the wallpaper, and how far it is.
+pub struct Play {
+    pub scene: Scene,
+    clock: f64,
 }
 
 pub struct View {
@@ -68,6 +81,7 @@ pub struct View {
     work: Option<Work>,
     /// The old picture that fades away, and since when: from the first frame that has the new one.
     ghost: Option<(Canvas, Option<Ns>)>,
+    pub play: Option<Play>,
     /// Milliseconds of the graphics card for the last picture, or a guess.
     pub cost: f64,
     cost_so_far: f64,
@@ -132,6 +146,8 @@ pub struct Rules {
     pub moves: bool,
     /// Draw a still scene that follows the hour once a minute.
     pub refresh: bool,
+    /// The user wants no movement, now and later. Of a shader that plays once there is only the end.
+    pub never: bool,
     pub max_fps: f64,
 }
 
@@ -167,6 +183,7 @@ impl View {
             canvas_full: false,
             work: None,
             ghost: None,
+            play: None,
             cost: 0.0,
             cost_so_far: 0.0,
             governor: Governor::default(),
@@ -213,7 +230,20 @@ impl View {
 
     /// The rate asked for, before the governor has its say.
     pub fn asked(&self, max_fps: f64) -> f64 {
-        self.scene.as_ref().and_then(|s| s.compiled.shader.header.fps).unwrap_or(30.0).min(max_fps)
+        let of = |s: &Scene| s.header().fps.unwrap_or(30.0);
+        let playing = self.play.as_ref().map_or(0.0, |p| of(&p.scene));
+        self.scene.as_ref().map_or(30.0, of).max(playing).min(max_fps)
+    }
+
+    /// It plays once and isn't at its end: when that is.
+    fn end(&self) -> Option<f64> {
+        self.scene.as_ref()?.header().once.filter(|end| self.clock < *end)
+    }
+
+    /// Whether there is another picture of the scene after this one.
+    fn animated(&self, rules: Rules) -> bool {
+        let moves = |s: &Scene| s.compiled.shader.animated && (s.header().once.is_none() || self.end().is_some());
+        rules.moves && !self.governor.stopped() && self.scene.as_ref().is_some_and(moves)
     }
 
     pub fn next(&mut self, rules: Rules, refresh: Ns) -> Next {
@@ -221,7 +251,10 @@ impl View {
         if self.work.is_some() {
             return Next::Batch;
         }
-        let animated = scene.compiled.shader.animated && rules.moves && !self.governor.stopped();
+        let animated = self.animated(rules);
+        let playing = self.play.is_some() && rules.moves;
+        // It will never get there by itself.
+        self.dirty |= (rules.never || self.governor.stopped()) && self.end().is_some();
         let stale = scene.compiled.shader.uses_date && rules.refresh;
         // A shader that moves anyway shows the pointer with its next frame. A still one needs a frame for it, though never more a second.
         let settling = scene.compiled.shader.uses_pointer_age && self.hand.at.is_some() && now() - self.hand.moved < SETTLE;
@@ -235,7 +268,7 @@ impl View {
             // It may be hidden. A slider that moves quickly doesn't need more pictures than the monitor shows.
             Some((_, since)) if self.dirty => Next::At(since + 200 * MS),
             None if self.dirty => Next::At(0),
-            None if self.ghost.is_some() || animated || touched => Next::At(self.pace.next()),
+            None if self.ghost.is_some() || animated || touched || playing => Next::At(self.pace.next()),
             None if stale => Next::At(self.pace.last().unwrap_or(0) + STALE),
             _ => Next::Nothing,
         }
@@ -243,29 +276,46 @@ impl View {
 
     /// Starts the next frame, and finishes it if it is a light one.
     pub fn start(&mut self, t: &mut Tools, global: u32, rules: Rules, pixels_wide: i32) -> Result<bool, String> {
-        let Some(scene) = self.scene.clone() else { return Ok(false) };
+        if self.scene.is_none() {
+            return Ok(false);
+        }
         self.open_window(t, pixels_wide)?;
-        let shader = &scene.compiled.shader;
         let fading = self.ghost.as_ref().is_some_and(|g| g.1.is_none_or(|since| now() - since < FADE));
         if self.ghost.is_some() && !fading {
             self.drop_ghost(t);
         }
         let careful = self.careful();
-        if fading && careful && self.canvas_full {
-            // The new picture stands still until the old one is gone: drawing it again would make the change stutter.
-            self.pace.drawn(now());
+        let animated = self.animated(rules);
+        let step = self.pace.drawn(now()) as f64 / 1e9;
+        self.play_on(if rules.moves { step } else { 0.0 });
+        if (fading || self.play.is_some()) && careful && self.canvas_full {
+            // The new picture stands still until the old one is gone: drawing it again would make the change stutter. The same goes for one
+            // that something plays over.
             self.dirty = false;
             self.present(t);
             return Ok(true);
         }
-        let step = self.pace.drawn(now()) as f64 / 1e9;
-        if shader.animated && rules.moves && !self.governor.stopped() {
+        if animated {
             self.clock += step;
             if self.clock > LONGEST {
                 self.remember(t);
                 self.clock = START;
             }
         }
+        if let Some(end) = self.end().filter(|_| rules.never || self.governor.stopped()) {
+            self.remember(t);
+            self.clock = end;
+        }
+        if let Some(s) = &mut self.scene {
+            self.clock = self.clock.min(s.compiled.shader.header.once.unwrap_or(f64::MAX));
+            let last = s.compiled.shader.header.once.is_some_and(|end| self.clock >= end);
+            if animated && !last {
+                s.numbers.go_on(&s.compiled.shader.header, step as f32);
+            } else {
+                s.numbers.arrive();
+            }
+        }
+        let Some(scene) = self.scene.clone() else { return Ok(false) };
         self.dirty = false;
         let moment = self.moment();
         (self.hand.news, self.hand.just_clicked) = (false, false);
@@ -385,12 +435,52 @@ impl View {
     pub fn show(&mut self, scene: Scene) {
         let same = self.scene.as_ref().is_some_and(|s| Rc::ptr_eq(&s.compiled, &scene.compiled));
         if !same {
-            self.clock = START;
+            self.clock = scene.header().start();
             self.cost = scene.compiled.cost * self.buffer.0.max(1) as f64 * self.buffer.1.max(1) as f64 / 1e6;
             self.governor = Governor::default();
             (self.drawn, self.last) = (0, None);
         }
         self.scene = Some(scene);
+        self.changed();
+    }
+
+    /// Plays the scene from its beginning, if it is one that plays once and has come to its end.
+    pub fn again(&mut self, t: &mut Tools) {
+        if self.end().is_none() && self.scene.as_ref().is_some_and(|s| s.header().once.is_some()) {
+            self.remember(t);
+            self.clock = 0.0;
+            self.changed();
+        }
+    }
+
+    /// Plays a scene over this one, once.
+    pub fn play(&mut self, scene: Scene) {
+        self.play = Some(Play { scene, clock: 0.0 });
+    }
+
+    fn play_on(&mut self, step: f64) {
+        let Some(p) = &mut self.play else { return };
+        p.clock += step;
+        if p.scene.header().once.is_none_or(|end| p.clock >= end) {
+            self.play = None;
+            self.dirty = true;
+        }
+    }
+
+    /// The values are other ones now. `t` still has the old ones, and `changed` the names of those that are different.
+    pub fn values(&mut self, t: &mut Tools, changed: &[String], values: &BTreeMap<String, f32>, rules: Rules) {
+        let Some(scene) = &self.scene else { return };
+        let (change, to) = scene.numbers.plan(scene.header(), values, self.animated(rules));
+        let change = if changed.iter().any(|name| scene.compiled.shader.uses(name)) { Change::Fade } else { change };
+        if change == Change::Fade {
+            self.remember(t);
+        }
+        let Some(scene) = &mut self.scene else { return };
+        match change {
+            Change::Nothing => return,
+            Change::Glide => return scene.numbers.glide(to),
+            Change::Redraw | Change::Fade => scene.numbers.jump(to),
+        }
         self.changed();
     }
 
@@ -418,6 +508,10 @@ impl View {
         if let Some((old, since)) = &mut self.ghost {
             since.get_or_insert_with(now);
             r.copy(old, self.buffer, ghost_alpha(*since));
+        }
+        if let Some(p) = &self.play {
+            let moment = Moment { time: p.clock, ..self.moment() };
+            r.draw_over(&p.scene.compiled.shader, &frame(t.look, t.values, &p.scene, self.buffer, self.density(), moment));
         }
         let now = now();
         // After a longer gap it stood still in between.
@@ -504,6 +598,17 @@ fn unbind(r: &Renderer) {
     unsafe { glow::HasContext::bind_framebuffer(&r.gl, glow::FRAMEBUFFER, None) }
 }
 
+fn frame<'a>(
+    look: &'a Look,
+    values: &'a BTreeMap<String, f32>,
+    scene: &'a Scene,
+    (width, height): (u32, u32),
+    scale: f32,
+    Moment { time, date, pointer }: Moment,
+) -> Frame<'a> {
+    Frame { width, height, time, date, scale, look, params: scene.numbers.now(), values, photo: scene.compiled.photo.as_ref(), pointer }
+}
+
 /// Draws rows of a scene into the bound framebuffer, in jobs of about `STRIP` milliseconds.
 #[expect(clippy::too_many_arguments)]
 fn draw(
@@ -517,12 +622,8 @@ fn draw(
     rows: std::ops::Range<u32>,
     cost: f64,
 ) {
-    let c = &scene.compiled;
-    let Moment { time, date, pointer } = moment;
-    let frame =
-        Frame { width: size.0, height: size.1, time, date, scale, look, params: &scene.params, values, photo: c.photo.as_ref(), pointer };
     let whole = Part { x: 0, y: 0, width: size.0, height: size.1 };
-    r.begin(&c.shader, &frame, whole, false);
+    r.begin(&scene.compiled.shader, &frame(look, values, scene, size, scale, moment), whole, false);
     let step = ((size.1 as f64 * STRIP / cost.max(0.1)) as u32).max(1);
     let mut y = rows.start;
     while y < rows.end {

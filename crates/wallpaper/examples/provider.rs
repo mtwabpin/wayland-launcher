@@ -1,9 +1,9 @@
 //! The launcher without its window, for tests/nested.sh: runs lines from standard input and prints what comes of them. Besides commands
 //! there are "?text" for a search, "search text" for one that says so when there are other results, "open" and "close" for the window,
-//! "theme light" and "wait 0.5". On the page there are "select 3", "enter koi", "button use" and "change 0/koi/speed 0.5".
-//! Ends with its input, or after a minute.
+//! "theme light", "value todo.open 3" and "wait 0.5". On the page there are "select 3", "enter koi",
+//! "button use" and "change 0/koi/speed 0.5". Ends with its input, or after a minute.
 use launcher_core::page::{Body, Card, Page};
-use launcher_core::{Database, Engine, Event, Icon, PageEvent, Provider, Query, State, config::Config};
+use launcher_core::{Commands, Database, Engine, Event, Icon, PageEvent, Provider, Query, State};
 use launcher_shader::Shaders;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,7 +33,8 @@ fn main() {
     });
     let (log, _) = Database::open(&launcher_core::paths::state());
     let shaders = Arc::new(Shaders::default());
-    let (engine, events) = Engine::new(Config::default(), Arc::new(log), vec![shaders.clone()]);
+    let own = Commands::default();
+    let (engine, events) = Engine::new(own.config(), Arc::new(log), vec![Arc::new(own), shaders.clone()]);
     let page = Arc::new(Mutex::new(Arc::new(Page::default())));
     let shown = page.clone();
     std::thread::spawn(move || {
@@ -82,6 +83,8 @@ fn main() {
             engine.closed();
         } else if line == "log" {
             println!("{}", engine.log(None, 1).first().map(|e| e.text().replace('\n', " / ")).unwrap_or_default());
+        } else if let Some((name, n)) = line.strip_prefix("value ").and_then(|v| v.split_once(' ')) {
+            engine.give(name, n.parse().ok());
         } else if line == "theme light" {
             let mut config = (*engine.config()).clone();
             (config.theme.light, config.theme.bg, config.theme.fg) = (true, 0xfbf1c7, 0x1d2021);

@@ -8,8 +8,9 @@
 //! type an expression has. So `Translator` reads the code like a compiler does, but it never complains: what it doesn't understand stays as it
 //! is, and the driver says what is wrong.
 use crate::Header;
+use crate::follow::{Follow, OWN, TODOS};
+use crate::header::Param;
 use crate::tokens::{Token, is_name, tokens};
-use launcher_core::entry::clean;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -72,7 +73,7 @@ pub fn header(source: &str) -> Header {
     // There a shader never moves faster than this.
     h.fps = Some(h.fps.unwrap_or(30.0).min(30.0));
     for p in &mut h.params {
-        p.follow = follows.get(p.id.as_str()).and_then(|value| follow(value, p.min, p.max));
+        p.follow = follows.get(p.id.as_str()).and_then(|value| follow(value, p));
     }
     if let Some(label) = h.photo.as_ref().and_then(|l| l.strip_suffix("required")).map(str::trim) {
         h.photo = Some(if label.is_empty() { "Photo".into() } else { label.into() });
@@ -81,25 +82,23 @@ pub fn header(source: &str) -> Header {
     h
 }
 
-/// The live value and its factor. Kolahal spreads a value over the whole range of a setting, unless there is a sum behind its name. None for
-/// what only a phone has, such as how often it was unlocked, and for sums we can't do: then it is a slider like any other.
-fn follow(value: &str, min: f32, max: f32) -> Option<(String, f32)> {
-    let (name, factor) = match value.split_once(['*', '/']) {
-        Some((name, n)) => {
-            let n = n.trim().parse::<f32>().ok()?;
-            (name.trim(), Some(if value.contains('/') { 1.0 / n } else { n }))
-        }
-        None => (value, None),
-    };
-    // Those of a plugin have a dot, and go from 0 to 1.
-    let most = match name.split_once('.') {
-        None if name == "battery" => 100.0,
-        None if name == "charging" => 1.0,
+/// What a setting follows. Kolahal spreads a value over the whole range of a setting, unless there is a sum behind its name. None for what only a
+/// phone has, such as how often it was unlocked, and for sums we can't do: then it is a slider like any other.
+fn follow(value: &str, p: &Param) -> Option<Follow> {
+    let mut f = Follow::read(value)?;
+    let plain = value == f.value;
+    let most = match f.value.split_once('.') {
+        // The number itself, as there. Our list of things to do is a plugin.
+        None if f.value == "todos" => return Some(Follow { value: TODOS.into(), ..f }),
+        None => OWN.iter().find(|o| o.0 == f.value && o.0 != "network")?.2,
+        // Those of a plugin go from 0 to 1.
         Some((plugin, _)) if plugin != "screen" && plugin != "unlocks" => 1.0,
-        _ => return None,
+        Some(_) => return None,
     };
-    let factor = factor.or((min == 0.0).then_some(max / most)).filter(|f| f.is_finite())?;
-    (!name.contains(char::is_whitespace) && clean(name) == name).then(|| (name.to_string(), factor))
+    if plain {
+        f = Follow::spread(&f.value, most, p);
+    }
+    Some(f)
 }
 
 /// What a line such as `// @image photo Photo` says.
@@ -179,8 +178,6 @@ const ONLY_AGSL: &[(&str, &str)] = &[
 /// Inputs that mean something else there, by name and type, and what they are here. The last two are the usual names in Android's own examples.
 const OTHER: &[(&str, Type, &str)] = &[
     ("battery", FLOAT, "battery*.01"),
-    // Something that plays once shows the middle of it.
-    ("progress", FLOAT, ".45"),
     ("iTime", FLOAT, "time"),
     ("iResolution", Type::Plain(Kind::Float, 2), "resolution"),
     ("iResolution", Type::Plain(Kind::Float, 3), "vec3(resolution,1.)"),
@@ -1389,13 +1386,15 @@ mod tests {
         let h = header(
             "// @name A\n// @image pic Your photo required\n// @param a 0..20 = 5 Level @follow battery\n// @param b 0..100 = 5 B @follow battery / 20\n\
              // @param c 0..1 = 0 C @follow weather.rain\n// @param d 0..1 = 0 D @follow screen.usual\n// @param e 1..3 = 1 E @follow battery\n\
-             // @param f 0..9 = 1 F @follow (day - 1) * 2\n// @param g 0..2 = 0 @follow charging\n// @fps 60",
+             // @param f 0..9 = 1 F @follow (day - 1) * 2\n// @param g 0..2 = 0 @follow charging\n// @param h 0..24 = 9 @follow day\n\
+             // @param i 0..20 = 5 I @follow todos\n// @param j 0..20 = 5 J @follow unlocks\n// @fps 60",
         );
-        assert_eq!((h.problems.len(), h.params.len(), h.fps), (0, 7, Some(30.0)));
-        let follow = |i: usize| h.params[i].follow.clone().map(|f| (f.0, (f.1 * 100.0).round()));
-        assert_eq!([follow(0), follow(1)], [Some(("battery".into(), 20.0)), Some(("battery".into(), 5.0))]);
-        assert_eq!([follow(2), follow(6)], [Some(("weather.rain".into(), 100.0)), Some(("charging".into(), 200.0))]);
-        assert_eq!([follow(3), follow(4), follow(5)], [None, None, None]);
+        assert_eq!((h.problems.len(), h.params.len(), h.fps), (0, 10, Some(30.0)));
+        let follow = |i: usize| h.params[i].follow.as_ref().map(ToString::to_string).unwrap_or_default();
+        assert_eq!([follow(0), follow(1), follow(2)], ["battery * 0.2", "battery * 0.05", "weather.rain"]);
+        // The lowest number is that of an empty battery, not 0.
+        assert_eq!([follow(4), follow(6), follow(7), follow(8)], ["battery * 0.02 + 1", "charging * 2", "day", "todo.open"]);
+        assert_eq!([follow(3), follow(5), follow(9)], [""; 3]);
         assert_eq!((h.photo.as_deref(), h.needs_photo, h.needs_page, h.draws_alone()), (Some("Your photo"), true, false, false));
         assert!(header("// @text").needs_page && header("// @textual").draws_alone() && header("a // @text").draws_alone());
     }

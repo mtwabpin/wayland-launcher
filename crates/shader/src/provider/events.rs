@@ -6,6 +6,7 @@ use crate::{Choice, Look};
 use launcher_core::ipc::Wallpaper;
 use launcher_core::page::Card;
 use launcher_core::{Event, Page, PageEvent, Tone};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 impl Shared {
@@ -14,7 +15,7 @@ impl Shared {
         let config = engine.config();
         self.read_shaders(&config);
         let names = |monitors: &[Monitor]| monitors.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
-        let (saved, monitors, values) = (self.saved(), names(&self.monitors.lock().unwrap()), self.values.lock().unwrap().clone());
+        let (saved, monitors, values) = (self.saved(), names(&self.monitors.lock().unwrap()), self.known());
         let mut state = page::State::new(self.shaders(&saved, &Look::from(&config.theme)), monitors, saved, values);
         let mut page = self.page.lock().unwrap();
         engine.page(ID, Page { press, ..state.page() });
@@ -56,17 +57,18 @@ impl Shared {
                     let before = p.photo();
                     change = p.change(&field, &value);
                     new_photo = p.photo() != before;
-                    let gallery = new_photo.then(|| p.gallery());
-                    (change == Change::Look).then(|| p.preview()).into_iter().chain(gallery).collect()
+                    let look = matches!(change, Change::Look | Change::Follow).then(|| p.preview());
+                    let settings = matches!(change, Change::Settings | Change::Follow).then(|| p.settings());
+                    look.into_iter().chain(settings).chain(new_photo.then(|| p.gallery())).collect()
                 });
                 if new_photo {
                     self.clone().picture();
                 }
                 match change {
-                    Change::Look => self.wish(false),
+                    Change::Look | Change::Follow => self.wish(false),
                     Change::Moves(true) => self.still(false),
                     Change::Moves(false) => self.still(true),
-                    Change::Monitor | Change::Nothing => {}
+                    Change::Monitor | Change::Settings | Change::Nothing => {}
                 }
             }
             PageEvent::Button(button) => match button.as_str() {
@@ -144,12 +146,12 @@ impl Shared {
         let work = move || {
             loop {
                 let mut wishes = shared.wishes.lock().unwrap();
-                let Some((output, Choice { shader, params, photo })) = wishes.next.pop_first() else {
+                let Some((output, choice)) = wishes.next.pop_first() else {
                     wishes.busy = false;
                     return;
                 };
                 drop(wishes);
-                let message = match shared.show(&Wallpaper::Set { output, shader, params, photo, follow: Default::default() }) {
+                let message = match shared.show(&choice.message(output)) {
                     Ok(problems) => (problems, Tone::Warn),
                     Err(e) => (e, Tone::Error),
                 };
@@ -181,15 +183,17 @@ impl Shared {
 
     /// The image comes into the log, so the page makes room for that.
     fn image(&self) {
-        let mut wish = None;
+        let (mut wish, mut numbers) = (None, BTreeMap::new());
         self.update(|p| {
             wish = p.wish().map_err(|e| p.say(Some((e, Tone::Warn)))).ok();
+            numbers = p.changed_numbers();
             vec![p.about()]
         });
         let (Some(choice), Some(engine)) = (wish, self.engine()) else { return };
         let quoted = |text: String| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
         let mut line = format!("shader export {}", if choice.shader.contains(['/', ' ']) { quoted(choice.shader) } else { choice.shader });
-        choice.params.iter().for_each(|(k, v)| line += &format!(" {k}={v}"));
+        // What follows a value is in the image as it is now.
+        numbers.iter().for_each(|(k, v)| line += &format!(" {k}={v}"));
         line.extend(choice.photo.map(|p| format!(" --photo {}", quoted(p.to_string_lossy().into_owned()))));
         *self.page.lock().unwrap() = None;
         engine.close_page(ID, page::ID);

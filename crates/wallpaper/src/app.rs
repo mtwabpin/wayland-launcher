@@ -2,17 +2,20 @@
 use crate::again;
 use crate::battery::{self, Battery};
 use crate::compiler::{Compiled, Compiler, Done, Job, Key};
+use crate::network;
+use crate::numbers::Numbers;
 use crate::pace::{MS, Ns, now};
 use crate::server::{self, Ask, done, failed};
-use crate::view::{Next, Rules, Scene, Tools, View};
+use crate::view::{BATCH, Next, Rules, Scene, Tools, View};
 use crate::wake::Wake;
 use launcher_core::NAME;
 use launcher_core::config::OnBattery;
 use launcher_core::ipc::{Response, Wallpaper};
 use launcher_core::theme::Theme;
 use launcher_shader::egl::{Egl, Target};
+use launcher_shader::follow::clock;
 use launcher_shader::gallery::INSTEAD;
-use launcher_shader::{Choice, Gallery, Look, Renderer, Saved, Shown, Source, Trying, client};
+use launcher_shader::{Choice, Gallery, Look, Renderer, Saved, Shown, Source, Trying, client, date};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::inotify;
 use serde_json::json;
@@ -46,6 +49,11 @@ pub const USER: &str = "user";
 
 /// A monitor stays empty this long at the start, before it gets one of our wallpapers in place of one that isn't ready.
 const SOON: Ns = 1000 * MS;
+/// How often a wallpaper that follows them hears of the time and of the network.
+const CLOCK: Ns = 60_000 * MS;
+const NETWORK: Ns = 10_000 * MS;
+/// More values than anybody gives.
+const MANY: usize = 1000;
 
 pub struct Options {
     pub state: PathBuf,
@@ -74,9 +82,19 @@ struct Pending {
     id: u64,
     key: Key,
     reply: Option<SyncSender<Response>>,
-    /// What the user asked for: it is remembered only once it works.
-    choice: Option<(Option<String>, Choice)>,
+    wish: Wish,
     since: Ns,
+}
+
+/// Why something is compiled.
+#[derive(Clone)]
+enum Wish {
+    /// It is on already, or was when the process before this one ended.
+    Again,
+    /// The user has chosen it, for one monitor or for all: it is remembered only once it works.
+    Choose(Option<String>, Choice),
+    /// Once over the wallpaper.
+    Play(Choice),
 }
 
 pub struct App {
@@ -112,7 +130,14 @@ pub struct App {
     saved: Saved,
     state: PathBuf,
     look: Look,
+    /// What shaders can follow: found out here, given by plugins, and both together as the last pictures had it. The time isn't in it.
+    own: BTreeMap<String, f32>,
+    given: BTreeMap<String, f32>,
     values: BTreeMap<String, f32>,
+    /// When the time and the network were looked at, for those that follow them.
+    looked: Ns,
+    /// Something plays over the wallpaper, or did a moment ago.
+    playing: bool,
     paused: BTreeSet<String>,
     battery: Battery,
     pub idle: bool,
@@ -180,6 +205,9 @@ fn main_loop(options: Options, wake: &Wake, asks: &Receiver<Ask>) -> Result<(), 
     }
     let (tell, battery) = channel();
     battery::watch(options.power_supply.clone(), tell, wake.clone());
+    let own: BTreeMap<String, f32> = [("battery".into(), 100.0), ("charging".into(), 1.0)].into();
+    let given: BTreeMap<String, f32> =
+        saved.values.iter().filter(|(_, v)| v.is_finite()).take(MANY).map(|(k, v)| (k.clone(), *v)).collect();
     let mut app = App {
         compositor: bind(&globals, &qh, 6)?,
         layer_shell: bind(&globals, &qh, 4)?,
@@ -195,7 +223,11 @@ fn main_loop(options: Options, wake: &Wake, asks: &Receiver<Ask>) -> Result<(), 
         idle_notification: None,
         screens: vec![],
         look: Look::from(saved.theme.as_ref().unwrap_or(&Theme::default())),
-        values: [("battery".into(), 100.0), ("charging".into(), 1.0)].into(),
+        values: own.clone().into_iter().chain(given.clone()).collect(),
+        own,
+        given,
+        looked: 0,
+        playing: false,
         paused: saved.still.then(|| USER.to_string()).into_iter().collect(),
         battery: battery::read(&options.power_supply),
         idle: false,
@@ -377,31 +409,45 @@ impl App {
             }
             let ready = self.ready.get(&key).cloned();
             if ready.is_none() && !self.broken.contains_key(&key) && !self.pending.iter().any(|p| p.key == key) {
-                self.compile(key.clone(), &choice.params, None, None);
+                self.compile(key.clone(), &choice, None, Wish::Again);
             }
             if self.screens[i].view.is_none() {
                 self.open_view(i); // The compositor takes a moment as well.
             }
-            let (compiled, params) = match ready {
-                Some(c) => (c, choice.params),
-                None if self.broken.contains_key(&key) || self.empty(i) && self.late() => (self.instead(), BTreeMap::new()),
+            let (compiled, choice) = match ready {
+                Some(c) => (c, choice),
+                None if self.broken.contains_key(&key) || self.empty(i) && self.late() => (self.instead(), Choice::default()),
                 None => continue,
             };
             let old = self.screens[i].view.as_ref().and_then(|v| v.scene.as_ref());
             let same = old.is_some_and(|s| Rc::ptr_eq(&s.compiled, &compiled));
-            if same && old.is_some_and(|s| s.params == params) {
+            if same && old.is_some_and(|s| (&s.numbers.params, &s.numbers.follow) == (&choice.params, &choice.follow)) {
                 continue;
             }
+            let scene = self.scene(key, compiled, choice);
             let (view, mut tools) = self.split(i);
             let Some(view) = view else { continue };
             // A slider has to follow the finger, so only another shader fades in.
             if !same {
                 view.remember(&mut tools);
             }
-            view.show(Scene { key, compiled, params });
+            view.show(scene);
             self.touchable(i);
         }
         self.clean_up();
+    }
+
+    fn scene(&mut self, key: Key, compiled: Rc<Compiled>, choice: Choice) -> Scene {
+        let header = &compiled.shader.header;
+        let mut numbers = Numbers::new(header, choice.params, choice.follow, &with_clock(&self.values));
+        if compiled.shader.uses("network") || numbers.follows(header, "network") {
+            // Nobody has looked yet, unless another monitor has one that follows it.
+            self.renew(|own, _| {
+                own.insert("network".into(), network::online() as u8 as f32);
+            });
+            numbers = Numbers::new(header, numbers.params, numbers.follow, &with_clock(&self.values));
+        }
+        Scene { key, compiled, numbers }
     }
 
     fn empty(&self, i: usize) -> bool {
@@ -442,28 +488,23 @@ impl App {
         }
     }
 
-    fn compile(
-        &mut self,
-        key: Key,
-        params: &BTreeMap<String, f32>,
-        reply: Option<SyncSender<Response>>,
-        choice: Option<(Option<String>, Choice)>,
-    ) {
+    fn compile(&mut self, key: Key, choice: &Choice, reply: Option<SyncSender<Response>>, wish: Wish) {
         self.next_id += 1;
         let pixels = |s: &Screen| (s.mode.0.max(64) as u32, s.mode.1.max(64) as u32);
         let size = self.screens.iter().map(pixels).max_by_key(|s| s.0 as u64 * s.1 as u64).unwrap_or((1920, 1080));
+        self.pending.push(Pending { id: self.next_id, key: key.clone(), reply, wish, since: now() });
         // If this shader takes the process or the graphics card down, the next start knows.
         if self.saved.trying.count(&key.shader) {
             self.save();
         }
         self.good_since = None;
-        self.compiler.ask(Job { id: self.next_id, key: key.clone(), params: params.clone(), look: self.look.clone(), size });
-        self.pending.push(Pending { id: self.next_id, key, reply, choice, since: now() });
+        let (choice, values) = (choice.clone(), with_clock(&self.values));
+        self.compiler.ask(Job { id: self.next_id, key, choice, values, look: self.look.clone(), size });
     }
 
     fn compiled(&mut self, done: Done) {
         let Some(i) = self.pending.iter().position(|p| p.id == done.id) else { return };
-        let Pending { key, reply, choice, .. } = self.pending.remove(i);
+        let Pending { key, reply, wish, .. } = self.pending.remove(i);
         let mut answer = server::done("");
         match done.result {
             Ok(compiled) => {
@@ -479,8 +520,14 @@ impl App {
                     self.error = Some(text);
                 }
                 self.ready.insert(key.clone(), Rc::new(compiled));
-                if let Some((output, choice)) = choice {
-                    self.choose(output, choice);
+                match wish {
+                    Wish::Again => {}
+                    Wish::Choose(output, choice) => self.choose(output, choice),
+                    Wish::Play(choice) => {
+                        if let Err(e) = self.play(key, choice) {
+                            answer = failed(&e);
+                        }
+                    }
                 }
                 self.refresh();
             }
@@ -493,7 +540,7 @@ impl App {
                 }
                 answer = failed(&e);
                 // What is on the monitors stays there. Only at the start there is nothing yet.
-                if choice.is_none() && !self.ready.contains_key(&key) {
+                if matches!(wish, Wish::Again) && !self.ready.contains_key(&key) {
                     self.fail(key, e);
                     self.refresh();
                 } else {
@@ -522,7 +569,49 @@ impl App {
         self.save();
     }
 
+    /// Puts one that is ready over the wallpaper, on all monitors.
+    fn play(&mut self, key: Key, choice: Choice) -> Result<(), String> {
+        let Some(compiled) = self.ready.get(&key).cloned() else { return Ok(()) };
+        let name = compiled.source.name.clone();
+        if compiled.shader.header.once.is_none() {
+            return Err(format!("“{name}” doesn't play once, it goes on for ever"));
+        }
+        let largest = self.screens.iter().map(|s| s.mode.0 as f64 * s.mode.1 as f64 / 1e6).fold(0.0, f64::max);
+        // It is drawn in one go together with the wallpaper, so it can't be a heavy one.
+        if compiled.cost * largest > BATCH / 2.0 {
+            return Err(format!("“{name}” is too heavy to play over a wallpaper on this computer"));
+        }
+        let scene = self.scene(key, compiled, choice);
+        for v in self.screens.iter_mut().filter_map(|s| s.view.as_mut()) {
+            v.play(scene.clone());
+            self.playing = true;
+        }
+        Ok(())
+    }
+
+    /// Why nothing can play over the wallpaper now, or ever until the user changes that.
+    fn no_play(&self) -> Option<&'static str> {
+        if !self.saved.any() {
+            return Some("There is no wallpaper that it could play over");
+        }
+        self.rules().never.then_some("The wallpaper stands still, because you wanted it so or because of the battery")
+    }
+
+    /// The values that a wallpaper follows are kept for the next start, when their plugins haven't said anything yet.
+    fn keep_values(&mut self) -> bool {
+        let scenes = || self.screens.iter().filter_map(|s| s.view.as_ref()?.scene.as_ref());
+        let wanted = |name: &str| scenes().any(|s| s.compiled.shader.uses(name) || s.numbers.follows(s.header(), name));
+        // One that isn't ready yet may want them too.
+        let waiting = !self.pending.is_empty();
+        let keep = |name: &str| wanted(name) || waiting && self.saved.values.contains_key(name);
+        let values = self.given.iter().filter(|(k, _)| keep(k)).map(|(k, v)| (k.clone(), *v)).collect();
+        let other = self.saved.values != values;
+        self.saved.values = values;
+        other
+    }
+
     fn save(&mut self) {
+        self.keep_values();
         if let Err(e) = self.saved.save(&self.state) {
             self.error = Some(e);
         }
@@ -530,7 +619,9 @@ impl App {
 
     /// Frees what nobody shows any more.
     fn clean_up(&mut self) {
-        let shown: BTreeSet<Key> = self.screens.iter().filter_map(|s| Some(s.view.as_ref()?.scene.as_ref()?.key.clone())).collect();
+        let views = self.screens.iter().filter_map(|s| s.view.as_ref());
+        let shown: BTreeSet<Key> =
+            views.flat_map(|v| v.scene.iter().chain(v.play.as_ref().map(|p| &p.scene))).map(|s| s.key.clone()).collect();
         for key in self.ready.keys().filter(|k| !shown.contains(k)).cloned().collect::<Vec<_>>() {
             if let Some(Ok(c)) = self.ready.remove(&key).map(Rc::try_unwrap) {
                 self.renderer.delete(c.shader);
@@ -576,27 +667,49 @@ impl App {
                 done("")
             }
             Wallpaper::Values { values } => {
-                self.new_values(values);
+                self.renew(|_, given| *given = values.into_iter().filter(|(_, v)| v.is_finite()).take(MANY).collect());
                 done("")
+            }
+            Wallpaper::Play { shader, params, photo } => {
+                let choice = Choice { shader, params, photo, ..Choice::default() };
+                let key = Key::from(&choice);
+                if let Some(why) = self.no_play() {
+                    failed(why)
+                } else if self.ready.contains_key(&key) {
+                    self.play(key, choice).map_or_else(|e| failed(&e), |()| done(""))
+                } else {
+                    self.saved.trying.afresh(&key.shader);
+                    self.compile(key, &choice, Some(ask.reply), Wish::Play(choice.clone()));
+                    return;
+                }
             }
             Wallpaper::Status => done(self.status()),
             Wallpaper::Quit => {
                 self.quit = true;
                 done("")
             }
-            Wallpaper::Play { .. } => failed("This version can't play anything over the wallpaper yet"),
-            Wallpaper::Set { output, shader, params, photo, .. } => {
+            Wallpaper::Set { output, shader, params, photo, follow } => {
                 let names: Vec<&str> = self.screens.iter().map(|s| s.name.as_str()).collect();
                 if let Some(o) = output.as_deref().filter(|o| !names.contains(o) && !self.saved.monitors.contains_key(*o)) {
                     let e = failed(&format!("There is no monitor called “{o}”, only {}", names.join(", ")));
                     let _ = ask.reply.try_send(e);
                     return;
                 }
-                let choice = Choice { shader, params, photo };
+                let choice = Choice { shader, params, photo, follow };
                 let key = Key::from(&choice);
                 if choice.off() || self.ready.contains_key(&key) {
+                    let on = |s: &Screen| output.as_ref().is_none_or(|o| *o == s.name);
+                    // Chosen as it is already: then it is about seeing it again.
+                    let again: Vec<usize> = (0..self.screens.len())
+                        .filter(|i| on(&self.screens[*i]) && self.saved.wanted(&self.screens[*i].name) == Some(&choice))
+                        .collect();
                     self.choose(output, choice);
                     self.refresh();
+                    for i in again {
+                        if let (Some(v), mut tools) = self.split(i) {
+                            v.again(&mut tools);
+                        }
+                    }
                     done("")
                 } else {
                     // The user wants to see it, whatever happened before.
@@ -605,7 +718,7 @@ impl App {
                     if self.saved.trying.refuses(INSTEAD.0) {
                         self.saved.trying.afresh(INSTEAD.0);
                     }
-                    self.compile(key, &choice.params.clone(), Some(ask.reply), Some((output, choice)));
+                    self.compile(key, &choice, Some(ask.reply), Wish::Choose(output, choice.clone()));
                     return;
                 }
             }
@@ -632,17 +745,48 @@ impl App {
         }
     }
 
-    fn new_values(&mut self, values: BTreeMap<String, f32>) {
-        let changed: Vec<String> =
-            values.iter().filter(|(k, v)| v.is_finite() && self.values.get(*k) != Some(*v)).map(|(k, _)| k.clone()).collect();
-        self.remember(|v| v.scene.as_ref().is_some_and(|s| changed.iter().any(|name| s.compiled.shader.follows(name, &s.params))));
-        self.values.extend(values.into_iter().filter(|(_, v)| v.is_finite()).take(1000));
+    /// There are other values, of our own or given ones: brings all pictures there that follow them.
+    fn renew(&mut self, change: impl FnOnce(&mut BTreeMap<String, f32>, &mut BTreeMap<String, f32>)) {
+        change(&mut self.own, &mut self.given);
+        // Whoever gives a value of the same name means it, as in the tests.
+        let new: BTreeMap<String, f32> = self.own.clone().into_iter().chain(self.given.clone()).collect();
+        let names: BTreeSet<&String> = new.keys().chain(self.values.keys()).collect();
+        let changed: Vec<String> = names.into_iter().filter(|k| new.get(*k) != self.values.get(*k)).cloned().collect();
+        let (rules, known) = (self.rules(), with_clock(&new));
+        for i in 0..self.screens.len() {
+            if let (Some(v), mut tools) = self.split(i) {
+                v.values(&mut tools, &changed, &known, rules);
+            }
+        }
+        self.values = new;
     }
 
     fn battery_changed(&mut self, battery: Battery) {
         self.battery = battery;
-        let charging = !battery.discharging as u8 as f32;
-        self.new_values([("battery".to_string(), battery.percent.unwrap_or(100.0)), ("charging".to_string(), charging)].into());
+        self.renew(|own, _| {
+            own.insert("battery".into(), battery.percent.unwrap_or(100.0));
+            own.insert("charging".into(), !battery.discharging as u8 as f32);
+        });
+    }
+
+    /// How often to look at the time and the network. None: nobody follows them. Shaders that ask for the time themselves have a rule of
+    /// their own in `View::next`.
+    fn outside(&self) -> Option<Ns> {
+        let scenes = || self.screens.iter().filter_map(|s| s.view.as_ref()?.scene.as_ref());
+        let follows = |name: &str| scenes().any(|s| s.numbers.follows(s.header(), name));
+        if follows("network") || scenes().any(|s| s.compiled.shader.uses("network")) {
+            return Some(NETWORK);
+        }
+        (follows("day") || follows("night")).then_some(CLOCK)
+    }
+
+    fn look_outside(&mut self) {
+        self.looked = now();
+        self.renew(|own, _| {
+            if let Some(network) = own.get_mut("network") {
+                *network = network::online() as u8 as f32;
+            }
+        });
     }
 
     // ---------- files ----------
@@ -672,9 +816,9 @@ impl App {
             }
         }
         for key in again.into_iter().filter(|k| !self.pending.iter().any(|p| p.key == *k)).collect::<Vec<_>>() {
-            let params =
-                self.screens.iter().filter_map(|s| s.view.as_ref()?.scene.as_ref()).find(|s| s.key == key).map(|s| s.params.clone());
-            self.compile(key, &params.unwrap_or_default(), None, None);
+            let on = |s: &Screen| self.saved.wanted(&s.name).filter(|c| Key::from(*c) == key).cloned();
+            let choice = self.screens.iter().find_map(on).unwrap_or_default();
+            self.compile(key, &choice, None, Wish::Again);
         }
     }
 
@@ -697,6 +841,7 @@ impl App {
         Rules {
             moves: self.paused.is_empty() && !self.idle && !(on_battery && power.battery == OnBattery::Still),
             refresh: self.paused.is_empty() && !self.idle,
+            never: self.paused.contains(USER) || on_battery && power.battery == OnBattery::Still,
             max_fps: if on_battery && power.battery == OnBattery::Slow { max_fps.min(SLOW) } else { max_fps },
         }
     }
@@ -736,6 +881,16 @@ impl App {
         let mut soon = |at: Ns| soonest = Some(soonest.map_or(at, |s| s.min(at)));
         if let Some(first) = self.pending.iter().map(|p| p.since).min().filter(|_| (0..self.screens.len()).any(|i| self.empty(i))) {
             if self.late() { self.refresh() } else { soon(first + SOON + MS) }
+        }
+        if let Some(every) = self.outside().filter(|_| rules.refresh) {
+            if now() - self.looked >= every {
+                self.look_outside();
+            }
+            soon(self.looked + every);
+        }
+        if self.playing && !self.screens.iter().any(|s| s.view.as_ref().is_some_and(|v| v.play.is_some())) {
+            self.playing = false;
+            self.clean_up();
         }
         for i in 0..self.screens.len() {
             let screen = &mut self.screens[i];
@@ -840,7 +995,9 @@ impl App {
     fn count_reset(&mut self) -> bool {
         // The others wait until the compiler has finished this one.
         let compiling = self.pending.first().map(|p| p.key.shader.as_str());
-        let on: Vec<Shown> = self.screens.iter().filter_map(|s| shown(s.view.as_ref()?, &self.stand_in)).collect();
+        let views = || self.screens.iter().filter_map(|s| s.view.as_ref());
+        let plays = views().filter_map(|v| Some(Shown { chosen: &v.play.as_ref()?.scene.key.shader, stand_in: None }));
+        let on: Vec<Shown> = views().filter_map(|v| shown(v, &self.stand_in)).chain(plays).collect();
         let counted = self.saved.trying.reset(compiling, &on);
         if counted {
             self.save();
@@ -869,7 +1026,7 @@ impl App {
             return;
         }
         let forgotten = if clean { self.saved.trying.end() } else { self.saved.trying.lost() };
-        if forgotten {
+        if self.keep_values() || forgotten {
             self.save();
         }
     }
@@ -888,7 +1045,8 @@ impl App {
                 gaps.sort_by(f64::total_cmp);
                 let at = |all: &[f64], p: usize| all.get(all.len().saturating_sub(1) * p / 100).copied();
                 let more = json!({
-                    "shader": on.map(|s| s.chosen), "params": scene.map(|s| &s.params), "animated": scene.is_some_and(|s| s.compiled.shader.animated),
+                    "shader": on.map(|s| s.chosen), "params": scene.map(|s| &s.numbers.params), "numbers": scene.map(|s| s.numbers.now()),
+                    "follow": scene.map(|s| &s.numbers.follow), "plays": v.play.as_ref().map(|p| &p.scene.key.shader), "animated": scene.is_some_and(|s| s.compiled.shader.animated),
                     "instead": on.is_some_and(|s| s.stand_in.is_some()), "logical": [v.logical.0, v.logical.1],
                     "scale": v.scale.unwrap_or(0) as f64 / 120.0, "buffer": [v.buffer.0, v.buffer.1], "fps": v.governor.fps(v.asked(rules.max_fps)),
                     "size": v.governor.scale(), "stopped": v.governor.stopped(), "time": v.clock, "frames": v.stats.draws, "presented": v.stats.presents.len(),
@@ -902,9 +1060,18 @@ impl App {
         for v in self.screens.iter_mut().filter_map(|s| s.view.as_mut()) {
             v.stats = crate::view::Stats { since: now(), ..Default::default() };
         }
+        // The page shows it, whether or not something follows it.
+        let mut values = self.values.clone();
+        values.entry("network".into()).or_insert_with(|| network::online() as u8 as f32);
         json!({
-            "pid": std::process::id(), "program": std::env::current_exe().ok(), "driver": self.renderer.driver(), "paused": self.paused, "idle": self.idle, "on_battery": self.battery.discharging,
+            "values": values, "pid": std::process::id(), "program": std::env::current_exe().ok(), "driver": self.renderer.driver(), "paused": self.paused, "idle": self.idle, "on_battery": self.battery.discharging,
             "moves": rules.moves, "error": self.error, "screens": screens,
         }).to_string()
     }
+}
+
+/// The time belongs to the values only for a moment.
+fn with_clock(values: &BTreeMap<String, f32>) -> BTreeMap<String, f32> {
+    let clock = clock(date(None)[3]).map(|(name, v)| (name.to_string(), v));
+    clock.into_iter().chain(values.iter().map(|(k, v)| (k.clone(), *v))).collect()
 }

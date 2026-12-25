@@ -1,7 +1,9 @@
 //! What the wallpaper process remembers between two starts, in the state folder.
-use launcher_core::{config::Power, entry::clean, paths, theme::Theme};
+use launcher_core::{config::Power, entry::clean, ipc::Wallpaper, paths, theme::Theme};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -13,11 +15,20 @@ pub struct Choice {
     pub params: BTreeMap<String, f32>,
     #[serde(default)]
     pub photo: Option<PathBuf>,
+    /// What the user lets follow a value, by setting, as `Follow::read` takes it. An empty text: nothing, whatever the file says.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub follow: BTreeMap<String, String>,
 }
 
 impl Choice {
     pub fn off(&self) -> bool {
         self.shader == "off"
+    }
+
+    /// For the wallpaper: show this, on one monitor or on all.
+    pub fn message(self, output: Option<String>) -> Wallpaper {
+        let Choice { shader, params, photo, follow } = self;
+        Wallpaper::Set { output, shader, params, photo, follow }
     }
 }
 
@@ -28,6 +39,8 @@ pub struct Saved {
     pub all: Option<Choice>,
     /// By the monitor's name, such as "eDP-1".
     pub monitors: BTreeMap<String, Choice>,
+    /// What plugins said last, and only what a shader follows: after a start it can take long until they say something again.
+    pub values: BTreeMap<String, f32>,
     pub theme: Option<Theme>,
     pub power: Power,
     /// The user wants pictures that stand still.
@@ -70,8 +83,11 @@ impl Saved {
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let part = path.with_extension("part");
         let write = || -> std::io::Result<()> {
-            std::fs::create_dir_all(path.parent().unwrap_or(Path::new("/")))?;
-            std::fs::write(&part, serde_json::to_vec_pretty(self)?)?;
+            paths::private(path.parent().unwrap_or(Path::new("/")))?;
+            // Nobody else needs to know which photo is on, or how much there is to do.
+            let _ = std::fs::remove_file(&part);
+            let mut file = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&part)?;
+            file.write_all(&serde_json::to_vec_pretty(self)?)?;
             std::fs::rename(&part, path)
         };
         write().map_err(|e| format!("Can't save the wallpaper settings in {}: {}", path.display(), crate::why(&e)))
@@ -726,12 +742,16 @@ mod tests {
 
     #[test]
     fn survives_a_restart_and_a_broken_file() {
+        use std::os::unix::fs::PermissionsExt;
         let path = std::env::temp_dir().join(format!("saved-{}/wallpaper.json", std::process::id()));
         let mut s = Saved::load(&path);
         assert_eq!((&s, s.any()), (&Saved::default(), false));
-        s.all = Some(Choice { shader: "koi".into(), params: [("speed".into(), 0.5)].into(), photo: None });
+        s.all = Some(Choice { shader: "koi".into(), params: [("speed".into(), 0.5)].into(), ..Choice::default() });
         s.monitors.insert("DP-1".into(), Choice { shader: "off".into(), ..Choice::default() });
         s.save(&path).unwrap();
+        // What is on, and how much there is to do, is for nobody else to read.
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&path), mode(path.parent().unwrap())), (0o600, 0o700));
         let s = Saved::load(&path);
         assert_eq!((s.wanted("eDP-1").unwrap().params["speed"], s.wanted("DP-1"), s.any()), (0.5, None, true));
         std::fs::write(&path, "{\"all\": 5").unwrap();
