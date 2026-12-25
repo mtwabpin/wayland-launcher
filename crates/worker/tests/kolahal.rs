@@ -1,7 +1,7 @@
 //! Shared plugins of Kolahal, which have a header of comments and no plugin.toml. The ones here are written for these tests.
 mod common;
 use common::{Launcher, Web, folder};
-use launcher_core::page::Body;
+use launcher_core::page::{Body, Field, Input};
 use launcher_core::{Action, Block, Due, DueKind, Entry, Event, Page, PageEvent, Provider, State};
 use launcher_plugins::Http;
 use serde_json::{Value, json};
@@ -86,7 +86,10 @@ fn words(p: &Page) -> Vec<String> {
                 all.extend(Some(empty.clone()).filter(|e| rows.is_empty() && !e.is_empty()));
             }
             Body::Table { head, rows, .. } => all.extend([head].into_iter().chain(rows).map(|r| r.join(" | "))),
-            Body::Form { fields, submit } => all.extend(fields.iter().map(|f| format!("{}: {}", f.label, f.help)).chain([submit.clone()])),
+            Body::Form { fields, submit } => {
+                let said = |f: &Field| format!("{}: {}", f.label, if f.warn.is_empty() { &f.help } else { &f.warn });
+                all.extend(fields.iter().map(said).chain([submit.clone()]))
+            }
             Body::Chart { series, labels, .. } => all.extend(series.iter().map(|s| format!("{} {:?} {labels:?}", s.name, s.values))),
             other => all.push(format!("{other:?}")),
         }
@@ -237,7 +240,7 @@ fn a_page_is_drawn_again_by_each_tap() {
         // The plugin has a word too, and what was typed stays.
         submit(&l, &form, json!({ "name": "x", "often": "2" }));
         let form = page(&l);
-        assert_eq!(words(&form)[1..3], ["Name: Too short", "Name: Too short"], "{name}");
+        assert_eq!(words(&form)[1..3], ["Name: Too short", "Times: Optional"], "{name}");
         submit(&l, &form, json!({ "name": "Read", "often": "2" }));
         let p = page(&l);
         assert_eq!(words(&p)[4..6], ["[ ] Drink water / 0 of 3 / ", "[ ] Read / 0 of 3 / 2x"], "{name}");
@@ -456,6 +459,10 @@ for _, e in ipairs(calendar.events()) do log('event', e.title .. ' ' .. tostring
 log('unread', #feeds.unread())
 log('battery', device.battery().level .. ' ' .. device.network())";
     install(&l, "day.lua", source);
+    for ours in ["todo", "notes", "feeds"] {
+        l.text(&format!("plugin add {ours}"));
+        l.text(&format!("plugin allow {ours}"));
+    }
     let info = l.text("plugin info day");
     assert!(info.contains("Your lists") && info.contains("All of this is private"), "{info}");
     l.text("plugin allow day");
@@ -689,22 +696,32 @@ fn every_plugin_of_a_folder() {
         println!("{}", l.run(&format!("plugin info {id}")).text());
         println!("--- {}", l.run(&format!("plugin allow {id}")).text());
         let usual = vec![json!(id), json!(format!("gui {id}"))];
-        let mut page = None;
+        let mut seen = (None, None);
         for one in steps[name].as_array().unwrap_or(&usual) {
             println!("--- {one}");
-            step(&l, &mut page, one);
+            step(&l, &mut seen, one);
         }
         // How much of the 5 seconds each run took.
         println!("--- its own log\n{}", l.run(&format!("plugin log {id}")).text());
     }
 }
 
-/// Does it, and prints what came of it. `{"wait": 3}`: what comes in 3 seconds, and the last picture of a page that moves.
-fn step(l: &Launcher, page: &mut Option<Page>, what: &Value) {
+/// Does it, and prints what came of it. `{"do": "Show"}` is Enter on a row of the entry before, `{"wait": 3}`: what comes in 3 seconds, and the last picture of a page that moves.
+fn step(l: &Launcher, (page, entry): &mut (Option<Page>, Option<Entry>), what: &Value) {
     let start = Instant::now();
     let line = what.as_str().map(|line| l.engine.submit(line).unwrap());
     let (wait, mut cards) = (what["wait"].as_u64(), (0, None));
-    if line.is_none() && wait.is_none() {
+    if let Some(label) = what["do"].as_str() {
+        let all = entry.as_ref().map(rows).unwrap_or_default();
+        let labels = || {
+            all.iter()
+                .map(|r| format!("{} / {} [{}]", r.title, r.subtitle, r.more.iter().map(|m| m.0.as_str()).collect::<Vec<_>>().join(", ")))
+        };
+        let Some(row) = all.iter().find(|r| r.title.contains(label) || r.subtitle.contains(label)) else {
+            return println!("NOT IN THE LOG, there is: {}", labels().collect::<Vec<_>>().join(" | "));
+        };
+        l.activate(row);
+    } else if line.is_none() && wait.is_none() {
         let Some(p) = &*page else { return println!("NO PAGE") };
         let Some(event) = event(p, what) else { return println!("NOT ON THE PAGE") };
         l.engine.page_event(p, event);
@@ -731,6 +748,7 @@ fn step(l: &Launcher, page: &mut Option<Page>, what: &Value) {
             }
             Event::Entry(e) if e.state != State::Running => {
                 println!("{:?} after {after:?}\n{}", e.state, e.text());
+                *entry = Some(Entry::clone(&e));
                 if line == Some(e.id) {
                     return;
                 }
@@ -745,10 +763,24 @@ fn step(l: &Launcher, page: &mut Option<Page>, what: &Value) {
         println!("{n} new cards. The last one:{}", words(&last).join("\n  "));
     }
 }
+fn untouched(input: &Input) -> Value {
+    match input {
+        Input::Text { value, .. } | Input::Choice { value, .. } => json!(value),
+        Input::Date(v) | Input::Folder(v) | Input::File(v) => json!(v),
+        Input::Switch(on) => json!(on),
+        Input::Slider { value, .. } => json!(value),
+        Input::Secret { .. } => json!(""),
+    }
+}
 fn event(p: &Page, what: &Value) -> Option<PageEvent> {
     if let Some(values) = what["submit"].as_object() {
-        let card = p.cards.iter().find(|c| matches!(c.body, Body::Form { .. }))?.id.clone();
-        return Some(PageEvent::Submit { card, values: values.clone().into_iter().collect() });
+        // As the window does it: all fields, and what nobody touched as it was.
+        return p.cards.iter().find_map(|c| {
+            let Body::Form { fields, .. } = &c.body else { return None };
+            let mut all: BTreeMap<String, Value> = fields.iter().map(|f| (f.id.clone(), untouched(&f.input))).collect();
+            all.extend(values.clone());
+            Some(PageEvent::Submit { card: c.id.clone(), values: all })
+        });
     }
     if let Some(key) = what["key"].as_str() {
         return Some(PageEvent::Key(key.into()));

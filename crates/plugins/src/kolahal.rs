@@ -547,9 +547,12 @@ local text = "-- @uses files"
         all.extend([h.widget.clone(), h.page.clone()].into_iter().flatten().chain(h.hosts.clone()).chain(h.modules.clone()));
         assert_eq!(m.settings.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["mode", "size"]);
         for s in m.settings {
-            assert!(s.choices.is_empty() || s.choices[0] == "one" && s.choices.len() == 2, "{:?}", s.choices);
+            // What is left of the marks for a terminal are ordinary letters.
+            assert!(s.choices.is_empty() || s.choices[0] == "[31mone[31m" && s.choices.len() == 3, "{:?}", s.choices);
             all.extend([s.name, s.label, s.about, s.default.as_str().unwrap().into()].into_iter().chain(s.choices));
         }
+        assert_eq!(m.permissions.secrets.len(), 1);
+        all.extend(m.permissions.secrets.into_iter().flat_map(|k| [k.name, k.about, k.host]).chain(h.secrets.clone()));
         for t in &all {
             assert!(clean(t) == **t && !t.contains('\n') && t.chars().count() <= 600, "{t:?}");
         }

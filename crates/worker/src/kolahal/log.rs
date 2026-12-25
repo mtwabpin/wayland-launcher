@@ -152,9 +152,13 @@ fn act(a: &Action, mut row: Value) -> Value {
 fn blocks(entries: &[Entry]) -> Vec<Block> {
     let mut all: Vec<Block> = vec![];
     let (mut text, mut rows): (Vec<Line>, Vec<Value>) = (vec![], vec![]);
+    // One row for each button when there is only this one line with buttons, such as a question and its answers: nobody looks for them
+    // in a menu. A list of lines with two buttons each would become three times as long.
+    let question = entries.iter().filter(|e| !e.actions.is_empty()).count() == 1;
     for (i, e) in entries.iter().enumerate() {
         let doing = !e.actions.is_empty() || e.copy.is_some();
-        let row = if doing && e.blocks.is_empty() { e.row() } else { None };
+        let apart = question && e.actions.len() > 1;
+        let row = if doing && !apart && e.blocks.is_empty() { e.row() } else { None };
         if !e.blocks.is_empty() {
             take_rows(&mut rows, &mut all);
             take_text(&mut text, &mut all);
@@ -277,5 +281,17 @@ mod tests {
         assert_eq!(b[1].1, [json!(["Day", "km"]), json!([["Mon", "5"]])]);
         assert_eq!(b[3].1[0][0]["subtitle"], "12 points · 3 comments");
         assert_eq!((b[3].1[0].as_array().unwrap().len(), &b[5].1[0][0]["title"]), (2, &json!("Open the page")));
+    }
+
+    #[test]
+    fn the_answers_of_a_question_are_all_seen() {
+        let run = |label: &str| Action { what: What::Run(label.into()), label: label.into(), form: None, danger: false, above: false };
+        let line = |title: &str| Entry { actions: vec![run("Tin"), run("Zinc")], ..Entry::new(title, "") };
+        let titles = |b: &Block| b.1[0].as_array().unwrap().iter().map(|r| r["title"].clone()).collect::<Vec<_>>();
+        let b = blocks(&[line("What is Sn?")]);
+        assert_eq!((b[0].1[0][0].clone(), titles(&b[1])), (json!("What is Sn?"), vec![json!("Tin"), json!("Zinc")]));
+        // In a list of lines, the others are in the menu of each.
+        let b = blocks(&[line("one"), line("two")]);
+        assert_eq!((titles(&b[0]), &b[0].1[0][0]["more"][0]["title"]), (vec![json!("one"), json!("two")], &json!("Zinc")));
     }
 }

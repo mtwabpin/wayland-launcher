@@ -42,6 +42,7 @@ fn phone(name: &str) -> Option<&'static str> {
 fn nothing(name: &str, first: &Value) -> Option<Value> {
     Some(match name {
         "device.unlocks" if first.is_null() => 0.into(),
+        // No days at all, and not days with 0: a plugin that looks for a quiet day would find one.
         "device.unlocks" | "notifications.recent" | "apps.list" => json!([]),
         "device.unlockLimit" | "device.work" => Value::Null,
         _ if name.starts_with("usage.") => Value::Null,
@@ -68,11 +69,8 @@ impl State {
         let said = |i: usize| some(get(i)).filter(|v| !v.is_object() && !v.is_array()).map(text);
         let must = |i: usize| said(i).ok_or_else(|| format!("{name}: argument {} must be text", i + 1));
         if let Some(why) = phone(name) {
-            let line = format!("{name} doesn't work here: {why}");
-            let nothing = nothing(name, get(0)).ok_or_else(|| line.clone())?;
-            if !self.run.lacks.contains(&line) {
-                self.run.lacks.push(line);
-            }
+            let nothing = nothing(name, get(0)).ok_or_else(|| format!("{name} doesn't work here: {why}"))?;
+            self.run.lacks.entry(why).or_default().insert(name.into());
             return Ok(nothing);
         }
         match name {

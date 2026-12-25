@@ -88,8 +88,8 @@ struct Run {
     refused: Option<(String, String)>,
     /// Goes to the store when the run is done: see `rss.fresh`.
     seen: Vec<(String, Value)>,
-    /// What it asked for and this launcher doesn't have.
-    lacks: Vec<String>,
+    /// What it asked for and this launcher doesn't have: why, and which functions.
+    lacks: BTreeMap<&'static str, BTreeSet<String>>,
 }
 
 /// A page as the plugin described it.
@@ -101,12 +101,13 @@ struct Shown {
     notice: String,
     /// When a widget with `refresh` runs again.
     next: Option<f64>,
-    lacks: Vec<String>,
+    /// See `Run::lacks`, as lines.
+    lacks: String,
 }
 impl Shown {
     fn new(what: Value, widget: bool) -> Shown {
         let next = number(&what["refresh"]).filter(|_| widget).map(|s| clock::now() + s.clamp(10.0, 3600.0));
-        Shown { what, widget, turned: BTreeSet::new(), notice: String::new(), next, lacks: vec![] }
+        Shown { what, widget, turned: BTreeSet::new(), notice: String::new(), next, lacks: String::new() }
     }
 }
 
@@ -260,11 +261,16 @@ impl Engine {
             s.log.add(Entry::new(said, ""));
         }
         // A run that nobody waits for says nothing about it. `plugin info` does.
-        let lacks = std::mem::take(&mut s.run.lacks);
+        let line = |(why, names): (&str, BTreeSet<String>)| {
+            let names: Vec<String> = names.into_iter().collect();
+            format!("{} {} work here: {why}", names.join(", "), if names.len() == 1 { "doesn't" } else { "don't" })
+        };
+        let lacks: Vec<String> = std::mem::take(&mut s.run.lacks).into_iter().map(line).collect();
+        let lacks = lacks.join("\n");
         if let Some(page) = &mut s.run.shown {
             page.lacks = lacks;
         } else if !lacks.is_empty() && given.event.is_null() {
-            s.log.add(Entry { blocks: vec![("text", vec![lacks.join("\n").into(), "dim".into()])], ..Entry::default() });
+            s.log.add(Entry { blocks: vec![("text", vec![lacks.into(), "dim".into()])], ..Entry::default() });
         }
         s.log.flush().map_err(Fault::Error)?;
         for (key, seen) in std::mem::take(&mut s.run.seen) {
@@ -531,7 +537,7 @@ impl State {
                 view.cards.rotate_right(1);
             }
             if !page.lacks.is_empty() {
-                view.put("", json!({ "text": page.lacks.join("\n"), "tone": "dim" }));
+                view.put("", json!({ "text": page.lacks, "tone": "dim" }));
             }
             if self.pages.len() > 1 {
                 view.button(Action { what: What::Back, label: "Back".into(), form: None, danger: false, above: false }, "normal");
