@@ -2,7 +2,7 @@
 use launcher_core::entry::clean;
 use nucleo_matcher::chars::{normalize, to_lower_case};
 use rustix::fd::{AsFd, OwnedFd};
-use rustix::fs::{AtFlags, Dir, DirEntry, FileType, Mode, OFlags, StatxFlags, open, openat, statat, statx};
+use rustix::fs::{AtFlags, Dir, DirEntry, FileType, Mode, OFlags, ResolveFlags, StatxFlags, open, openat, openat2, statat, statx};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -74,13 +74,13 @@ impl Index {
     /// folder is one. Hidden names are left out, and so are other file systems below a chosen folder.
     pub fn read(roots: Vec<PathBuf>, limits: &Limits, stop: &AtomicBool) -> Index {
         let mut index = Index::of(vec![]);
-        let mut ids: Vec<Id> = vec![];
+        let mut open: Vec<(Id, OwnedFd)> = vec![];
         for root in roots {
             // The same one under two names is read once.
-            match enter_chosen(&root).and_then(|dir| id(&dir)) {
-                Ok(id) if ids.contains(&id) => {}
-                Ok(id) => {
-                    ids.push(id);
+            match enter_chosen(&root).and_then(|dir| Ok((id(&dir)?, dir))) {
+                Ok((id, _)) if open.iter().any(|o| o.0 == id) => {}
+                Ok(root_dir) => {
+                    open.push(root_dir);
                     index.roots.push(root);
                 }
                 Err(rustix::io::Errno::NOENT) => {}
@@ -89,7 +89,7 @@ impl Index {
         }
         let mut number = 0;
         while number < index.roots.len() + index.folders.len() && !index.full && !stop.load(Ordering::Relaxed) {
-            index.read_folder(number, &ids, limits, stop);
+            index.read_folder(number, &open, limits, stop);
             number += 1;
         }
         index.text.shrink_to_fit();
@@ -97,16 +97,15 @@ impl Index {
         index
     }
 
-    fn read_folder(&mut self, number: usize, roots: &[Id], limits: &Limits, stop: &AtomicBool) {
+    fn read_folder(&mut self, number: usize, roots: &[(Id, OwnedFd)], limits: &Limits, stop: &AtomicBool) {
         let (root, path) = self.place(number as u32);
         let entered = if number < self.roots.len() {
-            enter_chosen(&path)
+            openat(&roots[root].1, ".", FOLDER, Mode::empty())
         } else {
-            let place = open(&path, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).and_then(|at| Ok((id(&at)?, at)));
-            match place {
+            match below(&roots[root].1, path.strip_prefix(&self.roots[root]).unwrap_or(&path)) {
                 // Something else is mounted there, or it is a chosen folder that has its own turn. Found out without looking into it, which could
                 // wait for a computer in the network, or mount a disk that is only there on demand.
-                Ok((id, _)) if id.0 != roots[root].0 || roots.contains(&id) => return,
+                Ok((id, _)) if id.0 != roots[root].0.0 || roots.iter().any(|r| r.0 == id) => return,
                 Ok((_, at)) => openat(&at, ".", FOLDER, Mode::empty()),
                 Err(e) => Err(e),
             }
@@ -195,6 +194,12 @@ const FOLDER: OFlags = OFlags::DIRECTORY.union(OFlags::CLOEXEC).union(OFlags::NO
 /// A chosen folder may be a link, and may be on any disk.
 fn enter_chosen(path: &Path) -> rustix::io::Result<OwnedFd> {
     open(path, FOLDER, Mode::empty())
+}
+
+/// A folder somewhere below a chosen one. No part of the way may be a link, not even one that has just been put there.
+fn below(root: &OwnedFd, rest: &Path) -> rustix::io::Result<(Id, OwnedFd)> {
+    let at = openat2(root, rest, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty(), ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS)?;
+    Ok((id(&at)?, at))
 }
 
 /// Without asking a computer in the network.
@@ -294,6 +299,22 @@ mod tests {
             names
         };
         assert_eq!((names(docs.clone()), names(docs.join("other"))), (vec!["file".to_string(), "other".into()], vec!["elsewhere".to_string()]));
+    }
+
+    /// A folder that is exchanged for a link while the names are being read.
+    #[test]
+    fn no_link_on_the_way() {
+        let t = Folder::new("way");
+        t.file("docs/real/sub/a");
+        t.file("elsewhere/sub/b");
+        std::os::unix::fs::symlink(t.path("elsewhere"), t.path("docs/link")).unwrap();
+        let docs = enter_chosen(&t.path("docs")).unwrap();
+        assert!(below(&docs, Path::new("real/sub")).is_ok());
+        for way in ["link/sub", "real/../link/sub", "../elsewhere/sub", "/"] {
+            assert!(below(&docs, Path::new(way)).is_err(), "{way}");
+        }
+        let link = below(&docs, Path::new("link")).unwrap().1;
+        assert!(openat(&link, ".", FOLDER, Mode::empty()).is_err(), "only the link itself, which nobody can look into");
     }
 
     #[test]
