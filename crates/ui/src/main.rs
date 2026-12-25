@@ -150,10 +150,11 @@ fn main() {
         _ => None,
     };
     let wanted = Arc::new(Wanted::new(args.show));
+    let first = wanted.now(); // Later it can have changed: events come from another thread.
     if args.show
         && let Some(keys) = &keys
     {
-        keys.grab(wanted.now());
+        keys.grab(first);
         // Whoever started us types as soon as we listen.
         let (ready, wait) = std::sync::mpsc::sync_channel(1);
         keys.ready(ready);
@@ -164,7 +165,6 @@ fn main() {
     let (icons, news) = Icons::new();
     let events = on_time(reports, engine.clone(), wanted.clone(), keys.clone(), icons.clone());
     let keyboard = args.keyboard.unwrap_or(if keys.is_some() { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::OnDemand });
-    let first = wanted.now();
     let app = gpui_kit::application().with_assets(look::Assets).with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         gpui_kit::init(cx);
