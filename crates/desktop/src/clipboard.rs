@@ -5,7 +5,7 @@ use launcher_core::config::Config;
 use launcher_core::entry::clean;
 use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Event, Icon, Item, Kind, Output, Provider, Query};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Instant;
 
 const NAME: &str = "clipboard";
@@ -28,7 +28,7 @@ pub struct Clipboard {
 
 #[derive(Default)]
 struct State {
-    /// Counts how often it was switched: what an earlier round still reads doesn't count.
+    /// Counts how often it was switched, see `Round`.
     round: u64,
     on: bool,
     link: Option<Link>,
@@ -138,6 +138,22 @@ impl State {
     }
 }
 
+/// The time from switching the history on to switching it off. Its threads don't stop at once: one may still connect, another still read
+/// what was copied. When they are done, the round may be over, and then they must not change anything any more.
+#[derive(Clone)]
+struct Round {
+    state: Arc<Mutex<State>>,
+    number: u64,
+}
+
+impl Round {
+    /// The state, or None when this round is over. As long as the caller has it, it is locked, so nobody can switch in between.
+    fn current(&self) -> Option<MutexGuard<'_, State>> {
+        let state = self.state.lock().unwrap();
+        (state.round == self.number).then_some(state)
+    }
+}
+
 impl Clipboard {
     fn switch(&self, on: bool) {
         let mut state = self.state.lock().unwrap();
@@ -151,28 +167,24 @@ impl Clipboard {
         if !on {
             return;
         }
-        let (round, all) = (state.round, self.state.clone());
-        let now = move |change: &mut dyn FnMut(&mut State)| {
-            let mut state = all.lock().unwrap();
-            if state.round == round {
-                change(&mut state);
-            }
-        };
+        let round = Round { state: self.state.clone(), number: state.round };
         let work = move || {
-            let seen = {
-                let now = now.clone();
-                move |number, content: Content| now(&mut |s| s.add(number, content.clone()))
-            };
-            let up = |link: Link| {
-                let mut link = Some(link);
-                now(&mut |s| s.link = link.take());
-                // Switched off while it connected.
-                if let Some(link) = link {
-                    link.stop();
+            let copies = round.clone();
+            let seen = move |number, content| {
+                if let Some(mut state) = copies.current() {
+                    state.add(number, content);
                 }
             };
+            let up = |link: Link| match round.current() {
+                Some(mut state) => state.link = Some(link),
+                // Switched off while it connected.
+                None => link.stop(),
+            };
+            // This waits for the compositor again and again, so nothing may be locked here.
             let why = follow(Arc::new(seen), up);
-            now(&mut |s| (s.link, s.down) = (None, Some(why.clone())));
+            if let Some(mut state) = round.current() {
+                (state.link, state.down) = (None, Some(why));
+            }
         };
         if std::thread::Builder::new().name(NAME.into()).spawn(work).is_err() {
             state.down = Some("The computer has no room for another thread".into());
@@ -279,6 +291,17 @@ mod tests {
         assert_eq!(state.copies.len(), 6);
         state.add(600, text(&"word ".repeat(200_000)));
         assert!(state.find("word")[0].title.chars().count() <= TITLE);
+    }
+
+    #[test]
+    fn a_round_that_is_over_changes_nothing() {
+        let state = Arc::new(Mutex::new(State::default()));
+        let round = Round { state: state.clone(), number: 0 };
+        round.current().unwrap().add(1, text("one"));
+        assert_eq!(titles(&state.lock().unwrap(), ""), ["one | just now"]);
+        state.lock().unwrap().round += 1;
+        let over = round.current();
+        assert!(over.is_none() && state.try_lock().is_ok(), "nothing stays locked");
     }
 
     #[test]
