@@ -44,7 +44,8 @@ pub struct Loaded {
     pub in_file: BTreeMap<String, Value>,
     /// What was chosen here instead, as far as it counts.
     pub chosen: BTreeMap<String, Value>,
-    /// What was chosen here and doesn't count any more, because the files say something else since.
+    /// What was chosen here and doesn't count any more, because the user's own file says something else since. It can be forgotten: this is only sure
+    /// when nothing in that file is wrong.
     pub over: Vec<String>,
     /// Settings that are off until the user switches them on, and about which there is a mistake in the files.
     pub doubtful: BTreeSet<&'static str>,
@@ -125,9 +126,12 @@ impl Settings {
         for folder in &self.folders {
             read_themes(&folder.join(THEMES), &mut out);
         }
+        // What the user's own file says, if there is no mistake in it.
+        let mut own = BTreeSet::new();
         for folder in &self.folders {
             let path = folder.join(FILE);
             let before = out.problems.len();
+            let earlier = std::mem::take(&mut out.in_file);
             match read(&path, &mut out.problems) {
                 Some(text) => {
                     let name = if folder == self.folder() { FILE.into() } else { paths::short(&path) };
@@ -136,6 +140,14 @@ impl Settings {
                 // Perhaps it says that something is off.
                 None if out.problems.len() > before => keys::KEYS.iter().for_each(|key| out.doubt(key)),
                 None => {}
+            }
+            if folder == self.folder() && out.problems.len() == before {
+                own = out.in_file.keys().cloned().collect();
+            }
+            for (name, value) in earlier {
+                if !out.doubtful.contains(name.as_str()) {
+                    out.in_file.entry(name).or_insert(value);
+                }
             }
         }
         let chosen = self.chosen();
@@ -150,7 +162,7 @@ impl Settings {
                     out.put(&name, &value);
                     out.chosen.insert(name, value);
                 }
-            } else if now.is_some() {
+            } else if own.contains(&name) {
                 out.over.push(name);
             }
         }
@@ -211,6 +223,25 @@ impl Settings {
         Ok(before)
     }
 
+    /// The user's file has decided about these. They must not come back when it says once more what it said before.
+    pub fn forget(&self, loaded: &Loaded) {
+        if loaded.over.is_empty() {
+            return;
+        }
+        let forgotten = self.choose(|c| {
+            for name in &loaded.over {
+                // Unless there is a newer one since it was read.
+                let over = |choice: &Choice| !keys::same(choice.instead_of.as_ref(), loaded.in_file.get(name));
+                if c.settings.get(name).is_some_and(over) {
+                    c.settings.remove(name);
+                }
+            }
+        });
+        if let Err(e) = forgotten {
+            crate::complain(e);
+        }
+    }
+
     /// For a backup that comes back: settings and aliases in one write, all of them or none. `aliases` take the place of all that the user made with the
     /// command, and None leaves those. The answer is what was there before, for the way back with the same call.
     ///
@@ -258,12 +289,16 @@ impl Settings {
         Ok(before)
     }
 
-    /// None: remove it.
-    pub fn choose_alias(&self, name: &str, line: Option<&str>) -> Result<(), String> {
-        self.choose(|c| match line {
-            Some(line) => drop(c.aliases.insert(name.into(), line.into())),
-            None => drop(c.aliases.remove(name)),
-        })
+    /// None: remove it. The answer is what it was before.
+    pub fn choose_alias(&self, name: &str, line: Option<&str>) -> Result<Option<String>, String> {
+        let mut before = None;
+        self.choose(|c| {
+            before = match line {
+                Some(line) => c.aliases.insert(name.into(), line.into()),
+                None => c.aliases.remove(name),
+            }
+        })?;
+        Ok(before)
     }
 
     /// Kept, so that after a restart the same mistake replaces what the log says about it.
@@ -930,7 +965,25 @@ mod tests {
         choose("glass", 0.3.into(), None);
         let l = p.read("theme = 'gruvbox'\nglass = 0.5");
         assert_eq!((l.config.wallpaper.idle, l.config.glass, l.over), (60, 0.5, vec!["glass".to_string(), "theme".into()]));
+        // A mistake in the file is no reason to forget anything, and neither is a file that is just being written.
+        p.write("system/config.toml", "glass = 0.7");
+        for text in ["glass = 0.5\nresults = 'x'", "glass = 0,5", "theme = 'grvbox'\nglass = 0.5", "[wallpaper\nglass = 0.5", ""] {
+            assert_eq!(p.read(text).over, Vec::<String>::new(), "{text}");
+        }
+        fs::remove_file(p.0.0.join("system/config.toml")).unwrap();
+        // Only what is over, and not one that was chosen a moment ago.
+        let l = p.read("glass = 0.5");
+        choose("results", 7.into(), None);
+        s.forget(&l);
+        assert_eq!((p.read("").config.glass, s.read().config.results), (0.14, 7));
+        let l = p.read("glass = 0.5\nresults = 9");
+        choose("results", 8.into(), Some(9.into()));
+        s.forget(&l);
+        assert_eq!(s.read().config.results, 8);
+        s.choose_settings(vec![("results".into(), None)]).unwrap();
+        choose("glass", 0.3.into(), None);
         s.choose_settings(before).unwrap();
+        p.read("theme = 'gruvbox'\nglass = 0.5");
         assert_eq!(s.read().config.wallpaper.idle, 300);
         choose("glass", 0.3.into(), Some(0.5.into()));
         assert_eq!(s.read().config.glass, 0.3);
