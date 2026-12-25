@@ -455,7 +455,9 @@ fn what_plugins_may_ask_for() {
     assert_eq!(added, 49);
     assert!(add("more", now + 86400, Value::Null, "Other").is_ok());
     assert!(add(&"ä".repeat(5000), now + 86400, Value::Null, "Other").is_ok());
-    assert!(t.timers.list_for_others().as_array().unwrap().iter().all(|r| r["text"].as_str().unwrap().chars().count() <= 500));
+    assert!(
+        t.timers.list_for_others().as_array().unwrap().iter().all(|r| r["text"].as_str().unwrap().chars().count() <= "Other: ".len() + 500)
+    );
 }
 
 #[test]
