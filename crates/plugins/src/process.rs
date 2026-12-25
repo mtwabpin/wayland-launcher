@@ -166,10 +166,12 @@ extern "C" fn child_main(arg: *mut c_void) -> c_int {
         let caps = [ADMIN, ADMIN, ADMIN, 0, 0, 0];
         libc::syscall(libc::SYS_capset, &head, &caps);
         libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_RAISE as c_ulong, 21 as c_ulong, zero, zero);
-        if c.sock == wire::FD {
-            libc::fcntl(c.sock, libc::F_SETFD, 0);
-        } else {
-            libc::dup2(c.sock, wire::FD);
+        // Without this the worker would talk to whatever file of the launcher has that number.
+        c.step = "hand over the socket";
+        let there = if c.sock == wire::FD { libc::fcntl(c.sock, libc::F_SETFD, 0) } else { libc::dup2(c.sock, wire::FD) };
+        if there < 0 {
+            c.errno = *libc::__errno_location();
+            libc::_exit(127);
         }
         let mut none: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut none);
