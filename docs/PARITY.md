@@ -13,7 +13,7 @@ launcher in the state that becomes `drop-7`. The columns:
   guesses, made before anybody looked into the work itself.
 - **Drop:** the version it is planned for. In brackets: nobody asked for it by name, this is a proposal. *later*: useful, but in no drop yet.
 
-In all 326 rows: 121 are there, 62 partly, 96 are missing, and 47 are left out. The rows differ much in size, so this says little about the work left.
+In all 326 rows: 124 are there, 66 partly, 89 are missing, and 47 are left out. The rows differ much in size, so this says little about the work left.
 
 Places in Kolahal are below `app/src/main/java/com/mtwabpin/kolahal/`. Its commands are declared in `commands/CommandCatalog.kt` and
 `commands/ControlSpecs.kt`, and run in the files named above each table.
@@ -153,7 +153,7 @@ In Kolahal: `terminal/commands/ScriptCommands.kt` and `script/`. Here `plugin` i
 | `lua <code>`, `js <code>` | Runs one line | missing | | A run of the worker without permissions. Small, `plugins` | (9) |
 | `api [lua\|js]` | The functions, to read and copy | missing | [PLUGINS.md](PLUGINS.md) | Show it as a page. Small, `plugins` | (9) |
 | `= <sum>` | Calculator, units, currency | there | `tools/calc.rs`, `units.rs`, and the plugin `currency` | | |
-| `status`, `status clear` | The status lines of plugins | missing | | With `status()` below. Where they show is a question for the owner. Medium, `plugins`, `ui` | 9 |
+| `status`, `status clear` | The status lines of plugins | partly | The lines show above the log, `ui/status.rs`. No command | Small, `plugins` | 9 |
 | `skill.md` | A guide for an assistant that writes plugins | missing | | [PLUGINS.md](PLUGINS.md) on the clipboard. Small, `plugins` | (9) |
 | `plugin get` | The catalogue: list, install, update | missing | `add` takes a folder or one that comes with the launcher | Files from a fixed commit, checked by their checksum. Medium, `plugins` | 9 |
 | `plugin sources`, `source add`, `rm` | Catalogues of others | missing | | Nobody checked those plugins. Better after the first catalogue works | later |
@@ -186,9 +186,9 @@ In Kolahal: `terminal/commands/SystemCommands.kt`, `LogCommands.kt`, `HelpComman
 | `help learn` | One command at a time | missing | | Small, `core` | later |
 | `history` | Lines typed before | there | `history` in `core/commands.rs` | | |
 | `clear`, `clear history` | Empties the log or the history | there | `clear`, `history clear` in `core/commands.rs` | Undo for some seconds. Small, `core`, `ui` | later |
-| `/<words>` | Searches the log | missing | `core/database.rs` can only read it from the newest on | A search in the database, an order in `core/engine.rs`, words marked in the window. Medium, `core`, `ui` | 8 |
-| `/@yesterday`, `/@plugins`, `/@links` | Searches by day, kind, plugin, links | missing | `Source` in `core/entry.rs` knows who wrote an entry | Medium, with the row above | 8 |
-| `log only <name>`, `log all` | Shows only one kind or plugin | missing | | Small after the search | 8 |
+| `/<words>` | Searches the log | there | `core/find.rs`, `ui/search.rs`. Several words, each in any place, and marked in the log. What is typed after `/` is never saved | | 8 |
+| `/@yesterday`, `/@plugins`, `/@links` | Searches by day, kind, plugin, links | there | `core/find.rs`: days, weekdays, dates, kinds, plugins, links | | 8 |
+| `log only <name>`, `log all` | Shows only one kind or plugin | there | `core/find.rs`. `log` alone lists what there is | | 8 |
 | `log only starred`, stars | Lines that are kept for ever | missing | | A mark in the database. Small, `core`, `ui` | later |
 | `backup now`, `every`, `dir` | Everything in one file, by itself too | there | `backup`, `backup now`, `backup weekly`, `backup restore`, `backup undo`, the folder on its page, `backup/` | | |
 | `fresh` | An empty screen, without deleting | missing | The window opens at the newest entry, `Log::fresh` in `ui/log.rs` | Start empty after some minutes, as a setting. Small, `ui` | later |
@@ -217,7 +217,7 @@ In Kolahal: `terminal/commands/ShaderCommands.kt`, `SystemCommands.kt`, `Wallpap
 |---|---|---|---|---|---|
 | `theme <name>` | 13 themes, each dark and light | partly | 4, and your own in files, `core/theme.rs` | The others, each with both, following the desktop's dark mode (the portal says it). Small, `core`, `desktop` | 10 |
 | `theme material-you` | Colors from the wallpaper | missing | | From the picture or shader that is on, readable on both. Medium, `core`, `shader` | 10 |
-| `font`, `font import`, `font sans` | The font | missing | Fixed in `ui/look.rs` | Name and size, from the fonts that are installed. Medium, `core`, `ui`: heights in the window depend on it | 8 |
+| `font`, `font import`, `font sans` | The font | partly | `core/commands/font.rs`, `ui/look.rs`: one for the prompt and the log, one for texts, and the size, from the installed fonts | `font import`: a font file goes into `~/.local/share/fonts` by hand | 8 |
 | `shader <name>` | A picture behind the log, or an effect over the text | partly | As the wallpaper. Nothing in the window itself | Behind the log it would cost power each time the window is open. A question for the owner | later |
 | `shader set`, `reset` | The parameters of a shader | there | `shader set` in `shader/provider.rs`, a button on the page | | |
 | `shader set <name> <image>` | A photo in it | there | `shader/photo.rs` | | |
@@ -282,7 +282,7 @@ the names are in `worker/names.rs`, and `plugins/api.rs` answers them.
 | Buttons under a line (`ctx.actions`) | 23 | Run the plugin again with other words | partly | `run` and `more` on rows of `out.list` | Small, with `log` | 9 |
 | `line.set` | 5 | Changes a line | there | `set` on every block | | |
 | `notify` | 15 | A notification, with buttons | partly | `notify`, without buttons, `desktop/notify.rs` | Buttons too, as snooze needs them. Medium, `desktop`, `plugins` | 9 |
-| `status` | 14 | A line that stays, with a bar | missing | | With the command `status`. Medium, `plugins`, `ui` | 9 |
+| `status` | 14 | A line that stays, with a bar | partly | `status` in `plugins/outside.rs`, drawn by `ui/status.rs`: a line with a tone and what Enter does | The bar. Small, `core`, `ui` | 9 |
 | `allowed` | 32 | Whether the user allows something | missing | A refused call is an error | Small, `plugins` | 9 |
 | `widget.show`, `widget.clear` | 73, 0 | Fills the card on home | partly | `page.open` with one card | It becomes a page: see the kinds of cards below. Large, `worker`, `ui` | 9 |
 | `page.show` | 72 | A page of cards, with views, back and forth | partly | `page.open`: tabs, buttons, `on` | There each click runs the plugin again, here it stays. The layer has to start the code again for each. Large, with the row above | 9 |
@@ -389,7 +389,7 @@ In Kolahal: `data/Keys.kt`, shown by `ui/settings/SettingsScreen.kt`, described 
 | The screen itself | All settings with search, and a filter for changed ones | there | `settings <words>`, `settings changed` | | |
 | Header (`header.*`) | Clock, battery, network, memory at the top of home, 27 keys | left out | Proposed: Noctalia's bar shows all of that all the time | | |
 | `clock.24h` | 24-hour clock | partly | Always 24 hours. Dates follow `LC_TIME`, `american` in `tools/dates.rs` | Small, `tools` | later |
-| Appearance (`theme.*`, `font.*`) | Theme, always dark, font, size | partly | `theme`, `glass` | See `theme` and `font` | 8, 10 |
+| Appearance (`theme.*`, `font.*`) | Theme, always dark, font, size | partly | `theme`, `glass`, `font.mono`, `font.sans`, `font.size` | Light and dark by themselves, colors from the wallpaper: see `theme` | 10 |
 | Your own themes (`ui/settings/ThemeBuilder.kt`) | Choose each color on a screen | partly | A file for each theme, used as soon as it is saved, `core/settings.rs` | Fields for colors on a page. Medium | later |
 | Shaders (`screen.shader*`) | Pictures a second, still, react to touch, fade | there | `wallpaper` with `max_fps`, `battery`, `idle`, and Animate on the page | | |
 | Screensaver (`screen.saver*`) | | left out | Proposed, see the commands | | |
@@ -436,7 +436,7 @@ isn't finished there and is off at first.
 | Feature | State | Here | To do | Drop |
 |---|---|---|---|---|
 | Groups, colored bars, source of each line (`ui/home/LogView.kt`) | there | An entry for each command, with its source and time, `ui/log.rs` | | |
-| Days between the lines, a calendar to jump to a day (`terminal/LogDays.kt`) | missing | | With the search. Small, `ui` | 8 |
+| Days between the lines, a calendar to jump to a day (`terminal/LogDays.kt`) | partly | An entry of another day has the date before its time, `ui/home.rs`. `/@3 dec` shows a day | Lines between the days, a calendar to choose from. Small, `ui` | (8) |
 | Long lines fold, "+N more" (`log.fold`) | missing | Long output scrolls inside the log | Small, `ui` | later |
 | New lines since the last visit (`terminal/NewSources.kt`) | missing | | Small, `ui` | later |
 | Actions of a line: copy, run again, edit, delete, star (`terminal/LogLineActions.kt`) | partly | `Enter`, `Ctrl+C`, `Delete` on a chosen entry, `ui/panel/key.rs`. A row has its own actions in `ui/menu.rs` | The same menu for a whole entry: run again, remind me, keep as a note. Small, `ui` | (8) |

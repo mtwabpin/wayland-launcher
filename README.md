@@ -6,6 +6,8 @@ wallpapers. "Launcher" is a working title.
 **It is early**, but usable:
 - **Search** for apps (most used first), open windows and commands. `pin`, `hide` and `rename` change what an app is called and where it shows
 - **Type** a sum (`18 * 1.21`), a conversion (`5 ft 3 in to cm`), a date (`next friday`), or `$` and a shell command. Answers and output stay in the log
+- **The log:** `/parcel @yesterday` searches it by words, day, kind or plugin, and what you type after `/` is never saved. `log only plugins` shows one
+  kind, `log all` everything again
 - **Files:** `find tax` looks for names of files and folders in Documents, Downloads, Pictures, Music, Videos and Desktop. `find` alone says how to
   choose others. The names are only in memory, never on the disk
 - **Commands** for timers and a stopwatch, open windows, media players, themes, aliases. `help` lists them all, and `help louder` finds one by what it does.
@@ -14,7 +16,7 @@ wallpapers. "Launcher" is a working title.
   minute until you stop it, 10 minutes at most. `reminders` lists what will come, `reminders past` what went off. A sleeping computer isn't woken
 - **Calendar:** `agenda` shows what comes next from the calendar files, folders and https addresses that you add with `agenda add`, with your todos and
   reminders. `cal` shows a month. Calendars are only read, never changed
-- **Settings:** each can be changed from the prompt (`config glass 0.2`) or on the page `settings`, and `undo` takes it back. The launcher never writes
+- **Settings:** each can be changed from the prompt (`config glass 0.2`, `font size 1.2`) or on the page `settings`, and `undo` takes it back. The launcher never writes
   `config.toml`: your change counts until that file says something else
 - **Backup:** `backup now` puts settings, aliases, log, reminders and plugins with their data into one file, daily or weekly if you like. `backup restore`
   shows first what is in it and what it replaces, and `backup undo` takes it back. Passwords and keys that the launcher recognises stay out, what

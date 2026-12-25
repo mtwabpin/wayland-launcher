@@ -258,7 +258,6 @@ As of 2026-12-25. Nothing here stops daily use.
 
 **Missing from this plan**
 - Scripts: an executable file in `~/.config/launcher/commands/` as a command.
-- `theme` covers colors. A command for the font is missing.
 - Plugins: the permission `dbus`, updates, the card `web`.
 - Shaders: values from plugins (rain today, open todos). The wallpaper can take them, but the plugins have no call for it yet.
 - Milestone 6: a catalogue with checksums, and the final name.
@@ -297,6 +296,7 @@ As of 2026-12-25. Nothing here stops daily use.
 - `undo` in a second launcher reaches over a backup that was restored in the first.
 - `backup undo` leaves themes, shaders and plugins that the backup added. Restoring needs up to 1 GB of disk for a moment. What a plugin had planned
   comes late when the backup is old.
+- Fonts and pictures make the window 6 MB larger than in `drop-7.1`, measured on a busy computer.
 - The agenda leaves out tasks in calendar files, changes to "this and all later" events, a second rule for one event, and calendar servers at home or
   with a port of their own. Events that somebody declined are shown like all others. When a file describes a time zone under a name that the system
   knows, the system's rules count.
