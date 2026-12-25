@@ -1,4 +1,5 @@
 //! Controls the desktop: windows, media, sound, network, session, clipboard and notifications. See docs/PLAN.md.
+mod appearance;
 mod bus;
 mod clipboard;
 mod compositor;
@@ -29,5 +30,10 @@ pub fn providers(app_of: AppOf) -> Vec<Arc<dyn Provider>> {
         Box::new(session::Session::new(&buses)),
         Box::new(network::Network::new(&buses)),
     ]);
-    vec![Arc::new(windows::Windows::new(app_of)), Arc::new(controls), Arc::new(clipboard::Clipboard::default())]
+    vec![
+        Arc::new(windows::Windows::new(app_of)),
+        Arc::new(controls),
+        Arc::new(clipboard::Clipboard::default()),
+        Arc::new(appearance::Appearance::new(&buses)),
+    ]
 }
