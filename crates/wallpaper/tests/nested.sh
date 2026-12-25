@@ -6,7 +6,7 @@ here=$(dirname "$(readlink -f "$0")") root=$(readlink -f "$here/../../..")
 bin=${BIN:-${CARGO_TARGET_DIR:-$root/target}/debug} wall=$bin/launcher-wallpaper
 if [[ -z ${INSIDE:-} ]]; then
   [[ -x $wall && -x $bin/examples/testwin ]] || { echo "build it first, see above"; exit 1; }
-  sections=(${@:-pause hidden monitors shaders reload battery idle restore heavy change pointer provider page})
+  sections=(${@:-pause hidden monitors late shaders reload battery idle restore heavy change pointer provider page})
   tmp=$(mktemp -d) bad=0
   export BIN=$bin INSIDE=1 root here
   printf '%s\n' "${sections[@]}" | xargs -P "${AT_ONCE:-3}" -I{} bash -c '"$root/tools/nested" -t 60 -c "$here/nested.toml" -- "$here/nested.sh" {} > "'"$tmp"'/{}" 2>&1; echo $? > "'"$tmp"'/{}.code"'
@@ -83,6 +83,25 @@ wlr-randr --output VIRT-1 --transform 90; "$wall" set contour --output VIRT-1; s
 wlr-randr --output $out --scale 2; sleep 0.8; yes "another scale" '.screens[0]|(.logical==[960,540] and .buffer==[1920,1080])' '.screens[0]|"\(.logical) at \(.scale) is \(.buffer)"'
 umbriel msg output-disable VIRT-1; umbriel msg output-disable $out; sleep 0.4; yes "no monitor at all" '.screens==[]' '.screens|length'
 umbriel msg output-enable $out; sleep 1; moving "one is back"; stop ;;
+
+late)
+echo "== monitors come and go while a shader isn't ready"
+mkdir -p "$(dirname "$state")"
+# The number makes it another shader, so that the driver doesn't have it already.
+slow() { { cat "$root/crates/shader/shaders/earth.frag"; echo "float unused() { return $1.0; }"; } > "$shaders/mine.frag"; echo '{"all":{"shader":"mine"}}' > "$state"; }
+both='.screens|map("\(.output) \(.shader) instead: \(.instead)")|join(", ")'
+slow 1; start; umbriel output-create VIRT-1 1280x720@60
+until_is "one more while it compiles: ours on both" '[.screens[].instead]==[true,true]' "$both"; check "it is compiled once" "$(jq .trying.mine "$state") == 1" "$(jq -c .trying "$state")"
+until_is "then their own on both" '[.screens[]|[.shader,.instead]]==[["mine",false],["mine",false]] and .error==null' "$both"; sleep 0.7; picture own VIRT-1
+check "a picture on the new one" "$(magick "$HOME/own.png" -format '%k' info:) > 50" "$(magick "$HOME/own.png" -format '%k' info:) colours"; stop
+slow 2; start; until_is "ours on both again" '[.screens[].instead]==[true,true]' "$both"; umbriel output-destroy VIRT-1
+until_is "one is gone meanwhile" '[.screens[].output]==["HEADLESS-1"]' "$both"; until_is "then their own on the other" '[.screens[].instead]==[false] and .error==null' "$both"; stop
+echo 'void mainImage(out vec4 c, in vec2 p) { c = nothing; }' > "$shaders/mine.frag"; echo '{"all":{"shader":"mine"}}' > "$state"
+start; until_is "a broken one: ours" '[.screens[].instead]==[true]' "$both"; umbriel output-create VIRT-1 1280x720@60; until_is "also on one more" '[.screens[].instead]==[true,true]' "$both"
+umbriel output-destroy VIRT-1; until_is "that one is gone" '[.screens[]|[.output,.instead]]==[["HEADLESS-1",true]]' "$both"; sleep 0.5; picture ours
+check "still a picture on the other" "$(magick "$HOME/ours.png" -format '%k' info:) > 50" "$(magick "$HOME/ours.png" -format '%k' info:) colours"
+umbriel output-create VIRT-1 1280x720@60; until_is "and there again" '[.screens[].instead]==[true,true]' "$both"
+echo 'void mainImage(out vec4 c, in vec2 p) { c = vec4(0, 1, 0, 1); }' > "$shaders/mine.frag"; "$wall" set mine; until_is "repaired and chosen again: their own" '[.screens[].instead]==[false,false] and .error==null' "$both"; stop ;;
 
 shaders)
 echo "== shaders and settings"
