@@ -1,13 +1,13 @@
 id = "feeds"
 name = "Feeds"
-version = "1.0.0"
+version = "1.1.0"
 api = 1
 main = "main.js"
 about = "News from the websites you choose (RSS and Atom)"
 
 [[command]]
 name = "feeds"
-usage = "[add <address>]"
+usage = "[<words> | #tag | add <address> #tag | show <address> | open | read | import | export]"
 about = "What is new, and the websites you follow"
 
 [[timer]]
@@ -20,3 +20,4 @@ prefix = "f"
 [permissions]
 internet = { hosts = ["*"], why = "Reads the websites you add" }
 open = { why = "Opens an article in your browser" }
+notify = { why = "Tells you about new articles, only for the websites where you switch that on. Nothing is sent anywhere" }

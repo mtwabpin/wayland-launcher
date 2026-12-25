@@ -30,3 +30,4 @@ launcher-worker = { path = ".", features = ["testing"] }
 launcher-plugins = { workspace = true, features = ["testing"] }
 launcher-core.workspace = true
 async-channel.workspace = true
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
