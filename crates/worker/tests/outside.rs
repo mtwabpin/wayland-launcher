@@ -535,7 +535,8 @@ fn nothing_after_the_end() {
         wait("it works", || ["store", "agenda", "later", "page"].iter().all(|t| left(t) > 0));
         removes.text("plugin forget spin yes");
         assert_eq!(tables.map(left), [0; 8]);
-        runs.finished(run);
+        let running = |l: &Launcher| l.engine.log(Some(run + 1), 1).iter().any(|e| e.id == run && e.state == State::Running);
+        wait("it has ended", || !running(runs));
         assert_eq!(tables.map(left), [0; 8]);
         one.text("plugin reload");
         assert!(desk.numbers.lock().unwrap().is_empty());
