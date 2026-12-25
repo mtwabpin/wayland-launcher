@@ -195,3 +195,67 @@ fn forgotten_meanwhile() {
     assert_eq!(l.text("size"), "0");
     assert_eq!(l.text("count"), "0 ok");
 }
+
+/// The worker itself is in other hands, and says what no plugin can make it say. Nothing of that is stored, and it ends the run.
+#[test]
+fn a_worker_that_lies() {
+    use launcher_wire::{self as wire, pages};
+    use std::io::Write;
+    let dir = folder();
+    let program = dir.join("worker");
+    let l = Launcher::with(dir, Http::default(), program.clone(), Duration::from_secs(5));
+    l.install("liar", &commands(["go".to_string()].into_iter()), &[("main.lua", "")]);
+    let page = |n: u32| [&n.to_le_bytes()[..], &[7; pages::SIZE]].concat();
+    let head = |what: u8, version: u64, n: u32| [&[what][..], &version.to_le_bytes(), &n.to_le_bytes()].concat();
+    let turn = head(pages::TURN, 0, 0);
+    let keep = |version, count, all: &[Vec<u8>]| [head(pages::KEEP, version, count), all.concat()].concat();
+    let far = |n: u32| vec![turn.clone(), keep(0, pages::MOST, &[page(n)])];
+    let many = || [&[pages::WRITE][..], &vec![page(1); pages::TO_HOST].concat()].concat();
+    let cases: Vec<(&str, Vec<Vec<u8>>, bool)> = vec![
+        ("a page far away", far(4_000_000_000), true),
+        ("one behind the last", far(pages::MOST + 1), true),
+        ("page 0", far(0), true),
+        ("more pages than it says", vec![turn.clone(), keep(0, 1, &[page(1), page(2)])], true),
+        ("too long a file", vec![turn.clone(), keep(0, 4_000_000_000, &[page(1)])], true),
+        ("half a page", vec![turn.clone(), keep(0, 1, &[page(1)[..999].to_vec()])], true),
+        ("without a turn", vec![keep(0, 1, &[page(1)])], true),
+        ("nothing", vec![vec![]], true),
+        ("something else", vec![vec![99, 1, 2, 3]], true),
+        ("too short", vec![vec![pages::TURN, 1]], true),
+        // These get an answer, and still nothing is there.
+        ("another version", vec![turn.clone(), keep(u64::MAX, 1, &[page(1)])], false),
+        ("without an end", vec![turn.clone(), [&[pages::WRITE][..], &page(1)].concat()], false),
+        ("the same page again and again", vec![many()], false),
+    ];
+    for (what, says, ends) in cases {
+        let mut file = std::io::BufWriter::new(std::fs::File::create(l.dir.join("says")).unwrap());
+        let mut say = |kind, parts: &[&[u8]]| file.write_all(&wire::frame(kind, parts, wire::MAX_TO_HOST).unwrap()).unwrap();
+        say(wire::READY, &[]);
+        for _ in 0..if what.ends_with("again") { 70 } else { 1 } {
+            says.iter().for_each(|body| say(wire::PAGES, &[body]));
+        }
+        // After the plugin's file, and after the command.
+        (0..2).for_each(|_| say(wire::DONE, &[&[wire::DONE_OK], b"null"]));
+        drop(file);
+        let (cat, says) = (tool("cat"), l.dir.join("says"));
+        std::fs::write(&program, format!("#!/bin/sh\n{cat} {} >&3\nexec {cat} <&3 >/dev/null\n", says.display())).unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        if what == "a page far away" {
+            l.text("plugin allow liar");
+        }
+        let e = l.run("go");
+        match &e.state {
+            State::Failed(e) => assert!(ends && e.contains("wrong message"), "{what}: {e}"),
+            state => assert!(!ends && *state == State::Done, "{what}: {state:?}"),
+        }
+        let db = rusqlite::Connection::open(l.dir.join("launcher/plugins.sqlite")).unwrap();
+        let rows: i64 = db.query_row("SELECT (SELECT COUNT(*) FROM page) + (SELECT COUNT(*) FROM base)", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 0, "{what}");
+    }
+}
+
+/// Where a program of the system is.
+fn tool(name: &str) -> String {
+    let path = std::env::var_os("PATH").unwrap();
+    std::env::split_paths(&path).map(|p| p.join(name)).find(|p| p.exists()).unwrap().display().to_string()
+}
