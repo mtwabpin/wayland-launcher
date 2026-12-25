@@ -77,6 +77,15 @@ fn a_day_with_the_launcher() {
     let expected = [r#"Toggle { token: Some("t2") }"#, r#"Show { token: None, text: Some("fire fox") }"#, "Hide", "Reveal(SyncSender { .. })"];
     assert_eq!(home.events()[1..], expected);
 
+    // Started for a line: hidden, so that the line opens the window. Without --show nothing is started.
+    home.expect(&["run", "echo", "x"], 1, "isn't running");
+    let before = home.events().len();
+    let line = home.command(&["run", "--show", "--wait", "echo", "one"]).env("XDG_ACTIVATION_TOKEN", "t3").output().unwrap();
+    assert_eq!((line.status.code(), line.stdout), (Some(0), b"one\n".to_vec()));
+    assert_eq!(home.events()[before..], ["start [] token None launcher", "Reveal(SyncSender { .. })"]);
+    home.expect(&["status"], 0, "shown");
+    home.expect(&["quit"], 0, "");
+
     // Started by `show` with a text: the text arrives too.
     home.expect(&["show", "fire"], 0, "");
     home.expect(&["quit"], 0, "");
@@ -93,6 +102,7 @@ fn wrong_use_and_a_broken_window() {
     home.expect(&["version"], 0, env!("CARGO_PKG_VERSION"));
     fs::write(home.0.join("broken"), "").unwrap();
     home.expect(&["toggle"], 1, "no graphics card today");
+    home.expect(&["run", "--show", "echo", "x"], 1, "no graphics card today");
     fs::remove_file(home.1.join("launcher-ui")).unwrap();
     home.expect(&["toggle"], 1, "can't start launcher-ui");
     home.expect(&["start"], 1, "can't start launcher-ui");

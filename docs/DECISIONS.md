@@ -103,6 +103,7 @@ Choices made while building, one line each with the reason. The big ones (langua
   below the prompt, and Ctrl+O, Tab, Down or a click takes them. Otherwise a slow command could catch what is meant for another.
 - **`launcher run` is no press, only `launcher run --show` is, and only while the window is hidden:** a status bar may run a line every second,
   also while the user types a password. With `--show` it is a key of the compositor, or something that opens the window in plain sight.
+  So only that one starts a launcher that isn't running: a status bar would bring back what the user has ended.
 - **A page shows at most 1000 lines and 100,000 characters of text, code and grids,** 2000 in one line and 300 in a title or a cell, and says what
   was left out. The window lays out all text for each frame, so more than that would make it stand still. All charts of a page
   have 40,000 values together, as many as one chart can have: with fifty such charts, Escape took half a second and the window 287 MB.

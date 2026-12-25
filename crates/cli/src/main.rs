@@ -20,7 +20,8 @@ Usage: {} <command>
   show [text]         Show the window, with this text in the prompt
   hide                Hide the window
   run <line>          Run a line as if it had been typed
-      --show          and show the window. Its page gets the keyboard if the window was hidden
+      --show          and show the window. Its page gets the keyboard if the window was hidden.
+                      Starts the launcher when it isn't running
       --wait          and print its result
   status              Say whether it is running
   reload              Read the settings again
@@ -92,7 +93,15 @@ fn run() -> Result<(), End> {
             }
             let (line, token) = (rest.join(" "), token());
             let request = if show { Request::RunAndShow { line, wait, token } } else { Request::Run { line, wait, token } };
-            let answer = connect()?.ask(&request, (!wait).then_some(ANSWER)).map_err(failed).and_then(check)?;
+            let mut launcher = match Connection::open("") {
+                Err(Failure::NotRunning) if show => {
+                    // Hidden, so that this line opens the window and its page gets the keyboard.
+                    start(false)?;
+                    connect()?
+                }
+                there => there.map_err(failed)?,
+            };
+            let answer = launcher.ask(&request, (!wait).then_some(ANSWER)).map_err(failed).and_then(check)?;
             print(&answer.text)
         }
         "status" => {
@@ -171,7 +180,7 @@ fn open(request: Request, text: Option<String>) -> Result<(), End> {
         Err(Failure::NotRunning) => {}
         Err(e) => return Err(failed(e)),
     }
-    start()?;
+    start(true)?;
     match text {
         Some(_) => ask(&Request::Show { token: None, text }, ANSWER).map(drop),
         None => Ok(()),
@@ -185,8 +194,9 @@ fn window_program() -> PathBuf {
     beside.filter(|p| p.is_file()).unwrap_or_else(|| name.into())
 }
 
-/// Start the window program on its own, and wait until it listens or fails. It gets the activation token through the environment.
-fn start() -> Result<(), End> {
+/// Start the window program on its own, and wait until it listens or fails. If it shows itself, it gets the activation token through the
+/// environment.
+fn start(show: bool) -> Result<(), End> {
     let program = window_program();
     let log = paths::state().join("output.log");
     let _ = paths::private(&paths::state());
@@ -197,7 +207,12 @@ fn start() -> Result<(), End> {
     };
     let home = std::env::home_dir().filter(|h| h.is_dir()).unwrap_or_else(|| "/".into());
     let mut command = Command::new(&program);
-    command.arg("--show").stdin(Stdio::null()).stdout(out).stderr(err).current_dir(home);
+    command.stdin(Stdio::null()).stdout(out).stderr(err).current_dir(home);
+    if show {
+        command.arg("--show");
+    } else {
+        command.env_remove("XDG_ACTIVATION_TOKEN"); // The line has it, and it is good for one time only.
+    }
     // A session of its own: closing the terminal this came from doesn't end it. And no files that whoever called us had open, since they
     // could hold a lock for as long as the launcher runs. An old kernel can't do that, which is no reason not to start.
     // SAFETY: only calls that are allowed between fork and exec.

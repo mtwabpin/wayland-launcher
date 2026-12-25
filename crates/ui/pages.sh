@@ -218,6 +218,13 @@ outside() {
   hidden; "$bin/launcher" toggle; run --show; await 3 mapped; sleep 0.8; begin; finish; whole "nor --show right after the user has opened the window"
   hidden; run --show; await 3 mapped; sleep 1; shot outside-run
   say "but with the window hidden, --show opens it with the page, which has the keyboard" top outside-page outside-run
+
+  # Nothing is running. Who starts the launcher this way is gone at once, so it isn't ours to stop: it ends with `quit`, or with the compositor.
+  stop; pid=; run; sleep 0.5; say "without --show a line starts nothing" not "$bin/launcher" status
+  local from; from=$(date +%s%N); run --show; await 3 mapped; from=$((($(date +%s%N) - from) / 1000000)); sleep 1; shot outside-start
+  say "with it the launcher starts, and the page has the keyboard too: open after $from ms" top outside-page outside-start
+  "$bin/launcher" quit
+  from=$(date +%s%N); "$bin/launcher" toggle; await 3 mapped; echo "        (toggle starts it in $((($(date +%s%N) - from) / 1000000)) ms)"; "$bin/launcher" quit
 }
 
 unknown() {
