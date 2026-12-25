@@ -627,7 +627,7 @@ mod tests {
             vec![CommandInfo { name: format!("{}-switch", self.0), usage: "<setting>".into(), about: String::new() }]
         }
         fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
-            self.1.get().unwrap().upgrade().unwrap().set_setting(&call.args[0], call.args[1] == "on", Some(out))
+            self.1.get().unwrap().upgrade().unwrap().set_setting(&call.args[0], call.args[1] == "on", crate::By::Command(out))
         }
     }
 
@@ -660,13 +660,13 @@ mod tests {
         assert_eq!((engine.config().clipboard, own.2.lock().unwrap().last()), (true, Some(&true)), "everybody knows when it returns");
 
         // From a page, and the way back.
-        engine.set_setting("wallpaper.idle", 60, None).unwrap();
-        engine.set_setting("searches.gh", "https://a.example/%s", None).unwrap();
-        engine.set_setting("calendar.sources", vec!["~/a.ics"], None).unwrap();
+        engine.set_setting("wallpaper.idle", 60, crate::By::Page).unwrap();
+        engine.set_setting("searches.gh", "https://a.example/%s", crate::By::Page).unwrap();
+        engine.set_setting("calendar.sources", vec!["~/a.ics"], crate::By::Page).unwrap();
         let c = engine.config();
         assert_eq!((c.wallpaper.idle, c.searches.len(), c.calendar.sources.len()), (60, 4, 1));
         for name in ["wallpaper.idle", "searches.gh", "calendar.sources"] {
-            engine.set_setting(name, Value::Null, None).unwrap();
+            engine.set_setting(name, Value::Null, crate::By::Page).unwrap();
         }
         let c = engine.config();
         assert_eq!((c.wallpaper.idle, c.searches.len(), c.calendar.sources.len()), (300, 3, 0));
@@ -678,7 +678,7 @@ mod tests {
             ("searches.a b", "https://a.example/%s".into(), "can't be the name"),
             ("commands_off", vec!["config"].into(), "without help, config"),
         ] {
-            let e = engine.set_setting(name, value, None).unwrap_err();
+            let e = engine.set_setting(name, value, crate::By::Page).unwrap_err();
             assert!(e.contains(part), "{name}: {e}");
         }
 
@@ -687,15 +687,15 @@ mod tests {
         until("off", || !engine.config().clipboard);
         write(&dir, "clipboard = fasle");
         until("a mistake", || commands.0.state.lock().unwrap().loaded.problems.len() == 1);
-        assert!(engine.set_setting("clipboard", true, None).unwrap_err().contains("stays off, because there is a mistake"));
+        assert!(engine.set_setting("clipboard", true, crate::By::Page).unwrap_err().contains("stays off, because there is a mistake"));
 
         // A command that is off is nobody's, not even another one's with the same name.
         let known = |name: &str| engine.commands().iter().any(|c| c.name == name);
         assert!(known("timer") && known("theme"));
-        engine.set_setting("commands_off", vec!["timer", "theme"], None).unwrap();
+        engine.set_setting("commands_off", vec!["timer", "theme"], crate::By::Page).unwrap();
         assert!(!known("timer") && !known("theme") && known("config"));
         assert!(matches!(from("timer 5m", crate::Source::User), State::Failed(_)));
-        engine.set_setting("commands_off", Value::Null, None).unwrap();
+        engine.set_setting("commands_off", Value::Null, crate::By::Page).unwrap();
         assert!(known("timer"));
     }
 

@@ -317,6 +317,7 @@ fn searches_the_web_last_and_only_when_asked() {
     for (line, source, part) in [
         ("wiki", launcher_core::Source::User, "hat to search for: wiki"),
         ("wiki cats", launcher_core::Source::Timer, "not a plugin"),
+        ("open https://a.example/?q=cats", launcher_core::Source::Timer, "not a plugin"),
         ("web cats", launcher_core::Source::Plugin { id: "x".into(), why: String::new() }, "not a plugin"),
     ] {
         let id = engine.submit_from(line, source).unwrap();

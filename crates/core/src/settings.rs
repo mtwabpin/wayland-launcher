@@ -19,6 +19,9 @@ use toml::de::{DeTable, DeValue};
 pub const FILE: &str = "config.toml";
 const THEMES: &str = "themes";
 const CHOSEN: &str = "chosen.json";
+/// More than anybody has, in a backup that somebody else may have written.
+const MOST_SETTINGS: usize = 1000;
+const MOST_ALIASES: usize = 5000;
 
 /// Where settings come from: folders with a `config.toml`, the later ones win.
 pub struct Settings {
@@ -56,12 +59,14 @@ pub struct Loaded {
 ///     "wallpaper.idle": { "value": 60, "instead_of": 300 },
 ///     "searches.gh": { "value": "https://github.com/search?q=%s", "instead_of": null }
 ///   },
+///   "theme": { "name": "nord", "instead_of": null },
 ///   "aliases": { "gs": "$ git status" },
 ///   "notice": 1234
 /// }
 /// ```
 /// - `settings`: by the names in `keys::KEYS`, and "searches." with the user's name for it. `value` is what config.toml would have, as `check` returned
 ///   it: true, 5, 0.5, "text" or ["a", "b"]. `instead_of` is what config.toml said then, null if nothing.
+/// - `theme`: the one of `settings` again, only for a launcher from before there were others. Whoever writes this file in another way can leave it out.
 /// - `aliases`: only those that were made with the command. They come before those in config.toml.
 /// - `notice`: an entry in the log of this computer, so it means nothing anywhere else.
 ///
@@ -69,8 +74,7 @@ pub struct Loaded {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Chosen {
-    /// Before there were others. Now it is one of the settings.
-    #[serde(skip_serializing)]
+    /// The one in `settings` once more, as drop 7 and older ones know it. It counts only when `settings` has none.
     theme: Option<ChosenTheme>,
     settings: BTreeMap<String, Choice>,
     aliases: BTreeMap<String, String>,
@@ -85,7 +89,7 @@ pub struct Choice {
     pub instead_of: Option<Value>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct ChosenTheme {
     name: String,
     instead_of: Option<String>,
@@ -186,6 +190,10 @@ impl Settings {
         let _one_at_a_time = lock(&self.saving);
         let mut chosen = self.chosen();
         change(&mut chosen);
+        chosen.theme = chosen.settings.get("theme").and_then(|c| {
+            let text = |v: &Value| v.as_str().map(String::from);
+            Some(ChosenTheme { name: text(&c.value)?, instead_of: c.instead_of.as_ref().and_then(text) })
+        });
         let (file, new) = (self.state.join(CHOSEN), self.state.join(format!("{CHOSEN}.new")));
         let text = serde_json::to_string_pretty(&chosen).expect("plain data");
         let save = || {
@@ -199,16 +207,54 @@ impl Settings {
     /// Set these settings, each as `check` returned it, or let the files decide again with None. The way back is the same call with what it returns.
     pub fn choose_settings(&self, new: Vec<(String, Option<Choice>)>) -> Result<Vec<(String, Option<Choice>)>, String> {
         let mut before = vec![];
-        self.choose(|c| {
-            for (name, choice) in new {
-                let old = match choice {
-                    Some(choice) => c.settings.insert(name.clone(), choice),
-                    None => c.settings.remove(&name),
-                };
-                before.push((name, old));
+        self.choose(|c| before = put_settings(c, new))?;
+        Ok(before)
+    }
+
+    /// For a backup that comes back: settings and aliases in one write, all of them or none. `aliases` take the place of all that the user made with the
+    /// command, and None leaves those. The answer is what was there before, for the way back with the same call.
+    ///
+    /// Each value has to fit as if it had been typed, and what is `never_restored` fails the whole call. `instead_of` has to be what config.toml says on
+    /// this computer (`Loaded::in_file`), or the value doesn't count.
+    #[allow(dead_code)] // For the backup, saved.rs.
+    #[allow(clippy::type_complexity)]
+    pub fn choose_all(
+        &self,
+        mut settings: Vec<(String, Option<Choice>)>,
+        aliases: Option<BTreeMap<String, String>>,
+    ) -> Result<(Vec<(String, Option<Choice>)>, Option<BTreeMap<String, String>>), String> {
+        let themes = self.read().themes;
+        let mut names = BTreeSet::new();
+        for (name, choice) in &mut settings {
+            if keys::find(name).is_none() && !name.starts_with("searches.") {
+                return Err(format!("there is no setting “{}”", short(name)));
             }
+            if keys::never_restored(name) {
+                return Err(format!("“{name}” never comes back by itself: only you can switch it on"));
+            }
+            if !names.insert(name.clone()) || names.len() > MOST_SETTINGS {
+                return Err("there are too many settings in it, or one of them twice".into());
+            }
+            if let Some(Choice { value, .. }) = choice {
+                let written = value.to_string();
+                *value = check(name, value.take(), &themes, &written)?;
+            }
+        }
+        for (name, line) in aliases.iter().flatten() {
+            // As if they had been typed: a line can't have these signs, and nobody would see them.
+            if name.len() > 100 || line.len() > 10_000 || format!("{name}{line}").contains(char::is_control) {
+                return Err(format!("the alias “{}” is too long, or has signs in it that can't be seen", short(name)));
+            }
+            parse::alias(name, line)?;
+        }
+        if aliases.as_ref().is_some_and(|all| all.len() > MOST_ALIASES) {
+            return Err(format!("there are more than {MOST_ALIASES} aliases"));
+        }
+        let mut before = (vec![], None);
+        self.choose(|c| {
+            before.0 = put_settings(c, settings);
+            before.1 = aliases.map(|new| std::mem::replace(&mut c.aliases, new));
         })?;
-        before.reverse();
         Ok(before)
     }
 
@@ -227,6 +273,20 @@ impl Settings {
     pub fn set_notice(&self, id: Option<EntryId>) -> Result<(), String> {
         self.choose(|c| c.notice = id)
     }
+}
+
+/// The answer is what was there before, in the order for the way back.
+fn put_settings(chosen: &mut Chosen, new: Vec<(String, Option<Choice>)>) -> Vec<(String, Option<Choice>)> {
+    let mut put = |(name, choice): (String, Option<Choice>)| {
+        let old = match choice {
+            Some(choice) => chosen.settings.insert(name.clone(), choice),
+            None => chosen.settings.remove(&name),
+        };
+        (name, old)
+    };
+    let mut before: Vec<_> = new.into_iter().map(&mut put).collect();
+    before.reverse();
+    before
 }
 
 fn read(path: &Path, problems: &mut Vec<String>) -> Option<String> {
@@ -718,6 +778,54 @@ mod tests {
     }
 
     #[test]
+    fn all_or_nothing() {
+        let p = Place::new();
+        let s = p.settings();
+        let choice = |value: Value| Some(Choice { value, instead_of: None });
+        let of = |all: &[(&str, &str)]| Some(all.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<BTreeMap<_, _>>());
+        s.choose_alias("a", Some("help")).unwrap();
+        s.choose_settings(vec![("glass".into(), choice(0.3.into()))]).unwrap();
+        let first = s.read();
+        // What doesn't fit, in the company of something that does.
+        for (name, value, alias, part) in [
+            ("results", Value::from(500), ("b", "help"), "from 1 to 50"),
+            ("nonsense", 1.into(), ("b", "help"), "no setting"),
+            ("clipboard", true.into(), ("b", "help"), "only you"),
+            ("assistant.model", "big".into(), ("b", "help"), "only you"),
+            ("results", 9.into(), ("b b", "help"), "can't be the name"),
+            ("results", 9.into(), ("b", "help \u{1b}[2J"), "can't be seen"),
+            ("glass", 0.5.into(), ("b", "help"), "twice"),
+        ] {
+            let settings = vec![("glass".into(), choice(0.9.into())), (name.into(), choice(value))];
+            let e = s.choose_all(settings, of(&[("c", "help"), alias])).unwrap_err();
+            assert!(e.contains(part), "{name}: {e}");
+            assert_eq!(s.read(), first, "{name}");
+        }
+        assert!(s.choose_all(vec![("plugins".into(), None)], None).is_err());
+        // Everything at once, and back again.
+        let settings = vec![
+            ("glass".into(), None),
+            ("web_search".into(), choice("brave".into())),
+            ("searches.gh".into(), choice("https://a.example/%s".into())),
+        ];
+        let (settings, aliases) = s.choose_all(settings, of(&[("b", "$ ls")])).unwrap();
+        let l = s.read();
+        assert_eq!((l.config.glass, l.config.web_search.contains("brave"), l.config.searches.len()), (0.14, true, 4));
+        assert_eq!(l.own_aliases, of(&[("b", "$ ls")]).unwrap());
+        s.choose_all(settings, aliases).unwrap();
+        assert_eq!(s.read(), first);
+        // Every setting is one of three kinds for the backup.
+        let count = |f: fn(&str) -> bool| keys::KEYS.iter().filter(|k| f(k.name)).count();
+        assert_eq!((count(keys::careful), count(keys::never_restored)), (5, 11));
+        for name in
+            ["plugins", "clipboard", "catalogues", "notifications.mute", "screen_time.on", "codes", "assistant.model", "from the future"]
+        {
+            assert!(keys::never_restored(name) && !keys::careful(name), "{name}");
+        }
+        assert!(!keys::never_restored("aliases") && !keys::never_restored("searches.x") && !keys::never_restored("theme"));
+    }
+
+    #[test]
     fn mistakes_leave_the_rest() {
         let l = Place::new().read(
             "glas = 0.5\nglass = 'lots'\nresults = 7\n\nresults = 9\n[aliases]\n\"a b\" = 'x'\nok = 'y'\nbad = 'y |'\nn = 3\n\
@@ -830,6 +938,35 @@ mod tests {
         fs::write(p.0.0.join("state/chosen.json"), r#"{"theme":{"name":"nord","instead_of":"gruvbox"},"aliases":{"b":"c"}}"#).unwrap();
         let l = s.read();
         assert_eq!((l.config.theme.name.as_str(), l.config.aliases["b"].as_str()), ("nord", "c"));
+        // From drop 7 to this one, back, and here again, with what each of them writes.
+        #[derive(Serialize, Deserialize)]
+        struct Old {
+            theme: Option<ChosenTheme>,
+            aliases: BTreeMap<String, String>,
+            notice: Option<EntryId>,
+        }
+        let file = p.0.0.join("state/chosen.json");
+        s.choose_alias("d", Some("e")).unwrap();
+        let mut old: Old = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert!(
+            old.theme.as_ref().is_some_and(|t| t.name == "nord" && t.instead_of.as_deref() == Some("gruvbox")) && old.aliases.len() == 2
+        );
+        choose("theme", "rose-pine".into(), Some("gruvbox".into()));
+        old = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(old.theme.as_ref().unwrap().name, "rose-pine");
+        old.theme.as_mut().unwrap().name = "gruvbox-light".into();
+        fs::write(&file, serde_json::to_string_pretty(&old).unwrap()).unwrap();
+        assert_eq!(s.read().config.theme.name, "gruvbox-light");
+        s.choose_settings(vec![("theme".into(), None)]).unwrap();
+        old = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert!(old.theme.is_none() && s.read().config.theme.name == "gruvbox");
+        fs::write(
+            &file,
+            r#"{"theme":{"name":"nord","instead_of":"gruvbox"},"settings":{"theme":{"value":"rose-pine","instead_of":"gruvbox"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(s.read().config.theme.name, "rose-pine", "the newer form wins");
+        choose("theme", "nord".into(), Some("gruvbox".into()));
         choose("results", 5000.into(), None);
         choose("nonsense", 1.into(), None);
         let l = s.read();
