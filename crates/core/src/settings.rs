@@ -707,7 +707,7 @@ mod tests {
     /// One right and some wrong values for each setting. A new one that isn't here fails the test.
     #[test]
     fn every_setting() {
-        let p = Place::new();
+        let (p, mut tested) = (Place::new(), 0);
         for (name, right, wrong) in [
             ("theme", "'nord'", &["'none'", "1"][..]),
             ("glass", "0.5", &["1.1", "-0.1", "nan", "'x'"]),
@@ -763,8 +763,8 @@ mod tests {
                 assert_eq!(key.get(&mut l.config.clone()), expected, "{name} = {wrong}");
             }
             s.choose_settings(vec![(name.into(), None)]).unwrap();
+            tested += 1;
         }
-        let tested = 33;
         assert_eq!(keys::KEYS.len(), tested, "a setting is missing in this test");
     }
 
