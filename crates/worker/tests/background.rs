@@ -1,9 +1,11 @@
 //! Timers, events, saving, and what happens to a plugin that keeps failing.
 mod common;
-use common::{Launcher, folder, write};
+use common::{Launcher, Web, folder, wait, write};
 use launcher_core::config::Config;
 use launcher_core::{Entry, Event, Source, State};
 use launcher_plugins::Http;
+use launcher_plugins::testing::{Limit, alone};
+use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 
 /// The next finished entry that a plugin made by itself.
@@ -175,4 +177,28 @@ fn switched_off_while_running() {
     // And on again.
     l.engine.set_config(Config::default());
     assert_eq!(l.text("fine"), "fine");
+}
+
+/// Nothing can be saved, not even when a timer ran last. It must not be due again at once.
+#[test]
+fn a_timer_on_a_full_disk() {
+    if !alone("a_timer_on_a_full_disk") {
+        return;
+    }
+    let (web, http) = Web::start("ok");
+    let l = Launcher::new(folder(), http);
+    let toml = "[[timer]]\nname = 'fetch'\nevery = '30m'\n[permissions.internet]\nhosts = ['api.example.org']\nwhy = 'x'\n";
+    l.install("clock", toml, &[("main.lua", "timer('fetch', function() http.get('https://api.example.org/now') error('boom') end)")]);
+    // The disk is full from the middle of the first run on.
+    web.hold.store(true, SeqCst);
+    l.text("plugin allow clock");
+    wait("the timer never ran", || web.count("/now") == 1);
+    let _full = Limit::full_disk();
+    web.hold.store(false, SeqCst);
+    assert!(matches!(by_itself(&l).1.state, State::Failed(t) if t.contains("boom")));
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(web.count("/now"), 1, "“every 30 min” ran again and again");
+    quiet(&l);
+    let error = l.error("plugin disable clock");
+    assert!(error.starts_with("The plugin database: "), "the test itself doesn't work here: {error}");
 }

@@ -33,6 +33,8 @@ struct Jobs {
     waiting: VecDeque<Job>,
     running: Vec<Job>,
     retry: HashMap<Job, i64>,
+    /// When each timer ran last. The database has it too, but not when the disk is full, and then the timer would be due again at once.
+    last: HashMap<Job, i64>,
 }
 
 impl Jobs {
@@ -93,7 +95,10 @@ impl Background {
     /// Queue the timers that are due. Returns when the next one is.
     fn timers(&self, now: i64) -> Option<i64> {
         let mut next: Option<i64> = None;
-        for p in self.host.plugins() {
+        let plugins = self.host.plugins();
+        // Without those that are gone. One that comes later with the same id starts anew.
+        self.jobs.lock().unwrap().last.retain(|job, _| plugins.iter().any(|p| p.id == job.plugin && p.ready().is_ok()));
+        for p in plugins {
             let Ok(m) = p.ready() else { continue };
             for t in &m.timers {
                 let job = Job { plugin: p.id.clone(), kind: "timer", name: t.name.clone() };
@@ -101,12 +106,12 @@ impl Background {
                 if jobs.running.contains(&job) {
                     continue; // Its end wakes this thread.
                 }
-                let last = match (self.host.db.last_run(&p.id, &t.name), t.when) {
+                let last = match (jobs.last.get(&job).copied().or_else(|| self.host.db.last_run(&p.id, &t.name)), t.when) {
                     (Some(last), _) if last <= now => Some(last),
                     (None, When::Every(_)) => None,
                     // New, or the clock was set back: count from now.
                     _ => {
-                        self.host.db.ran(&p.id, &t.name, now);
+                        self.ran(&mut jobs, &job, now);
                         Some(now)
                     }
                 };
@@ -185,8 +190,13 @@ impl Background {
             jobs.retry.insert(job.clone(), began + RETRY);
         } else {
             jobs.retry.remove(job);
-            self.host.db.ran(&job.plugin, &job.name, began);
+            self.ran(&mut jobs, job, began);
         }
+    }
+
+    fn ran(&self, jobs: &mut Jobs, timer: &Job, at: i64) {
+        self.host.db.ran(&timer.plugin, &timer.name, at);
+        jobs.last.insert(timer.clone(), at);
     }
 
     /// Somebody saved something in these folders.
@@ -330,6 +340,49 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::Db;
+    use crate::{Http, User};
+
+    /// What is in memory is newer than what a full disk kept, also after the clock was set back.
+    #[test]
+    fn when_a_timer_ran_last() {
+        let dir = std::env::temp_dir().join(format!("last-run-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("clock")).unwrap();
+        let toml = "id = 'clock'\nname = 'Clock'\nversion = '1'\napi = 1\nmain = 'main.lua'\n[[timer]]\nname = 'fetch'\nevery = '30m'\n";
+        std::fs::write(dir.join("clock/plugin.toml"), toml).unwrap();
+        let (db, work) = (Db::open(None).unwrap(), Duration::from_secs(1));
+        let host = Arc::new(Host::new(dir.clone(), None, vec![], User::default(), db, Http::default(), Path::new("/nowhere"), work).unwrap());
+        host.switch(true);
+        let allow = || host.decide(&host.plugin("clock").unwrap(), |c| (c.on, c.agreed) = (true, Some(Default::default()))).unwrap();
+        allow();
+        let (b, job) = (Background::new(host.clone()), Job { plugin: "clock".into(), kind: "timer", name: "fetch".into() });
+        let due = |now| {
+            let next = b.timers(now);
+            let waits = b.jobs.lock().unwrap().waiting.pop_front().is_some();
+            assert_ne!(next.is_some(), waits);
+            next
+        };
+        let forgets = |at| host.db.ran("clock", "fetch", at);
+        assert_eq!(due(10_000), None);
+        b.ended(&job, 10_000, false);
+        forgets(1000);
+        assert_eq!([due(10_001), due(11_799), due(11_800)], [Some(11_800), Some(11_800), None]);
+        b.ended(&job, 11_800, false);
+        // Set back by some hours: it counts from then on.
+        forgets(11_800);
+        assert_eq!(due(5000), Some(6800));
+        forgets(11_800);
+        assert_eq!([due(5060), due(6800)], [Some(6800), None]);
+
+        // Another one with this id has never run.
+        host.forget("clock").unwrap();
+        host.reload();
+        assert_eq!(b.timers(6800), None);
+        assert!(b.jobs.lock().unwrap().last.is_empty());
+        allow();
+        assert_eq!(due(6801), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn daily_times() {
