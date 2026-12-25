@@ -12,8 +12,9 @@ fi
 planted=$HOME/planted docs="$HOME/Documents/Taxes 2025" state=$XDG_STATE_HOME/launcher
 mkdir -p "$planted"/{data/applications,data/mime,bin} "$docs/old" "$HOME/Pictures" "$HOME/elsewhere"
 touch "$docs/tax return.txt" "$docs/old/letter to the tax office.txt" "$HOME/Pictures/Tax receipt.txt" "$HOME/elsewhere/tax outside.txt" "$docs/.tax-hidden"
-printf '50:text/plain:*.txt\n' > "$planted/data/mime/globs2"
-printf '[Desktop Entry]\nType=Application\nName=Viewer\nIcon=none\nExec=planted-viewer %%f\nMimeType=text/plain;\n' > "$planted/data/applications/viewer.desktop"
+printf '#!/bin/sh\ntouch %q\n' "$planted/ran" > "$docs/script zebra.sh"; cp "$docs/script zebra.sh" "$docs/setup zebra.exe"; printf '\177ELF\0' > "$docs/tool zebra.AppImage"; chmod +x "$docs"/*zebra*
+printf '50:text/plain:*.txt\n50:application/x-shellscript:*.sh\n50:application/vnd.appimage:*.AppImage\n' > "$planted/data/mime/globs2"
+printf '[Desktop Entry]\nType=Application\nName=Viewer\nIcon=none\nExec=planted-viewer %%f\nMimeType=text/plain;inode/directory;\n' > "$planted/data/applications/viewer.desktop"
 printf '#!%s\nprintf "%%s\\n" "$@" > %q\n' "$(command -v bash)" "$planted/args" > "$planted/bin/planted-viewer"; chmod +x "$planted/bin/planted-viewer"
 export PATH="$planted/bin:$bin:$PATH" XDG_DATA_DIRS="$planted/data"
 failed=0
@@ -29,13 +30,20 @@ ok "starts" "launcher toggle && until_ 'launcher status | grep -q shown'"; sleep
 wtype tax; picture 1-ordinary-search-without-files
 wtype -k Escape; sleep 0.2; wtype 'find tax'; picture 2-find-tax
 wtype -k Return
-ok "Enter opens the best one with its app" "until_ '[[ -s $planted/args ]]' && grep -qix -- '.*/tax re.*\.txt' $planted/args"
+ok "Enter opens the best one, a folder" "until_ '[[ -s $planted/args ]]' && grep -qx -- '.*/Documents/Taxes 2025' $planted/args"
+again; rm "$planted/args"; wtype 'find return'; sleep 0.4; wtype -k Return
+ok "Enter opens a file with its app" "until_ '[[ -s $planted/args ]]' && grep -qx -- '.*/tax return.txt' $planted/args"
 ok "the window hides" "until_ 'launcher status | grep -q hidden'"
-again; wtype 'find letter'; sleep 0.4; wtype -k Right; picture 3-what-else-can-be-done
+again; rm "$planted/args"; wtype 'find script zebra'; sleep 0.4; wtype -k Return
+ok "a script opens in the editor" "until_ '[[ -s $planted/args ]]' && grep -qx -- '.*/script zebra.sh' $planted/args"
+again; rm "$planted/args"; wtype 'find tool zebra'; sleep 0.4; wtype -k Return; picture 6-a-program-is-not-started
+ok "a program doesn't open, and the window stays" "launcher status | grep -q shown && [[ ! -e $planted/args ]]"
+ok "nothing was run" "[[ ! -e $planted/ran ]]"
+wtype -k Escape; again; wtype 'find letter'; sleep 0.4; wtype -k Right; picture 3-what-else-can-be-done
 again; wtype find; picture 4-find-alone; wtype -k Return; sleep 0.3; picture 5-where-it-looks
 launcher run --wait '$ echo kept' > /dev/null
 ok "it can quit" "launcher quit"; sleep 0.5
 ok "an ordinary line is on the disk" "grep -rqa 'echo kept' '$state'"
-ok "no name and no typed word is" "! grep -rqai 'tax\|letter' '$state' '$XDG_CACHE_HOME'"
+ok "no name and no typed word is" "! grep -rqai 'tax\|letter\|zebra' '$state' '$XDG_CACHE_HOME'"
 ok "it says nothing bad" "[[ ! -s $state/output.log ]]"; cat "$state/output.log" 2> /dev/null
 exit $failed

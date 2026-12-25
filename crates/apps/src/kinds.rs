@@ -14,8 +14,21 @@ pub struct Kinds {
 }
 
 pub const FOLDER: &str = "inode/directory";
-const TEXT: &str = "text/plain";
+pub const TEXT: &str = "text/plain";
 const UNKNOWN: &str = "application/octet-stream";
+
+/// Kinds that run when their app opens them. The tables put most scripts and programs under the first one.
+const RUNS: [&str; 23] = [
+    "application/x-executable", "application/x-pie-executable", "application/x-sharedlib", "application/x-desktop", "application/x-shellscript", "application/x-sh",
+    "application/vnd.appimage", "application/x-iso9660-appimage", "application/java-archive", "application/x-java-archive", "application/x-java-jnlp-file",
+    "application/x-msdownload", "application/x-ms-dos-executable", "application/x-dosexec", "application/vnd.microsoft.portable-executable", "application/x-msi",
+    "application/x-bat", "application/x-ms-shortcut", "application/x-mswinurl", "application/x-powershell", "application/hta", "text/vbscript", "text/x-ms-regedit",
+];
+/// The same by the end of the name, for those that the tables don't know, or call something of their own.
+const ENDS: [&str; 26] = [
+    "desktop", "sh", "run", "appimage", "jar", "jnlp", "exe", "com", "scr", "pif", "cpl", "msi", "msp", "bat", "cmd", "lnk", "url", "ps1", "vbs", "vbe", "jse", "wsf",
+    "wsh", "hta", "reg", "gadget",
+];
 
 impl Kinds {
     pub fn read(env: &Env) -> Kinds {
@@ -65,6 +78,20 @@ impl Kinds {
         }
         out
     }
+}
+
+/// Whether this could start something. `family` is what `Kinds::family` says, `marked` whether the file may be run.
+pub fn is_program(path: &Path, family: &[String], marked: bool) -> bool {
+    let end = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    let unknown = [UNKNOWN, TEXT].contains(&family[0].as_str());
+    let looks = || file::start(path, 4).is_ok_and(|b| b.starts_with(b"\x7fELF") || b.starts_with(b"MZ") || b.starts_with(b"#!"));
+    // On some disks every file may be run, a photo too, so that alone only counts when nothing else is known.
+    ENDS.contains(&end.as_str()) || family.iter().any(|k| RUNS.contains(&k.as_str())) || (unknown && (marked || looks()))
+}
+
+/// Whether an editor can show it.
+pub fn is_text(path: &Path, family: &[String]) -> bool {
+    family.iter().any(|k| k == TEXT) || looks_like_text(path)
 }
 
 /// `*`, `?` and `[0-9]`, as in a shell.

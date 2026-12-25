@@ -228,7 +228,7 @@ impl Provider for Files {
         let names = |folders: &[PathBuf]| folders.iter().map(|f| title(self.0.places.short(f).as_bytes())).collect::<Vec<_>>().join(", ");
         let again = || Action::Fill(query.text.clone());
         if text.is_empty() {
-            let about = note("find", "Type a part of a name".into(), format!("Looks in {}. Enter: how to change that", names(&self.0.folders())), SCORE, Action::Run(NAME.into()));
+            let about = note("find", "Type a part of a name".into(), format!("Enter says how to change where it looks: {}", names(&self.0.folders())), SCORE, Action::Run(NAME.into()));
             return vec![about];
         }
         let Some(index) = index else {
@@ -337,7 +337,7 @@ mod tests {
         assert!(files.0.state().reading.is_none() && files.0.state().index.is_none());
         let row = files.search(&Query::new(" find")).remove(0);
         assert_eq!((row.action, row.choice, row.kind), (Action::Run("find".into()), Choice::ByHand, Kind::Command));
-        assert!(row.subtitle.starts_with("Looks in ~/Documents, ~/Downloads, "), "{}", row.subtitle);
+        assert!(row.subtitle.ends_with(": ~/Documents, ~/Downloads, ~/Pictures, ~/Music, ~/Videos, ~/Desktop"), "{}", row.subtitle);
         settle(&files);
         assert_eq!(titles(&files, "find tax"), ["tax.pdf"]);
         assert!(titles(&files, "tax").is_empty(), "an ordinary search never shows it");

@@ -16,7 +16,7 @@ pub fn open_url(url: &str, token: Option<&str>) -> Result<(), String> {
 pub fn open(env: &Env, terminal: &[String], token: Option<&str>, url: &str) -> Result<(), String> {
     let kind = check(url)?;
     let apps = desktop::load(&desktop::find(&data_dirs(env)), &Session::new(env));
-    let browser = choose(&defaults(env), &apps, kind).ok_or("this link can't be opened: no browser is installed")?;
+    let browser = choose(&defaults(env), &apps, kind, |_| true).ok_or("this link can't be opened: no browser is installed")?;
     crate::start_app(env, terminal, browser, &browser.exec, Some(Opens::Link(url)), token).map_err(|why| format!("{} couldn't open the link: {why}", browser.name))
 }
 
@@ -59,22 +59,23 @@ pub fn defaults(env: &Env) -> Vec<String> {
     lists(env).into_iter().filter_map(|f| file::read(&f).ok()).collect()
 }
 
-/// The default app for a kind of file or link, or else one that says it can open it.
-pub fn choose<'a>(defaults: &[String], apps: &'a [App], kind: &str) -> Option<&'a App> {
+/// The default app for a kind of file or link, or else one that says it can open it. Only among those that `may`.
+pub fn choose<'a>(defaults: &[String], apps: &'a [App], kind: &str, may: impl Fn(&App) -> bool) -> Option<&'a App> {
+    let named = |id: &String| apps.iter().find(|a| a.id == *id && may(a));
     let mut removed = HashSet::new();
     let mut added = vec![];
     for file in defaults {
         let groups = groups(file);
         let ids = |group: &str| groups.get(group).and_then(|g| g.get(kind)).map_or(vec![], |ids| list(ids));
-        if let Some(app) = ids("Default Applications").iter().find_map(|id| apps.iter().find(|a| a.id == *id)) {
+        if let Some(app) = ids("Default Applications").iter().find_map(named) {
             return Some(app);
         }
         // What an earlier file adds stays, even if a later one removes it.
         added.extend(ids("Added Associations").into_iter().filter(|id| !removed.contains(id)));
         removed.extend(ids("Removed Associations"));
     }
-    let added = added.iter().find_map(|id| apps.iter().find(|a| a.id == *id));
-    added.or_else(|| apps.iter().find(|a| a.types.iter().any(|m| m == kind) && !removed.contains(&a.id)))
+    let added = added.iter().find_map(named);
+    added.or_else(|| apps.iter().find(|a| a.types.iter().any(|m| m == kind) && !removed.contains(&a.id) && may(a)))
 }
 
 /// The most important first. A file for one desktop comes before the common one in each folder.
