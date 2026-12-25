@@ -554,7 +554,7 @@ impl Db {
     pub fn to_keyring(&self, plugin: &str, name: &str) -> Result<(), String> {
         self.lock().execute("INSERT OR REPLACE INTO keyring VALUES (?1, ?2)", [plugin, name]).map_err(text).map(drop)
     }
-    pub fn from_keyring(&self, plugin: &str, name: &str) -> Result<(), String> {
+    pub fn gone_from_keyring(&self, plugin: &str, name: &str) -> Result<(), String> {
         self.lock().execute("DELETE FROM keyring WHERE plugin = ?1 AND name = ?2", [plugin, name]).map_err(text).map(drop)
     }
     /// Answers that came with a key.
