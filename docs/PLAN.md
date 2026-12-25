@@ -220,6 +220,8 @@ control, Nix. All start at once, whatever milestone they belong to. The interfac
 | `drop-3` | Pages, desktop control and the wallpaper page. Plugins are off |
 | `drop-4` | Plugins on, the wallpaper gallery with ready-made pictures. `drop-4.1`: what is typed by mistake isn't saved |
 | `drop-5` | Finding files. Desktop control came earlier, with `drop-3` |
+| `drop-6` | Android's `.agsl` shaders, such as Kolahal's, open directly |
+| `drop-7` | What the [review of the architecture](ARCHITECTURE-REVIEW.md) found: faults first, then easier reading |
 
 ## 9. Testing
 - Core parsers: unit tests, plus random input for the prompt, pipes and manifests.

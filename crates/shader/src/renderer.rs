@@ -720,7 +720,6 @@ fn insert_after(text: &str, at: usize, code: &str) -> String {
     format!("{}\n{code}\n#line {next}{}", &text[..end], &text[end..])
 }
 
-/// Turns the driver's `0:12(5): error: ...` into `file:12:5: ...` with the line under it.
 /// The trial only knows the translation, so an error of it shows lines from there. Shows those of the file instead.
 fn in_the_file(source: &Source, error: &str) -> String {
     let (lines, place, mut line) = (source.text.lines().collect::<Vec<_>>(), format!("  {}:", source.name), None);
@@ -735,6 +734,7 @@ fn in_the_file(source: &Source, error: &str) -> String {
     each.collect::<Vec<_>>().join("\n")
 }
 
+/// Turns the driver's `0:12(5): error: ...` into `file:12:5: ...` with the line under it.
 fn readable(source: &Source, log: &str) -> String {
     let name = &source.name;
     let lines: Vec<&str> = source.text.lines().collect();

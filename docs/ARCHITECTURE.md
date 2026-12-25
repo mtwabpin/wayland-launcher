@@ -87,7 +87,7 @@ drawn: `ui` and `app` use `core` directly as well, and the tests of `worker` use
 | `plugins` | The launcher's side of plugins: reads `plugin.toml`, asks for permission, starts workers, checks each thing a plugin asks for | Lua and JavaScript | `lib.rs`, `manifest.rs`, `run.rs` |
 | `worker` | The other side: closes the sandbox around itself, then runs the Lua or JavaScript | The launcher. It knows only `wire` | `lib.rs`, then `sandbox.rs` |
 | `wire` | The messages between those two, so that both agree on them | Everything else. 70 lines | `lib.rs` |
-| `shader` | Shaders without a window: the gallery, reading settings from comments, checking, compiling, drawing. Also the provider for `wallpaper` | Wayland, GPUI | `gallery.rs`, then `header.rs` |
+| `shader` | Shaders without a window: the gallery, reading settings from comments, translating Android's `.agsl` files, checking, compiling, drawing. Also the provider for `wallpaper` | Wayland, GPUI | `gallery.rs`, then `header.rs` |
 | `wallpaper` | The program that draws: one picture for each monitor, when to draw, when to stand still | The engine | `main.rs`, then `pace.rs` |
 
 Three of them are small on purpose. `wire` is apart because the worker runs strangers' code and shall contain as little as possible. `app` is apart
@@ -191,8 +191,8 @@ Both sides count time and memory. The worker does it for a clear message, the la
 4. `Shared::show` (this `Shared` is the one in `shader/provider.rs`) starts the wallpaper process if there is none (`ensure`) and sends `Wallpaper::Set`
    over its socket.
 5. In that process `App::answer` in `wallpaper/app.rs` gets it. If the shader is compiled already, as with each step of a slider, it is on at once.
-   Otherwise `App::compile` gives it to the thread `compiler`. For a shader that isn't ours, `Renderer::compile`
-   first puts a limit on every loop (`guard.rs`) and then tries it in a separate process with limits (`check.rs`).
+   Otherwise `App::compile` gives it to the thread `compiler`. An `.agsl` file is translated first (`agsl::translate`). For a shader that isn't ours,
+   `Renderer::compile` first puts a limit on every loop (`guard.rs`) and then tries it in a separate process with limits (`check.rs`).
 6. When it is ready, `App::compiled` saves the choice in `wallpaper.json` and shows it. From then on `wallpaper/view.rs` and `pace.rs` decide when each monitor
    gets its next picture, and `governor.rs` slows down what is too heavy.
 
