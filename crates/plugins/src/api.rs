@@ -22,6 +22,9 @@ const PROGRAMS: usize = 100;
 /// Objects in one message, each of which takes about 600 bytes here, however short it is there.
 const OBJECTS: usize = 50_000;
 
+/// Named already, so that others can build on them.
+const SOON: [&str; 8] = ["status", "give", "run", "agenda", "schedule", "secrets", "lists", "db"];
+
 type Answer = Result<Value, String>;
 /// The same as JSON text. What came from the web or the store as JSON stays that way: only the plugin has to read it, in its own memory.
 type Json = Result<Vec<u8>, String>;
@@ -54,6 +57,7 @@ fn call(run: &mut Run, a: &Args) -> Result<Json, Stop> {
         name if name.starts_with("page.") => page::call(run, name, a.list),
         name if name.starts_with("store.") => store(run, a),
         name if name.starts_with("time.") => clock(a),
+        name if SOON.iter().any(|s| name.split('.').next() == Some(s)) => Err(format!("{name} isn't ready yet")),
         _ => simple(run, a),
     };
     Ok(answer.map(|v| serde_json::to_vec(&v).expect("JSON")))
@@ -259,7 +263,7 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
         let timeout = Duration::from_secs_f64(o.timeout.filter(|t| t.is_finite()).unwrap_or(15.0).clamp(0.1, 60.0));
         let url = http::with_query(&o.url.ok_or("http.request: there is no url")?, &o.query)?;
         Ok((
-            http::Request { plugin: run.plugin.id.clone(), method: method.clone(), url, headers, body, timeout },
+            http::Request { plugin: run.plugin.id.clone(), method: method.clone(), url, headers, body, timeout, limit: 0 },
             age.filter(|_| method == "GET"),
             rules,
         ))

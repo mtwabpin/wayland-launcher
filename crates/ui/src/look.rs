@@ -7,7 +7,7 @@ use std::borrow::Cow;
 pub const SANS: &str = "Fira Sans";
 pub const MONO: &str = "Fira Mono";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Look {
     pub bg: Hsla,
     /// The background of the panel, which lets some of the desktop through.

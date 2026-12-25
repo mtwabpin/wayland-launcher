@@ -82,6 +82,12 @@ json = {
   end,
 }
 
+-- Keeps all that f changes, or nothing of it after an error.
+function db.transaction(f)
+  if type(f) ~= "function" then error("db.transaction: this needs a function", 2) end
+  return call("db.transaction")
+end
+
 feed = {
   parse = function(text)
     if type(text) ~= "string" then error("feed.parse: this must be text", 2) end

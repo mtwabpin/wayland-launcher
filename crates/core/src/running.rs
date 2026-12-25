@@ -87,6 +87,10 @@ impl Running {
         self.lock().private
     }
 
+    pub(crate) fn source(&self) -> crate::Source {
+        self.lock().entry.source.clone()
+    }
+
     pub(crate) fn block(self: &Arc<Self>, block: Block) -> usize {
         let mut inner = self.lock();
         let number = inner.entry.blocks.len();

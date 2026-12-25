@@ -301,7 +301,7 @@ impl Panel {
                 let (engine, line, token) = (self.engine.clone(), self.text.clone(), self.token());
                 let (own, press) = (line.clone(), engine.press());
                 let run = move || {
-                    engine.submit_with(&own, Activation { token: token.and_then(|t| t()), press });
+                    engine.submit_with(&own, Activation { token: token.and_then(|t| t()), press, outside: false });
                 };
                 cx.background_executor().spawn(async move { run() }).detach();
                 self.ran(line, window, cx);

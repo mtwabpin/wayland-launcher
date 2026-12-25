@@ -15,12 +15,21 @@ Everything here is in `crates/core` and `crates/http`. Only the lead changes it:
 | `Engine::give`, `Provider::values` | `core/engine.rs` | Numbers that a shader can follow |
 | `Source::App` | `core/entry.rs` | An entry in the log that is a notification of an app |
 | `Input::Secret`, `Page::all_keys` | `core/page.rs` | A field that shows dots, and a page that gets every key |
+| `Provider::look`, `restore_only`, `Found` | `core/provider.rs` | What a backup would bring back, piece by piece, for the question before it |
+| `Provider::answer`, `Engine::request` | `core/provider.rs` | One part asks for what only another one has, such as "reminders". Whoever asks for a plugin checks its permission first |
+| `Engine::post`, `Output::source` | `core/engine.rs` | An entry that is complete from the start, and who ran a line |
+| `Engine::secret`, `secrets::holds_key` | `core/engine/lines.rs` | A line that no plugin may see while it is typed, and that never reaches the disk |
+| `Activation::outside` | `core/provider.rs` | The line came from another program. What costs money or can't be undone asks once more |
+| `Event::CopySecret`, `Event::Fonts`, `Row::value`, `Row::left` | `core/engine.rs`, `core/page.rs` | Codes that leave the clipboard again, the names of the fonts, a large code with the time that is left |
 | The settings of all tracks, with their defaults | `core/config.rs` | The settings track reads them from the file and shows them on a page. The others only use them |
 | `launcher_http::Http` | `crates/http` | The web, https only, never a computer in the home network. Nobody connects in any other way |
 
 **Rules for all:** what isn't used costs nothing: no thread, no timer, no file that is read at the start. A provider finds its files under
 `paths::state()` or `paths::data()`, makes them with `paths::private`, writes a new file beside the old one and renames it. A command that changes
 something says in one line what it did, and how to take it back.
+
+**A plugin can't, by any way** (`run`, a page, a restored backup): change a setting, agree to a permission, ask the assistant, or read notifications,
+codes or screen time. **A backup never switches anything on** that is off by default.
 
 ## Formats that several tracks read
 Whoever reads them takes a missing field for its default, and leaves a field alone that it doesn't know.

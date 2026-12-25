@@ -28,9 +28,16 @@ impl Drop for Secret {
     }
 }
 
+/// Whether there is an address with the key for 2FA codes in this text, as sites show it. Such a text is never kept, wherever it was typed.
+pub fn holds_key(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.contains("otpauth://") || text.contains("otpauth-migration://")
+}
+
 /// `owner` is the part of the launcher that a secret belongs to: "codes", "assistant", "calendar", or "plugin:weather". Nobody passes on an
 /// owner that comes from a plugin or from the user. All of these may take long, because the user may have to unlock the keyring: never call
-/// them on the window's thread, or while holding a lock that others need.
+/// them on the window's thread, or while holding a lock that others need. The question for that is a window of the keyring, and the launcher
+/// has the keyboard: hide it first (`Event::Hide`).
 pub trait Secrets: Send + Sync + 'static {
     fn get(&self, owner: &str, name: &str) -> Result<Option<Secret>, String>;
     fn set(&self, owner: &str, name: &str, secret: &Secret) -> Result<(), String>;
@@ -38,6 +45,16 @@ pub trait Secrets: Send + Sync + 'static {
     fn remove(&self, owner: &str, name: &str) -> Result<(), String>;
     /// The names of all that this owner has, without unlocking anything if possible.
     fn names(&self, owner: &str) -> Result<Vec<String>, String>;
+    /// Whether the user would have to unlock something, or say yes, before this owner's secrets can be read. Never asks them. What runs by itself,
+    /// such as a plugin on a timer, looks here first and gives up: a question that comes out of nowhere is no good.
+    fn locked(&self, _owner: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Everything this owner has, with one question to the user at most.
+    fn all(&self, owner: &str) -> Result<Vec<(String, Secret)>, String> {
+        let one = |name: String| Some(self.get(owner, &name).transpose()?.map(|secret| (name, secret)));
+        self.names(owner)?.into_iter().filter_map(one).collect()
+    }
 }
 
 /// For a desktop without a keyring.
@@ -94,6 +111,7 @@ mod tests {
         all.set("codes", "mail", &key).unwrap();
         assert_eq!(format!("{key:?} {:?}", all.get("codes", "mail")), "Secret(…) Ok(Some(Secret(…)))");
         assert_eq!(all.get("codes", "mail").unwrap().unwrap().reveal(), "abc123");
+        assert_eq!((all.all("codes").unwrap(), all.locked("codes")), (vec![("mail".into(), key)], Ok(false)));
         assert_eq!((all.get("plugin:codes", "mail"), all.names("assistant")), (Ok(None), Ok(vec![])));
         all.remove("codes", "mail").unwrap();
         assert_eq!(all.names("codes"), Ok(vec![]));
