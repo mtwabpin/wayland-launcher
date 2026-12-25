@@ -3,6 +3,7 @@
 use super::{Panel, READ, careful};
 use crate::examples::{self, Did};
 use crate::log::items;
+use crate::wanted::is_there;
 use gpui_kit::{prelude::*, *};
 use launcher_core::{Action, Activation, Item, Kind, State};
 use std::time::Duration;
@@ -46,6 +47,13 @@ impl Panel {
             open.pointing = false;
         }
         let Some(open) = self.window.as_ref().filter(|w| w.handle == window.window_handle()) else { return false };
+        // The launcher was hidden and shown again, and this window is still there with the keyboard: the key is for the next one.
+        let now = self.wanted.now();
+        if !self.blind && now > open.turn && is_there(now) {
+            self.take_found(window, cx); // Those from before it.
+            self.early.push((now, key.clone()));
+            return true;
+        }
         if !self.blind {
             crate::trace_key("the window", key);
         }
@@ -142,7 +150,7 @@ impl Panel {
                 self.recalled = None;
                 self.fill("", window, cx)
             }
-            (false, false, "escape") => self.hide(Some(window), cx),
+            (false, false, "escape") => self.hide(window, cx),
             (false, false, "up") | (true, false, "p") if list => self.step(false, !m.control, cx),
             (false, false, "down") | (true, false, "n") if list => self.step(true, !m.control, cx),
             (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && !above && self.status.step(true) => {
