@@ -1,7 +1,7 @@
 //! The launcher's side of a worker process: start it, exchange messages, and always clean up. It trusts nothing that comes over
 //! the socket.
 use launcher_wire as wire;
-use std::ffi::{CString, c_char, c_int, c_void};
+use std::ffi::{CString, c_char, c_int, c_ulong, c_void};
 use std::io::Error;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -140,7 +140,8 @@ struct Child {
 extern "C" fn child_main(arg: *mut c_void) -> c_int {
     unsafe {
         let c = &mut *(arg as *mut Child);
-        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+        let zero: c_ulong = 0; // prctl reads its numbers in this width.
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as c_ulong);
         // Not zero: a crash handler that gets dumps through a pipe, as systemd's does, ignores the limit, except for the value 1. Where
         // the launcher itself was started with zero, this can't raise it, and what the worker does first has to be enough.
         let mut core = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
@@ -164,7 +165,7 @@ extern "C" fn child_main(arg: *mut c_void) -> c_int {
         let head: [u32; 2] = [0x2008_0522, 0];
         let caps = [ADMIN, ADMIN, ADMIN, 0, 0, 0];
         libc::syscall(libc::SYS_capset, &head, &caps);
-        libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_RAISE, 21, 0, 0);
+        libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_RAISE as c_ulong, 21 as c_ulong, zero, zero);
         if c.sock == wire::FD {
             libc::fcntl(c.sock, libc::F_SETFD, 0);
         } else {
@@ -174,8 +175,8 @@ extern "C" fn child_main(arg: *mut c_void) -> c_int {
         libc::sigemptyset(&mut none);
         libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
         if c.filter.len != 0 {
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-            libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &c.filter);
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as c_ulong, zero, zero, zero);
+            libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER as c_ulong, &c.filter);
         }
         c.step = "start";
         libc::execve(c.exe, c.argv, c.envp);

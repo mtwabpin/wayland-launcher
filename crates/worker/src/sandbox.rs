@@ -19,8 +19,10 @@ use seccompiler::{
     SeccompRule,
 };
 use launcher_wire as wire;
+use std::ffi::{c_char, c_ulong};
 use std::io::Error;
 use std::os::unix::fs::MetadataExt;
+use std::ptr::null;
 
 fn ok(rc: libc::c_int, what: &str) -> Result<(), String> {
     if rc < 0 { Err(format!("{what}: {}", Error::last_os_error())) } else { Ok(()) }
@@ -29,7 +31,7 @@ fn ok(rc: libc::c_int, what: &str) -> Result<(), String> {
 /// The kernel writes no core dump of this process and starts no crash handler for it (prctl(2), core(5)). This comes before everything
 /// else, because the limit alone isn't enough where it is 0.
 pub fn undumpable() -> Result<(), String> {
-    ok(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) }, "dumpable")
+    ok(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0 as c_ulong) }, "dumpable")
 }
 
 /// `host` holds the launcher's own namespaces: every one of ours must differ. Any error means that the worker must leave.
@@ -45,7 +47,7 @@ pub fn enter(host: &[u64], mem_bytes: u64) -> Result<(), String> {
         return Err("core dumps are not switched off".into());
     }
     // A new, empty key ring instead of the session's.
-    ok(unsafe { libc::syscall(libc::SYS_keyctl, libc::KEYCTL_JOIN_SESSION_KEYRING, 0) } as i32, "key ring")?;
+    ok(unsafe { libc::syscall(libc::SYS_keyctl, libc::KEYCTL_JOIN_SESSION_KEYRING, null::<c_char>()) } as i32, "key ring")?;
     // Two links plus one per thread.
     if std::fs::metadata("/proc/self/task").map_err(|e| format!("/proc/self/task: {e}"))?.nlink() != 3 {
         return Err("more than one thread is running".into());
@@ -61,7 +63,7 @@ pub fn enter(host: &[u64], mem_bytes: u64) -> Result<(), String> {
     limits(mem_bytes)?;
     // Dropping capabilities resets both of these, so they come after it. Without the second, other programs of the user could look
     // into the worker, and a worker that seccomp kills would leave its memory with the system's crash handler.
-    ok(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) }, "pdeathsig")?;
+    ok(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as c_ulong) }, "pdeathsig")?;
     undumpable()?;
     landlock()?;
     ok(unsafe { libc::close_range(0, 2, 0) }, "close_range")?;
@@ -96,8 +98,9 @@ fn drop_capabilities() -> Result<(), String> {
     struct Header(u32, i32);
     let head = Header(0x2008_0522, 0); // _LINUX_CAPABILITY_VERSION_3
     let none = [0u32; 6];
+    let zero: c_ulong = 0; // prctl reads its numbers in this width.
     unsafe {
-        ok(libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0), "ambient")?;
+        ok(libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_CLEAR_ALL as c_ulong, zero, zero, zero), "ambient")?;
         ok(libc::syscall(libc::SYS_capset, &head, none.as_ptr()) as i32, "capset")
     }
 }
@@ -116,8 +119,8 @@ fn limits(mem_bytes: u64) -> Result<(), String> {
     rlimit(libc::RLIMIT_MEMLOCK, 0)?;
     rlimit(libc::RLIMIT_MSGQUEUE, 0)?;
     // Memory can never become executable, also without seccomp.
-    let deny = libc::PR_MDWE_REFUSE_EXEC_GAIN;
-    ok(unsafe { libc::prctl(libc::PR_SET_MDWE, deny as libc::c_ulong, 0, 0, 0) }, "mdwe")
+    let (deny, zero) = (libc::PR_MDWE_REFUSE_EXEC_GAIN as c_ulong, 0 as c_ulong);
+    ok(unsafe { libc::prctl(libc::PR_SET_MDWE, deny, zero, zero, zero) }, "mdwe")
 }
 
 /// No file access, no TCP, no signals or abstract sockets out of the sandbox. No exceptions are added.
