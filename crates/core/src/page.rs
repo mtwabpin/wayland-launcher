@@ -106,6 +106,10 @@ pub struct Row {
     pub note: String,
     pub check: Option<bool>,
     pub buttons: Vec<Button>,
+    /// Large and in the font for code, at the right side: a 2FA code. The search of the list doesn't look at it.
+    pub value: String,
+    /// From 0 to 1, a thin bar at the lower edge: the time that is left.
+    pub left: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

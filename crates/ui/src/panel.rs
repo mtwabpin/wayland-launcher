@@ -121,7 +121,9 @@ pub fn event(panel: &Entity<Panel>, event: Event, cx: &mut App) {
             }
             return show(panel, text, cx);
         }
-        Event::Notify { .. } | Event::Open { .. } => {
+        // The names are read now, and only when somebody asks.
+        Event::Fonts(answer) => return drop(answer.try_send(cx.text_system().all_font_names())),
+        Event::Notify { .. } | Event::Open { .. } | Event::CopySecret(_) => {
             let engine = panel.read(cx).engine.clone();
             return launcher_assembly::outside(&event, &engine);
         }
@@ -631,7 +633,7 @@ impl Panel {
         // Only what may open a window needs a token.
         let token = self.token().filter(|_| !matches!(action, Action::Fill(_) | Action::Copy(_)));
         let press = if matches!(action, Action::Run(_) | Action::Activate(_)) { engine.press() } else { 0 };
-        let run = move || engine.activate(&item, which, Activation { token: token.and_then(|t| t()), press });
+        let run = move || engine.activate(&item, which, Activation { token: token.and_then(|t| t()), press, outside: false });
         cx.background_executor().spawn(async move { run() }).detach();
         match action {
             Action::Run(line) => self.ran(line, window, cx),
