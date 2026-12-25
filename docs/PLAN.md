@@ -265,6 +265,7 @@ As of 2026-12-25. Nothing here stops daily use.
 **Safety**
 - The size of a shader is estimated too low for some functions (`smoothstep`, `normalize`, `mod`, `atan`, division of whole numbers). Only the
   trial, with its 1 GB and 20 seconds, stops those.
+- A shader that is light at first and heavy later is stopped only after four slow pictures. One that takes more than a second should be enough.
 - A hard crash can write memory with typed text to the disk, if the system keeps such dumps. The fix is written, but never built or run.
 - `plugin` should say why it paused a plugin, also after a restart.
 
