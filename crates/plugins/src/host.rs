@@ -44,7 +44,11 @@ enum Page {
     /// Leads to the worker that shows it.
     Plugin(String, Sender<Message>),
     Question(Question),
+    Own(Handler),
 }
+
+/// What a page of the launcher itself does with an event. It gets the number of the page.
+pub type Handler = Arc<dyn Fn(&Arc<Host>, u64, PageEvent, &Activation) + Send + Sync>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
@@ -314,8 +318,10 @@ impl Host {
             }
             found.push(p);
         }
-        let mut folders: Vec<PathBuf> =
-            std::fs::read_dir(&self.folder).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
+        // Without those that begin with a dot: somebody is still filling them.
+        let whole = |e: &std::fs::DirEntry| !e.file_name().as_encoded_bytes().starts_with(b".");
+        let folders = std::fs::read_dir(&self.folder).map(|d| d.flatten().filter(whole).map(|e| e.path()).filter(|p| p.is_dir()).collect());
+        let mut folders: Vec<PathBuf> = folders.unwrap_or_default();
         folders.sort();
         found.extend(folders.into_iter().map(|f| self.read(f, PathBuf::new(), "")));
         let reach = |p: &Plugin| {
@@ -692,16 +698,32 @@ impl Host {
     pub fn ask(&self, question: Question) -> u64 {
         self.add_page(Page::Question(question))
     }
+    /// A page of the launcher itself that is about plugins. It is forgotten when the user closes it, or by `page::close`.
+    pub fn own_page(&self, handler: Handler) -> u64 {
+        self.add_page(Page::Own(handler))
+    }
     pub fn forget_page(&self, id: u64) {
         self.pages.lock().unwrap().remove(&id);
     }
-    pub fn page_event(&self, id: u64, event: PageEvent, activation: &Activation) {
-        let question = match self.pages.lock().unwrap().get(&id) {
-            Some(Page::Plugin(_, events)) => return drop(events.send(Message::Event(event, activation.clone()))),
-            Some(Page::Question(q)) => q.clone(),
-            None => return,
-        };
-        ask::event(self, id, &question, event, activation);
+    pub fn page_event(self: &Arc<Self>, id: u64, event: PageEvent, activation: &Activation) {
+        let mut pages = self.pages.lock().unwrap();
+        match pages.get(&id) {
+            Some(Page::Plugin(_, events)) => drop(events.send(Message::Event(event, activation.clone()))),
+            Some(Page::Question(q)) => {
+                let question = q.clone();
+                drop(pages);
+                ask::event(self, id, &question, event, activation);
+            }
+            Some(Page::Own(handler)) => {
+                let handler = handler.clone();
+                if event == PageEvent::Closed {
+                    pages.remove(&id);
+                }
+                drop(pages); // It may open another page.
+                handler(self, id, event, activation);
+            }
+            None => {}
+        }
     }
     /// The window is there again.
     pub fn shown(&self) {
@@ -785,6 +807,37 @@ mod tests {
         assert!(host.switch(true));
         let p = host.plugin("bank").unwrap();
         assert!(matches!(p.status(), Status::Asks(_)) && p.leftover().is_some(), "{:?}", p.status());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pages_of_the_launcher_itself() {
+        let (dir, host, _) = two("own-page");
+        let host = Arc::new(host);
+        let (heard, hears) = mpsc::channel();
+        let handler: Handler = Arc::new(move |host, id, event, _| {
+            // It may open another one, or close this one.
+            host.forget_page(host.own_page(Arc::new(|_, _, _, _| {})));
+            heard.send((id, event)).unwrap();
+        });
+        let id = host.own_page(handler);
+        for event in [PageEvent::Button("a".into()), PageEvent::Closed, PageEvent::Button("b".into())] {
+            host.page_event(id, event, &Activation::default());
+        }
+        assert_eq!(hears.try_iter().collect::<Vec<_>>(), [(id, PageEvent::Button("a".into())), (id, PageEvent::Closed)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Somebody is still filling it.
+    #[test]
+    fn a_folder_that_begins_with_a_dot() {
+        let (dir, host, _) = two("dot-folder");
+        std::fs::rename(dir.join("bank"), dir.join(".bank")).unwrap();
+        host.reload();
+        assert!(host.plugins().is_empty());
+        std::fs::rename(dir.join(".bank"), dir.join("bank")).unwrap();
+        host.reload();
+        assert_eq!(host.plugins().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
