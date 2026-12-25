@@ -12,8 +12,8 @@ reading. None has been provoked yet: that is the first step of each repair.
 - **The faults are at the edges:** what happens when an entry can't be read, the disk is full, a thread can't start or the graphics card resets.
   As far as we know, nobody has met one of them in use.
 - **For reading,** the largest files are the problem, not the structure: in two of them more than 40 % are tests.
-- **The hidden launcher does nothing.** In 100 seconds it used 0 ms of processor time. The 0.6 % from an earlier look is most likely the average
-  since the start, which is what `ps` prints: the work of the start and of the time when the window was open.
+- **The hidden launcher does nothing.** In 100 seconds it used 0 ms of processor time. An earlier look that gave 0.6 % of a core
+  was 41 seconds after the start. A later one, on the owner's own screen, gave 0 ms in 25 seconds.
 
 ## Accepted, the most valuable first
 Size is in changed lines, without tests. "Move" means that lines only change their place.
