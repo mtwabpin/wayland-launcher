@@ -1,4 +1,6 @@
 //! `--name value`, `--flag` and plain words. A name the command doesn't ask for is an error.
+use std::ffi::OsString;
+
 pub struct Args(Vec<String>);
 
 impl Args {
@@ -11,6 +13,18 @@ impl Args {
             })
             .collect(),
         )
+    }
+    /// The words for a process that goes on in place of this one: as they were, but with `value` for `name`.
+    pub fn again(words: impl Iterator<Item = OsString>, name: &str, value: String) -> Vec<OsString> {
+        let mut words: Vec<OsString> = words.collect();
+        if words.is_empty() {
+            words.push("run".into()); // An option can't come first.
+        }
+        while let Some(i) = words.iter().position(|w| w == name) {
+            words.drain(i..words.len().min(i + 2));
+        }
+        words.extend([name.into(), value.into()]);
+        words
     }
     pub fn flag(&mut self, name: &str) -> bool {
         let found = self.0.iter().position(|a| a == name);
@@ -39,5 +53,21 @@ impl Args {
     }
     pub fn finish(self) -> Result<(), String> {
         self.0.first().map_or(Ok(()), |a| Err(format!("“{a}” isn't known here")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_next_process_gets_the_same_words_and_newer_numbers() {
+        let again = |words: &[&str]| Args::again(words.iter().map(|w| w.into()), "--after-reset", r#"{"a=b":2}"#.into());
+        let new = ["--after-reset", r#"{"a=b":2}"#];
+        assert_eq!(again(&["run", "--seconds", "5"]), [&["run", "--seconds", "5"], &new[..]].concat());
+        assert_eq!(again(&["run", "--after-reset", r#"{"a=b":1}"#, "--seconds", "5"]), [&["run", "--seconds", "5"], &new[..]].concat());
+        assert_eq!((again(&[]), again(&["run", "--after-reset"])), (again(&["run"]), again(&["run"])));
+        let mut a = Args::new(again(&["run"]).into_iter().skip(1).map(|w| w.into_string().unwrap()));
+        assert_eq!((a.text("--after-reset"), a.finish()), (Ok(Some(r#"{"a=b":2}"#.into())), Ok(())));
     }
 }

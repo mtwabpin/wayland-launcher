@@ -6,7 +6,7 @@ here=$(dirname "$(readlink -f "$0")") root=$(readlink -f "$here/../../..")
 bin=${BIN:-${CARGO_TARGET_DIR:-$root/target}/debug} wall=$bin/launcher-wallpaper
 if [[ -z ${INSIDE:-} ]]; then
   [[ -x $wall && -x $bin/examples/testwin ]] || { echo "build it first, see above"; exit 1; }
-  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes dark heavy change pointer provider again page})
+  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes logout dark heavy change pointer provider again page})
   tmp=$(mktemp -d) bad=0
   export BIN=$bin INSIDE=1 root here
   printf '%s\n' "${sections[@]}" | xargs -P "${AT_ONCE:-3}" -I{} bash -c '"$root/tools/nested" -t 60 -c "$here/nested.toml" -- "$here/nested.sh" {} > "'"$tmp"'/{}" 2>&1; echo $? > "'"$tmp"'/{}.code"'
@@ -19,7 +19,7 @@ mkdir -p "$supply/AC" "$supply/BAT" "$shaders"
 echo Mains > "$supply/AC/type"; echo 1 > "$supply/AC/online"; echo Battery > "$supply/BAT/type"; echo Full > "$supply/BAT/status"; echo 90 > "$supply/BAT/capacity"
 # So light that the numbers don't depend on how fast the graphics card happens to run.
 printf '// @fps 60\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(fract(p / resolution + 0.1 * time), dark, 1); }\n' > "$shaders/light.frag"
-start() { "$wall" run --seconds 55 --power-supply "$supply" 2>> "$HOME/log" & pid=$!; for _ in {1..100}; do "$wall" status > /dev/null 2>&1 && return; sleep 0.05; done; echo "FAIL  doesn't start: $(cat "$HOME/log")"; exit 1; }
+start() { "$wall" run --seconds 55 --power-supply "$supply" "$@" 2>> "$HOME/log" & pid=$!; for _ in {1..100}; do "$wall" status > /dev/null 2>&1 && return; sleep 0.05; done; echo "FAIL  doesn't start: $(cat "$HOME/log")"; exit 1; }
 stop() { "$wall" quit; wait $pid; }
 get() { "$wall" status | jq -r "$1"; }
 # check NAME CONDITION TEXT
@@ -91,7 +91,7 @@ mkdir -p "$(dirname "$state")"
 slow() { { cat "$root/crates/shader/shaders/earth.frag"; echo "float unused() { return $1.0; }"; } > "$shaders/mine.frag"; echo '{"all":{"shader":"mine"}}' > "$state"; }
 both='.screens|map("\(.output) \(.shader) instead: \(.instead)")|join(", ")'
 slow 1; start; umbriel output-create VIRT-1 1280x720@60
-until_is "one more while it compiles: ours on both" '[.screens[].instead]==[true,true]' "$both"; check "it counts once" "$(jq .trying.mine "$state") == 1" "$(jq -c .trying "$state")"
+until_is "one more while it compiles: ours on both" '[.screens[].instead]==[true,true]' "$both"; check "it counts once" "$(jq .unproven.mine "$state") == 1" "$(jq -c .unproven "$state")"
 until_is "then their own on both" '[.screens[]|[.shader,.instead]]==[["mine",false],["mine",false]] and .error==null' "$both"; sleep 0.7; picture own VIRT-1
 check "a picture on the new one" "$(magick "$HOME/own.png" -format '%k' info:) > 50" "$(magick "$HOME/own.png" -format '%k' info:) colours"; stop
 slow 2; start; until_is "ours on both again" '[.screens[].instead]==[true,true]' "$both"; umbriel output-destroy VIRT-1
@@ -108,7 +108,7 @@ echo "== shaders and settings"
 start; light
 printf '// @name Broken\n// @fps 30\nvoid main1() {}\nvoid mainImage(out vec4 color, in vec2 p) {\n  color = vec4(p / resolution, nothere, 1.0);\n}\n' > "$HOME/bad.frag"
 e=$("$wall" set "$HOME/bad.frag" 2>&1); check "an error names the line" "$(grep -c 'bad.frag:5:' <<< "$e")" "$(tr '\n' ' ' <<< "$e" | cut -c1-120)"
-yes "and the old one stays" '.screens[0].shader=="light"' '.screens[0].shader'; moving "and keeps moving"; check "nothing else is remembered" "$(jq -r 'if .all.shader=="light" and (.trying|keys|map(test("bad"))|any|not) then 1 else 0 end' "$state")" "$(jq -c '[.all.shader,.trying]' "$state")"
+yes "and the old one stays" '.screens[0].shader=="light"' '.screens[0].shader'; moving "and keeps moving"; check "nothing else is remembered" "$(jq -r 'if .all.shader=="light" and (.unproven|keys|map(test("bad"))|any|not) then 1 else 0 end' "$state")" "$(jq -c '[.all.shader,.unproven]' "$state")"
 e=$("$wall" set nosuch 2>&1); check "unknown name" "$(grep -c nosuch <<< "$e")" "$e"
 "$wall" set color:#204060; sleep 1; picture color; check "a plain colour" "$(magick "$HOME/color.png" -format '%[fx:int(255*p{99,99}.r)==32&&int(255*p{99,99}.b)==96]' info:)" "$(magick "$HOME/color.png" -format '%[pixel:p{99,99}]' info:)"; still "draws once, then stops"
 "$wall" set windows; sleep 1.2; still "a still scene stops"; picture w1; "$wall" set windows --param d1=0 --param d2=0 --param d3=0; sleep 0.3; picture w2; check "a parameter changes the picture at once" "$(differs w1 w2) > 0.0005" "differs by $(differs w1 w2)"; still "and stops again"
@@ -170,9 +170,9 @@ wtype -k Shift_L; sleep 0.1; yes "a key wakes it" '.idle|not' '.idle'; "$wall" p
 
 restore)
 echo "== after a restart"
-start; "$wall" power --idle 0 --max-fps 30; "$wall" set koi --param koi=0; sleep 0.5; stop; check "a clean end" "$(jq -r 'if .trying=={} then 1 else 0 end' "$state")" "trying $(jq -c .trying "$state")"
+start; "$wall" power --idle 0 --max-fps 30; "$wall" set koi --param koi=0; sleep 0.5; stop; check "a clean end" "$(jq -r 'if .unproven=={} then 1 else 0 end' "$state")" "unproven $(jq -c .unproven "$state")"
 start; sleep 1; yes "the same wallpaper and settings" '.screens[0]|(.shader=="koi" and .params.koi==0)' '.screens[0]|"\(.shader) \(.params)"'
-for i in 1 2; do "$wall" set mountains & sleep 0.15; kill -9 $pid; wait $pid 2>/dev/null; jq '.all.shader="mountains"|.trying.mountains='$i "$state" > "$state.x"; mv "$state.x" "$state"; [[ $i == 1 ]] && { start; sleep 0.5; yes "one crash: tried again" '.screens[0].shader=="mountains" and (.screens[0].instead|not)' '.screens[0].shader'; }; done 2> /dev/null
+for i in 1 2; do "$wall" set mountains & sleep 0.15; kill -9 $pid; wait $pid 2>/dev/null; jq '.all.shader="mountains"|.unproven.mountains='$i "$state" > "$state.x"; mv "$state.x" "$state"; [[ $i == 1 ]] && { start; sleep 0.5; yes "one crash: tried again" '.screens[0].shader=="mountains" and (.screens[0].instead|not)' '.screens[0].shader'; }; done 2> /dev/null
 start; sleep 1; yes "two crashes: stays off, and says why" '.screens[0].instead and (.error|test("took the wallpaper down twice"))' .error
 "$wall" set mountains; sleep 1; yes "until the user wants it again" '.screens[0].instead|not' '.screens[0].shader'; stop
 printf 'void mainImage(out vec4 c, in vec2 p) { c = nothing; }\n' > "$shaders/mine.frag"; echo '{"all":{"shader":"mine"}}' > "$state"
@@ -190,23 +190,41 @@ crashes)
 echo "== which wallpapers stay off after a crash"
 crash() { kill -9 $pid; wait $pid 2> /dev/null; }
 is_on='([.screens[].instead]|any|not) and .error==null' what='[.screens[].shader,.error]|tojson'
-trying() { check "$1" "$(jq "if .trying==$2 then 1 else 0 end" "$state")" "$(jq -c .trying "$state")"; }
-start; "$wall" power --idle 0 --max-fps 30; "$wall" set light; crash; trying "a crash in the first two seconds is counted" '{"light":1}'
-start; sleep 3; trying "a second start" '{"light":2}'; stop; trying "with a clean end: forgotten" '{}'; start; sleep 0.5; yes "so it is still on" "$is_on" "$what"
+unproven() { check "$1" "$(jq "if .unproven==$2 then 1 else 0 end" "$state")" "$(jq -c .unproven "$state")"; }
+start; "$wall" power --idle 0 --max-fps 30; "$wall" set light; crash; unproven "a crash in the first two seconds is counted" '{"light":1}'
+start; sleep 3; unproven "a second start" '{"light":2}'; stop; unproven "with a clean end: forgotten" '{}'; start; sleep 0.5; yes "so it is still on" "$is_on" "$what"
 crash; start; sleep 0.5; crash; start; sleep 0.5; yes "two crashes in a row: off" '.screens[0].instead and (.error|test("twice"))' "$what"
 stop; start; sleep 0.5; yes "a clean end doesn't change that" '.screens[0].instead' "$what"; "$wall" set light; sleep 0.5; yes "but the user can" "$is_on" "$what"
 magick -size 300x200 xc:orange "$HOME/a.png"; magick -size 300x200 xc:navy "$HOME/b.png"; umbriel output-create VIRT-1 1280x720@60; sleep 0.5
 "$wall" set rain --output $out --photo "$HOME/a.png"; "$wall" set rain --output VIRT-1 --photo "$HOME/b.png"; sleep 2.5
 for n in 1 2; do stop; start; sleep 2.5; yes "one shader, two photos, two monitors: start $n" "([.screens[].shader]==[\"rain\",\"rain\"]) and $is_on" "$what"; done
 f=$shaders/mine.frag; new() { printf 'void mainImage(out vec4 c, in vec2 p) { c = vec4(0, %s, 0, 1); }\n' "$1" > "$f"; }; new 0.1; "$wall" set mine
-for n in 2 3 4; do sleep 0.3; new 0.$n; done; sleep 0.5; umbriel output-destroy VIRT-1; sleep 2.5; yes "saved three times in a second" "$is_on" "$what"; stop; start; sleep 0.5; yes "and after a restart" "$is_on" "$what"; stop ;;
+for n in 2 3 4; do sleep 0.3; new 0.$n; done; sleep 0.5; umbriel output-destroy VIRT-1; sleep 2.5; yes "saved three times in a second" "$is_on" "$what"; stop; start; sleep 0.5; yes "and after a restart" "$is_on" "$what"; stop
+start --after-reset '{"mine":2}'; sleep 0.5; yes "after a reset the numbers of the process before count" '.screens[0].instead and (.error|test("twice"))' "$what"; stop ;;
+
+logout)
+echo "== logging out"
+# Each login has a compositor of its own. It ends under the wallpaper, and that has to notice it and be gone before the next one starts.
+export STATE=$XDG_STATE_HOME FILES=$XDG_DATA_HOME ON_FOR
+mkdir -p "$STATE"; login() { : > "$STATE/pid"; ON_FOR=$2 "$root/tools/nested" -t 20 -c "$here/nested.toml" -- "$here/nested.sh" login "$1" > "$HOME/login" 2>&1; grep -E '^(ok|FAIL) ' "$HOME/login" || { echo "FAIL  no login: $(tail -3 "$HOME/login")"; fails=$((fails + 1)); }
+  fails=$((fails + $(grep -c '^FAIL ' "$HOME/login"))); for _ in {1..60}; do kill -0 "$(cat "$STATE/pid")" 2> /dev/null || return; sleep 0.05; done; echo "FAIL  the wallpaper is still there"; fails=$((fails + 1)); }
+unproven() { check "$1" "$(jq "if .unproven==$2 then 1 else 0 end" "$state")" "$(jq -c .unproven "$state")"; }
+login "the first one, a wallpaper is chosen" 0; unproven "logged out at once: nobody knows" '{"light":1}'
+login "the second one" 3; unproven "after two good seconds: forgotten" '{}'
+login "the third one" 0; unproven "at once again" '{"light":1}'; login "the fourth one" 3; unproven "and forgotten again" '{}'; login "the fifth one" 3; unproven "still" '{}' ;;
+login)
+export XDG_STATE_HOME=$STATE XDG_DATA_HOME=$FILES; state=$STATE/launcher/wallpaper.json
+[[ $XDG_RUNTIME_DIR == */nested.*/run ]] || { echo "FAIL  this isn't the test compositor"; exit 1; }
+setsid "$wall" run --seconds 15 --power-supply "$supply" 2>> "$STATE/log" & echo $! > "$STATE/pid"; for _ in {1..100}; do "$wall" status > /dev/null 2>&1 && break; sleep 0.05; done
+[[ -s $state ]] || { "$wall" power --idle 0 --max-fps 30; "$wall" set light; }; until_is "$2" '.screens[0]|(.shader=="light" and .instead==false)' '[.screens[0].instead,.error]|tojson'; sleep "$ON_FOR"
+umbriel msg session-quit skip-confirmation; sleep 2 ;;
 
 dark)
 echo "== chosen while there is no monitor"
 start; "$wall" power --idle 0 --max-fps 30; umbriel msg output-disable $out; sleep 0.4; "$wall" set light; sleep 2.5; c=$(cpu); sleep 2; c=$(echo "$(cpu) $c" | awk '{print $1 - $2}')
-check "the process sleeps" "$c < 20" "CPU $c ms in 2 s"; check "nothing is proven yet" "$(jq .trying.light "$state") == 1" "$(jq -c .trying "$state")"
+check "the process sleeps" "$c < 20" "CPU $c ms in 2 s"; check "nothing is proven yet" "$(jq .unproven.light "$state") == 1" "$(jq -c .unproven "$state")"
 umbriel msg output-enable $out; until_is "then there is one" '.screens[0].shader=="light"' '.screens[0].shader'; sleep 0.7
-check "its first picture proves nothing either" "$(jq .trying.light "$state") == 1" "$(jq -c .trying "$state")"; sleep 2.3; check "but two good seconds do" "$(jq '.trying|length' "$state") == 0" "$(jq -c .trying "$state")"; stop ;;
+check "its first picture proves nothing either" "$(jq .unproven.light "$state") == 1" "$(jq -c .unproven "$state")"; sleep 2.3; check "but two good seconds do" "$(jq '.unproven|length' "$state") == 0" "$(jq -c .unproven "$state")"; stop ;;
 
 heavy)
 echo "== a shader that is too much"

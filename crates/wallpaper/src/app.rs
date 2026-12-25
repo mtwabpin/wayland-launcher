@@ -1,4 +1,5 @@
 //! The process: monitors, messages, what is chosen, and why it stands still.
+use crate::args::Args;
 use crate::battery::{self, Battery};
 use crate::compiler::{Compiled, Compiler, Done, Job, Key};
 use crate::pace::{MS, Ns, now};
@@ -11,7 +12,7 @@ use launcher_core::ipc::{Response, Wallpaper};
 use launcher_core::theme::Theme;
 use launcher_shader::egl::{Egl, Target};
 use launcher_shader::gallery::INSTEAD;
-use launcher_shader::{Choice, Gallery, Look, Renderer, Saved, Source, client};
+use launcher_shader::{Choice, Gallery, Look, Renderer, Saved, Source, Trying, client};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::inotify;
 use serde_json::json;
@@ -20,13 +21,13 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::{SyncSender, channel};
+use std::sync::mpsc::{Receiver, SyncSender, channel};
 use std::time::Duration;
 use wayland_client::globals::{GlobalList, registry_queue_init};
 use wayland_client::protocol::{
     wl_compositor::WlCompositor, wl_output::WlOutput, wl_pointer::WlPointer, wl_registry::WlRegistry, wl_seat::WlSeat,
 };
-use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::ext::idle_notify::v1::client::{
     ext_idle_notification_v1::ExtIdleNotificationV1, ext_idle_notifier_v1::ExtIdleNotifierV1,
 };
@@ -46,11 +47,16 @@ pub const USER: &str = "user";
 /// A monitor stays empty this long at the start, before it gets one of our wallpapers in place of one that isn't ready.
 const SOON: Ns = 1000 * MS;
 
+/// The option with which the process goes on after a reset of the graphics card, and the numbers of `Trying`.
+pub const AFTER_RESET: &str = "--after-reset";
+
 pub struct Options {
     pub state: PathBuf,
     pub power_supply: PathBuf,
     /// Ends by itself, for tests.
     pub seconds: Option<f64>,
+    /// What the process before this one has counted.
+    pub after_reset: Option<Trying>,
 }
 
 /// A monitor.
@@ -121,6 +127,12 @@ pub struct App {
     quit: bool,
 }
 
+/// The shader that is drawn on a monitor. One that stands in has the key of the one that it is there for.
+fn on_it<'a>(view: &'a View, stand_in: &'a Rc<Compiled>) -> Option<&'a str> {
+    let scene = view.scene.as_ref()?;
+    Some(if Rc::ptr_eq(&scene.compiled, stand_in) { &stand_in.source.name } else { &scene.key.shader })
+}
+
 pub fn run(options: Options) -> Result<(), String> {
     let wake = Wake::new()?;
     if let Some(s) = options.seconds {
@@ -136,7 +148,7 @@ pub fn run(options: Options) -> Result<(), String> {
         });
     }
     let (_server, asks) = server::listen(wake.clone())?;
-    main_loop(&options, &wake, &asks)
+    main_loop(options, &wake, &asks)
 }
 
 fn bind<I: Proxy + 'static>(g: &GlobalList, qh: &QueueHandle<App>, max: u32) -> Result<I, String>
@@ -146,7 +158,7 @@ where
     g.bind(qh, 1..=max, ()).map_err(|e| format!("This compositor can't show a wallpaper, it has no {}: {e}", I::interface().name))
 }
 
-fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<Ask>) -> Result<(), String> {
+fn main_loop(options: Options, wake: &Wake, asks: &Receiver<Ask>) -> Result<(), String> {
     let conn = Connection::connect_to_env().map_err(|e| format!("No Wayland compositor: {e}"))?;
     let (globals, mut queue) = registry_queue_init::<App>(&conn).map_err(|e| e.to_string())?;
     let qh = queue.handle();
@@ -161,7 +173,10 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
         builtin: true,
     };
     let stand_in = Rc::new(Compiled { shader: renderer.compile(&source)?, source, photo: None, cost: 0.1 });
-    let (saved, damaged) = Saved::open(&options.state);
+    let (mut saved, damaged) = Saved::open(&options.state);
+    if let Some(trying) = options.after_reset {
+        saved.trying = trying;
+    }
     if let Some(e) = &damaged {
         say!("{e}");
     }
@@ -196,7 +211,7 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
         pending: vec![],
         ready: HashMap::new(),
         broken: BTreeMap::new(),
-        state: options.state.clone(),
+        state: options.state,
         qh,
         egl,
         renderer,
@@ -211,8 +226,29 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
     }
     app.watch_idle();
 
+    let result = work(&mut app, &conn, &mut queue, wake, asks, &battery, &gallery);
+    app.end(result.is_ok());
+    if result.is_ok() {
+        for i in 0..app.screens.len() {
+            app.close_view(i);
+        }
+        let _ = conn.flush();
+    }
+    result
+}
+
+/// Until `quit` or a signal. An error means that it can't go on, mostly because the compositor is gone.
+fn work(
+    app: &mut App,
+    conn: &Connection,
+    queue: &mut EventQueue<App>,
+    wake: &Wake,
+    asks: &Receiver<Ask>,
+    battery: &Receiver<Battery>,
+    gallery: &Gallery,
+) -> Result<(), String> {
     while !Wake::quitting() {
-        queue.dispatch_pending(&mut app).map_err(|e| e.to_string())?;
+        queue.dispatch_pending(app).map_err(|e| e.to_string())?;
         while let Ok(done) = app.compiler.done.try_recv() {
             app.compiled(done);
         }
@@ -226,7 +262,7 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
             break;
         }
         app.collect_gpu_times();
-        let next = app.draw_due(&conn)?;
+        let next = app.draw_due(conn)?;
         conn.flush().map_err(|e| format!("Lost the compositor: {e}"))?;
         let Some(read) = queue.prepare_read() else { continue };
         let wait = next.map(|t| (t - now()).max(0)).map(|ns| Timespec { tv_sec: ns / 1_000_000_000, tv_nsec: ns % 1_000_000_000 });
@@ -254,17 +290,12 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
             wake.clear();
         }
         if app.watcher.is_some() && ready[2] {
-            app.files_changed(&gallery);
+            app.files_changed(gallery);
         }
         if ready[first_fence..].contains(&true) {
-            app.go_on(&ready[first_fence..], &conn)?;
+            app.go_on(&ready[first_fence..], conn)?;
         }
     }
-    app.end();
-    for i in 0..app.screens.len() {
-        app.close_view(i);
-    }
-    let _ = conn.flush();
     Ok(())
 }
 
@@ -384,7 +415,11 @@ impl App {
     /// One of our own wallpapers, light and always there. Nobody should find an empty screen because a file doesn't work any more.
     fn instead(&mut self) -> Rc<Compiled> {
         let (name, text) = INSTEAD;
-        if self.stand_in.source.name != name {
+        if self.stand_in.source.name != name && !self.saved.trying.refuses(name) {
+            if self.saved.trying.count_stand_in(name) {
+                self.save();
+            }
+            self.good_since = None;
             let source = Source { name: name.into(), text: text.into(), path: None, builtin: true };
             match self.renderer.compile(&source) {
                 Ok(shader) => self.stand_in = Rc::new(Compiled { shader, source, photo: None, cost: 1.0 }),
@@ -736,11 +771,13 @@ impl App {
         // The first good seconds of a new shader are over. They begin with a picture: before it nothing is proven, and nobody has to wait.
         if self.pending.is_empty() && self.screens.iter().any(|s| s.view.as_ref().is_some_and(|v| v.seq() > 0)) {
             let since = *self.good_since.get_or_insert_with(now);
-            let scenes = || self.screens.iter().filter_map(|s| s.view.as_ref()?.scene.as_ref());
-            // Not one that `stand_in` is there for.
-            let on = |shader: &str| scenes().any(|s| s.key.shader == shader && !Rc::ptr_eq(&s.compiled, &self.stand_in));
-            let forgotten = self.saved.trying.ran(Duration::from_nanos((now() - since) as u64), on);
-            if let Some(time) = self.saved.trying.next(on) {
+            let views = || self.screens.iter().filter_map(|s| s.view.as_ref());
+            let drawn = |shader: &str| {
+                let times = views().filter(|v| on_it(v, &self.stand_in) == Some(shader)).map(|v| v.drawn);
+                Duration::from_nanos(times.max().unwrap_or(0) as u64)
+            };
+            let forgotten = self.saved.trying.ran(Duration::from_nanos((now() - since) as u64), drawn);
+            if let Some(time) = self.saved.trying.next() {
                 soon(since + time.as_nanos() as Ns + MS);
             }
             if forgotten {
@@ -786,14 +823,20 @@ impl App {
             return result;
         }
         say!("The graphics card was reset, starting again");
-        let scenes = self.screens.iter().filter_map(|s| s.view.as_ref()?.scene.as_ref());
-        self.saved.trying.reset(scenes.filter(|s| !s.compiled.source.builtin).map(|s| s.key.shader.as_str()).collect());
-        self.save();
+        self.count_reset();
         std::thread::sleep(Duration::from_secs(1));
         use std::os::unix::process::CommandExt;
         let program = std::env::current_exe().unwrap_or_else(|_| client::program());
-        let e = std::process::Command::new(program).args(std::env::args_os().skip(1)).exec();
-        Err(format!("The graphics card was reset, and the wallpaper couldn't start again: {e}"))
+        let words = Args::again(std::env::args_os().skip(1), AFTER_RESET, self.saved.trying.hand_over());
+        let e = std::process::Command::new(program).args(words).exec();
+        say!("The wallpaper couldn't start again: {e}");
+        std::process::exit(1)
+    }
+
+    fn count_reset(&mut self) {
+        let shaders = self.screens.iter().filter_map(|s| on_it(s.view.as_ref()?, &self.stand_in)).collect();
+        self.saved.trying.reset(shaders);
+        self.save();
     }
 
     // ---------- the rest ----------
@@ -809,9 +852,14 @@ impl App {
         }
     }
 
-    /// A clean end is a signal or `quit`, and nothing else.
-    fn end(&mut self) {
-        if self.saved.trying.end() {
+    /// The end, by a signal or `quit` if it is `clean`. Otherwise the compositor is gone, mostly because the user logs out. But it may also
+    /// be that it didn't survive a reset of the graphics card.
+    fn end(&mut self, clean: bool) {
+        if !clean && self.egl.lost() {
+            return self.count_reset();
+        }
+        let forgotten = if clean { self.saved.trying.end() } else { self.saved.trying.lost() };
+        if forgotten {
             self.save();
         }
     }

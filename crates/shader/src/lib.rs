@@ -33,7 +33,7 @@ pub use header::{Header, Param};
 pub use preview::{Preview, Scene, Shot};
 pub use provider::{ID, Shaders};
 pub use renderer::{Canvas, Frame, Part, Photo, Pointer, Renderer, Shader};
-pub use saved::{Choice, Saved};
+pub use saved::{Choice, Saved, Trying};
 
 use launcher_core::theme::Theme;
 use std::collections::BTreeMap;

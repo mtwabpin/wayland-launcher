@@ -59,6 +59,9 @@ pub struct View {
     /// Animation time in seconds. Stands still while nothing is drawn.
     pub clock: f64,
     seq: u64,
+    /// So long pictures of this scene were drawn, without the time in which it stood still, and when the last one was.
+    pub drawn: Ns,
+    last: Option<Ns>,
     /// The scene drawn the careful way, and whether it is complete and up to date.
     canvas: Option<Canvas>,
     canvas_full: bool,
@@ -158,6 +161,8 @@ impl View {
             pace: Pace::default(),
             clock: START,
             seq: 0,
+            drawn: 0,
+            last: None,
             canvas: None,
             canvas_full: false,
             work: None,
@@ -383,6 +388,7 @@ impl View {
             self.clock = START;
             self.cost = scene.compiled.cost * self.buffer.0.max(1) as f64 * self.buffer.1.max(1) as f64 / 1e6;
             self.governor = Governor::default();
+            (self.drawn, self.last) = (0, None);
         }
         self.scene = Some(scene);
         self.changed();
@@ -413,8 +419,11 @@ impl View {
             since.get_or_insert_with(now);
             r.copy(old, self.buffer, ghost_alpha(*since));
         }
+        let now = now();
+        // After a longer gap it stood still in between.
+        self.drawn += self.last.replace(now).map_or(0, |last| (now - last).min(1000 * MS));
         self.seq += 1;
-        self.waiting = Some((self.seq, now()));
+        self.waiting = Some((self.seq, now));
         self.stats.draws += 1;
     }
 
