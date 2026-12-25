@@ -69,6 +69,7 @@ pub trait Provider: Send + Sync + 'static {
     fn closed(&self) {}
 
     /// What it has between these two times, in milliseconds since 1970, for `agenda`. On a thread that may wait, but not for the internet.
+    /// What is open and overdue counts as of now: it comes, with the time it was due, whenever now lies between the two.
     fn due(&self, _from: i64, _to: i64) -> Vec<crate::Due> {
         vec![]
     }
@@ -82,11 +83,35 @@ pub trait Provider: Send + Sync + 'static {
     fn restore(&self, _folder: &std::path::Path) -> Result<Option<String>, String> {
         Ok(None)
     }
+    /// What `restore` would find there, for the question before it. Changes nothing, and believes nothing in it either.
+    fn look(&self, _folder: &std::path::Path) -> Result<Vec<Found>, String> {
+        Ok(vec![])
+    }
+    /// `restore`, but only the pieces with these ids of `look`.
+    fn restore_only(&self, folder: &std::path::Path, _wanted: &[String]) -> Result<Option<String>, String> {
+        self.restore(folder)
+    }
+    /// Another part of the launcher asks for something, such as "reminders". None: that isn't mine. The one who asks says who may do that.
+    fn answer(&self, _what: &str, _data: &Value) -> Option<Result<Value, String>> {
+        None
+    }
     /// The numbers that others give away, by name, after each change: "weather.rain" = 0.4. A shader can follow them. Must be quick.
     fn values(&self, _values: &std::collections::BTreeMap<String, f32>) {}
 
     /// The user did something on a page of this provider. Whoever opens another page as the answer needs the `Activation` for it.
     fn page_event(&self, _page: u64, _event: crate::PageEvent, _activation: &Activation) {}
+}
+
+/// A piece of a backup that can come back.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Found {
+    pub id: String,
+    /// "14 aliases"
+    pub title: String,
+    /// "in place of the 3 that are here"
+    pub text: String,
+    /// Why this isn't chosen until the user does it. Empty: chosen.
+    pub warn: String,
 }
 
 pub struct Query {
@@ -136,6 +161,9 @@ pub struct Activation {
     pub token: Option<String>,
     /// Which Enter or click of the user this comes from, for `Page::press`. 0: none.
     pub press: u64,
+    /// The line came through the socket, from another program or a key of the compositor. Also with a `press`, nobody has seen it in the prompt
+    /// before it ran. What costs money or can't be undone asks once more then.
+    pub outside: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +228,10 @@ impl Output {
     /// again later, or make another entry about it, keep that promise.
     pub fn private(&self) -> bool {
         self.0.private()
+    }
+    /// Who ran the line that writes here. A plugin or a timer isn't the user: some commands are only for `Source::User`.
+    pub fn source(&self) -> crate::Source {
+        self.0.source()
     }
     /// The user asked to stop.
     pub fn stopped(&self) -> bool {
