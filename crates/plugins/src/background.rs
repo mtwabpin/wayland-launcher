@@ -35,7 +35,7 @@ struct Jobs {
     waiting: VecDeque<Job>,
     running: Vec<Job>,
     retry: HashMap<Job, i64>,
-    /// When each timer ran last. The database has it too, but not when the disk is full, and then the timer would be due again at once.
+    /// When each timer ran last here. The database has it too, but not when the disk is full, and then the timer would be due again at once.
     last: HashMap<Job, i64>,
 }
 
@@ -112,7 +112,14 @@ impl Background {
                 if jobs.running.contains(&job) {
                     continue; // Its end wakes this thread.
                 }
-                let last = match (jobs.last.get(&job).copied().or_else(|| self.host.db.last_run(&p.id, &t.name)), t.when) {
+                // The same user can have a launcher in another session, which writes to the same database, so a newer time there counts. One in
+                // the future doesn't: it is from before the clock was set back, and a full disk keeps it.
+                let saved = self.host.db.last_run(&p.id, &t.name);
+                let last = match jobs.last.get(&job) {
+                    Some(&own) => Some(saved.filter(|at| (own..=now).contains(at)).unwrap_or(own)),
+                    None => saved,
+                };
+                let last = match (last, t.when) {
                     (Some(last), _) if last <= now => Some(last),
                     (None, When::Every(_)) => None,
                     // New, or the clock was set back: count from now.
@@ -121,7 +128,12 @@ impl Background {
                         Some(now)
                     }
                 };
-                let due = last.map_or(now, |l| t.when.next(l)).max(jobs.retry.get(&job).copied().unwrap_or(0));
+                let again = jobs.retry.get_mut(&job).map_or(0, |again| {
+                    // Not later, also after the clock was set back. It is kept, or it would move along with the clock.
+                    *again = (*again).min(now + RETRY);
+                    *again
+                });
+                let due = last.map_or(now, |l| t.when.next(l)).max(again);
                 if due <= now {
                     jobs.add(job);
                 } else {
@@ -392,7 +404,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("clock")).unwrap();
         let toml = "id = 'clock'\nname = 'Clock'\nversion = '1'\napi = 1\nmain = 'main.lua'\n[[timer]]\nname = 'fetch'\nevery = '30m'\n";
         std::fs::write(dir.join("clock/plugin.toml"), toml).unwrap();
-        let (db, work) = (Db::open(None).unwrap(), Duration::from_secs(1));
+        let (db, work) = (Db::open(Some(&dir.join("plugins.sqlite"))).unwrap(), Duration::from_secs(1));
         let host = Host::new(dir.into(), None, vec![], User::default(), db, Http::default(), Path::new("/nowhere"), work).unwrap();
         host.switch(true);
         allow(&host);
@@ -402,18 +414,21 @@ mod tests {
         host.decide(&host.plugin("clock").unwrap(), |c| (c.on, c.agreed) = (true, Some(Default::default()))).unwrap();
     }
 
+    /// When the timer is due next. None: now.
+    fn due(b: &Background, now: i64) -> Option<i64> {
+        let next = b.timers(now);
+        let waits = b.jobs.lock().unwrap().waiting.pop_front().is_some();
+        assert_ne!(next.is_some(), waits);
+        next
+    }
+
     /// What is in memory is newer than what a full disk kept, also after the clock was set back.
     #[test]
     fn when_a_timer_ran_last() {
         let dir = std::env::temp_dir().join(format!("last-run-{}", std::process::id()));
         let (b, job) = clock(&dir);
         let host = &b.host;
-        let due = |now| {
-            let next = b.timers(now);
-            let waits = b.jobs.lock().unwrap().waiting.pop_front().is_some();
-            assert_ne!(next.is_some(), waits);
-            next
-        };
+        let due = |now| due(&b, now);
         let forgets = |at| host.db.ran("clock", "fetch", at);
         assert_eq!(due(10_000), None);
         b.ended(&job, 10_000, false);
@@ -433,6 +448,34 @@ mod tests {
         assert!(b.jobs.lock().unwrap().last.is_empty());
         allow(host);
         assert_eq!(due(6801), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The same user has a launcher in two sessions, and both use the same database.
+    #[test]
+    fn a_timer_of_two_launchers() {
+        let dir = std::env::temp_dir().join(format!("two-launchers-{}", std::process::id()));
+        let ((one, job), (two, _)) = (clock(&dir), clock(&dir));
+        assert_eq!([due(&one, 10_000), due(&two, 10_000)], [None, None]);
+        one.ended(&job, 10_000, false);
+        assert_eq!([due(&one, 10_001), due(&two, 10_001)], [Some(11_800), Some(11_800)]);
+        // The other one is quicker this time, and then this one again.
+        two.ended(&job, 11_800, false);
+        assert_eq!([due(&one, 11_801), due(&two, 11_801)], [Some(13_600), Some(13_600)]);
+        one.ended(&job, 13_600, false);
+        assert_eq!([due(&one, 13_601), due(&two, 13_601)], [Some(15_400), Some(15_400)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// “Again in 5 minutes” stays that, also when the clock is set back meanwhile.
+    #[test]
+    fn another_try_after_the_clock_was_set_back() {
+        let dir = std::env::temp_dir().join(format!("set-back-{}", std::process::id()));
+        let (b, job) = clock(&dir);
+        b.ended(&job, 60_000, true);
+        assert_eq!(due(&b, 60_001), Some(60_300));
+        // By 50,000 seconds. The time doesn't move along with each look at the clock.
+        assert_eq!([due(&b, 10_001), due(&b, 10_061), due(&b, 10_301)], [Some(10_301), Some(10_301), None]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
