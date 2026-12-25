@@ -1,0 +1,35 @@
+# Plugins of Kolahal
+[Kolahal](https://github.com/mtwabpin/kolahal) is a launcher for Android phones, and [kolahal-scripts](https://github.com/mtwabpin/kolahal-scripts)
+has over a hundred plugins for it. They run here too, as they are: the file isn't changed, and there is no `plugin.toml`. How to write one is
+in Kolahal's guide. This page says what is different here.
+
+    plugin add ~/kolahal-scripts/scripts/habits    use one. It asks for what its header says
+    habits                                         what it writes to the log
+    gui habits                                     its page, or its widget as a page
+    plugin info habits                             what it may do, and what won't work here
+
+- **The header** (`-- @uses internet`, `// @every 1h`) becomes a normal manifest, which you read and agree to like that of any other plugin. When a
+  new version wants more, you are asked again. What the header doesn't say is refused, with a line that names what is missing.
+- **Names:** the folder has the name of the plugin. A name that can't be a command here, or that a plugin of this launcher has, begins with `k-`:
+  `k-2048`, `k-weather`.
+- **A plugin has the rights of any plugin here, no more.** Without `@connects` it may ask every website, but no computer in your own network,
+  so a program on this computer can't be asked either.
+- **A run** is the whole file from top to bottom, as in Kolahal. A tap, a form, a timer and a widget that shows itself again are new runs with an
+  `event`. A tap that shows no new page writes its first line above the page.
+- **Widgets** are pages: `gui habits` opens the widget when a plugin has no page. There is no place where several of them stay.
+- **Cards** are made of the ones that this launcher has: a sky card is its times and a line, a versus card is a table. A deck shows its other side
+  after Enter. A card with a web page (`web`) or a shader only shows its words.
+- **`tty.screen`** gets a grid of 80 × 25 characters and every key but Escape.
+- **Limits** are those of every plugin: 5 seconds of processor time for a run, 64 MB, 50 requests, 20,000 lines.
+
+## What isn't here
+A plugin that uses one of these still loads. The function stops the run with a line that says why, unless there is something better below.
+
+| | |
+| --- | --- |
+| `usage.*`, `device.unlocks`, `notifications.*`, `apps.*` | The launcher doesn't tell plugins what you do on this computer |
+| `device.work`, `device.dnd`, `termux.*`, `wallpaper.*`, `backup.*` | A computer has no such thing, or plugins may not change it |
+| `clipboard.get` | Gives nothing, as on a phone while another app is open |
+| `shader.play`, `shader.redraw`, `shader.picture` | Do nothing. The plugin goes on |
+| `http.request` with `save` or `file`, `http.base64`, `files.delete`, `files.zip`, `db.export` | There are no files that last for one run |
+| `@on` with anything but `boot`, `@share`, `@web`, `@shaders` | Named in `plugin info` |

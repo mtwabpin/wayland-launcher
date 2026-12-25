@@ -3410,6 +3410,7 @@ dependencies = [
  "rquickjs",
  "rusqlite",
  "seccompiler",
+ "serde",
  "serde_json",
 ]
 

@@ -242,7 +242,7 @@ impl Run {
         };
         let may = |id| plugin.manifest.as_ref().is_some_and(|m| m.permissions.check(&plugin.choice(), id).is_ok());
         let header = plugin.manifest.as_ref().and_then(|m| m.kolahal.as_ref());
-        let kolahal = header.map_or(Value::Null, |h| h.start(&plugin.id, may));
+        let kolahal = header.map_or(Value::Null, |h| h.start(&plugin.id, plugin.name(), may));
         let start = Start { file: main.into(), source, settings: host.settings(plugin), kolahal, ms: limits.work.as_millis() as u64 };
         run.send(wire::START, &serde_json::to_vec(&start).expect("JSON"), limits)?;
         run.base = Default::default();
