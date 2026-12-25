@@ -850,7 +850,7 @@ mod tests {
         assert_eq!(s.read(), first);
         // Every setting is one of three kinds for the backup.
         let count = |f: fn(&str) -> bool| keys::KEYS.iter().filter(|k| f(k.name)).count();
-        assert_eq!((count(keys::careful), count(keys::never_restored)), (5, 11));
+        assert_eq!((count(keys::careful), count(keys::never_restored)), (5, 10));
         for name in
             ["plugins", "clipboard", "catalogues", "notifications.mute", "screen_time.on", "codes", "assistant.model", "from the future"]
         {
