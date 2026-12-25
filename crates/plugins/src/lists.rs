@@ -201,7 +201,10 @@ fn add(run: &Run, a: &Args) -> Answer {
             if e.tags.len() > 8 || !e.tags.iter().all(tag) {
                 return wrong("tags are words of letters and digits, 24 at most, and 8 of them");
             }
-            let text: String = text.split('\n').collect::<Vec<_>>().join(" ").chars().take(1000).collect();
+            let mut text: String = text.split('\n').collect::<Vec<_>>().join(" ").chars().take(1000).collect();
+            if e.due.is_some() {
+                text = format!("{}: {text}", run.plugin.signature()); // It ends in a notification, as below.
+            }
             let tags: Vec<String> = e.tags.iter().map(|t| t.to_lowercase()).collect();
             let value = json!({ "text": text, "due": e.due, "at": at, "done": null, "tags": tags, "pin": e.pin });
             put(run, "todo", "todo", &value)
@@ -215,7 +218,7 @@ fn add(run: &Run, a: &Args) -> Answer {
             let Some(at) = e.at.as_ref().and_then(Value::as_f64) else { return wrong("at is a time in seconds, as from time.now()") };
             let text: String = text.split('\n').collect::<Vec<_>>().join(" ").chars().take(500).collect();
             // It ends in a notification, which must say whose words these are.
-            let text = format!("{}: {text}", run.plugin.name());
+            let text = format!("{}: {text}", run.plugin.signature());
             let engine = run.host.engine().upgrade().ok_or("the launcher is ending")?;
             run.host.permitted(&run.plugin, "lists")?;
             engine.request("reminders.add", &json!({ "text": text, "at": at, "repeats": e.repeats }))

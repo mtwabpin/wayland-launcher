@@ -146,8 +146,8 @@ pub struct Run {
     _place: Place,
     /// The user started this, so it may open a page.
     pub asked: bool,
-    /// The user has done something in this moment: a command, a result, or something on a page. Not a tick of a page that is open.
-    pub user: bool,
+    /// When the user did what this is about: a command, a result, or something on a page. Not for a tick of a page that is open.
+    pub user: Option<Instant>,
     /// What the user typed for this must not reach the disk. What the plugin stores itself is its own business.
     pub private: bool,
     /// A search. What is typed and not sent yet may be half a password, so the launcher itself writes nothing about it to the disk.
@@ -230,7 +230,7 @@ impl Run {
             worker,
             _place: place,
             asked: false,
-            user: false,
+            user: None,
             private,
             typing: false,
             used: Used::default(),

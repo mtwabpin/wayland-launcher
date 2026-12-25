@@ -298,7 +298,7 @@ fn read(run: &mut Run, i: usize) -> Result<Result<(), String>, Stop> {
     if k.key.is_some() {
         return Ok(Ok(()));
     }
-    let (host, id, user, press) = (run.host.clone(), run.plugin.id.clone(), run.user, run.activation.press);
+    let (host, id, user, press) = (run.host.clone(), run.plugin.id.clone(), run.user.is_some(), run.activation.press);
     let (name, entry) = (k.name.clone(), entry(&k.name, &k.site));
     let (got, press) = run.slowly(move || {
         let (keyring, owner) = (&host.secrets, owner(&id));

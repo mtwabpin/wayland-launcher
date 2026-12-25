@@ -93,6 +93,7 @@ impl Plugins {
 
     /// Run a command of a plugin into an entry.
     fn command(&self, plugin: &Arc<Plugin>, name: &str, args: Vec<Value>, activation: &Activation, out: &Output) -> Result<(), String> {
+        let now = Instant::now(); // Others can be running, and then this waits for its turn.
         plugin.ready()?;
         let wake = Wake::new()?;
         let run = self
@@ -100,7 +101,7 @@ impl Plugins {
             .place(For::User)
             .and_then(|place| Run::new(&self.host, plugin, Target::Entry(out.clone()), wake, place, self.host.limits()));
         let result = run.and_then(|mut run| {
-            (run.activation, run.asked, run.user) = (activation.clone(), true, true);
+            (run.activation, run.asked, run.user) = (activation.clone(), true, Some(now));
             let value = run.event("command", name, args, self.host.limits()).inspect_err(|_| leave(&run))?;
             // A command can simply return its text.
             match value {
@@ -495,12 +496,13 @@ impl Plugins {
             self.host.send(launcher_core::Event::Open { url: launcher_http::check_link(link)?, activation: activation.clone() });
             return Ok(After::Hide);
         }
+        let now = Instant::now();
         let target = Target::Later { engine: self.host.engine(), input: plugin.name().into(), source: Source::User, private, made: None };
         let wake = Wake::new()?;
         let result =
             self.host.place(For::User).and_then(|place| Run::new(&self.host, &plugin, target, wake, place, self.host.limits())).and_then(
                 |mut run| {
-                    (run.activation, run.asked, run.user) = (activation.clone(), true, true);
+                    (run.activation, run.asked, run.user) = (activation.clone(), true, Some(now));
                     let result = run.event("event", "activate", vec![todo["data"].clone()], self.host.limits());
                     run.screen.finish(None);
                     match &result {

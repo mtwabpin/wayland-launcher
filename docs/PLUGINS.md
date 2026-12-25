@@ -15,7 +15,7 @@ use nothing but what this page describes: read them in `plugins/`.
 ## plugin.toml
 ```toml
 id = "rain"                   # also the name of its folder. Never change it: the stored data belongs to it
-name = "Rain"
+name = "Rain"                 # not like a part or a command of the launcher, and no word in two alphabets: the id is shown instead
 version = "1.0.0"
 api = 1
 main = "main.lua"             # or main.js
@@ -100,16 +100,16 @@ place, and so does `throw "There is no such city"` in JavaScript, where `e.messa
 | `feed.parse(text)` | RSS and Atom: `{ title, link, items }`, each item with `id`, `title`, `link`, `date` and `text` without HTML. `time.parse` reads the dates |
 | `files.folders()`, `files.list(path)`, `files.read(path)`, `files.write(path, text)` | Paths are inside the first chosen folder, or whole ones inside any of them. Each write looks at all the rules below, so write once with everything and not hundreds of small files |
 | `exec(program, args, { input, folder, timeout })` | Returns `{ ok, code, out, err }` |
-| `copy(text)`, `open(url)`, `notify(title, text)` | |
+| `copy(text)`, `open(url)`, `notify(title, text)` | A notification has the plugin's name in front: “Tides (plugin): High water” |
 | `status(text, { tone, run })`, `status()` | The plugin's one line above the log, after its name, until `status()` takes it away, or the plugin or the launcher ends. `run = { "command", "argument" }` is the plugin's own command that Enter on it starts |
 | `give(name, value)`, `give(name)` | A number that a shader can follow, as `<plugin>.<name>`, 20 at most. Without a value it is taken back |
-| `run(line)` | Starts a command of the launcher with an entry of its own: `run("volume 30")`. Only right after the user did something: a command, a result, or something on a page. There are: volume, output, brightness, playing, play, pause, skip, previous, stopwatch, windows, battery, apps, calc, convert, date, time and help. Not two at once, and not one that the user has as an alias |
+| `run(line)` | Starts a command of the launcher with an entry of its own: `run("volume 30")`. Only in the 10 seconds after the user did something: a command, a result, or something on a page. There are: volume, output, brightness, playing, play, pause, skip, previous, stopwatch, windows, battery, apps, calc, convert, date, time and help. Not two at once, and not one that the user has as an alias |
 | `agenda.set(id, { title, day = "2026-12-24", at = "18:30", note })`, `agenda.remove(id)` | A date that `agenda` shows without starting the plugin, 4000 at most. Without `at` it is the whole day. `kind = "todo"` stays in the agenda until it is removed, also when it is overdue. `run` is as in `status`. `agenda.set` also takes a list of dates, each with its `id`. `remove` returns whether there was one |
 | `schedule.at(time, { name, data })`, `schedule.list()`, `schedule.cancel(name)` | One run at this second, as `on("schedule", function(run) end)` with `run.name`, `run.at` and `run.data` (4 KB). It survives a new start, and one that was missed comes then. `at` returns the name; the same name again replaces the run, and without one it gets a number. 50 at most, a year ahead at most, and a minute apart: more at the same time come one after the other |
 | `secrets.get(name)` | A text that stands for the key which the user typed for this plugin, or `nil` while there is none. See Keys |
 | `lists.todos()`, `lists.notes(most)`, `lists.unread(most)` | The user's todos `{ id, text, due, at, done, tags, pin }`, notes `{ id, text, changed, pin }` and unread articles `{ id, feed, title, link, date, text }` |
 | `lists.reminders()`, `lists.events(days)` | Reminders `{ id, text, at, repeats }`, and what is in the calendars `{ id, title, from, to, whole_day, note, source }`. Times are seconds |
-| `lists.add(kind, what)`, `lists.done(id, done)` | Adds a “todo” `{ text, due, at, tags, pin }`, a “note” `{ text, pin }` or a “reminder” `{ text, at, repeats }`, which will show the plugin's name, and returns its id; ticks a todo, and returns whether that changed something. 50 in one run. Todos, notes and articles are those of the plugins `todo`, `notes` and `feeds` that come with the launcher: without them the lists are empty |
+| `lists.add(kind, what)`, `lists.done(id, done)` | Adds a “todo” `{ text, due, at, tags, pin }`, a “note” `{ text, pin }` or a “reminder” `{ text, at, repeats }`, and returns its id; ticks a todo, and returns whether that changed something. A reminder and a todo with a day end in a notification, so they get the plugin's name in front. 50 in one run. Todos, notes and articles are those of the plugins `todo`, `notes` and `feeds` that come with the launcher: without them the lists are empty |
 | `db.query(sql, values)` | The rows of a `SELECT` in the plugin's own SQLite database: `{ { day = "2026-12-24", km = 12.5 } }`. `values` is a list, one for each `?` |
 | `db.exec(sql, values)`, `db.batch(sql, rows)`, `db.size()` | One statement that changes something: `{ changes, id }`. The same statement for each list of values in `rows`: how many rows changed. The size in bytes |
 | `db.transaction(f)` | Returns what `f` returns, and keeps all that it changed. After an error in `f` it keeps nothing of it |

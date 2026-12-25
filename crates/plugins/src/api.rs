@@ -113,7 +113,7 @@ fn simple(run: &mut Run, a: &Args) -> Answer {
             let text = if a.get(1).is_some() { a.text(1, "text")? } else { String::new() };
             let text: Vec<String> = text.lines().take(10).map(|l| clean(l).chars().take(300).collect()).collect();
             // Always with the name of the plugin, so that it can't speak for somebody else.
-            run.host.send(Event::Notify { title: format!("{}: {title}", run.plugin.name()), text: text.join("\n"), buttons: vec![] });
+            run.host.send(Event::Notify { title: format!("{}: {title}", run.plugin.signature()), text: text.join("\n"), buttons: vec![] });
         }
         "files.folders" => {
             allowed(run, "files")?;

@@ -13,12 +13,15 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// Changes of the line above the log, of numbers, and of planned runs, that one event may make.
 pub const CHANGES: usize = 200;
 const NUMBERS: usize = 20;
 /// Commands of the launcher that one event may start.
 const COMMANDS: usize = 10;
+/// So long after the user did something, `run` still works. They have to see what their command did, and not wonder later why the music plays.
+const SOON: Duration = Duration::from_secs(10);
 const DAY: i64 = 86_400_000;
 
 /// What each plugin shows now, so that it can be taken away with the plugin.
@@ -167,10 +170,22 @@ fn harmless(line: &str) -> Result<&str, String> {
     }
 }
 
+fn soon() -> Duration {
+    #[cfg(feature = "testing")]
+    if let Some(time) = *crate::testing::SOON.lock().unwrap() {
+        return time;
+    }
+    SOON
+}
+
 fn command(run: &mut Run, a: &Args) -> Result<Value, String> {
     allowed(run, "commands")?;
-    if !run.user {
-        return Err("not allowed: run is only for right after the user did something: a command, a result, or a page".into());
+    match run.user {
+        None => return Err("not allowed: run is only for right after the user did something: a command, a result, or a page".into()),
+        Some(at) if at.elapsed() > soon() => {
+            return Err(format!("not allowed: run is only for the {} seconds after the user did something", SOON.as_secs()));
+        }
+        Some(_) => {}
     }
     once_more(&mut run.used.commands, COMMANDS, "commands")?;
     let line = a.text(0, "line")?;

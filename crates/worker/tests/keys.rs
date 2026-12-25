@@ -383,7 +383,7 @@ fn a_keyring_that_asks_before_it_removes() {
     // The plugin goes, and which keys are left stays known until they are gone.
     let said = l.text("plugin remove web yes");
     assert!(
-        said.contains("Web is gone, but its keys are still in your keyring (api@a.example.org, api@b.example.org): you said no"),
+        said.contains("web is gone, but its keys are still in your keyring (api@a.example.org, api@b.example.org): you said no"),
         "{said}"
     );
     assert!(l.text("plugin forget web yes").contains("All that “web” stored is gone, but its keys are still"));
