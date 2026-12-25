@@ -198,16 +198,17 @@ text.chars().map(|c| to_lower_case(normalize(c))).collect()
 - `Search::hit` counts `for i in 0..self.words.len()`, where you would expect `for word in &self.words`. That wouldn't compile: the loop would borrow
   `self.words` for reading, while `self.word(…)` borrows all of `self` for changing.
 
-And one line that is too dense:
+And one statement that is too dense:
 ```rust
-let within = |name: &[u8]| finders.iter().enumerate().filter(|(_, f)| f.find(name).is_some()).fold(0u32, |all, (i, _)| all | 1 << i);
+let within =
+    |name: &[u8]| finders.iter().enumerate().filter(|(_, f)| f.find(name).is_some()).fold(0u32, |all, (i, _)| all | 1 << i);
 ```
 This `fold` is the iterator's method, not the function of that name above. It starts with 0 and combines it with each value in turn. This puts one bit for
 each word that is in the name into a number, so that `find` can later ask with one comparison whether all words were there.
 
 **Why like this:** The bits are for speed, because this runs for each of up to 200,000 names.
 
-**Exercise (15 min):** Take that line apart: a variable `all`, a `for` loop over `finders.iter().enumerate()`, an `if`, and `|=`.
+**Exercise (15 min):** Take that statement apart: a variable `all`, a `for` loop over `finders.iter().enumerate()`, an `if`, and `|=`.
 `nix develop -c tools/build test -p launcher-files --lib search::` has to say `2 passed`, as before.
 
 **Book:** "Closures", "Processing a Series of Items with Iterators", "Performance in Loops vs. Iterators"
@@ -386,7 +387,7 @@ panel inside its own update ends in a panic, "while it is already being updated"
 
 **Exercise (15 min, without a compiler):** `menu_key` changes `menu.at`, but there is no `cx.notify()` in it. In `open_menu` and `on_mouse_move` there
 is. Who says it for the keys? Think first about who calls it and what the returned `bool` is for, then look:
-`grep -n -A3 "self.menu_key" crates/ui/src/panel.rs`.
+`grep -n -A3 "self.menu_key" crates/ui/src/panel/key.rs`.
 
 **Book:** nothing about GPUI, but "`RefCell<T>` and the Interior Mutability Pattern" is about rules that are checked at run time, and "Futures and the
 Async Syntax" helps with the `cx.spawn(async move |cx| …)` in `main`
@@ -395,5 +396,5 @@ Async Syntax" helps with the `cx.spawn(async move |cx| …)` in `main`
 - **A macro:** `builtin!` in `crates/shader/src/gallery.rs`. A macro writes code before it is compiled: this one makes a pair of name and text from
   each word in the list, and puts the shader files into the program. A function couldn't do that, because `include_str!` needs a fixed text.
 - **Threads for real:** `crates/core/src/running.rs`, where a command writes, the window reads and somebody presses stop, all at once.
-- **Large files last:** `core/engine.rs`, `apps/lib.rs`, `ui/panel.rs`. Go in with a question, such as "what happens when I press Enter?", and follow
-  only that.
+- **Large files last:** `core/engine.rs`, `apps/lib.rs`, `ui/panel.rs`. Go in with a question and follow only that. "What happens when I press Enter?"
+  begins in `ui/panel/key.rs` and goes on in `core/engine/lines.rs`.

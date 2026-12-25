@@ -79,7 +79,7 @@ drawn: `ui` and `assembly` use `core` directly as well, and the tests of `worker
 | `core` | What all parts share: the types (`Item`, `Entry`, `Page`), the `Provider` trait, the engine, the log on disk, the settings, the messages between processes | GPUI, Wayland, what the providers do. It has only one itself, the launcher's own commands (`commands.rs`) | `provider.rs`, then `item.rs` |
 | `cli` | The command `launcher`. Turns words into one `Request` and prints the answer. Starts `launcher-ui` when nobody listens | The engine, everything about windows | `main.rs` |
 | `assembly` | Puts the parts together: makes all providers, opens the log, starts the engine and the socket. One file | How anything looks | `lib.rs` |
-| `ui` | The window: prompt, results, log, pages. The only crate that uses GPUI, the library for windows | How a search works, what a plugin is | `main.rs`, then `event` and `show` in `panel.rs` |
+| `ui` | The window: prompt, results, log, pages. The only crate that uses GPUI, the library for windows | How a search works, what a plugin is | `main.rs`, then `event` and `show` in `panel.rs`. What a key does is in `panel/key.rs`, how it looks in `panel/draw.rs` |
 | `apps` | Finds apps and their icons, searches them, starts programs, opens links | Other providers | `lib.rs`, then `start.rs` |
 | `tools` | Calculator, units, dates, time zones, timers, and shell commands with `$` | Other providers, except `apps` for the environment of a program | `lib.rs`, then `number.rs` |
 | `desktop` | Controls the desktop: windows, media, sound, network, session, clipboard, notifications | Other providers. It gets the names of apps through a function that `assembly` hands in | `lib.rs`, then `media.rs` |
@@ -100,13 +100,14 @@ in `tools` doesn't compile the window again. Whether each border is in the right
 [ARCHITECTURE-REVIEW.md](ARCHITECTURE-REVIEW.md).
 
 ## Why there are so many `.toml` files
-TOML is only a way of writing settings, like JSON or INI. Three different programs read the 22 files here:
+TOML is only a way of writing settings, like JSON or INI. Four different programs read the 23 files here:
 
 | Files | How many | Read by | What for |
 |---|---|---|---|
 | `Cargo.toml` at the top | 1 | Cargo, Rust's build tool | The **workspace**: which crates belong together, and versions that all share |
 | `crates/*/Cargo.toml` | 13 | Cargo | One for each crate, always. Its name, and which libraries it uses. A crate can't exist without it |
 | `nix/gpui/Cargo.toml` | 1 | Cargo, called by Nix | A crate without code. It names GPUI and the libraries that our code shares with it, so that Nix compiles them once (20 minutes) and keeps the result while our code changes |
+| `rustfmt.toml` | 1 | `cargo fmt`, which lays out the code | How long a line may be |
 | `plugins/*/plugin.toml` | 5 | the launcher (`plugins/manifest.rs`) | What each plugin is called, adds and wants to be allowed. One for each plugin, also for those that you write |
 | `tools/nested.toml`, `crates/wallpaper/tests/nested.toml` | 2 | Umbriel, the compositor | Settings for the test compositor without a screen: size, scale, blur. Your own session never reads them |
 
@@ -159,15 +160,18 @@ Keep the code open beside this. Where a step names only a type, its file is in t
 5. `Ok(After::Hide)` becomes `Event::Hide`, and the window closes. An error becomes an entry in the log (`Engine::failure`), and the window stays.
 6. How often each app was opened is written to a small file afterwards, on a thread of its own (`Inner::remember`).
 
-A line that is a command goes another way: `Engine::submit_with` makes an entry in the log and a thread, `run_text` in `core/engine.rs` takes the
+A line that is a command goes another way: `Engine::submit_with` makes an entry in the log and a thread, `run_text` in `core/engine/lines.rs` takes the
 line apart (`&&`, `|`, aliases), and `run_command` finds the provider for each part. Its `Provider::run` writes the result into an `Output`. Each change
-reaches the window as `Event::Entry` or `Event::Lines`.
+reaches the window as `Event::Entry` or `Event::Lines`. When a command writes faster than the window can show it, `Running::flush` in `core/running.rs`
+holds its output back and puts it together. For that it has to know how much waits: in the channel, and in the queue of the window
+(`Engine::unseen`).
 
 ### … a plugin runs on a timer
 1. The thread `plugins` (`Background::work` in `plugins/background.rs`) sleeps until the next timer is due, a plugin's file is saved, or another
    thread wakes it. Without a plugin that has a timer it sleeps without an end.
-2. `Background::timers` looks up in the database when each timer ran last and queues those that are due. `run_jobs` gives each a thread, four at the
-   same time at most (`places.rs`). That thread runs `Background::run`, which leads to `Run::new`.
+2. `Background::timers` looks up when each timer ran last and queues those that are due. That time is in memory (`Jobs::last`), because a
+   full disk can't keep it, and in the database, which a launcher in a second session of the same user shares. The newer one counts. `run_jobs` gives
+   each job a thread, four at the same time at most (`places.rs`). That thread runs `Background::run`, which leads to `Run::new`.
 3. `Run::new` in `run.rs` asks the thread `plugin-starter` for a worker. `Worker::start` in `process.rs` makes the new process, already without network
    and with nothing in common with the others (namespaces).
 4. In the new process, `main` in `worker/lib.rs` closes the rest (`sandbox::enter`): no files, no new programs, only a handful of system calls. It says `READY`,
@@ -181,17 +185,21 @@ reaches the window as `Event::Entry` or `Event::Lines`.
 Both sides count time and memory. The worker does it for a clear message, the launcher for the case that the worker lies.
 
 ### … a wallpaper is chosen
-1. `wallpaper` and Enter: `Shaders::run` in `shader/provider.rs` calls `open_page`. It builds a `Page` out of cards (`shader/page.rs`) and sends it with
-   `Engine::page`. The window shows it like a plugin's page. It knows nothing about wallpapers.
+1. `wallpaper` and Enter: `Shaders::run` in `shader/provider.rs` calls `open_page` in `shader/provider/events.rs`. It builds a `Page` out of cards
+   (`shader/page.rs`) and sends it with `Engine::page`. The window shows it like a plugin's page. It knows nothing about wallpapers.
 2. The moving preview is a card with the name of a shader (a plugin's page can hand over the text of one). `ui/page/shader.rs` starts
    `launcher-wallpaper preview` for it (`shader/preview.rs`) and gets finished pictures.
-3. Enter or "Use" comes back as `PageEvent`. `Shared::page_event` calls `wish` and `put`: only the newest wish for a monitor counts, since a slider
-   sends many.
+3. Enter or "Use" comes back as `PageEvent`. `Shared::page_event` in the same file calls `wish` and `put`: only the newest wish for a monitor counts,
+   since a slider sends many.
 4. `Shared::show` (this `Shared` is the one in `shader/provider.rs`) starts the wallpaper process if there is none (`ensure`) and sends `Wallpaper::Set`
-   over its socket.
+   over its socket. The thread `wallpaper-end` waits for the end of that process. After a crash it starts it again, but only once (`start_again`).
 5. In that process `App::answer` in `wallpaper/app.rs` gets it. If the shader is compiled already, as with each step of a slider, it is on at once.
-   Otherwise `App::compile` gives it to the thread `compiler`. An `.agsl` file is translated first (`agsl::translate`). For a shader that isn't ours,
-   `Renderer::compile` first puts a limit on every loop (`guard.rs`) and then tries it in a separate process with limits (`check.rs`).
+   Otherwise `App::compile` gives it to the thread `compiler`. There `ready` in `shader/complete.rs` writes the text for the
+   driver: it translates an `.agsl` file (`agsl::translate`), adds what the file leaves out, and puts a limit on every loop (`guard.rs`). A shader that
+   isn't ours is then tried in a separate process with limits (`check.rs`).
+   Before all that, `Trying` in `shader/saved.rs` counts the shader and saves the number. One that took the wallpaper down twice in a row stays off at the
+   next start, or the computer would crash at every login. What runs well is forgotten, and logging out is no crash. If the graphics card is reset,
+   the process counts that, starts itself again and gives the new one the numbers (`--after-reset`), in case they can't be saved.
 6. When it is ready, `App::compiled` saves the choice in `wallpaper.json` and shows it. From then on `wallpaper/view.rs` and `pace.rs` decide when each monitor
    gets its next picture, and `governor.rs` slows down what is too heavy.
 
@@ -226,13 +234,14 @@ single number or a yes or no can also be an **atomic** (`AtomicU64`, `AtomicBool
 | `clipboard`, if the setting is on | something is copied | `desktop/clipboard.rs` |
 | `plugins`, `plugin-starter` | see above | `plugins/background.rs`, `plugins/process.rs` |
 | `wallpaper` | there is something to tell the wallpaper process | `Shaders::start` in `shader/provider.rs` |
+| `wallpaper-end` | the wallpaper process ends | `ensure` in the same file |
 | short ones | | for each command, each Enter, events on a page, each opening of the window |
 
 GPUI, the graphics driver and the D-Bus library have some more of their own.
 
-**In `launcher-wallpaper run`:** the main loop (`main_loop` in `wallpaper/app.rs`) owns everything and sleeps in `poll`. Beside it are `compiler`,
-`battery` and the threads of the socket. They only send messages and ring (`wake.rs`). **In `launcher-worker`** there is exactly one thread, and the
-sandbox refuses to start with more.
+**In `launcher-wallpaper run`:** the main loop (`work`, called by `main_loop` in `wallpaper/app.rs`) owns everything and sleeps in `poll`. Beside it
+are `compiler`, `battery` and the threads of the socket. They only send messages and ring (`wake.rs`). **In `launcher-worker`** there is exactly one
+thread, and the sandbox refuses to start with more.
 
 **Who owns which state:**
 
@@ -245,7 +254,7 @@ sandbox refuses to start with more.
 | Settings | `Shared::config`, an `Arc<Config>` that is exchanged as a whole | `Engine::config`, `Provider::configure`, `Event::Config` |
 | The list of apps | `Inner` in `apps/lib.rs`, an `Arc<Vec<…>>` that is exchanged as a whole | a search takes a copy of the `Arc` and needs no lock while it reads |
 | Permissions and data of plugins | `plugins/db.rs`, a SQLite file | `Host` in `plugins/host.rs` |
-| Which wallpaper is on | the wallpaper process, saved in `wallpaper.json` | Changes: messages (`Wallpaper` in `core/ipc.rs`). For its page the launcher reads the file itself (`Shared::saved` in `shader/provider.rs`) |
+| Which wallpaper is on | the wallpaper process, saved in `wallpaper.json` | Changes: messages (`Wallpaper` in `core/ipc.rs`). For its page the launcher reads the file itself (`Shared::saved` in `shader/provider.rs`). Before it starts the first wallpaper, it puts a damaged file aside (`open_saved`) |
 
 Two habits that you will meet everywhere:
 - **Exchange instead of change.** A list that searches read is never changed. A new one is built beside it, and then the `Arc` is replaced in one step.
@@ -253,5 +262,6 @@ Two habits that you will meet everywhere:
   somebody wakes them. That is why the hidden launcher costs nothing: in 100 seconds it used no measurable processor time (drop 5, 25 December 2026).
   Two threads do look at the clock: `plugins` once a minute if a plugin has a timer, and `battery` in the wallpaper process every 10 seconds.
 
-When a provider panics, `guard` in `core/engine.rs` catches it: that call fails, and the launcher goes on. A crash in the window's thread ends the program,
-and the next press of the key starts a new one.
+When a provider panics, `guard` in `core/engine.rs` catches it: that call fails, and the launcher goes on. If it held a lock in that
+moment, Rust calls the lock poisoned, and `lock().unwrap()` fails from then on. Where the value behind it can't be half changed, `launcher_core::lock`
+goes on with it. A crash in the window's thread ends the program, and the next press of the key starts a new one.

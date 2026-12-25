@@ -4,7 +4,10 @@ On 25 December 2026, after drop 5 (`905be79`). How the launcher is built is in [
 Three reviewers read the code without knowing of each other: one looked at the **borders** between the crates, one read as somebody who wants to
 **learn** from it, one followed **state, threads and time**. They made 31 proposals. A fourth then tried to refute each one: is it true, is it really simpler
 afterwards, what can break, would the owner notice? Four of the 31 were refused, and many of the others came out smaller. The faults below were found by
-reading. None has been provoked yet: that is the first step of each repair.
+reading. Before each repair a test provoked the fault.
+
+All 19 accepted proposals are carried out, in `drop-7`. What became of them is [at the end](#what-became-of-them). The text before that is
+as it was written, before the work.
 
 ## The short answer
 - **The borders are right.** No crate should be joined with another or split. Each of the 13 keeps something out of a place where it doesn't belong.
@@ -62,3 +65,44 @@ thread.
 ## Left as they are, because they are exercises
 Some weak places have a purpose now: [LEARN-RUST.md](LEARN-RUST.md) asks the reader to repair them. That is `unless_gone` in `cli`, the missing comments in
 `worker/io.rs`, the dense line in `files/search.rs`, and the missing tests of `wire` and `places.rs`.
+
+## What became of them
+Each line is one proposal, with its commits in the order in which they were made. What moves and what changes is never in the same commit.
+
+| | Commits | What came out differently |
+|---|---|---|
+| 1 | [127a89d](https://github.com/mtwabpin/wayland-launcher/commit/127a89d), [a6071ec](https://github.com/mtwabpin/wayland-launcher/commit/a6071ec) | The first version was wrong: it took logging out for a crash. A reviewer found that, and that a shader which resets the graphics card now and then went on for ever. The rule is now tried with every order of events until nothing new comes up |
+| 2 | [4f8592a](https://github.com/mtwabpin/wayland-launcher/commit/4f8592a) | The next number comes from the file. The clock, our first idea, can be set back |
+| 3 | [0d3bda2](https://github.com/mtwabpin/wayland-launcher/commit/0d3bda2) | |
+| 4 | [39a55ea](https://github.com/mtwabpin/wayland-launcher/commit/39a55ea), [1bfaa52](https://github.com/mtwabpin/wayland-launcher/commit/1bfaa52), [1c603f5](https://github.com/mtwabpin/wayland-launcher/commit/1c603f5), [1714be1](https://github.com/mtwabpin/wayland-launcher/commit/1714be1), [156bdb8](https://github.com/mtwabpin/wayland-launcher/commit/156bdb8) | To say why an `unsafe` place is right, one has to check it. Three weren't quite: [b7229dd](https://github.com/mtwabpin/wayland-launcher/commit/b7229dd), [dec2cd9](https://github.com/mtwabpin/wayland-launcher/commit/dec2cd9), [a694c9a](https://github.com/mtwabpin/wayland-launcher/commit/a694c9a) |
+| 5 | [7868658](https://github.com/mtwabpin/wayland-launcher/commit/7868658), [0025f86](https://github.com/mtwabpin/wayland-launcher/commit/0025f86) | |
+| 6 | [9f6cc39](https://github.com/mtwabpin/wayland-launcher/commit/9f6cc39), [f1731e4](https://github.com/mtwabpin/wayland-launcher/commit/f1731e4), [8e184d1](https://github.com/mtwabpin/wayland-launcher/commit/8e184d1), [b9996e8](https://github.com/mtwabpin/wayland-launcher/commit/b9996e8), [dda3238](https://github.com/mtwabpin/wayland-launcher/commit/dda3238), [c888d5d](https://github.com/mtwabpin/wayland-launcher/commit/c888d5d), [5ca286a](https://github.com/mtwabpin/wayland-launcher/commit/5ca286a) | Five places, not four. The last one is for two sessions of the same user, which share the file |
+| 7 | [056994e](https://github.com/mtwabpin/wayland-launcher/commit/056994e) | |
+| 8 | [1ffdd94](https://github.com/mtwabpin/wayland-launcher/commit/1ffdd94), [3f444ee](https://github.com/mtwabpin/wayland-launcher/commit/3f444ee) | Tables stay as they were written. `git blame` leaves this commit out |
+| 9 | [50c1ea3](https://github.com/mtwabpin/wayland-launcher/commit/50c1ea3) | `assembly` |
+| 10 | [efc0bfa](https://github.com/mtwabpin/wayland-launcher/commit/efc0bfa), [22b471b](https://github.com/mtwabpin/wayland-launcher/commit/22b471b) | |
+| 11 | [7d558f5](https://github.com/mtwabpin/wayland-launcher/commit/7d558f5) | |
+| 12 | [f8a2531](https://github.com/mtwabpin/wayland-launcher/commit/f8a2531), [b1b9d9d](https://github.com/mtwabpin/wayland-launcher/commit/b1b9d9d) | |
+| 13 | [d9dcf33](https://github.com/mtwabpin/wayland-launcher/commit/d9dcf33), [c1a0d5c](https://github.com/mtwabpin/wayland-launcher/commit/c1a0d5c) | With tests for the text part: [0a84a3a](https://github.com/mtwabpin/wayland-launcher/commit/0a84a3a) |
+| 14 | [d100a73](https://github.com/mtwabpin/wayland-launcher/commit/d100a73) | |
+| 15 | [51dad52](https://github.com/mtwabpin/wayland-launcher/commit/51dad52), [3837499](https://github.com/mtwabpin/wayland-launcher/commit/3837499), [b4397a6](https://github.com/mtwabpin/wayland-launcher/commit/b4397a6), [44ad992](https://github.com/mtwabpin/wayland-launcher/commit/44ad992), [be251ea](https://github.com/mtwabpin/wayland-launcher/commit/be251ea), [05156c3](https://github.com/mtwabpin/wayland-launcher/commit/05156c3) | |
+| 16 | [b8bba34](https://github.com/mtwabpin/wayland-launcher/commit/b8bba34), [7e964f0](https://github.com/mtwabpin/wayland-launcher/commit/7e964f0), [e2062c9](https://github.com/mtwabpin/wayland-launcher/commit/e2062c9) | |
+| 17 | [411ed5e](https://github.com/mtwabpin/wayland-launcher/commit/411ed5e) | The rule that a search of the web is never chosen by itself has a test now too |
+| 18 | [ddc90ce](https://github.com/mtwabpin/wayland-launcher/commit/ddc90ce) | |
+| 19 | [5201152](https://github.com/mtwabpin/wayland-launcher/commit/5201152), [11ce71e](https://github.com/mtwabpin/wayland-launcher/commit/11ce71e) | |
+
+Found on the way, and not in the list above:
+- What was taken from a plugin in one session came back when the same user had a launcher in a second one ([76977e1](https://github.com/mtwabpin/wayland-launcher/commit/76977e1), [a840dba](https://github.com/mtwabpin/wayland-launcher/commit/a840dba), [1aadc46](https://github.com/mtwabpin/wayland-launcher/commit/1aadc46)).
+- Three tests could fail by chance, and one looked at the clipboard of whoever ran it ([da5bd9e](https://github.com/mtwabpin/wayland-launcher/commit/da5bd9e), [664b58b](https://github.com/mtwabpin/wayland-launcher/commit/664b58b), [5d903c2](https://github.com/mtwabpin/wayland-launcher/commit/5d903c2)).
+- A few limits and names in the translation of `.agsl` files, left over from `drop-6` ([3bcc47f](https://github.com/mtwabpin/wayland-launcher/commit/3bcc47f)).
+
+| Lines, with tests | before | after |
+|---|---|---|
+| `apps/lib.rs` | 1,125 | 424 |
+| `core/engine.rs` | 1,382 | 615 |
+| `tools/timers.rs` | 865 | 572 |
+| `tools/shell.rs` | 748 | 457 |
+| `desktop/session.rs` | 776 | 369 |
+| `ui/panel.rs` | 1,424 | 781 |
+| `shader/provider.rs` | 908 | 823 |
+| `shader/renderer.rs` | 801 | 638 |
