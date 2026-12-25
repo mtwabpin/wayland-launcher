@@ -355,6 +355,18 @@ mod tests {
     fn dies(draft: Draft) {
         draft.swapped.set(true);
     }
+    /// What `left` finds after that. When another test starts a program at this moment, the new process has a copy of the lock until the
+    /// program begins, so it can take a little longer.
+    fn found(plugins: &Path) -> Vec<Left> {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let found = left(plugins);
+            if !found.is_empty() || std::time::Instant::now() > end {
+                return found;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
     fn drafts(plugins: &Path) -> usize {
         std::fs::read_dir(plugins.join(NEW)).map_or(0, Iterator::count)
     }
@@ -467,7 +479,7 @@ mod tests {
         // Both live, and nobody else touches them.
         assert!(left(&dir).is_empty());
         dies(second);
-        let found = left(&dir);
+        let found = found(&dir);
         assert_eq!((found.len(), found[0].note().as_str(), left(&dir).len()), (1, "to do", 0), "one launcher cares for it");
         found.into_iter().for_each(Left::delete);
         assert!(first.folder.is_dir());
@@ -517,7 +529,7 @@ mod tests {
                 _ => {}
             }
             dies(draft);
-            let found = left(&dir).remove(0);
+            let found = found(&dir).remove(0);
             assert_eq!(found.settle("a", &from, &to, decided), Ok(fate), "{step}");
             if fate != Fate::Old {
                 found.keep("a", &from).unwrap();
