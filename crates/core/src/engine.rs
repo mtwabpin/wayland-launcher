@@ -61,7 +61,7 @@ pub enum Event {
 
 pub struct Engine {
     providers: Vec<Arc<dyn Provider>>,
-    commands: Mutex<Commands>,
+    commands: Mutex<CommandTable>,
     visible: AtomicBool,
     boxes: Vec<Arc<Mailbox>>,
     latest: Arc<AtomicU64>,
@@ -78,8 +78,9 @@ pub struct Engine {
 
 type Reload = dyn Fn() -> Result<(), String> + Send + Sync;
 
+/// All commands, and who runs them. (`crate::Commands` is a provider: the launcher's own ones.)
 #[derive(Default)]
-struct Commands {
+struct CommandTable {
     all: Vec<CommandInfo>,
     /// Which provider runs it.
     by_name: HashMap<String, usize>,
@@ -223,7 +224,7 @@ impl Engine {
     /// Ask all providers for their commands again.
     pub fn refresh_commands(&self) {
         let _one = self.refreshing.lock().unwrap();
-        let mut commands = Commands::default();
+        let mut commands = CommandTable::default();
         for (i, p) in self.providers.iter().enumerate() {
             for c in guard(|| Ok(p.commands())).unwrap_or_default() {
                 if !commands.by_name.contains_key(&c.name) {

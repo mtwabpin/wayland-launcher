@@ -110,17 +110,17 @@ impl Engine {
 
     /// Aliases, pipes and `&&` are explained in parse.rs.
     fn run_line(&self, line: &str, activation: Activation, out: &Output) -> Result<(), String> {
-        let mut whole = Whole { activation, left: MAX_COMMANDS };
-        self.run_text(line, None, out, &self.config().aliases, &mut whole)
+        let mut run = LineRun { activation, left: MAX_COMMANDS };
+        self.run_text(line, None, out, &self.config().aliases, &mut run)
     }
 
     /// Run all commands of a text. `aliases` are those that may still be used, so that none contains itself.
-    fn run_text(&self, text: &str, mut input: Option<String>, out: &Output, aliases: &Aliases, whole: &mut Whole) -> Result<(), String> {
+    fn run_text(&self, text: &str, mut input: Option<String>, out: &Output, aliases: &Aliases, run: &mut LineRun) -> Result<(), String> {
         let word = parse::first_word(text).0;
         let known = aliases.contains_key(word) || self.commands.lock().unwrap().by_name.contains_key(word);
         // Shell lines and sums belong to their provider as they are: a "|" in them isn't ours. The same goes for what an alias stands for.
         if is_raw(text) || (!known && self.providers.iter().any(|p| p.accepts(text))) {
-            return self.run_command(text, input, out, whole);
+            return self.run_command(text, input, out, run);
         }
         for pipe in parse::pipes(text)? {
             for (i, command) in pipe.iter().enumerate() {
@@ -131,9 +131,9 @@ impl Engine {
                     Some(line) => {
                         let mut others = aliases.clone();
                         others.remove(word);
-                        self.run_text(format!("{line} {rest}").trim(), input.take(), &scratch, &others, whole)?;
+                        self.run_text(format!("{line} {rest}").trim(), input.take(), &scratch, &others, run)?;
                     }
-                    None => self.run_command(command, input.take(), &scratch, whole)?,
+                    None => self.run_command(command, input.take(), &scratch, run)?,
                 }
                 if out.stopped() {
                     return Ok(());
@@ -146,10 +146,10 @@ impl Engine {
         Ok(())
     }
 
-    fn run_command(&self, text: &str, input: Option<String>, out: &Output, whole: &mut Whole) -> Result<(), String> {
-        whole.left = whole.left.checked_sub(1).ok_or_else(|| format!("this line runs more than {MAX_COMMANDS} commands"))?;
+    fn run_command(&self, text: &str, input: Option<String>, out: &Output, run: &mut LineRun) -> Result<(), String> {
+        run.left = run.left.checked_sub(1).ok_or_else(|| format!("this line runs more than {MAX_COMMANDS} commands"))?;
         let (word, rest) = parse::first_word(text);
-        let activation = whole.activation.clone();
+        let activation = run.activation.clone();
         let mut call = Call { line: text.into(), rest: rest.into(), input, activation, ..Call::default() };
         let provider = self.commands.lock().unwrap().by_name.get(word).copied();
         if let Some(i) = provider.filter(|_| !text.starts_with('$')) {
@@ -180,8 +180,8 @@ fn is_raw(text: &str) -> bool {
     text.starts_with('$') || parse::first_word(text).0 == "alias"
 }
 
-/// What the commands of one line share.
-struct Whole {
+/// One run of a line: what its commands share, also those that an alias stands for.
+struct LineRun {
     activation: Activation,
     /// How many commands may still run.
     left: usize,

@@ -144,7 +144,7 @@ impl Panel {
             }
             (false, false, "up") | (true, false, "p") => self.recall(true, window, cx),
             (false, false, "down") | (true, false, "n") => self.recall(false, window, cx),
-            (false, false, "pageup" | "pagedown") if !self.text.is_empty() => self.page(key.key == "pagedown", cx),
+            (false, false, "pageup" | "pagedown") if !self.text.is_empty() => self.step_far(key.key == "pagedown", cx),
             (false, false, "pageup" | "pagedown") => {
                 let page = self.log.list.viewport_bounds().size.height * 0.85;
                 self.log.follow = None;
@@ -338,7 +338,8 @@ impl Panel {
         }
     }
 
-    fn page(&mut self, down: bool, cx: &mut Context<Self>) {
+    /// Goes as many results down or up as the list shows at once.
+    fn step_far(&mut self, down: bool, cx: &mut Context<Self>) {
         let Some(last) = self.items.iter().rposition(|i| i.kind != Kind::Web) else { return };
         let (at, page) = (self.selected.unwrap_or(0), self.shown());
         self.choose(if down { (at + page).min(last) } else { at.saturating_sub(page) }, cx);
