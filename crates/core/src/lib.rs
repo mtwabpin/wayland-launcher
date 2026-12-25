@@ -43,6 +43,13 @@ pub fn complain(what: impl std::fmt::Display) {
     let _ = writeln!(std::io::stderr(), "{NAME}: {what}");
 }
 
+/// Lock this, also after a panic of a thread that had it locked. Rust remembers such a panic, because the value may be changed only by half,
+/// and `lock().unwrap()` panics from then on. This is for values that are changed in one step or don't matter much, such as a count or a
+/// picture: one call that crashed must not make all later ones fail. Never use it for permissions in memory: there, failing is the safe way.
+pub fn lock<T>(what: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// An error begins with a capital letter, unless its first word has a spelling of its own, like a file.
 pub fn sentence(text: &str) -> String {
     let word = text.split(' ').next().unwrap_or_default();

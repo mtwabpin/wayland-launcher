@@ -10,7 +10,7 @@ mod testing;
 
 use index::{Index, LIMITS, title};
 use launcher_core::config::Config;
-use launcher_core::{Action, Activation, After, Block, Call, Choice, CommandInfo, Engine, Event, Icon, Item, Kind, Line, Output, Provider, Query, Tone, paths};
+use launcher_core::{Action, Activation, After, Block, Call, Choice, CommandInfo, Engine, Event, Icon, Item, Kind, Line, Output, Provider, Query, Tone, lock, paths};
 use outside::{Desktop, Outside};
 use percent_encoding::percent_decode_str;
 use places::Places;
@@ -19,7 +19,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 const NAME: &str = "find";
@@ -82,7 +82,7 @@ impl Files {
 
 impl Inner {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     fn engine(&self) -> Option<Arc<Engine>> {

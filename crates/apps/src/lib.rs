@@ -24,13 +24,13 @@ use env::Env;
 use icons::Places;
 use launcher_core::config::Config;
 use launcher_core::matching::{Search, Texts};
-use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, Provider, Query};
+use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, Provider, Query, lock};
 use memory::Memory;
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// More than anybody looks at.
 const MAX_RESULTS: usize = 50;
@@ -277,11 +277,6 @@ impl Inner {
         });
         Ok(())
     }
-}
-
-/// A panic in one call must not make all later ones fail. What these locks guard is changed in one step or doesn't matter much, such as a count.
-fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
-    what.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A line for whoever looks for the cause of something. `eprintln!` would panic when nobody can take it: a closed terminal, a full disk.

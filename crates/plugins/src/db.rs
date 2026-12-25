@@ -91,8 +91,9 @@ impl Db {
         Ok(Db(Mutex::new(db)))
     }
 
+    /// Permissions are in here too, but SQLite does each statement as a whole or not at all, so nothing is ever changed by half.
     fn lock(&self) -> MutexGuard<'_, Connection> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        launcher_core::lock(&self.0)
     }
 
     // ---------- the user's decisions ----------

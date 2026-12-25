@@ -2,14 +2,14 @@
 //! files are not trusted: they can't name other files, and their size is limited.
 use gpui_kit::RenderImage;
 use image::{Frame, ImageReader, Limits, RgbaImage, imageops::FilterType};
-use launcher_core::{Icon, Item, Kind};
+use launcher_core::{Icon, Item, Kind, lock};
 use resvg::{tiny_skia::Pixmap, usvg};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{Cursor, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 
 /// How many of the most used apps are shown.
 pub const APPS: usize = 8;
@@ -49,10 +49,6 @@ struct Shared {
     news: async_channel::Sender<()>,
     /// The apps for the first window and the number of the search that found them. None once that window is there.
     first: Mutex<Option<(u64, Vec<Item>)>>,
-}
-
-fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
-    what.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Threads of their own: a picture that takes for ever must not hold up anything but pictures.

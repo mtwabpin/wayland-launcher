@@ -26,7 +26,7 @@ const AGAIN: Duration = Duration::from_secs(86400);
 pub fn check(source: &Source) -> Result<(), String> {
     static FINE: Mutex<Vec<String>> = Mutex::new(vec![]);
     // One after the other: together they would need too much again.
-    let mut fine = FINE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fine = launcher_core::lock(&FINE);
     if source.builtin || fine.contains(&source.text) {
         return Ok(());
     }
