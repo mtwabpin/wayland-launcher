@@ -395,7 +395,10 @@ fn nobody_stops_silently() {
             assert!(start.elapsed() < Duration::from_secs(5), "{id}, {words}: {:?}", said(l, id));
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(said(l, id).len(), 1);
+        // Once, and never twice. If it is, the numbers and times say who has written the other one.
+        let all = l.engine.log(None, 1000);
+        let ours: Vec<_> = all.iter().filter(|e| e.input == format!("plugin {id}")).collect();
+        assert_eq!(said(l, id).len(), 1, "{id}, {words}, now {:?}: {ours:#?}", std::time::SystemTime::now());
     };
     l.text("plugin reload");
     assert!(said(&l, "rain").is_empty(), "nobody has agreed to it yet");

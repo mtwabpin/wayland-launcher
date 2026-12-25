@@ -1,9 +1,14 @@
 //! The launcher's own commands, and all command names as search results.
+mod change;
+mod font;
+mod help;
+mod page;
+
 use crate::engine::only_the_user;
 use crate::provider::{Call, CommandInfo, Output, Provider, Query};
-use crate::settings::{self, Choice as Chosen, Loaded, Settings, keys};
-use crate::{Action, Block, Choice, Engine, Entry, Icon, Item, Kind, Line, NAME, Source, Tone, config::Config, parse, paths, watch};
-use serde_json::Value;
+use crate::settings::{self, Loaded, Settings, keys};
+use crate::{Action, Activation, Block, Choice, Engine, Entry, Icon, Item, Kind, Line, NAME, PageEvent, Source, Tone};
+use crate::{config::Config, parse, paths, watch};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Scores in the groups the apps use. An app that starts with the text comes before a command that does.
@@ -22,6 +27,9 @@ struct Own {
     settings: Settings,
     /// Held while new settings are applied, so that the newest win.
     state: Mutex<State>,
+    /// What “undo” takes back, the newest last. Only as long as the launcher runs.
+    before: Mutex<Vec<change::Before>>,
+    page: page::Settings,
 }
 
 struct State {
@@ -39,7 +47,7 @@ impl Default for Commands {
 impl Commands {
     pub fn new(settings: Settings) -> Commands {
         let state = Mutex::new(State { loaded: settings.read(), reported: None });
-        Commands(Arc::new(Own { engine: OnceLock::new(), settings, state }))
+        Commands(Arc::new(Own { engine: OnceLock::new(), settings, state, before: Mutex::default(), page: Default::default() }))
     }
     /// What to start the engine with.
     pub fn config(&self) -> Config {
@@ -56,6 +64,7 @@ impl Own {
     fn apply(&self, engine: &Engine, in_any_case: bool) -> Vec<String> {
         let mut state = self.state.lock().unwrap();
         let loaded = self.settings.read();
+        self.settings.forget(&loaded);
         if in_any_case || loaded.config != *engine.config() {
             engine.set_config(loaded.config.clone());
         }
@@ -65,6 +74,8 @@ impl Own {
             state.reported = Some(problems.clone());
         }
         state.loaded = loaded;
+        drop(state);
+        self.redraw(engine);
         problems
     }
 
@@ -83,34 +94,6 @@ impl Own {
         {
             crate::complain(e);
         }
-    }
-
-    /// Change one setting, or let the files decide again with Null. `written` is how the user wrote the value, for the message when it doesn't fit.
-    fn set(&self, engine: &Engine, name: &str, value: Value, written: &str) -> Result<(), String> {
-        let choice = {
-            let loaded = &self.state.lock().unwrap().loaded;
-            let in_file = loaded.in_file.get(name);
-            if keys::find(name).is_none() && !name.starts_with("searches.") {
-                return Err(no_setting(name));
-            }
-            if value.is_null() {
-                None
-            } else {
-                let value = settings::check(name, value, &loaded.themes, written)?;
-                if loaded.doubtful.contains(name) {
-                    return Err(format!(
-                        "“{name}” stays off, because there is a mistake about it in {}. “config” shows it",
-                        settings::FILE
-                    ));
-                }
-                // What it is anyway needn't be remembered.
-                let without = in_file.cloned().or_else(|| settings::default(name));
-                (!keys::same(without.as_ref(), Some(&value))).then(|| Chosen { value, instead_of: in_file.cloned() })
-            }
-        };
-        self.settings.choose_settings(vec![(name.into(), choice)])?;
-        self.apply(engine, false);
-        Ok(())
     }
 
     fn themes(&self) -> Vec<String> {
@@ -144,7 +127,7 @@ impl Own {
             });
         }
         only_the_user(out)?;
-        self.set(engine, "theme", name.as_str().into(), &name)?;
+        self.set(engine, "theme", name.as_str().into(), &name, false)?;
         out.text(&format!("Theme is now {name}."));
         Ok(())
     }
@@ -180,8 +163,7 @@ impl Own {
                     false => format!("There is no alias “{name}”"),
                 });
             }
-            self.settings.choose_alias(name, None)?;
-            self.apply(engine, false);
+            self.set_alias(engine, name, None)?;
             out.text(&match engine.config().aliases.get(name) {
                 Some(line) => format!("{name} = {line}, as {} says.", settings::FILE),
                 None => format!("“{name}” is gone."),
@@ -189,34 +171,10 @@ impl Own {
             return Ok(());
         }
         parse::alias(name, line)?;
-        self.settings.choose_alias(name, Some(line))?;
-        self.apply(engine, false);
+        self.set_alias(engine, name, Some(line))?;
         out.text(&format!("{name} = {line}"));
         if engine.commands().iter().any(|c| c.name == name) {
             out.dim(&format!("It hides the command “{name}”. “alias {name} =” removes it."));
-        }
-        Ok(())
-    }
-
-    fn config(&self, engine: &Engine, what: &str, out: &Output) -> Result<(), String> {
-        let problems = match what {
-            "" => self.state.lock().unwrap().loaded.problems.clone(),
-            "reload" => self.apply(engine, true),
-            other => return Err(format!("“config” knows only “reload”, not “{other}”")),
-        };
-        let c = engine.config();
-        let file = self.settings.folder().join(settings::FILE);
-        out.text(&match file.exists() {
-            true => format!("Settings from {}", paths::short(&file)),
-            false => format!("There is no {} yet, so nothing is changed there.", paths::short(&file)),
-        });
-        let mut c = (*c).clone();
-        let mut rows: Vec<Vec<String>> = keys::KEYS.iter().map(|k| vec![k.name.into(), k.shown(&k.get(&mut c))]).collect();
-        rows.extend(c.searches.iter().map(|(name, address)| vec![format!("{}.{name}", settings::SEARCHES), address.clone()]));
-        rows.push(vec!["aliases".into(), c.aliases.len().to_string()]);
-        out.block(Block::Table { head: vec!["Setting".into(), "Value".into()], rows });
-        if !problems.is_empty() {
-            out.block(Block::Text(problems.iter().map(|p| Line::toned(p, Tone::Warn)).collect()));
         }
         Ok(())
     }
@@ -230,6 +188,7 @@ impl Provider for Commands {
     fn start(&self, engine: Weak<Engine>) {
         let _ = self.0.engine.set(engine.clone());
         let Some(e) = engine.upgrade() else { return };
+        self.0.settings.forget(&self.0.state.lock().unwrap().loaded);
         let own = self.0.clone();
         e.on_reload(move || {
             let problems = own.apply(&*own.engine()?, true);
@@ -238,7 +197,7 @@ impl Provider for Commands {
         let own = self.0.clone();
         e.on_setting(move |name, value| {
             let written = value.to_string();
-            own.set(&*own.engine()?, name, value, &written)
+            own.set(&*own.engine()?, name, value, &written, false)
         });
         let (own, asked) = (self.0.clone(), self.0.clone());
         let changed = move || own.engine().map(|e| own.apply(&e, false)).is_ok();
@@ -249,12 +208,16 @@ impl Provider for Commands {
 
     fn commands(&self) -> Vec<CommandInfo> {
         [
-            ("help", "[command]", "Everything you can type"),
+            ("help", "[<command> | <what it does>]", "Everything you can type, and what does what: help louder"),
             ("theme", "[name]", "Change the colours"),
             ("alias", "[name] [= line]", "Short names for longer lines"),
             ("history", "[text]", "Lines you typed before. “history clear” forgets them"),
             ("clear", "", "Empty the log, on the disk too"),
-            ("config", "[reload]", "The settings, and what is wrong with them"),
+            ("config", "[<setting> [<value>] | reset <setting> | reload]", "See and change the settings: config glass 0.2"),
+            ("settings", "[<words>]", "All settings on a page"),
+            ("font", "[<name> | sans <name> | size <0.8 to 1.5> | reset]", "Which fonts there are, and which one to use"),
+            ("undo", "", "Take back the last change of a setting or an alias"),
+            ("echo", "<text>", "Show this text, or give it to the command after a |: echo hello | speak"),
         ]
         .map(|(name, usage, about)| CommandInfo { name: name.into(), usage: usage.into(), about: about.into() })
         .into()
@@ -263,6 +226,13 @@ impl Provider for Commands {
     fn search(&self, query: &Query) -> Vec<Item> {
         let Ok(engine) = self.0.engine() else { return vec![] };
         let mut out = search(&query.text, &engine);
+        let (word, rest) = parse::first_word(&query.text);
+        if !engine.config().aliases.contains_key(word) {
+            out.extend(self.0.complete(&query.text));
+            if word == "help" && !rest.is_empty() {
+                out.extend(help::while_typed(&engine.commands(), &rest.to_lowercase(), EXACT - 1));
+            }
+        }
         // Names of themes to complete "theme ro".
         let (word, start) = parse::first_word(&query.text);
         if word == "theme" && !engine.config().aliases.contains_key(word) && query.text.trim_start().len() > word.len() {
@@ -279,10 +249,24 @@ impl Provider for Commands {
         out
     }
 
+    fn private(&self, command: &str) -> bool {
+        change::secret(command)
+    }
+
+    /// For a command that is switched off.
+    fn hint(&self, line: &str) -> Option<String> {
+        let (word, config) = (parse::first_word(line).0, self.0.engine().ok()?.config());
+        config.commands_off.iter().any(|c| c == word).then(|| help::off(word))
+    }
+
+    fn page_event(&self, page: u64, event: PageEvent, _: &Activation) {
+        self.0.page_event(page, event);
+    }
+
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
         let (engine, rest) = (self.0.engine()?, call.rest.trim());
         match call.name.as_str() {
-            "help" => help(&engine, rest, out),
+            "help" => help::help(&engine, rest, out),
             "theme" => self.0.theme(&engine, rest, out),
             "alias" => self.0.alias(&engine, rest, out),
             "history" => history(&engine, rest, out),
@@ -292,6 +276,21 @@ impl Provider for Commands {
                 Ok(())
             }
             "config" => self.0.config(&engine, rest, out),
+            "settings" => {
+                only_the_user(out)?;
+                self.0.settings_page(&engine, rest, call.activation.press);
+                Ok(())
+            }
+            "font" => self.0.font(&engine, rest, out),
+            "undo" => self.0.undo(&engine, out),
+            "echo" => {
+                // As in a shell: the quotes aren't part of the text. But an apostrophe is.
+                match (rest, &call.input) {
+                    ("", Some(text)) => out.text(text),
+                    _ => out.text(&parse::words(rest).map_or(rest.to_string(), |words| words.join(" "))),
+                }
+                Ok(())
+            }
             other => Err(format!("“{other}” isn't ready yet")),
         }
     }
@@ -366,10 +365,7 @@ fn search(text: &str, engine: &Engine) -> Vec<Item> {
             EXACT
         } else if c.name.to_lowercase().starts_with(&typed) {
             START
-        } else if !alias
-            && typed.chars().count() > 3
-            && c.about.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(&typed))
-        {
+        } else if !alias && typed.chars().count() > 3 && help::says(c, &typed) {
             ABOUT
         } else {
             continue;
@@ -383,49 +379,6 @@ fn search(text: &str, engine: &Engine) -> Vec<Item> {
 
 fn letters(word: &str) -> Vec<u32> {
     (0..word.chars().count() as u32).collect()
-}
-
-fn help(engine: &Engine, about: &str, out: &Output) -> Result<(), String> {
-    let mut all = engine.commands();
-    let config = engine.config();
-    if about.is_empty() {
-        out.text("Type the name of an app, a sum such as 12 * 7.5, or one of these. “help theme” says more about one.");
-        all.sort_by(|a, b| a.name.cmp(&b.name));
-        let items = all.iter().map(|c| {
-            let title = format!("{} {}", c.name, c.usage).trim_end().to_string();
-            item(format!("command:{}", c.name), title, &c.about, Kind::Command, 0, enter(c))
-        });
-        out.block(Block::List(items.collect()));
-        out.dim("Two commands in one line: “&&” runs the second after the first, “|” gives it the text of the first.");
-        return Ok(());
-    }
-    let mut known = false;
-    if let Some(c) = all.iter().find(|c| c.name == about) {
-        out.text(format!("{} {}", c.name, c.usage).trim_end());
-        out.dim(&c.about);
-        if c.name == "history" {
-            out.dim("A line that starts with a space runs, but isn't kept: not here, and not in the log once the launcher has restarted.");
-            out.dim(
-                "The same goes for a line with something in it that is no command. It may be a password that was meant for another window.",
-            );
-        }
-        if c.name == "clear" {
-            out.dim("The lines you typed are still in the history: “history clear” forgets them.");
-        }
-        if c.name == "clipboard" {
-            out.dim("Passwords stay out only when the program they come from marks them as secret. Some password managers don't.");
-        }
-        known = true;
-    }
-    if let Some(line) = config.aliases.get(about) {
-        out.text(&format!("“{about}” is short for: {line}"));
-        known = true;
-    }
-    let short: Vec<&str> = config.aliases.iter().filter(|(_, line)| parse::first_word(line).0 == about).map(|(a, _)| a.as_str()).collect();
-    if known && !short.is_empty() {
-        out.dim(&format!("Aliases that use it: {}", short.join(", ")));
-    }
-    if known { Ok(()) } else { Err(format!("There is no command “{about}”. “help” shows them all")) }
 }
 
 fn history(engine: &Engine, what: &str, out: &Output) -> Result<(), String> {
@@ -451,6 +404,7 @@ mod tests {
     use super::*;
     use crate::testing::Folder;
     use crate::{EntryId, Event, State, store::Memory};
+    use serde_json::Value;
     use std::fs;
     use std::time::{Duration, Instant};
 
@@ -588,7 +542,7 @@ mod tests {
             ("alias q = a |", "after the last"),
             ("alias q = q", "itself"),
             ("tmier 5m", "Did you mean “timer”?"),
-            ("config x", "only “reload”"),
+            ("config x", "no setting “x”"),
         ] {
             let (state, text) = run(line);
             assert!(matches!(state, State::Failed(_)) && text.contains(part), "{line}: {text}");
@@ -609,6 +563,344 @@ mod tests {
         assert_eq!(titles("theme gruvbox"), ["theme gruvbox", "theme gruvbox-light"]);
         // Short words are in too many descriptions.
         assert_eq!((titles("the"), titles("colo")), (vec!["theme".to_string()], vec!["theme".to_string()]));
+    }
+
+    #[test]
+    fn one_setting() {
+        let (dir, engine, _events, commands) = start();
+        let run_line = run;
+        let run = |line: &str| {
+            let (state, text) = run_line(&engine, line);
+            assert_eq!(state, State::Done, "{line}");
+            text
+        };
+        let fails = |line: &str| match run_line(&engine, line).0 {
+            State::Failed(e) => e,
+            other => panic!("{line}: {other:?}"),
+        };
+        assert_eq!(run("config glass 0.2").lines().next(), Some("glass is 0.2 now, instead of 0.14. “undo” takes it back."));
+        assert_eq!(engine.config().glass, 0.2);
+        assert_eq!(run("config glass=0.2"), "glass is 0.2, as it was.");
+        assert_eq!(run("config set glass = .3 ").lines().next(), Some("glass is 0.3 now, instead of 0.2. “undo” takes it back."));
+        let about = run("config get glass");
+        assert!(
+            about.starts_with("glass is 0.3\nGlass. ")
+                && about.contains("a number from 0 to 1.")
+                && about.contains("without that it is 0.14")
+        );
+        assert!(run("config").contains("glass\t0.3\tchanged here"));
+        assert_eq!(run("undo"), "glass is 0.2 again.");
+        assert_eq!(run("undo"), "glass is 0.14 again.");
+        assert!(fails("undo").starts_with("No setting"));
+        // Switching something on says what it means.
+        assert!(run("config clipboard on").contains("Some password managers"));
+        assert_eq!(run("config reset clipboard").lines().next(), Some("clipboard is off again."));
+        assert_eq!(run("config clipboard yes && config clipboard = off").lines().count(), 3);
+        assert_eq!(run("config reset clipboard"), "clipboard isn't changed here. It is off.");
+
+        // Lists.
+        run("config files.folders ~/Documents \"/data/my files\"");
+        assert_eq!(engine.config().files.folders.as_ref().map(Vec::len), Some(2));
+        run("config files.folders + ~/Music ~/Documents");
+        run("config files.folders - \"/data/my files\"");
+        assert_eq!(engine.config().files.folders, Some(vec!["~/Documents".into(), "~/Music".into()]));
+        assert!(run("config commands_off timer nothing").contains("no command with this name now: nothing"));
+        assert!(fails("timer 5m").contains("switched off. This switches it on again: config commands_off - timer"));
+        assert!(run("help").contains("Switched off: timer, nothing.") && run("help timer").contains("is switched off"));
+        assert_eq!(
+            run("config commands_off - timer nothing").lines().next(),
+            Some("commands_off is none now, instead of timer, nothing. “undo” takes it back.")
+        );
+        assert!(run("config searches.gh https://a.example/?q=%s").contains("gh"));
+        assert_eq!(engine.config().searches["gh"], "https://a.example/?q=%s");
+        assert!(run("config web_search kagi").starts_with("web_search is kagi now, instead of duckduckgo."));
+        let changed = run("config reset all");
+        assert!(
+            ["files.folders", "searches.gh", "web_search"].iter().all(|n| changed.contains(n)) && !changed.contains("glass"),
+            "{changed}"
+        );
+        assert_eq!(*engine.config(), commands.0.settings.read().config);
+        assert!(run("config reset all").starts_with("Nothing is changed here"));
+        assert_eq!(run("undo").lines().count(), changed.lines().count() - 1, "all of them are one step");
+
+        // The address of a calendar may have a key in it.
+        let line = "config calendar.sources https://a.example/top-secret.ics";
+        let said = run(line);
+        assert!(said.contains("https://a.example/…") && !said.contains("top-secret"), "{said}");
+        for line in [
+            line, "config calendar.source https://a.example/top-secret.ics", "config set calendar.sources x",
+            "alias c = config calendar.sources https://b",
+        ] {
+            assert!(commands.private(line), "{line}");
+        }
+        for line in [
+            "config web_search https://a.example/%s", "config searches.a https://a.example/%s", "config glass 1", "config",
+            "alias a = web x",
+        ] {
+            assert!(!commands.private(line), "{line}");
+        }
+        assert!(!run("config").contains("top-secret") && !run("config calendar.sources").contains("top-secret"));
+        assert!(!fails("config calendar.sources - https://a.example/other-secret").contains("other-secret"));
+        assert!(!fails("config calendar.sources http://a.example/other-secret").contains("other-secret"));
+        assert!(engine.history(99).iter().all(|l| !l.contains("secret")), "{:?}", engine.history(99));
+
+        for (line, part) in [
+            ("config idle 5", "Did you mean “wallpaper.idle”?"),
+            ("config glass 5", "from 0 to 1"),
+            ("config wallpaper.battery fast", "\"still\", \"slow\" or \"full\""),
+            ("config commands_off help", "without help"),
+            ("config files.folders - ~/nowhere", "isn't in"),
+            ("config searches.new", "This makes one"),
+            ("config searches.a=b x", "must be an address"),
+            ("config aliases", "a command of their own"),
+            ("config reset", "Changed here: "),
+            ("config reset nothing", "no setting “nothing”"),
+        ] {
+            let e = fails(line);
+            assert!(e.contains(part), "{line}: {e}");
+        }
+
+        // The file has the last word, also after it says again what it said before.
+        run("config results 7");
+        write(&dir, "results = 9");
+        until("the file", || engine.config().results == 9);
+        write(&dir, "");
+        until("nothing in the file", || engine.config().results == Config::default().results);
+        run("config results 7");
+        assert!(run("config results").contains("Changed here; without that"));
+    }
+
+    #[test]
+    fn only_the_user_changes_settings() {
+        let (_dir, engine, _events, _) = start();
+        run(&engine, "config glass 0.2");
+        for line in [
+            "config glass 0.3", "config reset glass", "config reset all", "undo", "font size 1.2", "font reset", "settings",
+            "config glass =",
+        ] {
+            let out = engine.launch(line, crate::Source::Timer, Default::default()).unwrap();
+            let e = out.0.wait(Duration::from_secs(5)).unwrap();
+            assert!(matches!(&e.state, State::Failed(e) if e.contains("not a plugin")), "{line}: {:?}", e.state);
+        }
+        assert_eq!(engine.config().glass, 0.2);
+    }
+
+    #[test]
+    fn settings_are_completed() {
+        let (_dir, _engine, _events, commands) = start();
+        let find = |text: &str| {
+            let mut all = commands.search(&Query::new(text));
+            all.sort_by_key(|i| -i.score);
+            all
+        };
+        let titles = |text: &str| find(text).into_iter().map(|i| i.title).collect::<Vec<_>>();
+        assert_eq!(titles("config gla"), ["config glass", "config gla"]);
+        assert_eq!(titles("config idle"), ["config wallpaper.idle", "config idle"]);
+        assert_eq!(
+            titles("config wallpaper.battery "),
+            ["config wallpaper.battery", "config wallpaper.battery slow", "config wallpaper.battery full"]
+        );
+        assert_eq!(titles("config wallpaper.battery f"), ["config wallpaper.battery full", "config wallpaper.battery f"]);
+        assert_eq!(titles("config clipboard ")[1..], ["config clipboard on"]);
+        assert!(titles("config ").len() > 5 && titles("config glass 0.2") == ["config glass 0.2"]);
+        // Nothing sensitive because of a line that isn't finished.
+        let on = find("config clipboard o").into_iter().find(|i| i.title == "config clipboard on").unwrap();
+        assert_eq!((on.choice, on.action), (Choice::ByHand, Action::Run("config clipboard on".into())));
+        assert!(titles("help rain").contains(&"weather [city]".to_string()));
+        assert!(find("help rain")[1..].iter().all(|i| i.choice == Choice::ByHand));
+    }
+
+    #[test]
+    fn fonts() {
+        let (_dir, engine, events, _) = start();
+        std::thread::spawn(move || {
+            while let Ok(event) = events.recv_blocking() {
+                if let Event::Fonts(answer) = event {
+                    let all = ["Inter", "Fira Code", "inter", "Fira Code", "Sans Forgetica", ".hidden", "bad\u{1b}[2J", "", "A & B"];
+                    let _ = answer.try_send(all.map(String::from).into());
+                }
+            }
+        });
+        let run = |line: &str| run(&engine, line);
+        let all = run("font").1;
+        assert!(all.contains("prompt and the log: the launcher's own") && all.contains("A & B\n") && all.contains("Fira Code"), "{all}");
+        assert!(!all.contains("hidden") && !all.contains("bad") && all.to_lowercase().matches("inter\n").count() == 1, "{all}");
+        run("font fira code");
+        run("font sans \"Inter\"");
+        run("font size 1.2");
+        let font = |engine: &Arc<Engine>| engine.config().font.clone();
+        let f = font(&engine);
+        assert_eq!((f.mono.as_str(), f.sans.to_lowercase().as_str(), f.size), ("Fira Code", "inter", 1.2));
+        run("font \"a & b\"");
+        assert_eq!(font(&engine).mono, "A & B");
+        run("font Sans Forgetica");
+        assert_eq!(font(&engine).mono, "Sans Forgetica");
+        assert!(run("font code").1.contains("With “code” in the name:\nFira Code"));
+        assert!(run("font sans").1.to_lowercase().contains("names and texts: inter"));
+        assert!(
+            matches!(run("font Intre").0, State::Failed(e) if e.contains("Did you mean “Inter”") || e.contains("Did you mean “inter”"))
+        );
+        assert!(matches!(run("font size 9").0, State::Failed(e) if e.contains("from 0.8 to 1.5")));
+        run("font reset");
+        assert_eq!(font(&engine), Config::default().font);
+    }
+
+    #[test]
+    fn says_it_again() {
+        let (_dir, engine, _events, _) = start();
+        for (line, said) in [("echo a \"b | c\"", "a b | c"), ("echo x | echo", "x"), ("echo x | echo y", "y")] {
+            assert_eq!(run(&engine, line).1, said, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_page() {
+        use crate::page::{Body, Field, Input, Page, PageEvent, Row};
+        let (dir, engine, events, commands) = start();
+        // What the window has: the newest page, and then nothing more on the way.
+        let newest = |fits: &dyn Fn(&Page) -> bool| {
+            let start = Instant::now();
+            loop {
+                match events.try_recv() {
+                    Ok(Event::Page(p)) if fits(&p) => return p,
+                    Ok(_) => {}
+                    Err(_) => std::thread::sleep(Duration::from_millis(2)),
+                }
+                assert!(start.elapsed() < Duration::from_secs(10), "no such page");
+            }
+        };
+        let any = |_: &Page| true;
+        let field = |p: &Page, name: &str| -> Option<Field> {
+            let fields = p.cards.iter().filter_map(|c| if let Body::Form { fields, .. } = &c.body { Some(fields) } else { None }).flatten();
+            fields.into_iter().find(|f| f.id.starts_with(&format!("{name}#"))).cloned()
+        };
+        let rows = |p: &Page, card: &str| -> Vec<Row> {
+            match p.cards.iter().find(|c| c.id == card).map(|c| &c.body) {
+                Some(Body::List { rows, .. }) => rows.clone(),
+                _ => vec![],
+            }
+        };
+        let submit = |p: &Page, card: &str, values: &[(&str, &str)]| {
+            let values = values.iter().map(|(name, v)| (field(p, name).unwrap().id, Value::from(*v))).collect();
+            engine.page_event(p, PageEvent::Submit { card: card.into(), values });
+        };
+        let press = |p: &Page, card: &str, row: &str| {
+            engine.page_event(p, PageEvent::Row { card: card.into(), row: row.into(), button: Some("x".into()) });
+        };
+
+        run(&engine, "settings");
+        let p = newest(&any);
+        assert_eq!((p.provider.as_str(), p.title.as_str(), p.tab, p.tabs.len()), ("core", "Settings", 0, 9));
+        // Every setting has a place, and no value of its own there is wrong.
+        let mut seen = std::collections::BTreeSet::new();
+        for tab in 0..p.tabs.len() {
+            engine.page_event(&p, PageEvent::Tab(tab));
+            let p = newest(&|p| p.tab == tab);
+            seen.extend(keys::KEYS.iter().filter(|k| field(&p, k.name).is_some()).map(|k| k.name));
+            assert!(p.cards.len() > 1, "{tab}");
+        }
+        seen.insert("commands_off");
+        assert_eq!(seen.len(), keys::KEYS.len());
+
+        // At once: a slider, whose last value counts.
+        run(&engine, "settings look");
+        let p = newest(&|p| p.tab == 0);
+        for step in 0..=50 {
+            let value = serde_json::json!(step as f64 / 100.);
+            engine.page_event(&p, PageEvent::Change { card: "now".into(), field: field(&p, "glass").unwrap().id, value });
+        }
+        let p = newest(&|p| matches!(field(p, "glass").unwrap().input, Input::Slider { value, .. } if value == 0.5));
+        assert_eq!(engine.config().glass, 0.5);
+        assert_eq!((rows(&p, "changed")[0].title.as_str(), rows(&p, "changed")[0].note.as_str()), ("Glass", "0.5"));
+        press(&p, "changed", "glass");
+        newest(&|p| rows(p, "changed").is_empty());
+        assert_eq!(engine.config().glass, 0.14);
+        run(&engine, "undo");
+        assert_eq!(engine.config().glass, 0.5);
+        run(&engine, "undo");
+        assert_eq!(engine.config().glass, 0.14, "a slider is one step");
+
+        run(&engine, "config results 7");
+        run(&engine, "settings changed");
+        let only = newest(&|p| field(p, "results").is_some());
+        assert_eq!((rows(&only, "changed").len(), field(&only, "wallpaper.idle"), field(&only, "terminal")), (1, None, None));
+        run(&engine, "settings look");
+        let p = newest(&|p| p.tab == 0 && field(p, "font.mono").is_some());
+
+        // Texts have a button. What doesn't fit stays there, with the reason.
+        submit(&p, "texts", &[("font.mono", " Fira Code "), ("font.sans", "")]);
+        newest(&|p| matches!(&field(p, "font.mono").unwrap().input, Input::Text { value, .. } if value == "Fira Code"));
+        run(&engine, "settings terminal");
+        let p = newest(&|p| field(p, "terminal").is_some());
+        assert!(matches!(&field(&p, "find").unwrap().input, Input::Text { value, .. } if value == "terminal"));
+        submit(&p, "texts", &[("terminal", "foot \"-e")]);
+        let p = newest(&|p| !field(p, "terminal").unwrap().warn.is_empty());
+        submit(&p, "texts", &[("terminal", "foot -e \"a b\"")]);
+        let p = newest(&|p| field(p, "terminal").unwrap().warn.is_empty());
+        assert_eq!(engine.config().terminal, ["foot", "-e", "a b"]);
+        assert!(matches!(&field(&p, "terminal").unwrap().input, Input::Text { value, .. } if value == "foot -e \"a b\""));
+
+        // Lists, without showing the key in an address.
+        engine.page_event(&p, PageEvent::Tab(3));
+        let p = newest(&|p| p.tab == 3 && field(p, "calendar.sources").is_some());
+        let first = field(&p, "calendar.sources").unwrap().id;
+        submit(&p, "add:calendar.sources", &[("calendar.sources", "http://a.example/x")]);
+        let p = newest(&|p| !field(p, "calendar.sources").unwrap().warn.is_empty());
+        assert_eq!(field(&p, "calendar.sources").unwrap().id, first, "what was typed is still there");
+        submit(&p, "add:calendar.sources", &[("calendar.sources", "https://a.example/key.ics")]);
+        let p = newest(&|p| !rows(p, "list:calendar.sources").is_empty() && field(p, "calendar.sources").unwrap().id != first);
+        assert_eq!(rows(&p, "list:calendar.sources")[0].title, "https://a.example/…");
+        press(&p, "list:calendar.sources", "https://a.example/key.ics");
+        newest(&|p| rows(p, "list:calendar.sources").is_empty());
+        assert!(engine.config().calendar.sources.is_empty());
+
+        // Searches, commands and aliases.
+        run(&engine, "settings search");
+        let p = newest(&|p| p.tab == 1);
+        submit(&p, "new search", &[("search", "gh"), ("address", "https://a.example/?q=%s")]);
+        let p = newest(&|p| rows(p, "searches").iter().any(|r| r.id == "gh"));
+        assert_eq!(rows(&p, "changed searches").len(), 1);
+        press(&p, "searches", "yt");
+        press(&p, "searches", "gh");
+        newest(&|p| rows(p, "searches").len() == 2);
+        assert!(!engine.config().searches.contains_key("yt"));
+        run(&engine, "settings commands");
+        let p = newest(&|p| p.tab == 7);
+        assert!(rows(&p, "commands").iter().all(|r| r.id != "help" && r.check == Some(true)));
+        engine.page_event(&p, PageEvent::Check { card: "commands".into(), row: "timer".into(), on: false });
+        let p = newest(&|p| rows(p, "commands").iter().any(|r| r.id == "timer" && r.check == Some(false)));
+        engine.page_event(&p, PageEvent::Check { card: "commands".into(), row: "timer".into(), on: true });
+        newest(&|p| rows(p, "commands").iter().all(|r| r.check == Some(true)));
+        run(&engine, "settings aliases");
+        let p = newest(&|p| p.tab == 8);
+        assert!(rows(&p, "aliases").iter().all(|r| r.buttons.is_empty()), "those are from the file");
+        submit(&p, "new alias", &[("alias", "a b"), ("line", "help")]);
+        newest(&|p| field(p, "line").unwrap().warn.contains("can't be the name"));
+        submit(&p, "new alias", &[("alias", "h"), ("line", "help")]);
+        let p = newest(&|p| rows(p, "aliases").iter().any(|r| r.id == "h" && !r.buttons.is_empty()));
+        press(&p, "aliases", "h");
+        newest(&|p| rows(p, "aliases").iter().all(|r| r.id != "h"));
+
+        // A switch that is refused goes back, and what the file says is on the page at once.
+        write(&dir, "clipboard = fasle");
+        run(&engine, "settings private");
+        let p = newest(&|p| p.tab == 5 && field(p, "clipboard").unwrap().help.contains("mistake"));
+        let switch = field(&p, "clipboard").unwrap().id;
+        engine.page_event(&p, PageEvent::Change { card: "now".into(), field: switch.clone(), value: true.into() });
+        let p = newest(&|p| field(p, "clipboard").unwrap().warn.contains("stays off"));
+        assert!(field(&p, "clipboard").unwrap().id != switch && !engine.config().clipboard);
+        write(&dir, "clipboard = true");
+        let p = newest(&|p| matches!(field(p, "clipboard").unwrap().input, Input::Switch(true)));
+        assert!(field(&p, "clipboard").unwrap().help.ends_with(" · From config.toml"));
+
+        // Looking for something, also something that isn't there. And closed is closed.
+        engine.page_event(&p, PageEvent::Change { card: "find".into(), field: field(&p, "find").unwrap().id, value: "zebra".into() });
+        newest(&|p| p.cards.iter().any(|c| c.id == "none"));
+        engine.page_event(&p, PageEvent::Closed);
+        until("closed", || !commands.0.page.is_open());
+        while events.try_recv().is_ok() {}
+        run(&engine, "config glass 0.4");
+        assert!(!std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::Page(_))));
     }
 
     /// A part of the launcher with a command that changes a setting: “switch clipboard on”.
