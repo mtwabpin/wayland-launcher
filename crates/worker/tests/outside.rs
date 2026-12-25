@@ -491,3 +491,53 @@ fn a_picture_from_the_web() {
     assert!(l.error("show one.gif").contains("“internet” is switched off"));
     assert_eq!(asked(), 2);
 }
+
+/// In the question about an update, what is new says what it means together with what the plugin had before.
+#[test]
+fn an_update_that_could_send_lists_away() {
+    let l = Launcher::bare(folder(), Http::default());
+    let toml = commands(&["x"]) + "[permissions]\nlists = { why = 'x' }\n";
+    l.install("reads", &toml, &[("main.lua", "")]);
+    l.text("plugin allow reads");
+    l.install("reads", &(toml + "open = { why = 'x' }\n"), &[("main.lua", "")]);
+    l.engine.submit("x"); // Its own command shows the question.
+    let p = page(&l);
+    let fields = p.cards.iter().find_map(|c| if let Body::Form { fields, .. } = &c.body { Some(fields.clone()) } else { None }).unwrap();
+    assert_eq!(fields.iter().map(|f| f.label.as_str()).collect::<Vec<_>>(), ["Links (new)", "Your lists"]);
+    assert!(fields[0].warn.contains("reads your todos, notes and calendars, and with this it could send them away"), "{:?}", fields[0]);
+    assert!(fields[1].warn.contains("it also asks for your browser"), "{:?}", fields[1]);
+}
+
+/// The user removes a plugin whose run goes on, here or in another session. Nothing that the run does from then on counts, or the next plugin with
+/// this name would have it.
+#[test]
+fn nothing_after_the_end() {
+    let (one, desk) = launcher();
+    let mut two = Launcher::beside(Some(common::shipped()), one.dir.clone(), Http::default(), worker(), Duration::from_secs(5));
+    two.dir = Default::default(); // The other one removes it.
+    let code = "command('spin', function() local n, bad = 0, 0 while bad < 50 do n = n + 1
+        for _, f in ipairs({
+          function() store.set('s' .. n % 9, n) end, function() agenda.set('d' .. n % 9, { title = 'x', day = '2026-12-24' }) end,
+          function() schedule.at(time.now() + 9000, { name = 'r' .. n % 9 }) end, function() db.exec('CREATE TABLE IF NOT EXISTS t (n)') end,
+          function() db.exec('INSERT INTO t VALUES (?)', { n }) end, function() status('line ' .. n) end, function() give('n', n) end,
+        }) do if pcall(f) then bad = 0 else bad = bad + 1 end end end end)";
+    let file = rusqlite::Connection::open(one.dir.join("launcher/plugins.sqlite")).unwrap();
+    file.busy_timeout(Duration::from_secs(5)).unwrap();
+    let left =
+        |table: &str| -> i64 { file.query_row(&format!("SELECT count(*) FROM {table} WHERE plugin = 'spin'"), [], |r| r.get(0)).unwrap() };
+    let tables = ["store", "agenda", "later", "base", "page", "choice", "setting", "timer"];
+    for (runs, removes) in [(&one, &one), (&two, &one), (&one, &two)] {
+        one.install("spin", &commands(&["spin"]), &[("main.lua", code)]);
+        two.text("plugin reload");
+        removes.text("plugin allow spin");
+        runs.text("plugin info spin"); // It hears of the choice.
+        let run = runs.engine.submit("spin").unwrap();
+        wait("it works", || ["store", "agenda", "later", "page"].iter().all(|t| left(t) > 0));
+        removes.text("plugin forget spin yes");
+        assert_eq!(tables.map(left), [0; 8]);
+        runs.finished(run);
+        assert_eq!(tables.map(left), [0; 8]);
+        one.text("plugin reload");
+        assert!(desk.numbers.lock().unwrap().is_empty());
+    }
+}
