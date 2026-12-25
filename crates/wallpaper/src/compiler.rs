@@ -3,7 +3,7 @@
 use crate::wake::Wake;
 use khronos_egl as gl_api;
 use launcher_shader::egl::{Api, Egl, load_gl};
-use launcher_shader::{Choice, Frame, Gallery, Look, Photo, Pointer, Renderer, START, Shader, Source, date, photo};
+use launcher_shader::{Choice, Frame, Gallery, Look, Photo, Pointer, Renderer, START, Shader, Source, careful, date, photo};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -65,7 +65,8 @@ impl Compiler {
             let renderer = current.and_then(|()| Renderer::new(load_gl(&api)));
             while let Ok(job) = asked.recv() {
                 let result = match &renderer {
-                    Ok(r) => compile(r, &gallery, &job),
+                    // Without this a mistake would end the thread, and everybody after it would wait for an answer.
+                    Ok(r) => careful(|| compile(r, &gallery, &job)),
                     Err(e) => Err(format!("The graphics driver gave no second context: {e}")),
                 };
                 // Compiling a big shader leaves over 100 MB of free but not returned memory behind.

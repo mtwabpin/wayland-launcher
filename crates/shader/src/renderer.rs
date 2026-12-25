@@ -3,7 +3,7 @@ use crate::guard::{ALL, count, prelude, verify};
 use crate::preprocess::{Joined, Word, write};
 use crate::tokens::{declared, tokens};
 use crate::header::NO_PAGE;
-use crate::{Header, Look, Source, agsl, check};
+use crate::{Header, Look, Source, agsl, careful, check};
 use glow::HasContext;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -155,25 +155,18 @@ impl Renderer {
 
     /// See `guard_with`.
     pub fn compile_with(&self, source: &Source, small: f64) -> Result<Shader, String> {
-        let (header, file) = (source.header(), source);
+        let header = source.header();
         if header.needs_page {
             return Err(format!("{}: {NO_PAGE}", source.name));
         }
-        // From here on it is a shader like any other: what is tried, counted and compiled below is the translation.
-        let translated = if source.is_agsl() { Some(agsl::translate(&source.text).map_err(|e| format!("{}: {e}", source.name))?) } else { None };
-        let (ours, renamed) = translated.map_or((None, vec![]), |t| {
-            (Some(Source { text: t.text, name: source.name.clone(), path: None, builtin: false }), t.renamed)
-        });
-        let source = ours.as_ref().unwrap_or(source);
-        let whole = source.builtin && source.text.starts_with("#version");
-        let (full, most) = if whole { (offset(&source.text), 0.0) } else { complete(source, &source.header(), small)? };
+        let Ready { full, most, ours, renamed } = careful(|| ready(source, &header, small))?;
         // Both get this text, and nobody reads the file again: it can't be exchanged after it was tried.
         if check::ALWAYS.load(Relaxed) {
-            check::check(source)?;
+            check::check(ours.as_ref().unwrap_or(source))?;
         }
         let gl = &self.gl;
         unsafe {
-            let program = link(gl, self.vertex, &full).map_err(|log| readable(file, &log))?;
+            let program = link(gl, self.vertex, &full).map_err(|log| readable(source, &log))?;
             let mut uniforms = HashMap::new();
             for i in 0..gl.get_program_parameter_i32(program, glow::ACTIVE_UNIFORMS) as u32 {
                 if let Some(u) = gl.get_active_uniform(program, i)
@@ -627,6 +620,30 @@ return texture(photo,vec2(.5+q.x,.5-q.y));}";
 /// Big images are made in pieces: this place counts from the corner of the whole picture.
 const PLACE: (&str, &str) = ("gl_FragCoord", "(gl_FragCoord+vec4(_offset,0.,0.))");
 
+struct Ready {
+    /// For the driver.
+    full: String,
+    most: f64,
+    /// The translation of a shader in Android's language. From there on it is one like any other: this is tried, counted and compiled.
+    ours: Option<Source>,
+    renamed: Vec<(String, String)>,
+}
+
+fn ready(source: &Source, header: &Header, small: f64) -> Result<Ready, String> {
+    if source.builtin && source.text.starts_with("#version") {
+        return Ok(Ready { full: offset(&source.text), most: 0.0, ours: None, renamed: vec![] });
+    }
+    if !source.is_agsl() {
+        let (full, most) = complete(source, header, small)?;
+        return Ok(Ready { full, most, ours: None, renamed: vec![] });
+    }
+    let t = agsl::translate(&source.text).map_err(|e| format!("{}: {e}", source.name))?;
+    let ours = Source { name: source.name.clone(), text: t.text, path: None, builtin: false };
+    // The settings are in it as uniforms already.
+    let (full, most) = complete(&ours, &Header::default(), small)?;
+    Ok(Ready { full, most, ours: Some(ours), renamed: t.renamed })
+}
+
 /// The text for the driver: with all that a shader leaves out, and with the budget in its loops. The guard counts the same words that are
 /// written here, with those of the launcher among them, and nothing changes the text afterwards. The macros are gone by then.
 fn complete(source: &Source, header: &Header, small: f64) -> Result<(String, f64), String> {
@@ -725,4 +742,37 @@ fn readable(source: &Source, log: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agsl::MISTAKE;
+
+    fn text_of(name: &str, text: &str) -> Result<Ready, String> {
+        let source = Source { name: name.into(), text: text.into(), path: Some(name.into()), builtin: false };
+        careful(|| ready(&source, &Header::default(), ALL))
+    }
+
+    /// Without a graphics card: what it would get.
+    #[test]
+    fn a_translated_shader_is_one_like_any_other() {
+        let turns = "half4 main(float2 p) { while (true) {} return half4(1); }";
+        let r = text_of("a.agsl", turns).unwrap();
+        // The budget is in the loop of the translation, and the trial gets the translation.
+        let budget = &r.full[r.full.find("while").unwrap()..];
+        assert!(budget.contains("_go(") && !r.full.contains("half4"), "{}", r.full);
+        assert!(!r.ours.unwrap().is_agsl());
+        // The same words in a file of ours are no shader, and too many words are too many here too.
+        assert!(text_of("a.frag", turns).is_err());
+        let many = format!("half4 main(float2 p) {{ float x = 0; {} return half4(x); }}", "x += 1; ".repeat(45_000));
+        let e = text_of("a.agsl", &many).err().unwrap();
+        assert!(e.starts_with("a.agsl: ") && e.contains("written out"), "{e}");
+    }
+
+    #[test]
+    fn our_own_mistake_is_an_error_of_the_file() {
+        assert!(text_of("a.agsl", MISTAKE).err().unwrap().contains("made a mistake with this file"));
+        assert_eq!(careful(|| Ok(1)), Ok(1));
+    }
 }

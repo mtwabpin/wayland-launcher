@@ -51,6 +51,8 @@ pub fn translate(source: &str) -> Result<Glsl, String> {
 /// The settings in the comments of a Kolahal file. They are written like ours, but two things mean something else: `@follow`, and `required`
 /// at the end of `@image`.
 pub fn header(source: &str) -> Header {
+    #[cfg(test)]
+    assert!(source != MISTAKE);
     let mut follows = HashMap::new();
     let lines = source.lines().map(|line| match line.split_once("@follow") {
         Some((start, value)) if start.contains("@param") => {
@@ -104,6 +106,10 @@ fn said<'a>(source: &'a str, word: &str) -> Option<&'a str> {
         (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
     })
 }
+
+/// Stands for a file that shows a mistake in here, for the tests of what happens then.
+#[cfg(test)]
+pub const MISTAKE: &str = "// our own mistake";
 
 // ---------- names ----------
 

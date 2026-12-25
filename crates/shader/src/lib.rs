@@ -56,6 +56,12 @@ fn rgba(c: u32) -> [f32; 4] {
     [part(16), part(8), part(0), 1.0]
 }
 
+/// Works with a file that anybody may have written. A mistake in our own code becomes an error of that file, and doesn't end the thread.
+pub fn careful<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    done.unwrap_or_else(|_| Err("The launcher made a mistake with this file. Its log says more.".into()))
+}
+
 /// Why something can't be done with a file, in words for people.
 pub fn why(e: &std::io::Error) -> String {
     use std::io::ErrorKind::*;
