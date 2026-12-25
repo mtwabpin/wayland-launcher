@@ -8,6 +8,7 @@ pub mod provider;
 // What draws. It runs only in `launcher-wallpaper`, also when the launcher starts that for a preview or small pictures. The window gets only
 // `dmabuf::Buffer`.
 pub mod check;
+mod complete;
 pub mod dmabuf;
 pub mod egl;
 pub mod export;
