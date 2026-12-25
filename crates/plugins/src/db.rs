@@ -789,6 +789,41 @@ mod tests {
         assert_eq!((lines.len(), lines[499].1.as_str()), (500, "line 599[31m"));
     }
 
+    /// A launcher in another session writes without a pause, and has the file nearly all the time. This one gets its turn mostly at once, and if not,
+    /// the user reads that within seconds. What it says is stored is there.
+    #[test]
+    fn beside_one_that_never_stops() {
+        let dir = std::env::temp_dir().join(format!("never-stops-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("plugins.sqlite");
+        let (db, other) = (Db::open(Some(&file)).unwrap(), Db::open(Some(&file)).unwrap());
+        let over = std::sync::atomic::AtomicBool::new(false);
+        let order = std::sync::atomic::Ordering::Relaxed;
+        let done: Vec<_> = std::thread::scope(|s| {
+            let over = &over;
+            s.spawn(move || {
+                while !over.load(order) {
+                    let slow = |db: &Step| db.set("a", "x", "1").inspect(|()| std::thread::sleep(Duration::from_millis(2)));
+                    let _ = other.step(true, slow);
+                }
+            });
+            let store = |n: i32| {
+                let start = Instant::now();
+                (n, db.step(true, |db| db.set("b", &n.to_string(), "1")), start.elapsed())
+            };
+            let done = (0..20).map(store).collect();
+            over.store(true, order);
+            done
+        });
+        for (n, said, took) in &done {
+            let there = db.step(false, |db| db.get("b", &n.to_string())).unwrap().is_some();
+            let told = said.as_ref().is_err_and(|e| e.starts_with("the plugins of another session are storing something all the time"));
+            assert!((there && said.is_ok() || !there && told) && *took < Duration::from_secs(4), "{n} {there} {said:?} {took:?}");
+        }
+        assert!(done.iter().any(|d| d.1.is_ok()), "{done:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Launchers in two sessions ask at the same moment, again and again. One goes after the other, and none is forgotten.
     #[test]
     fn two_ask_for_the_next_change() {

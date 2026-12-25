@@ -1,7 +1,7 @@
 //! A plugin that comes back from a backup: its data and planned runs are the old ones, and its key isn't there until the user types it again.
 mod common;
 use common::{Launcher, Web, folder};
-use launcher_core::{Event, Page, PageEvent, Provider, Secrets};
+use launcher_core::{Event, Page, PageEvent, Provider};
 use serde_json::json;
 use std::sync::Arc;
 

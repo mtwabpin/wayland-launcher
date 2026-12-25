@@ -17,6 +17,13 @@ local function cut(text, most)
   return text:sub(1, most)
 end
 
+-- For a line in the log or a button.
+local function short(text)
+  local name = title(text)
+  local start = cut(name, 40)
+  return "“" .. start .. (start == name and "”" or "…”")
+end
+
 -- `lower` only knows A to Z. The letters from À to Þ are two bytes, C3 and one that is 32 below that of the small letter.
 local function small(text)
   return (text:lower():gsub("\xC3([\x80-\x9E])", function(c) return "\xC3" .. string.char(c:byte() + 32) end))
@@ -88,7 +95,7 @@ local function show()
   local buttons = { { id = "new", label = "New note", tone = "accent" } }
   if note then buttons[2] = { id = "pin", label = note.pin and "Unpin" or "Pin to the top" } end
   local last = deleted[#deleted]
-  if last then buttons[#buttons + 1] = { id = "undo", label = "Bring back “" .. cut(title(last.value.text), 40) .. "”" } end
+  if last then buttons[#buttons + 1] = { id = "undo", label = "Bring back " .. short(last.value.text) } end
   page.open {
     title = "Notes", columns = 2, buttons = buttons,
     cards = {
@@ -143,7 +150,7 @@ command("note", function(_, call)
   local text = call.rest ~= "" and call.rest or call.input or ""
   if not text:match("%S") then return show() end
   store.add("note", { text = text, changed = math.floor(time.now()), pin = false })
-  return "Kept “" .. cut(title(text), 40) .. "”. “notes” shows all of them"
+  return "Kept " .. short(text) .. ". “notes” shows all of them"
 end)
 
 command("notes", function(args, call)
