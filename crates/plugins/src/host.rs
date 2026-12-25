@@ -122,6 +122,18 @@ impl Plugin {
     }
 }
 
+/// What of this saved choice counts for the plugin that was added as `place` and whose folder is `stamp`.
+fn belongs(choice: Choice, place: &Path, stamp: &str) -> Choice {
+    // One that comes with the launcher moves with every update.
+    let same = choice.folder == stamp || !place.as_os_str().is_empty() && place.is_relative();
+    if choice.place.as_deref() == Some(place) && (choice.agreed.is_none() || same) {
+        return choice;
+    }
+    // An older launcher didn't keep the place, so nobody knows whose data this is.
+    let unknown = (choice.agreed.is_some() || choice.on) && choice.place.as_ref().is_none_or(|p| p == place);
+    Choice { on: unknown && choice.on, place: unknown.then(|| place.into()), ..Choice::default() }
+}
+
 pub struct Host {
     /// Where installed plugins live, one folder each.
     pub folder: PathBuf,
@@ -466,7 +478,7 @@ impl Host {
             Ok(m) => m.id.clone(),
             Err(_) => launcher_core::entry::clean(if id.is_empty() { &base } else { id }),
         };
-        let mut choice = self.db.choice(&id);
+        let choice = self.db.choice(&id);
         let read = read.and_then(|m| match &choice.place {
             Some(p) if *p != place => {
                 Err(format!("an earlier plugin “{id}” left its data here. Type “plugin forget {id} yes” to delete that first"))
@@ -474,13 +486,7 @@ impl Host {
             None if own => self.reserved(&id).map_or(Ok(m), Err),
             _ => Ok(m),
         });
-        // One that comes with the launcher moves with every update.
-        let same = choice.folder == stamp || !own && place.is_relative();
-        if choice.place.as_ref() != Some(&place) || choice.agreed.is_some() && !same {
-            // An older launcher didn't keep the place, so nobody knows whose data this is.
-            let unknown = (choice.agreed.is_some() || choice.on) && choice.place.as_ref().is_none_or(|p| *p == place);
-            choice = Choice { on: unknown && choice.on, place: unknown.then(|| place.clone()), ..Choice::default() };
-        }
+        let choice = belongs(choice, &place, &stamp);
         let (manifest, error) = read.map_or_else(|e| (None, e), |m| (Some(m), String::new()));
         let home = held.ok().filter(|_| choice.active());
         let shipped = self.shipped.is_some() && folder.parent() == self.shipped.as_deref();
