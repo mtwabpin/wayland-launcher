@@ -600,6 +600,10 @@ impl App {
                 } else {
                     // The user wants to see it, whatever happened before.
                     self.saved.trying.afresh(&key.shader);
+                    // Nor would anything else ever switch the one that stands in on again: nobody chooses it by its name.
+                    if self.saved.trying.refuses(INSTEAD.0) {
+                        self.saved.trying.afresh(INSTEAD.0);
+                    }
                     self.compile(key, &choice.params.clone(), Some(ask.reply), Some((output, choice)));
                     return;
                 }

@@ -201,7 +201,9 @@ magick -size 300x200 xc:orange "$HOME/a.png"; magick -size 300x200 xc:navy "$HOM
 for n in 1 2; do stop; start; sleep 2.5; yes "one shader, two photos, two monitors: start $n" "([.screens[].shader]==[\"rain\",\"rain\"]) and $is_on" "$what"; done
 f=$shaders/mine.frag; new() { printf 'void mainImage(out vec4 c, in vec2 p) { c = vec4(0, %s, 0, 1); }\n' "$1" > "$f"; }; new 0.1; "$wall" set mine
 for n in 2 3 4; do sleep 0.3; new 0.$n; done; sleep 0.5; umbriel output-destroy VIRT-1; sleep 2.5; yes "saved three times in a second" "$is_on" "$what"; stop; start; sleep 0.5; yes "and after a restart" "$is_on" "$what"; stop
-start --after-reset <<< '{"mine":2}'; sleep 0.5; yes "after a reset the numbers of the process before count" '.screens[0].instead and (.error|test("twice"))' "$what"; stop ;;
+start --after-reset <<< '{"mine":2}'; sleep 0.5; yes "after a reset the numbers of the process before count" '.screens[0].instead and (.error|test("twice"))' "$what"; stop
+start --after-reset <<< '{"mine":2,"contour":2}'; sleep 0.5; yes "even the one that stands in stays off" '.screens[0]|.instead and (.animated|not)' '.screens[0]|[.instead,.animated]|tojson'
+"$wall" set light; stop; echo "no shader" > "$shaders/light.frag"; start; until_is "until the user chooses any wallpaper" '.screens[0]|.instead and .animated' '.screens[0]|[.instead,.animated]|tojson'; stop ;;
 
 logout)
 echo "== logging out"
