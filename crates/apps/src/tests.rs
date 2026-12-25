@@ -804,7 +804,7 @@ fn info_is_about_the_app_that_opens() {
     assert_eq!((odd.program, odd.terminal, odd.about.as_str()), (None, true, ""));
 
     // Hidden ones only by their exact name, as with `open`.
-    apps.0.change(|m| drop(m.hidden.insert("mail.desktop".into()))).unwrap();
+    apps.0.change(|m| _ = m.hidden.insert("mail.desktop".into())).unwrap();
     assert_eq!(apps.details("mail").unwrap().id, "mail.desktop");
     assert!(apps.details("mai").unwrap_err().contains("no app fits"));
     assert!(apps.details("  ").unwrap_err().contains("name an app"));
