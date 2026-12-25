@@ -275,6 +275,7 @@ As of 2026-12-25. Nothing here stops daily use.
 - The field "New" of the todo page should understand "tomorrow", as the command does.
 - `clipboard` and Enter copies again what is copied already. The second row would be the better choice.
 - The help of `timer` and `remind` is too long for its row.
+- `find` shows folders with the icon of a file, and a single letter takes 0.15 s with 200,000 names.
 - The open window keeps its size when the resolution or the scale of the monitor changes, until it is opened again.
 - A line from the history that is longer than the prompt shows its beginning. Its end, where the caret is, should be in sight.
 
