@@ -197,28 +197,7 @@ impl<'a> Preprocessor<'a> {
                     continue;
                 }
                 Some(parameters) => {
-                    words.pop();
-                    let (mut given, mut brackets) = (vec![vec![]], 0);
-                    loop {
-                        let next = words.pop().ok_or_else(|| odd("has no closing bracket"))?;
-                        match next.text {
-                            ")" if brackets == 0 => break,
-                            "," if brackets == 0 => {
-                                given.push(vec![]);
-                                continue;
-                            }
-                            "(" => brackets += 1,
-                            ")" => brackets -= 1,
-                            _ => {}
-                        }
-                        given.last_mut().unwrap().push(next);
-                    }
-                    if parameters.is_empty() && given.len() == 1 && given[0].is_empty() {
-                        given.clear();
-                    }
-                    if given.len() != parameters.len() {
-                        return Err(odd(&format!("wants {} values", parameters.len())));
-                    }
+                    let given = arguments(&mut words, parameters.len()).map_err(|why| odd(&why))?;
                     let (parameters, template) = (parameters.clone(), m.body.clone());
                     let mut ready = vec![];
                     for words in given {
@@ -275,6 +254,36 @@ impl<'a> Preprocessor<'a> {
         let value = sum.value(0, 0)?;
         (sum.at == out.len()).then_some(value != 0)
     }
+}
+
+/// The values in the brackets behind the name of a macro, each a list of words. Takes them and both brackets off the end of `words`, where
+/// the next word is the last one. The error is the end of a sentence about the macro.
+fn arguments<'a>(words: &mut Vec<Word<'a>>, wanted: usize) -> Result<Vec<Vec<Word<'a>>>, String> {
+    words.pop(); // The opening one.
+    let (mut given, mut brackets) = (vec![vec![]], 0);
+    loop {
+        let next = words.pop().ok_or("has no closing bracket")?;
+        match next.text {
+            ")" if brackets == 0 => break,
+            // A comma inside other brackets belongs to the value: `F((1, 2), 3)` has two.
+            "," if brackets == 0 => {
+                given.push(vec![]);
+                continue;
+            }
+            "(" => brackets += 1,
+            ")" => brackets -= 1,
+            _ => {}
+        }
+        given.last_mut().unwrap().push(next);
+    }
+    // `F()` can mean no value or an empty one. The macro knows.
+    if wanted == 0 && given.len() == 1 && given[0].is_empty() {
+        given.clear();
+    }
+    if given.len() != wanted {
+        return Err(format!("wants {wanted} values"));
+    }
+    Ok(given)
 }
 
 fn comes_from(w: &Word, name: &str) -> bool {
