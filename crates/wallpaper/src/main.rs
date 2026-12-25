@@ -59,7 +59,7 @@ fn main() {
 }
 
 fn run(command: &str, mut a: Args) -> Result<String, String> {
-    check::ALWAYS.store(command != "try", std::sync::atomic::Ordering::Relaxed);
+    check::ENABLED.store(command != "try", std::sync::atomic::Ordering::Relaxed);
     let message = match command {
         "run" => {
             let supply = a.text("--power-supply")?.unwrap_or("/sys/class/power_supply".into());

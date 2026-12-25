@@ -300,7 +300,7 @@ impl Shared {
             match job {
                 Job::Settings(new) => {
                     let old = config.replace(new.clone());
-                    self.look(&new);
+                    self.read_shaders(&new);
                     self.keep();
                     match old {
                         None => self.begin(&new),
@@ -317,11 +317,11 @@ impl Shared {
                 }
                 Job::Window => {
                     if client::running() {
-                        self.say(&self.window());
+                        self.say(&self.pause_or_resume());
                     }
                     if let Some(c) = config.as_ref().filter(|_| self.engine().is_some_and(|e| e.visible())) {
                         self.why_another(&mut told);
-                        self.look(c); // A shader file may be new.
+                        self.read_shaders(c); // A shader file may be new.
                         self.keep();
                         self.old_monitors.store(true, Relaxed);
                     }
@@ -358,7 +358,7 @@ impl Shared {
     }
 
     /// The blurred window lies over the wallpaper, and blurring a moving picture costs more than the picture itself.
-    fn window(&self) -> Wallpaper {
+    fn pause_or_resume(&self) -> Wallpaper {
         let why = "panel".into();
         if self.engine().is_some_and(|e| e.visible()) { Wallpaper::Pause { why } } else { Wallpaper::Resume { why } }
     }
@@ -383,7 +383,7 @@ impl Shared {
     fn greet(&self, config: &Config) {
         self.say(&Wallpaper::Theme { theme: config.theme.clone() });
         self.say(&Wallpaper::Power { power: config.wallpaper.clone() });
-        self.say(&self.window());
+        self.say(&self.pause_or_resume());
         let values = self.values.lock().unwrap().clone();
         if !values.is_empty() {
             self.say(&Wallpaper::Values { values });
@@ -441,7 +441,7 @@ impl Shared {
     }
 
     /// Reads the shaders, if there is something new.
-    fn look(self: &Arc<Shared>, config: &Config) {
+    fn read_shaders(self: &Arc<Shared>, config: &Config) {
         let look = Look::from(&config.theme);
         let now = Some((self.gallery.stamp(), look.clone()));
         // Held to the end: whoever asks meanwhile wants the new list.
@@ -483,7 +483,7 @@ impl Shared {
         let others = self.page.lock().unwrap().as_ref().map(page::State::others).unwrap_or_default();
         let of_others = others.iter().filter_map(|o| Small::find(&self.gallery, o, &Look::from(&theme)));
         let wanted: Vec<PathBuf> =
-            self.list.lock().unwrap().iter().map(|e| e.1.clone()).chain(of_others).filter(|s| !s.is_ready()).map(|s| s.path).collect();
+            self.list.lock().unwrap().iter().map(|e| e.1.clone()).chain(of_others).filter(|s| !s.is_builtin()).map(|s| s.path).collect();
         if std::mem::replace(&mut *self.pictured.lock().unwrap(), wanted.clone()) == wanted {
             return;
         }
@@ -691,7 +691,7 @@ mod tests {
             shared: Arc::new(Shared { gallery: Gallery { folders: vec![] }, state, ..Shared::default() }),
             jobs: OnceLock::new(),
         };
-        s.shared.look(&Config::default());
+        s.shared.read_shaders(&Config::default());
         s
     }
 

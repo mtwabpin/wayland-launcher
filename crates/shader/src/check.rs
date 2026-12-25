@@ -13,8 +13,8 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-/// For `Renderer::compile`: whether to do this. Only the program that draws can, because it starts itself again.
-pub static ALWAYS: AtomicBool = AtomicBool::new(false);
+/// For `Renderer::compile`: whether to do this. Off at first, because only the program that draws can: it starts itself again.
+pub static ENABLED: AtomicBool = AtomicBool::new(false);
 /// In MB. Our heaviest shader needs a quarter of it, and that is with a picture for a monitor.
 const MEMORY: u64 = 1024;
 /// Of the processor, and a little more by the clock.

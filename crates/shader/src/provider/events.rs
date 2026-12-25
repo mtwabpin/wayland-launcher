@@ -12,7 +12,7 @@ impl Shared {
     pub(super) fn open_page(self: &Arc<Shared>, press: u64) -> Result<(), String> {
         let engine = self.engine().ok_or("The launcher is about to end")?;
         let config = engine.config();
-        self.look(&config);
+        self.read_shaders(&config);
         let names = |monitors: &[Monitor]| monitors.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
         let (saved, monitors, values) = (self.saved(), names(&self.monitors.lock().unwrap()), self.values.lock().unwrap().clone());
         let mut state = page::State::new(self.shaders(&saved, &Look::from(&config.theme)), monitors, saved, values);

@@ -66,7 +66,8 @@ impl Small {
         Some(Small::new("photo", checksum(format!("{SIZE:?} {file:?} {} {:?}", info.len(), info.modified().ok()).bytes()), None))
     }
 
-    pub fn is_ready(&self) -> bool {
+    /// Whether it is part of the program, so nobody has to draw it.
+    pub fn is_builtin(&self) -> bool {
         self.ready.is_some()
     }
 
@@ -98,7 +99,7 @@ pub(crate) fn checksum(bytes: impl Iterator<Item = u8>) -> u64 {
 pub fn pixels(shader: &Source, look: &Look, size: (u32, u32)) -> Option<Vec<u8>> {
     let small = Small::of(shader, look);
     // The ready ones are dark. In a light theme that would be a flash of night.
-    if small.is_ready() && look.dark < 0.5 {
+    if small.is_builtin() && look.dark < 0.5 {
         return None;
     }
     let picture = image::load_from_memory(&small.read()?).ok()?;
@@ -110,7 +111,7 @@ fn drawn(gallery: &Gallery, look: &Look, also: &[String]) -> Vec<(String, Small)
     let mut all: Vec<(String, Small)> = vec![];
     let list = gallery.list().into_iter().filter(|e| e.header.draws_alone()).map(|e| e.id);
     for spec in list.chain(also.iter().cloned()) {
-        if let Some(small) = Small::find(gallery, &spec, look).filter(|s| !s.is_ready() && !all.iter().any(|a| a.1 == *s)) {
+        if let Some(small) = Small::find(gallery, &spec, look).filter(|s| !s.is_builtin() && !all.iter().any(|a| a.1 == *s)) {
             all.push((spec, small));
         }
     }
@@ -255,7 +256,7 @@ mod tests {
         let koi = Gallery { folders: vec![] }.find("koi").unwrap();
         let theirs = Source { path: Some("/x/koi.frag".into()), builtin: false, ..koi.clone() };
         let (a, b) = (Small::of(&koi, &look), Small::of(&theirs, &look));
-        assert!(a.is_ready() && !b.is_ready() && a.path != b.path);
+        assert!(a.is_builtin() && !b.is_builtin() && a.path != b.path);
         assert_ne!(b.path, Small::of(&Source { text: koi.text.clone() + " ", ..theirs.clone() }, &look).path);
         let light = Look { dark: 0.0, ..look.clone() };
         assert_ne!(b.path, Small::of(&theirs, &light).path);

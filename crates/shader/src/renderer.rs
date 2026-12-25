@@ -184,7 +184,7 @@ impl Renderer {
         }
         let Ready { full, most, ours, renamed } = careful(|| ready(source, &header, trust))?;
         // Both get this text, and nobody reads the file again: it can't be exchanged after it was tried.
-        if check::ALWAYS.load(Relaxed) {
+        if check::ENABLED.load(Relaxed) {
             check::check(ours.as_ref().unwrap_or(source)).map_err(|e| if ours.is_some() { in_the_file(source, &e) } else { e })?;
         }
         let gl = &self.gl;

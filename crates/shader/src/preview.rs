@@ -70,10 +70,11 @@ pub enum Tell {
     Buffers { width: u32, height: u32, layout: [(u64, u32, u32); 2] },
     /// And the number of the scene that is on it.
     Frame(usize, u64),
-    /// With the number of the scene too, or `ALWAYS`.
+    /// With the number of the scene too, or `EVERY_SCENE`.
     Problem(String, u64),
 }
-pub const ALWAYS: u64 = u64::MAX;
+/// Instead of the number of one scene: nothing can be drawn at all.
+pub const EVERY_SCENE: u64 = u64::MAX;
 
 /// So long the process may leave a scene lying. Then it is stuck, in the graphics driver for example, and a new one takes its place. That one
 /// may take twice as long, because the computer may just be busy.

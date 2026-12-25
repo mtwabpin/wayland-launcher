@@ -1,6 +1,6 @@
 //! Draws a moving picture for the launcher's window, which asks for each frame: see `launcher_shader::preview`.
 use launcher_shader::dmabuf::{Buffer, Maker, open};
-use launcher_shader::preview::{ALWAYS, Ask, Gone, Scene, Tell, Wire};
+use launcher_shader::preview::{Ask, EVERY_SCENE, Gone, Scene, Tell, Wire};
 use launcher_shader::{Canvas, Frame, Gallery, Look, Part, Photo, Pointer, Renderer, START, Shader, Source, Studio, date, photo, thumbs};
 use rustix::fs::MemfdFlags;
 use std::fs::File;
@@ -58,7 +58,7 @@ pub fn run(pixels: bool) -> Result<(), String> {
     let (maker, studio) = match studio {
         Ok(s) => s,
         Err(e) => {
-            let _ = wire.send(&Tell::Problem(e.clone(), ALWAYS), &[]);
+            let _ = wire.send(&Tell::Problem(e.clone(), EVERY_SCENE), &[]);
             return Err(e);
         }
     };
@@ -66,7 +66,7 @@ pub fn run(pixels: bool) -> Result<(), String> {
     while p.turn().is_ok() {
         if p.studio.egl.lost() {
             let e = "The graphics card was reset";
-            let _ = p.wire.send(&Tell::Problem(e.into(), ALWAYS), &[]);
+            let _ = p.wire.send(&Tell::Problem(e.into(), EVERY_SCENE), &[]);
             return Err(e.into());
         }
     }
