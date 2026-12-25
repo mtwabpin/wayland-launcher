@@ -96,6 +96,8 @@ pub struct Panel {
     /// Another one, which came while the user was busy with the first.
     pub behind: Option<crate::page::Open>,
     loading: bool,
+    #[cfg(debug_assertions)]
+    pub slow: Duration,
 }
 
 struct Open {
@@ -344,6 +346,8 @@ impl Panel {
             page: None,
             behind: None,
             loading: false,
+            #[cfg(debug_assertions)]
+            slow: Duration::ZERO,
         };
         panel.load_older(cx);
         panel.load_history(cx);
@@ -354,6 +358,8 @@ impl Panel {
     // ---------- the window ----------
 
     fn opened(&mut self, size: Size<Pixels>, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(debug_assertions)]
+        std::thread::sleep(self.slow);
         crate::trace("opened");
         if self.wayland.is_none() {
             self.wayland = Wayland::new(window);

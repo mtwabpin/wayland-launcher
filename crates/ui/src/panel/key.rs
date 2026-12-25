@@ -46,6 +46,9 @@ impl Panel {
             open.pointing = false;
         }
         let Some(open) = self.window.as_ref().filter(|w| w.handle == window.window_handle()) else { return false };
+        if !self.blind {
+            crate::trace_key("the window", key);
+        }
         // An Enter held down counts once, and none counts for a text that nobody can have read yet.
         if key.key == "enter" && !self.blind {
             let held = self.wayland.as_ref().is_some_and(|w| !w.entered());

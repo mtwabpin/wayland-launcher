@@ -74,6 +74,7 @@ inside() {
   "$bin/launcher" quit; sleep 0.5
 
   held
+  replaced
 
   if ! made_for_tests; then
     echo "  skipped  a launcher that hangs: only a development build can be told to"
@@ -110,6 +111,23 @@ held() {
   say "also when it was hidden at once" until_yes 17 ended $pid
   "$bin/launcher-ui" --seconds 60 --hang 3 2>/dev/null & pid=$!; sleep 6; "$bin/launcher" quit 2>/dev/null || true
   say "quit ends one that hangs" until_yes 12 ended $pid
+}
+# Hidden and shown again while the first window is still opening. That one is out of date when it comes, and must not let go of the keyboard for the
+# next one, which isn't there yet. Each window takes longer here, so that this happens every time, and the keys are typed all through it.
+replaced() {
+  local i whole=0 all=()
+  made_for_tests || { echo "  skipped  a window that is replaced while it opens: only a development build can be slow on purpose"; return 0; }
+  LAUNCHER_TRACE=keys "$bin/launcher-ui" --seconds 90 --slow 400 2> "$out/replaced" & local pid=$!; sleep 3; : > "$out/below"
+  for i in 1 2 3 4 5; do
+    all=(); for _ in 1 2 3; do "$bin/launcher" toggle & all+=($!); done; wait "${all[@]}"
+    wtype -d 20 "$(line "replaced$i")" -k Return
+    if until_yes 4 arrived "replaced$i"; then whole=$((whole + 1)); fi
+    "$bin/launcher" hide; until_yes 3 gone; sleep 0.5
+  done
+  say "a window that is replaced while it opens: $whole of 5 lines arrive whole" test $whole = 5
+  wtype end -k Return; sleep 0.3
+  say "and nothing goes to the program below" test "$(tr -d '\0\n' < "$out/below")" = end
+  "$bin/launcher" quit; until_yes 10 ended $pid || true
 }
 # Not so in a package. There --hang ends the program at once, and everything about one that hangs would seem to work.
 made_for_tests() { ("$bin/launcher-ui" --hang 2>&1 || true) | grep -q 'needs a value'; }

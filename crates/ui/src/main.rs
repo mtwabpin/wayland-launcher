@@ -35,6 +35,9 @@ struct Args {
     /// For tests: the window's thread hangs after so many seconds.
     #[cfg(debug_assertions)]
     hang: Option<f32>,
+    /// For tests: every window takes so many milliseconds longer to open, as on a busy computer.
+    #[cfg(debug_assertions)]
+    slow: u64,
     /// For tests: the connection to the compositor ends after so many seconds.
     #[cfg(debug_assertions)]
     lose: Option<f32>,
@@ -49,6 +52,8 @@ fn args() -> Result<Args, String> {
         sample: None,
         #[cfg(debug_assertions)]
         hang: None,
+        #[cfg(debug_assertions)]
+        slow: 0,
         #[cfg(debug_assertions)]
         lose: None,
     };
@@ -68,6 +73,8 @@ fn args() -> Result<Args, String> {
             }
             #[cfg(debug_assertions)]
             "--hang" => out.hang = Some(value()?.parse().map_err(|_| "--hang needs a number")?),
+            #[cfg(debug_assertions)]
+            "--slow" => out.slow = value()?.parse().map_err(|_| "--slow needs a number")?,
             #[cfg(debug_assertions)]
             "--lose" => out.lose = Some(value()?.parse().map_err(|_| "--lose needs a number")?),
             #[cfg(debug_assertions)]
@@ -170,6 +177,8 @@ fn main() {
         } else {
             panel::warm_up(keys, cx);
         }
+        #[cfg(debug_assertions)]
+        panel.update(cx, |p, _| p.slow = Duration::from_millis(args.slow));
         #[cfg(debug_assertions)]
         if let Some(seconds) = args.hang {
             cx.spawn(async move |cx| {
@@ -288,6 +297,14 @@ pub fn trace(what: &str) {
         };
         let used = used.tv_sec as f64 * 1000. + used.tv_nsec as f64 / 1e6;
         let _ = writeln!(std::io::stderr(), "{:10.2} {used:8.2} {what}", now as f64 / 1000.);
+    }
+}
+
+/// With LAUNCHER_TRACE=keys, also who hears which key. Not in a program that somebody uses, or it would write down what they type.
+pub fn trace_key(_who: &str, _key: &gpui_kit::Keystroke) {
+    #[cfg(debug_assertions)]
+    if std::env::var(format!("{}_TRACE", NAME.to_uppercase())).is_ok_and(|v| v == "keys") {
+        trace(&format!("{_who} hears {}", _key.key));
     }
 }
 

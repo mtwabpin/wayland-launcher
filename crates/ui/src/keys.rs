@@ -448,7 +448,9 @@ impl State {
             function: false,
         };
         let key_char = Some(text).filter(|t| !t.is_empty() && !t.chars().any(char::is_control));
-        (self.found)(Found::Key(Keystroke { modifiers, key: name(sym), key_char }));
+        let key = Keystroke { modifiers, key: name(sym), key_char };
+        crate::trace_key("the surface", &key);
+        (self.found)(Found::Key(key));
     }
 }
 
