@@ -291,8 +291,8 @@ As of 2026-12-25. Nothing here stops daily use.
 - A plugin's timer still runs twice when the same user has a launcher in two sessions and both wake in the same second. A run is only noted at its
   end: noted at its start, one that is cut off by switching the computer off would be skipped.
 - `launcher show`, and then `launcher show <text>` while the window is still opening: the text takes the place of the letters typed in between.
-- On a very busy computer the first letters after opening can come into the prompt in the wrong order, in about 1 of 20 lines of the test that
-  provokes it.
+- What is typed before the launcher has the keyboard goes to the program below. In a test that types while the command is still running, on a very
+  busy computer, that was 1 to 4 of 40 lines. What was typed after the command had returned was whole in all 120.
 - The test `what_the_log_says_about_the_question` fails about once in a hundred runs on a busy computer: it can take the page of the weather for the
   question. The launcher itself does nothing wrong there.
 - The open window keeps its size when the resolution or the scale of the monitor changes, until it is opened again.
