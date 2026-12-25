@@ -1,5 +1,5 @@
 //! Where shaders come from: the ones built in, and files the user puts into the `shaders` folders.
-use crate::{Header, agsl, rgba, why};
+use crate::{Header, agsl, careful, rgba, why};
 use launcher_core::paths;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -22,8 +22,10 @@ impl Source {
         self.path.as_deref().is_some_and(agsl::is_agsl)
     }
 
+    /// If that goes wrong, the list has the other files anyway, and says so at this one.
     pub fn header(&self) -> Header {
-        if self.is_agsl() { agsl::header(&self.text) } else { Header::parse(&self.text) }
+        let read = || Ok(if self.is_agsl() { agsl::header(&self.text) } else { Header::parse(&self.text) });
+        careful(read).unwrap_or_else(|e| Header { description: Some(e), ..Header::default() })
     }
 }
 
@@ -176,8 +178,11 @@ mod tests {
         std::fs::write(dir.join("b/notes.txt"), "").unwrap();
         std::fs::write(dir.join("b/pond.agsl"), "// @param big 0..10 = 5 Size @follow battery\n").unwrap();
         std::fs::write(dir.join("b/binary.frag"), [0xff, 0xfe]).unwrap();
+        std::fs::write(dir.join("b/odd.agsl"), agsl::MISTAKE).unwrap();
         let list = g.list();
-        assert_eq!(list.len(), BUILTIN.len() + 1);
+        assert_eq!(list.len(), BUILTIN.len() + 2);
+        // One that our own code can't handle is there with the reason, and the others as always.
+        assert!(list.iter().find(|e| e.id == "odd").unwrap().header.description.as_ref().unwrap().contains("made a mistake"));
         assert_eq!(list.iter().find(|e| e.id == "my_sky").unwrap().title, "My sky");
         assert_eq!(list.iter().find(|e| e.id == "koi").unwrap().title, "Mine");
         assert!(!g.find("koi").unwrap().builtin && g.find("rain").unwrap().builtin);
