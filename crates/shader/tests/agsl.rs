@@ -120,6 +120,10 @@ fn samples(s: &Studio) {
                 // @param level 0..200 = 10 Level @follow battery\nhalf4 main(float2 p) { return half4(battery * 100 + charging, patch, level, 255) / 255; }";
     assert_eq!(pixels(s, live, None, &with).unwrap()[..4], [60, 7, 120, 255]);
 
+    // Settings can have names that mean something on Shadertoy or in the launcher's own files.
+    let named = "// @param iTime 0..9 = 4 A\n// @param photoAt 0..9 = 5 B\nuniform float iTime, photoAt; half4 main(float2 p) { return half4(iTime, photoAt, 0, 255) / 255; }";
+    assert_eq!(first(named), [4, 5, 0, 255]);
+
     // The photo, read in its own pixels, with the first row at the top.
     let photo = s.renderer.photo(&[[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [9, 9, 9, 255]].concat(), (2, 2)).unwrap();
     let picture = "// @image back Photo\nuniform shader back;\nuniform float2 backSize;\nhalf4 main(float2 p) { return half4(back.eval(float2(1.5, .5)).rg, back.eval(float2(.5, 1.5)).b, backSize.x / 2); }";

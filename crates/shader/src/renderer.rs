@@ -5,6 +5,7 @@ use crate::tokens::{declared, tokens};
 use crate::header::NO_PAGE;
 use crate::{Header, Look, Source, agsl, careful, check};
 use glow::HasContext;
+use launcher_core::entry::clean;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::Ordering::Relaxed;
@@ -725,7 +726,7 @@ fn in_the_file(source: &Source, error: &str) -> String {
     let (lines, place, mut line) = (source.text.lines().collect::<Vec<_>>(), format!("  {}:", source.name), None);
     let each = error.lines().map(|l| {
         if let Some(text) = line.take().filter(|_| l.starts_with("    ")) {
-            return format!("    {text}");
+            return format!("    {}", clean(text));
         }
         let number = l.strip_prefix(&place).and_then(|rest| rest.split(':').next()?.parse::<usize>().ok());
         line = number.and_then(|n| lines.get(n.checked_sub(1)?)).map(|text| text.trim());
@@ -734,12 +735,14 @@ fn in_the_file(source: &Source, error: &str) -> String {
     each.collect::<Vec<_>>().join("\n")
 }
 
-/// Turns the driver's `0:12(5): error: ...` into `file:12:5: ...` with the line under it.
+/// Turns the driver's `0:12(5): error: ...` into `file:12:5: ...` with the line under it. A terminal shows this, and it would obey what a
+/// file can have in a comment.
 fn readable(source: &Source, log: &str) -> String {
     let name = &source.name;
     let lines: Vec<&str> = source.text.lines().collect();
     let mut out = format!("{name} did not compile");
     for entry in log.lines().filter(|l| !l.trim().is_empty() && !l.contains("warning:")) {
+        let entry = clean(entry);
         let place = entry.strip_prefix("0:").and_then(|s| s.split_once("): ")).and_then(|(at, message)| {
             let (line, column) = at.split_once('(')?;
             Some((line.parse::<usize>().ok()?, column.parse::<usize>().ok()?, message))
@@ -749,7 +752,7 @@ fn readable(source: &Source, log: &str) -> String {
                 let message = message.strip_prefix("error: ").unwrap_or(message);
                 out += &format!("\n  {name}:{line}:{column}: {message}");
                 if let Some(text) = line.checked_sub(1).and_then(|i| lines.get(i)) {
-                    out += &format!("\n    {}", text.trim());
+                    out += &format!("\n    {}", clean(text.trim()));
                 }
             }
             None => out += &format!("\n  {entry}"),
@@ -791,6 +794,11 @@ mod tests {
         let log = "0:2(7): error: odd\n0:9(1): error: no such line\nmore";
         assert!(readable(&ours, log).contains("vec4  x;"));
         assert_eq!(in_the_file(&source, &readable(&ours, log)), readable(&source, log));
+        // Errors are printed in a terminal, and it would do what stands behind an escape.
+        let odd = Source { text: "\n  half4 x; // \u{1b}[2J\u{202e}é".into(), ..ours.clone() };
+        for e in [readable(&odd, "0:2(7): error: odd \u{1b}[2J\nmore \u{1b}[2J"), in_the_file(&odd, &readable(&ours, log))] {
+            assert!(e.contains("half4 x; // [2Jé") && !e.contains(['\u{1b}', '\u{202e}']), "{e:?}");
+        }
     }
 
     #[test]

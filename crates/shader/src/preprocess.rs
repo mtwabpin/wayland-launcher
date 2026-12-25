@@ -121,7 +121,7 @@ impl Joined {
                 }
                 "line" | "pragma" => {}
                 "error" => return Err(odd("the shader says it can't be used here (#error)")),
-                _ => return Err(odd(&format!("#{command} isn't known"))),
+                _ => return Err(odd(&format!("#{} isn't known", command.escape_debug()))),
             }
         }
         if !open.is_empty() {

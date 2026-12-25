@@ -17,7 +17,7 @@ use std::path::Path;
 const MOST: usize = 200_000;
 /// Brackets inside brackets.
 const DEEP: usize = 100;
-/// Pictures that go into a shader. Each gets a function.
+/// Pictures that go into a shader. Each gets a function, also one that is there twice.
 const PICTURES: usize = 16;
 /// Functions with the same name that are looked at.
 const SAME_NAME: usize = 64;
@@ -135,6 +135,9 @@ const RESERVED: &[&str] = &[
 const OURS: &[&str] = &[
     "main", "mainImage", "photoAt", "sk_height", "_offset", "_o", "_left", "_go", "_mouse", "iTime", "iGlobalTime", "iResolution", "iDate", "iMouse",
 ];
+
+/// Those of them that the renderer sets, so an input of the file with such a name must not get in the way. All others may be settings.
+const SET: &[&str] = &["sk_height", "_offset", "_mouse"];
 
 /// Inputs that the renderer adds to a shader that uses the word. A function or a structure must not have such a name.
 const INPUTS: &[&str] = &[
@@ -419,7 +422,7 @@ impl<'a> Translator<'a> {
     /// The `uniform` lines. Reads the names of all others outside of functions too.
     fn find_inputs(&mut self) -> Result<(), String> {
         let (photo, page) = (self.photo, self.page);
-        let mut i = 0;
+        let (mut i, mut pictures) = (0, 0);
         while i < self.tokens.len() {
             if self.text(i) != "uniform" {
                 i += 1;
@@ -432,7 +435,8 @@ impl<'a> Translator<'a> {
             }
             let names: Vec<usize> = (kind + 1..end).filter(|&k| is_name(self.text(k)) && (k == kind + 1 || matches!(self.previous(k), "," | "]"))).collect();
             if self.text(kind) == "shader" {
-                if self.shaders.len() + names.len() > PICTURES {
+                pictures += names.len();
+                if pictures > PICTURES {
                     return Err(self.odd(i, &format!("more than {PICTURES} pictures go into it")));
                 }
                 (i..=end).for_each(|k| self.new[k] = Some(String::new()));
@@ -464,8 +468,7 @@ impl<'a> Translator<'a> {
                     self.new[k] = Some(if size.is_some() { "photoSize".into() } else { name.into() });
                 } else if RESERVED.contains(&name) || name.contains("__") || name.starts_with("gl_") || OURS.contains(&name) {
                     let new = self.fresh(name);
-                    // Those of the launcher have a value already, and this one must not take its place.
-                    if !OURS.contains(&name) {
+                    if !SET.contains(&name) {
                         self.renamed.push((new.clone(), name.into()));
                     }
                     self.names.insert(name, new);
@@ -1265,8 +1268,15 @@ mod tests {
         // The renderer still finds the inputs, and no new name is one that was there.
         let old: Vec<&str> = t.renamed.iter().map(|r| r.1.as_str()).collect();
         assert_eq!(old, ["patch", "filter"]);
-        // But one with the name of something of the launcher's own doesn't get in its way.
-        assert!(translate("uniform float sk_height;\nhalf4 main(float2 p) { return half4(sk_height); }").unwrap().renamed.is_empty());
+        // But one with the name of something that the launcher sets itself doesn't get in its way.
+        let renamed = |name: &str| translate(&format!("uniform float {name};\nhalf4 main(float2 p) {{ return half4({name}); }}")).unwrap().renamed;
+        for ours in ["sk_height", "_offset", "_mouse"] {
+            assert!(renamed(ours).is_empty(), "{ours}");
+        }
+        // All others can be settings.
+        for theirs in ["photoAt", "iMouse", "iGlobalTime", "mainImage", "_left"] {
+            assert_eq!(renamed(theirs).iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), [theirs]);
+        }
         assert!(t.renamed.iter().all(|r| all.contains(r.0.as_str()) && r.0 != "patch_1"), "{:?}", t.renamed);
     }
 
@@ -1299,6 +1309,8 @@ mod tests {
             ("\nuniform colorFilter f;\nhalf4 main(float2 p) { return half4(1); }", "line 2: ", "Android app"),
             ("\r\rhalf4 main(float2 p, half4 c) { return c; }", "line 3: ", "filter"),
             ("\nuniform float x", "line 2: ", "“;”"),
+            // Each line makes a function, also when it says the same as the one before.
+            (&"uniform shader a;\n".repeat(PICTURES + 1), "line 17: ", "pictures"),
             ("", "", "half4 main(float2 p)"),
             ("float main;", "", "half4 main(float2 p)"),
         ] {

@@ -4,6 +4,8 @@ use launcher_core::entry::clean;
 
 /// More settings than anybody would look through.
 const MOST: usize = 100;
+/// Mistakes that are said. Nobody reads more at once, and a file can have one in each line.
+const PROBLEMS: usize = 20;
 
 /// Why a shader with `needs_page` shows nothing.
 pub const NO_PAGE: &str = "It changes the text on the page behind it, and behind a wallpaper there is nothing.";
@@ -59,7 +61,11 @@ impl Header {
             let (key, value) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
             let value = value.trim();
             let text = || Some(clean(value)).filter(|v| !v.is_empty());
-            let mut problem = |text: String| h.problems.push((i + 1, clean(&text)));
+            let mut problem = |text: String| {
+                if h.problems.len() < PROBLEMS {
+                    h.problems.push((i + 1, clean(&text)));
+                }
+            };
             match key {
                 "name" => h.name = text(),
                 "description" => h.description = text(),
@@ -68,7 +74,7 @@ impl Header {
                 "tags" => h.tags = value.split(',').map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect(),
                 "animated" => h.animated = true,
                 "needs" if value.trim() == "photo" => h.needs_photo = true,
-                "image" => h.photo = Some(clean(value.split_once(' ').map_or("Photo", |v| v.1).trim())),
+                "image" => h.photo = Some(label(value.split_once(' ').map_or("", |v| v.1), "Photo")),
                 "fps" => match value.parse::<f64>() {
                     Ok(f) if f > 0.0 && f <= 1000.0 => h.fps = Some(f),
                     _ => problem(format!("@fps needs a number above 0, not “{value}”")),
@@ -104,14 +110,20 @@ impl Param {
     }
 }
 
+/// Something may be left of it only before it is clean.
+fn label(text: &str, otherwise: &str) -> String {
+    let text = clean(text);
+    if text.trim().is_empty() { otherwise.into() } else { text.trim().into() }
+}
+
 fn param(s: &str) -> Option<Param> {
     let (id, rest) = s.split_once(' ')?;
     let (range, rest) = rest.split_once('=')?;
     let (range, rest) = (range.trim(), rest.trim());
-    let (default, label) = rest.split_once(' ').unwrap_or((rest, ""));
-    let (label, follow) = match label.split_once("@follow") {
-        Some((l, f)) => (l.trim(), Some(follow(f)?)),
-        None => (label.trim(), None),
+    let (default, about) = rest.split_once(' ').unwrap_or((rest, ""));
+    let (about, follow) = match about.split_once("@follow") {
+        Some((about, f)) => (about, Some(follow(f)?)),
+        None => (about, None),
     };
     let choices: Vec<String> = if range.contains('|') { range.split('|').map(|c| clean(c.trim())).collect() } else { vec![] };
     let (min, max, default, integer) = if choices.is_empty() {
@@ -121,8 +133,7 @@ fn param(s: &str) -> Option<Param> {
         let i = choices.iter().position(|c| *c == clean(default))?;
         (0.0, choices.len() as f32 - 1.0, i as f32, true)
     };
-    let label = clean(if label.is_empty() { id } else { label });
-    let p = Param { id: id.into(), min, max, default, integer, label, choices, follow };
+    let p = Param { id: id.into(), min, max, default, integer, label: label(about, id), choices, follow };
     let named = is_name(id) && !id.starts_with("gl_") && !id.starts_with('_') && !p.choices.iter().any(String::is_empty);
     (named && p.min.is_finite() && p.max.is_finite() && p.min <= p.max && (p.min..=p.max).contains(&p.default)).then_some(p)
 }
@@ -165,6 +176,15 @@ mod tests {
         let h = Header::parse("// @image a My \u{202e}photo\n// @param b on\u{200b}|off = on\u{200b} Way\n// @param c 0..1 = 1 C @follow x\u{202e}y\n// @fps \u{202e}a");
         assert_eq!((h.photo.as_deref(), &h.params[0].choices[..], h.params.len()), (Some("My photo"), &["on".to_string(), "off".into()][..], 1));
         assert!(h.problems.len() == 2 && !h.problems.iter().any(|p| p.1.contains('\u{202e}')), "{:?}", h.problems);
+        // A label of which nothing is left.
+        let h = Header::parse("// @image a \u{202e} \u{200b}\n// @param speed 0..1 = 1 \u{202e}");
+        assert_eq!((h.photo.as_deref(), h.params[0].label.as_str()), (Some("Photo"), "speed"));
+    }
+
+    #[test]
+    fn a_long_list_of_mistakes_ends() {
+        let h = Header::parse(&"// @fps fast\n".repeat(50_000));
+        assert_eq!((h.problems.len(), h.problems.last().map(|p| p.0)), (20, Some(20)));
     }
 
     #[test]
