@@ -17,6 +17,7 @@ mod parse;
 pub mod paths;
 pub mod provider;
 mod running;
+pub mod saved;
 pub mod secrets;
 pub mod server;
 pub mod settings;

@@ -852,3 +852,43 @@ fn real_folders() {
         println!("  {:?}", apps.search(&Query::new(text)).iter().take(6).map(|i| format!("{} {}", i.score, i.title)).collect::<Vec<_>>());
     }
 }
+
+/// What the user has pinned, hidden and renamed goes to another computer, and nothing in the file can do harm there.
+#[test]
+fn a_backup_brings_it_back() {
+    let (t, other) = (Folder::new("saved"), Folder::new("saved-other"));
+    for t in [&t, &other] {
+        entry(t, "one/applications/a.desktop", "Alpha", "Exec=true");
+        entry(t, "one/applications/b.desktop", "Beta", "Exec=true");
+    }
+    let (apps, new) = (apps(&t), self::apps(&other));
+    [&apps, &new].iter().for_each(|a| a.0.refresh());
+    apps.0.change(|m| m.names.extend([("b.desktop".into(), "Zulu".into())])).unwrap();
+    apps.0.change(|m| (0..5).for_each(|_| m.opened("b.desktop", memory::now()))).unwrap();
+    apps.0.change(|m| m.hidden.extend(["a.desktop".into()])).unwrap();
+    new.0.change(|m| m.pinned.push("a.desktop".into())).unwrap();
+
+    let folder = t.path("backup");
+    std::fs::create_dir(&folder).unwrap();
+    apps.save(&folder).unwrap();
+    assert_eq!(new.look(&folder).unwrap()[0].text, "1 that you use, 0 pinned, 1 hidden, 1 with a name of yours: b.desktop is “Zulu”");
+    assert_eq!(titles(&new, "alp"), ["Alpha"], "looking changes nothing");
+    new.restore(&folder).unwrap();
+    assert_eq!((titles(&new, "zul"), titles(&new, "alp")), (vec!["Zulu".to_string()], vec![]));
+    let m = Memory::read(&new.0.state).unwrap();
+    assert!(m.use_of("b.desktop", memory::now()) > 4.9 && m.pinned.is_empty());
+    assert_eq!(new.look(&folder).unwrap_err(), launcher_core::saved::SAME);
+
+    let file = folder.join("apps.json");
+    let kept = r#"{"used":{"a":1e308,"b":-5,"c\u202e":3},"pinned":["a","a",""],"names":{"a":"X\ny","b":" "},"other":1}"#;
+    std::fs::write(&file, kept).unwrap();
+    new.restore(&folder).unwrap();
+    let m = Memory::read(&new.0.state).unwrap();
+    assert_eq!((m.use_of("a", memory::now()).round(), m.use_of("b", memory::now()), m.counts(memory::now()).len()), (1e6, 0., 1));
+    assert_eq!((m.pinned, m.names.len()), (vec!["a".to_string()], 0));
+    for bad in ["", r#"{"used":3}"#, &"[".repeat(100_000)] {
+        std::fs::write(&file, bad).unwrap();
+        assert!(new.look(&folder).is_err() && new.restore(&folder).is_err(), "{bad:.20}");
+    }
+    assert_eq!(Memory::read(&new.0.state).unwrap().pinned, ["a"]);
+}

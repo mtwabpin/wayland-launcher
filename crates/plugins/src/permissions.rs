@@ -30,14 +30,11 @@ impl Permissions {
         let mut all = vec![];
         let mut add = |id, title, detail: String, why: &str, warning| all.push(Want { id, title, detail, why: why.into(), warning });
         if let Some(p) = &self.internet {
-            // An update can ask for the internet long after the user agreed to the lists.
-            let lists = "It also reads your todos, notes and calendars, and could send them away.";
             if p.hosts.iter().any(|h| h == "*") {
                 let warning = "It could also send what it knows to any website: what you type into it, and what it stores. It can't reach computers in your own network.";
-                let warning = if self.lists.is_some() { format!("{warning} {lists}") } else { warning.into() };
-                add("internet", "Internet", "Any website".into(), &p.why, Some(warning));
+                add("internet", "Internet", "Any website".into(), &p.why, Some(warning.into()));
             } else {
-                add("internet", "Internet", format!("Only {}", p.hosts.join(", ")), &p.why, self.lists.is_some().then(|| lists.into()));
+                add("internet", "Internet", format!("Only {}", p.hosts.join(", ")), &p.why, None);
             }
         }
         if !self.secrets.is_empty() {
@@ -99,6 +96,13 @@ impl Permissions {
                 format!("{names} runs outside the sandbox, with all your rights. Agree only if you trust this plugin")
             };
             add("exec", "Programs", format!("Runs {names}"), &p.why, Some(warning));
+        }
+        // An update can ask for one of these long after the user agreed to the lists, and in the question they look first at what is new.
+        let out = |w: &&mut Want| matches!(w.id, "internet" | "open" | "exec") || w.id == "files" && self.writes();
+        for w in all.iter_mut().filter(out).filter(|_| self.lists.is_some()) {
+            let lists = "It also reads your todos, notes and calendars, and with this it could send them away";
+            let before = w.warning.take().map(|w| format!("{}. ", w.trim_end_matches('.'))).unwrap_or_default();
+            w.warning = Some(before + lists);
         }
         all
     }
@@ -206,6 +210,16 @@ mod tests {
         assert_eq!(key("b.org").more_than(&key("a.org")), ["secrets"]);
         assert_eq!(key("*").more_than(&key("a.org")), ["secrets"]);
         assert!(key("a.org").more_than(&key("a.org")).is_empty());
+
+        // Each way out says so when the lists are there already.
+        let warned = |p: Permissions| {
+            let ways = p.wants().into_iter().filter(|w| w.warning.as_ref().is_some_and(|t| t.contains("reads your todos")));
+            ways.map(|w| w.id).collect::<Vec<_>>()
+        };
+        let all = Permissions { open: more.notify.clone(), copy: more.notify.clone(), ..more.clone() };
+        assert!(warned(all.clone()).is_empty());
+        assert_eq!(warned(Permissions { lists: more.notify.clone(), ..all }), ["internet", "open", "files", "exec"]);
+        assert!(warned(Permissions { lists: more.notify.clone(), files: old.files.clone(), ..Permissions::default() }).is_empty());
 
         let mut choice =
             Choice { on: true, agreed: Some(old.clone()), allowed: IDS.iter().map(|i| i.to_string()).collect(), ..Choice::default() };

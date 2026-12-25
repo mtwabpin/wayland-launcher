@@ -187,6 +187,9 @@ impl Store for Database {
         self.known.lock().unwrap().take();
         self.send(Op::Clear);
     }
+    fn restored(&self) {
+        self.known.lock().unwrap().take();
+    }
     fn typed(&self, line: &str) {
         self.send(Op::Typed(line.into()));
     }

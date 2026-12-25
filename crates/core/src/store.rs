@@ -37,6 +37,8 @@ pub trait Store: Send + Sync + 'static {
     fn history(&self, limit: usize) -> Vec<String>;
     /// Take a line out of the history, or all of them.
     fn forget(&self, line: Option<&str>);
+    /// A backup has taken the place of all entries, so nothing counts any more that was remembered about them.
+    fn restored(&self) {}
     /// Wait until everything is saved.
     fn flush(&self) {}
     /// Called by the engine: `tell` puts a message into the log when something can't be saved.

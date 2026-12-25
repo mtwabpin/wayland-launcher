@@ -1,10 +1,10 @@
 //! Puts the parts together, without a window. New providers are added here and nowhere else.
 #![deny(clippy::print_stderr)] // Use `launcher_core::complain`.
-use launcher_core::{Commands, Database, Engine, Event, Line, Provider, Tone, paths, server};
+use launcher_core::{Activation, Commands, Database, Engine, Event, Line, Provider, Tone, paths, server};
 use std::sync::Arc;
 
 /// Things the window can't do itself: `Event::Notify` and `Event::Open`. A button on a notification runs a line of the engine.
-pub fn outside(event: &Event, _engine: &Arc<Engine>) {
+pub fn outside(event: &Event, engine: &Arc<Engine>) {
     match event {
         Event::Open { url, activation } => {
             // Finding the browser reads files, so it must not hold up the window.
@@ -18,7 +18,15 @@ pub fn outside(event: &Event, _engine: &Arc<Engine>) {
                 launcher_core::complain(e);
             }
         }
-        Event::Notify { title, text, .. } => launcher_desktop::notify(title, text),
+        Event::Notify { title, text, buttons } => {
+            // It may be on the screen when the launcher ends, so it must not hold the engine.
+            let engine = Arc::downgrade(engine);
+            launcher_desktop::notify_with(title, text, buttons, move |line| {
+                if let Some(engine) = engine.upgrade() {
+                    engine.submit_with(line, Activation { outside: true, ..Activation::default() });
+                }
+            });
+        }
         _ => {}
     }
 }

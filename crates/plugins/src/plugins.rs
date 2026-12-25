@@ -7,7 +7,7 @@ use crate::places::For;
 use crate::process::{End, Wake};
 use crate::run::{Limits, Run, Stop};
 use crate::screen::Target;
-use crate::{api, ask, files, hint, keys, kolahal, manage, outside, page, values};
+use crate::{api, ask, files, hint, keys, kolahal, manage, outside, page, saved, values};
 use launcher_core::config::Config;
 use launcher_core::{
     Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, PageEvent, Provider, Query, Source, paths,
@@ -111,7 +111,17 @@ impl Plugins {
             stay(run);
             Ok(())
         });
+        // The plugin was exchanged, or taken away. What the list says about that may be older than that.
+        let ended = |stop: &Stop| match stop {
+            Stop::NoStart(_) => !plugin.there(),
+            stop => *stop == Stop::Worker(End::Stopped) && !out.stopped(),
+        };
+        if result.as_ref().is_err_and(ended) {
+            self.host.reload();
+        }
+        let trouble = || self.host.plugin(&plugin.id).filter(|p| !Arc::ptr_eq(p, plugin)).and_then(|p| self.host.trouble(&p));
         match result {
+            Err(Stop::NoStart(_)) if trouble().is_some() => Err(trouble().unwrap_or_default()),
             Err(stop) => match stop.describe(plugin.name()) {
                 Some(line) => {
                     if !out.private() {
@@ -370,6 +380,19 @@ impl Provider for Plugins {
 
     fn page_event(&self, page: u64, event: PageEvent, activation: &Activation) {
         self.host.page_event(page, event, activation);
+    }
+
+    fn save(&self, folder: &Path) -> Result<Option<String>, String> {
+        saved::save(&self.host, folder)
+    }
+    fn look(&self, folder: &Path) -> Result<Vec<launcher_core::Found>, String> {
+        saved::look(&self.host, folder)
+    }
+    fn restore(&self, folder: &Path) -> Result<Option<String>, String> {
+        saved::restore(&self.host, folder, None)
+    }
+    fn restore_only(&self, folder: &Path, wanted: &[String]) -> Result<Option<String>, String> {
+        saved::restore(&self.host, folder, Some(wanted))
     }
 
     fn due(&self, from: i64, to: i64) -> Vec<launcher_core::Due> {
