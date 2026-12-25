@@ -590,4 +590,48 @@ mod tests {
         let ids: Vec<EntryId> = engine.log(None, 99).iter().map(|e| e.id).collect();
         assert!(ids.is_sorted_by(|a, b| a > b));
     }
+
+    #[test]
+    fn a_crash_over_the_settings() {
+        struct Picky;
+        impl Provider for Picky {
+            fn id(&self) -> &str {
+                "picky"
+            }
+            fn configure(&self, config: &Arc<Config>) {
+                assert_ne!(config.theme.name, "nord", "on purpose");
+            }
+        }
+        struct Next(Mutex<std::sync::mpsc::Sender<String>>);
+        impl Provider for Next {
+            fn id(&self) -> &str {
+                "next"
+            }
+            fn configure(&self, config: &Arc<Config>) {
+                self.0.lock().unwrap().send(config.theme.name.clone()).unwrap();
+            }
+        }
+        let dir = Folder::new();
+        fs::create_dir(dir.0.join("config")).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let next = || told.recv_timeout(Duration::from_secs(5)).expect("the thread that watches the settings is gone");
+        let run = || {
+            let commands = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
+            let providers: Vec<Arc<dyn Provider>> = vec![Arc::new(commands.clone()), Arc::new(Picky), Arc::new(Next(Mutex::new(tell.clone())))];
+            Engine::new(commands.config(), Arc::new(Memory::default()), providers)
+        };
+        write(&dir, "theme = 'gruvbox-light'");
+        let (engine, _events) = run();
+        assert_eq!(next(), "gruvbox-light");
+        for theme in ["nord", "rose-pine"] {
+            write(&dir, &format!("theme = '{theme}'"));
+            until(theme, || engine.config().theme.name == theme);
+            assert_eq!(next(), theme);
+        }
+        // The same settings when the launcher starts.
+        write(&dir, "theme = 'nord'");
+        assert_eq!(next(), "nord");
+        let _second = run();
+        assert_eq!(next(), "nord");
+    }
 }

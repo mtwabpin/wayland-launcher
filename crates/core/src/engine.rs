@@ -206,7 +206,7 @@ impl Engine {
         let config = engine.config();
         for p in &engine.providers {
             p.start(Arc::downgrade(&engine));
-            p.configure(&config);
+            configure(&**p, &config);
         }
         engine.refresh_commands();
         (engine, receiver)
@@ -568,7 +568,7 @@ impl Engine {
         let _one = self.configuring.lock().unwrap();
         let config = Arc::new(config);
         *self.shared.config.lock().unwrap() = config.clone();
-        self.providers.iter().for_each(|p| p.configure(&config));
+        self.providers.iter().for_each(|p| configure(&**p, &config));
         self.shared.send(Event::Config(config));
     }
     /// Read the settings again. The text says what is wrong with them; everything else applies.
@@ -718,6 +718,14 @@ fn thread(work: impl FnOnce() + Send + 'static) -> Result<(), String> {
 fn guard<T>(call: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
         .unwrap_or_else(|_| Err("this part of the launcher crashed. See its log for details".into()))
+}
+
+/// Without `guard` a panic here would end the thread that watches the settings, and no later change would arrive anywhere.
+fn configure(provider: &dyn Provider, config: &Arc<crate::config::Config>) {
+    let _ = guard(|| {
+        provider.configure(config);
+        Ok(())
+    });
 }
 
 impl Shared {
