@@ -36,6 +36,7 @@ ip=$(grep -aoE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' <<< "$(grep -av 'version = ' <<
 harmless='1aa96920e20fffc16e49b5322cdd4deaf86bb588838f0b48b4209d7c30db3631  crates/ui/samples/too-large.png
 d2e88a5f5500a6fb8ba711338e9a3835d8d6ba965911b7ac22e62e5096a89cca  crates/shader/shaders/small/black-hole.jpg
 69e65ff612886e79e7c9570b0ee35bd3e9b503f597e7cf0ebf3c900209e333e9  crates/shader/shaders/small/contour.jpg
+8733726e634467bc7d80421d9d89bc4617568cf09fa61a764768af489fa5dd0f  crates/shader/shaders/small/contour.jpg
 141cebf71f0fa56a80b7fa5591966befe363a0f0e52d21f1356aafed2f7b1789  crates/shader/shaders/small/dunes.jpg
 f450f9122c3598f051e68c49c40dd2ed57e9fe5c59d24a3521053803e25bdc9a  crates/shader/shaders/small/earth.jpg
 367b6444915f3be407ff2d085957dc1a064d0bcb3784306c1368222447f01600  crates/shader/shaders/small/humpback.jpg
