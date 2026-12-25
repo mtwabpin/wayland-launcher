@@ -300,7 +300,7 @@ fn search(text: &str, engine: &Engine) -> Vec<Item> {
         if args {
             // One that takes nothing doesn't fit: “poweroff now” is a question of its provider, which has its own row. Plugins often don't say
             // what their commands take.
-            let fits = rest.is_empty() || !c.usage.is_empty() || *alias || engine.runs(&c.name) == Some("plugins");
+            let fits = rest.is_empty() || !c.usage.is_empty() || *alias || engine.runs(&c.name) == Some(crate::PLUGINS);
             // The command is known, so this line is the best answer there is.
             if c.name == word && fits {
                 let about = if c.usage.is_empty() { c.about.clone() } else { format!("{} {}  {}", c.name, c.usage, c.about) };

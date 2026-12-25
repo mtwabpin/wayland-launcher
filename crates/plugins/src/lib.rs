@@ -33,4 +33,4 @@ pub use http::Http;
 pub use plugins::{OFF, Off, Options, Plugins};
 
 /// The provider's name in the engine.
-pub const ID: &str = "plugins";
+pub const ID: &str = launcher_core::PLUGINS;

@@ -68,12 +68,8 @@ pub trait Provider: Send + Sync + 'static {
     /// The window has hidden itself. Runs beside `opened`, so ask `Engine::visible` what is true now.
     fn closed(&self) {}
 
-    /// The user did something on a page of this provider.
-    fn page_event(&self, _page: u64, _event: crate::PageEvent) {}
-    /// The same for those who open another page as the answer. The engine calls only this one.
-    fn page_event_with(&self, page: u64, event: crate::PageEvent, _activation: &Activation) {
-        self.page_event(page, event);
-    }
+    /// The user did something on a page of this provider. Whoever opens another page as the answer needs the `Activation` for it.
+    fn page_event(&self, _page: u64, _event: crate::PageEvent, _activation: &Activation) {}
 }
 
 pub struct Query {

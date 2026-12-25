@@ -37,6 +37,9 @@ pub use store::Store;
 /// (and the binary names in crates/cli, crates/ui and crates/wallpaper).
 pub const NAME: &str = "launcher";
 
+/// The provider that all plugins share. Some rules are stricter for it, so there is only one place where it is spelled.
+pub const PLUGINS: &str = "plugins";
+
 /// Say something on stderr, in everything that stays running. `eprintln!` panics when it can't write, for example on a full disk.
 pub fn complain(what: impl std::fmt::Display) {
     use std::io::Write;

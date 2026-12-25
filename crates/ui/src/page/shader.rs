@@ -9,9 +9,6 @@ use launcher_shader::{Preview, Scene, Shot};
 use std::{collections::HashMap, sync::Arc};
 
 const FPS: f32 = 30.;
-/// The provider that is ours and may name files. Others may be plugins.
-const OURS: &str = "shaders";
-
 #[derive(Default)]
 pub struct Shaders(HashMap<String, Shader>);
 
@@ -26,13 +23,13 @@ pub struct Shader {
 }
 
 /// What a card asks for, as `shader` and `text` of a scene, or why it can't have it. A plugin that could name files here, for example with
-/// "photo:/path", would show pictures it isn't allowed to read.
+/// "photo:/path", would show pictures it isn't allowed to read. Only the provider of the shaders is ours and may do that.
 fn wanted(provider: &str, source: &str) -> Result<(String, Option<String>), String> {
     let name = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
     if source.contains("mainImage") {
         return Ok(("this page's shader".into(), Some(source.into())));
     }
-    if provider == OURS || (!source.is_empty() && source.len() <= 100 && source.chars().all(name)) {
+    if provider == launcher_shader::ID || (!source.is_empty() && source.len() <= 100 && source.chars().all(name)) {
         return Ok((source.into(), None));
     }
     Err("This isn't a shader: there is no mainImage in it, and it isn't the name of one either.".into())
@@ -188,6 +185,6 @@ mod tests {
             assert_eq!(wanted("plugins", text), Ok(("this page's shader".into(), Some(text.into()))));
         }
         assert_eq!(wanted("plugins", "rain-valley"), Ok(("rain-valley".into(), None)));
-        assert_eq!(wanted(OURS, "rain photo:/a b.jpg"), Ok(("rain photo:/a b.jpg".into(), None)));
+        assert_eq!(wanted(launcher_shader::ID, "rain photo:/a b.jpg"), Ok(("rain photo:/a b.jpg".into(), None)));
     }
 }

@@ -67,7 +67,7 @@ impl Memory {
             Err(e) if e.kind() == ErrorKind::InvalidData => {
                 let aside = file.with_extension("broken");
                 fs::rename(file, &aside)?;
-                crate::note(&format!("{} was broken ({e}). It is {} now", file.display(), aside.display()));
+                launcher_core::complain(format!("{} was broken ({e}). It is {} now", file.display(), aside.display()));
                 Memory::default()
             }
             read => read?,

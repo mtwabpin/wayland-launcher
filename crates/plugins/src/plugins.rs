@@ -338,7 +338,7 @@ impl Provider for Plugins {
         }
     }
 
-    fn page_event_with(&self, page: u64, event: PageEvent, activation: &Activation) {
+    fn page_event(&self, page: u64, event: PageEvent, activation: &Activation) {
         self.host.page_event(page, event, activation);
     }
 

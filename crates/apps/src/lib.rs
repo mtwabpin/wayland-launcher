@@ -27,11 +27,11 @@ use env::Env;
 use icons::Places;
 use launcher_core::config::Config;
 use launcher_core::matching::{Search, Texts};
-use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, Provider, Query, lock};
+use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, Output, Provider, Query, complain, lock};
 use memory::Memory;
 use serde_json::{Value, json};
 use std::ffi::OsString;
-use std::io::{ErrorKind, Write};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -88,7 +88,7 @@ impl Apps {
     fn with(env: Env, state: PathBuf, icons: PathBuf) -> Apps {
         // An empty memory does no harm: it is never saved over a file that couldn't be read.
         let memory = Memory::read(&state).unwrap_or_else(|e| {
-            note(&format!("{} can't be read: {e}", state.display()));
+            complain(format!("{} can't be read: {e}", state.display()));
             Memory::default()
         });
         Apps(Arc::new(Inner {
@@ -155,7 +155,7 @@ impl Inner {
             self.publish(apps.iter().cloned(), &icons);
         }
         if old != icons && let Err(e) = icons::remember(&self.icons, &icons) {
-            note(&format!("can't save where the icons are in {}: {e}", self.icons.display()));
+            complain(format!("can't save where the icons are in {}: {e}", self.icons.display()));
         }
         *found = now; // Only now: if something goes wrong before, the next look tries again.
     }
@@ -275,16 +275,11 @@ impl Inner {
         let (me, id) = (self.clone(), app.id.clone());
         let _ = std::thread::Builder::new().spawn(move || {
             if let Err(e) = me.remember(|m| m.opened(&id, memory::now())) {
-                note(&format!("can't save that an app was opened: {e}"));
+                complain(format!("can't save that an app was opened: {e}"));
             }
         });
         Ok(())
     }
-}
-
-/// A line for whoever looks for the cause of something. `eprintln!` would panic when nobody can take it: a closed terminal, a full disk.
-fn note(text: &str) {
-    let _ = writeln!(std::io::stderr(), "{NAME}: {text}");
 }
 
 /// The environment for a program that another part of the launcher starts in `dir`: the launcher's own, without what is only meant for the launcher.

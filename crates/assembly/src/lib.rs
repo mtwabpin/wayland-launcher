@@ -57,7 +57,7 @@ pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::
         engine.notice("log", vec![Line::toned(&p, Tone::Warn)]);
     }
     if let Err(why) = plugins {
-        engine.notice("plugins", vec![Line::toned(&format!("Plugins are off: {why}"), Tone::Warn)]);
+        engine.notice(launcher_core::PLUGINS, vec![Line::toned(&format!("Plugins are off: {why}"), Tone::Warn)]);
     }
     server::start(claim, &engine)?;
     Ok((engine, events))

@@ -70,7 +70,7 @@ impl Provider for Sample {
     fn start(&self, engine: Weak<Engine>) {
         let _ = self.1.set(engine);
     }
-    fn page_event(&self, page: u64, event: PageEvent) {
+    fn page_event(&self, page: u64, event: PageEvent, _: &Activation) {
         println!("page {event:?}");
         if let (Some(card), Some(engine)) = (pages::answer(&event), self.1.get().and_then(Weak::upgrade)) {
             engine.card("sample", page, card);

@@ -5,7 +5,7 @@ use launcher_core::config::Config;
 use launcher_core::ipc::Wallpaper;
 use launcher_core::page::Card;
 use launcher_core::{
-    Action, Block, Call, CommandInfo, Engine, Event, Icon, Item, Kind, Line, Output, Page, PageEvent, Provider, Query, Tone, paths,
+    Action, Activation, Block, Call, CommandInfo, Engine, Event, Icon, Item, Kind, Line, Output, Page, PageEvent, Provider, Query, Tone, paths,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -18,7 +18,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-const ID: &str = "shaders";
+/// The provider's name in the engine.
+pub const ID: &str = "shaders";
 /// Below apps that match as well, above commands that only have the word in their description.
 const NAMED: i32 = 595;
 /// The user has typed "wallpaper" or "shader set", so it is one of these.
@@ -173,7 +174,7 @@ impl Provider for Shaders {
         }
     }
 
-    fn page_event(&self, _page: u64, event: PageEvent) {
+    fn page_event(&self, _page: u64, event: PageEvent, _: &Activation) {
         self.shared.page_event(event);
     }
 }

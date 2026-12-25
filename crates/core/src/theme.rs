@@ -25,7 +25,7 @@ impl Default for Theme {
 }
 
 impl Theme {
-    /// The names of the colours in a theme file, in this order.
+    /// The names of the colours, in this order: in a theme file, and as uniforms in a shader.
     pub const COLOURS: [&str; 9] = ["bg", "surface", "fg", "dim", "accent", "good", "warn", "error", "info"];
 
     /// The first one is the default.

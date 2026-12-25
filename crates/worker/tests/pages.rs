@@ -396,7 +396,7 @@ command("first", () => page.open({ title: "First", cards: [{ text: "x" }], on: {
         let first = page(&l);
         l.engine.page_event(&first, PageEvent::Key("x".into()));
         wait("the handler doesn't run", || web.count("/x") > before);
-        l.plugins.page_event_with(first.id, PageEvent::Closed, &Default::default());
+        l.plugins.page_event(first.id, PageEvent::Closed, &Default::default());
         web.hold.store(false, SeqCst);
         assert_eq!(closed(&l), first.id);
         let second = page(&l);

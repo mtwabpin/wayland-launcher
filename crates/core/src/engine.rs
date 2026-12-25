@@ -637,7 +637,7 @@ impl Engine {
                     };
                     drop(e);
                     let _ = guard(|| {
-                        p.page_event_with(page, event, &activation);
+                        p.page_event(page, event, &activation);
                         Ok(())
                     });
                 }
@@ -917,7 +917,7 @@ mod tests {
         fn hint(&self, line: &str) -> Option<String> {
             (line == "weather tokyo").then(|| "Type “plugin add weather” first".into())
         }
-        fn page_event(&self, page: u64, event: PageEvent) {
+        fn page_event(&self, page: u64, event: PageEvent, _: &Activation) {
             self.0.lock().unwrap().push((page, event));
         }
     }
@@ -1064,7 +1064,7 @@ mod tests {
                 self.0.get().unwrap().upgrade().unwrap().submit_with("open", activation.clone());
                 Ok(After::Stay)
             }
-            fn page_event_with(&self, _: u64, _: PageEvent, activation: &Activation) {
+            fn page_event(&self, _: u64, _: PageEvent, activation: &Activation) {
                 self.open(activation.press);
             }
         }

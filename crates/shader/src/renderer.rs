@@ -5,7 +5,7 @@ use crate::tokens::{declared, tokens};
 use crate::header::NO_PAGE;
 use crate::{Header, Look, Source, agsl, careful, check};
 use glow::HasContext;
-use launcher_core::entry::clean;
+use launcher_core::{entry::clean, theme::Theme};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::Ordering::Relaxed;
@@ -283,7 +283,7 @@ impl Renderer {
             set("touch", &[at[0], if p.at.is_some() { h - at[1] } else { -1.0 }]);
             set("touchAge", &[age]);
             set("date", &frame.date);
-            for (name, color) in Look::NAMES.iter().zip(&frame.look.colors) {
+            for (name, color) in Theme::COLOURS.iter().zip(&frame.look.colors) {
                 set(name, color);
             }
             set("link", &frame.look.colors[8]);

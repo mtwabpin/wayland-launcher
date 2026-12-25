@@ -30,7 +30,7 @@ pub use export::{Order, Studio};
 pub use gallery::{Gallery, Source};
 pub use header::{Header, Param};
 pub use preview::{Preview, Scene, Shot};
-pub use provider::Shaders;
+pub use provider::{ID, Shaders};
 pub use renderer::{Canvas, Frame, Part, Photo, Pointer, Renderer, Shader};
 pub use saved::{Choice, Saved};
 
@@ -43,12 +43,9 @@ pub const START: f64 = 14.0;
 /// A theme as shaders see it: red, green, blue and alpha from 0 to 1.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
+    /// In the order of `Theme::COLOURS`.
     pub colors: [[f32; 4]; 9],
     pub dark: f32,
-}
-
-impl Look {
-    pub const NAMES: [&'static str; 9] = ["bg", "surface", "fg", "dim", "accent", "good", "warn", "error", "info"];
 }
 
 impl From<&Theme> for Look {

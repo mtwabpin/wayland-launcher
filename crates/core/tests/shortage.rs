@@ -32,7 +32,7 @@ impl Provider for Some_ {
     fn activate(&self, _: &Value, _: &Activation) -> Result<After, String> {
         Ok(After::Hide)
     }
-    fn page_event(&self, _: u64, event: PageEvent) {
+    fn page_event(&self, _: u64, event: PageEvent, _: &Activation) {
         self.0.send(event).unwrap();
     }
 }
