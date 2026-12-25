@@ -6,7 +6,7 @@ here=$(dirname "$(readlink -f "$0")") root=$(readlink -f "$here/../../..")
 bin=${BIN:-${CARGO_TARGET_DIR:-$root/target}/debug} wall=$bin/launcher-wallpaper
 if [[ -z ${INSIDE:-} ]]; then
   [[ -x $wall && -x $bin/examples/testwin ]] || { echo "build it first, see above"; exit 1; }
-  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes heavy change pointer provider page})
+  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes dark heavy change pointer provider page})
   tmp=$(mktemp -d) bad=0
   export BIN=$bin INSIDE=1 root here
   printf '%s\n' "${sections[@]}" | xargs -P "${AT_ONCE:-3}" -I{} bash -c '"$root/tools/nested" -t 60 -c "$here/nested.toml" -- "$here/nested.sh" {} > "'"$tmp"'/{}" 2>&1; echo $? > "'"$tmp"'/{}.code"'
@@ -198,6 +198,13 @@ magick -size 300x200 xc:orange "$HOME/a.png"; magick -size 300x200 xc:navy "$HOM
 for n in 1 2; do stop; start; sleep 2.5; yes "one shader, two photos, two monitors: start $n" "([.screens[].shader]==[\"rain\",\"rain\"]) and $is_on" "$what"; done
 f=$shaders/mine.frag; new() { printf 'void mainImage(out vec4 c, in vec2 p) { c = vec4(0, %s, 0, 1); }\n' "$1" > "$f"; }; new 0.1; "$wall" set mine
 for n in 2 3 4; do sleep 0.3; new 0.$n; done; sleep 0.5; umbriel output-destroy VIRT-1; sleep 2.5; yes "saved three times in a second" "$is_on" "$what"; stop; start; sleep 0.5; yes "and after a restart" "$is_on" "$what"; stop ;;
+
+dark)
+echo "== chosen while there is no monitor"
+start; "$wall" power --idle 0 --max-fps 30; umbriel msg output-disable $out; sleep 0.4; "$wall" set light; sleep 2.5; c=$(cpu); sleep 2; c=$(echo "$(cpu) $c" | awk '{print $1 - $2}')
+check "the process sleeps" "$c < 20" "CPU $c ms in 2 s"; check "nothing is proven yet" "$(jq .trying.light "$state") == 1" "$(jq -c .trying "$state")"
+umbriel msg output-enable $out; until_is "then there is one" '.screens[0].shader=="light"' '.screens[0].shader'; sleep 0.7
+check "its first picture proves nothing either" "$(jq .trying.light "$state") == 1" "$(jq -c .trying "$state")"; sleep 2.3; check "but two good seconds do" "$(jq '.trying|length' "$state") == 0" "$(jq -c .trying "$state")"; stop ;;
 
 heavy)
 echo "== a shader that is too much"

@@ -692,14 +692,13 @@ impl App {
                 Next::Batch | Next::Nothing => {}
             }
         }
-        // The first good seconds of a new shader are over.
-        if self.pending.is_empty() {
-            let drawn = self.screens.iter().any(|s| s.view.as_ref().is_some_and(|v| v.seq() > 0));
+        // The first good seconds of a new shader are over. They begin with a picture: before it nothing is proven, and nobody has to wait.
+        if self.pending.is_empty() && self.screens.iter().any(|s| s.view.as_ref().is_some_and(|v| v.seq() > 0)) {
             let since = *self.good_since.get_or_insert_with(now);
             let scenes = || self.screens.iter().filter_map(|s| s.view.as_ref()?.scene.as_ref());
             // Not one that `stand_in` is there for.
             let on = |shader: &str| scenes().any(|s| s.key.shader == shader && !Rc::ptr_eq(&s.compiled, &self.stand_in));
-            let forgotten = drawn && self.saved.trying.ran(Duration::from_nanos((now() - since) as u64), on);
+            let forgotten = self.saved.trying.ran(Duration::from_nanos((now() - since) as u64), on);
             if let Some(time) = self.saved.trying.next(on) {
                 soon(since + time.as_nanos() as Ns + MS);
             }
