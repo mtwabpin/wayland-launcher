@@ -71,7 +71,7 @@ pub trait Secrets: Send + Sync + 'static {
     fn locked(&self, _owner: &str) -> Result<bool, String> {
         Ok(false)
     }
-    /// Whether the user is asked before something is removed, also when nothing is locked, as KeePassXC does. Never asks them.
+    /// Whether the user is asked before something is removed, also when nothing is locked, as KeePassXC may, without a recycle bin. Never asks them.
     fn confirms(&self) -> bool {
         false
     }
