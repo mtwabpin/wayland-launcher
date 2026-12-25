@@ -3177,6 +3177,7 @@ dependencies = [
  "launcher-shader",
  "launcher-system",
  "launcher-tools",
+ "zbus 6.6.0",
 ]
 
 [[package]]
