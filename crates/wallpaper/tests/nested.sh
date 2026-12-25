@@ -313,7 +313,7 @@ say "wallpaper koi speed=0.5" > /dev/null; pid=$(get .pid); until_is "a command 
 say "shader set koi=1" > /dev/null; until_is "a setting, the others stay" '.screens[0].params=={"koi":1,"speed":0.5}' '.screens[0].params'
 echo open >&3; until_is "stands still while the window is open" '.paused==["panel"]' '.paused'; still "really"; echo close >&3; until_is "and goes on" '.paused==[]' '.paused'
 for _ in {1..30}; do echo open; echo close; done >&3; sleep 1.5; until_is "the last of many wins" '.paused==[]' '.paused'
-picture p1; echo "theme light" >&3; sleep 2; picture p2; check "follows the theme" "$(differs p1 p2) > 0.05" "differs by $(differs p1 p2)"
+picture p1; say "theme gruvbox-light" > /dev/null; sleep 2; picture p2; check "follows the theme" "$(differs p1 p2) > 0.05" "differs by $(differs p1 p2)"
 echo "      $(say '?wallpaper koi' | cut -c1-150)"; echo "      $(say 'wallpaper dance')"; say "wallpaper $HOME/bad.jpg" | sed 's/^/      /'
 t=$(say "shader list" | tail -n +2 | wc -l); check "a list with small pictures" "$t >= 14 && $(ls "$XDG_CACHE_HOME/launcher/shaders" | wc -l) >= 13" "$t shaders, $(ls "$XDG_CACHE_HOME/launcher/shaders" | wc -l) pictures"
 check "found with its picture" "$(say '?koi' | grep -c 'File(')" "$(say '?koi' | head -1 | cut -c1-60)"
