@@ -1,8 +1,12 @@
 //! Lua: runs the plugin's file and calls its handlers, within limits for memory and time. What a script finds is made in prelude.lua.
 use super::{Fault, check_time, request};
+use crate::base::Values;
 use mlua::chunk::ChunkMode;
 use mlua::{Error, Function, HookTriggers, Lua, LuaOptions, LuaString, MultiValue, StdLib, Table, Value, VmState};
 use serde_json::Value as Json;
+
+/// As many values as a statement can take.
+const PLACES: i64 = 32766;
 
 pub struct Engine {
     lua: Lua,
@@ -73,8 +77,12 @@ impl Engine {
             reply(lua, value)
         })?;
         let feed = lua.create_function(|lua, s: LuaString| reply(lua, crate::feed::parse(&s.to_string_lossy())))?;
+        let base = lua.create_function(|lua, (what, sql, lists): (String, Option<String>, Option<Table>)| {
+            let sql = sql.unwrap_or_default();
+            reply(lua, lists_of(lists).and_then(|l| crate::base::call(&what, &sql, &l, i64::MAX)))
+        })?;
         let prelude = lua.load(include_str!("prelude.lua")).set_name("=launcher").into_function()?;
-        let dispatch = prelude.call((ask, &load, encode, decode, feed, crate::names::ALL.to_vec()))?;
+        let dispatch = prelude.call((ask, &load, encode, decode, feed, base, crate::names::ALL.to_vec()))?;
         // The global hook also covers coroutines.
         lua.set_global_hook(HookTriggers::new().every_nth_instruction(10_000), |_, _| {
             check_time();
@@ -115,6 +123,22 @@ fn reply(lua: &Lua, result: Result<Json, String>) -> mlua::Result<(bool, Value)>
         Ok(value) => (true, from_json(lua, &value, false)?),
         Err(text) => (false, Value::String(lua.create_string(text)?)),
     })
+}
+
+/// Lists of values for an SQL statement. `nil` leaves a hole in a table, and that is NULL.
+fn lists_of(lists: Option<Table>) -> Result<Vec<Values>, String> {
+    let one = |list: Value| {
+        let Value::Table(t) = list else { return Err(format!("the values must be in a table, not a {}", list.type_name())) };
+        let mut all = vec![];
+        for pair in t.pairs::<Value, Value>() {
+            let (k, v) = pair.map_err(|e| e.to_string())?;
+            let Value::Integer(i @ 1..=PLACES) = k else { return Err("the values must be a list, in the order of the “?”".into()) };
+            all.resize(all.len().max(i as usize), Json::Null);
+            all[i as usize - 1] = to_json(&v, 0)?;
+        }
+        Ok(Values { list: all, open: true })
+    };
+    lists.iter().flat_map(Table::sequence_values::<Value>).map(|l| l.map_err(|e| e.to_string()).and_then(one)).collect()
 }
 
 fn to_json(v: &Value, depth: usize) -> Result<Json, String> {

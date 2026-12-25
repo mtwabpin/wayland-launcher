@@ -3395,6 +3395,7 @@ dependencies = [
  "mlua",
  "roxmltree",
  "rquickjs",
+ "rusqlite",
  "seccompiler",
  "serde_json",
 ]

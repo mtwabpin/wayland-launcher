@@ -23,7 +23,7 @@ const PROGRAMS: usize = 100;
 const OBJECTS: usize = 50_000;
 
 /// Named already, so that others can build on them.
-const SOON: [&str; 8] = ["status", "give", "run", "agenda", "schedule", "secrets", "lists", "db"];
+const SOON: [&str; 7] = ["status", "give", "run", "agenda", "schedule", "secrets", "lists"];
 
 type Answer = Result<Value, String>;
 /// The same as JSON text. What came from the web or the store as JSON stays that way: only the plugin has to read it, in its own memory.
