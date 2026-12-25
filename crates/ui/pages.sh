@@ -6,7 +6,7 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
-parts=(question late todo form secret screen charts pictures load shaders themes wallpaper outside unknown status)
+parts=(question late todo form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters)
 limit=70 # Seconds for one part.
 
 question() {
@@ -106,6 +106,32 @@ status() {
   wtype -k Up; sleep 0.2; wtype -k Return; sleep 0.4; say "and Up leads back" test "$(grep -cx 'ran \$ updates' "$log")" = 1
   click 560 470; sleep 0.3; shot status-all
   wtype fi; sleep 0.3; shot status-typed; wtype -k Escape; wtype '$ status 0'; sleep 0.2; wtype -k Return; sleep 0.4; shot status-none
+}
+codes() {
+  start codes; page codes; shot codes
+  wtype -k Down -k Return; sleep 0.2; say "Enter on a row with a value" told 'Row { card: "codes", row: "mail", button: None }'
+  wtype -k Down -k Right -k Return; sleep 0.2; say "and on its button" told 'Row { card: "codes", row: "forge", button: Some("copy") }'
+}
+strangers() {
+  # The text of a notification never gets into the prompt.
+  start strangers; wtype '$ notify'; sleep 0.2; wtype -k Return; sleep 0.5; wtype -k Down; sleep 0.2; shot strangers
+  wtype -k Return; sleep 0.3; shot strangers-enter; click 640 337; click 800 337; sleep 0.3; wtype -k Return; sleep 0.3
+  wtype -k Escape; sleep 0.1; wtype '$ x'; sleep 0.2; wtype -k Return; sleep 0.4
+  say "nothing of a notification gets into the prompt" test "$(grep '^ran' "$log" | paste -sd'|')" = 'ran $ notify|ran $ x'
+}
+letters() {
+  local size
+  for size in 0.8 1.5; do
+    start "letters-$size"; wtype '$ everything'; sleep 0.2; wtype -k Return; sleep 0.5
+    wtype "\$ letters $size"; sleep 0.2; wtype -k Return; sleep 0.8; shot "letters-$size"
+    touch "$shots/files/toggle"; await 3 not mapped; touch "$shots/files/toggle"; await 3 mapped; sleep 0.4; shot "letters-$size-again"
+    wtype o; sleep 0.4; shot "letters-$size-list"; wtype -k Escape
+    for p in form charts pictures screen codes; do page $p; shot "letters-$size-$p"; wtype -k Escape; sleep 0.3; done
+  done
+  start letters-other; wtype '$ letters 1 freeserif'; sleep 0.2; wtype -k Return; sleep 0.8; shot letters-other
+  say "a font of the system is found, whatever its capitals" not grep -q 'there is no font' "$log"
+  for i in 1 2; do wtype '$ letters 1.1 Nonsense'; sleep 0.2; wtype -k Return; sleep 0.3; wtype '$ letters 1'; sleep 0.2; wtype -k Return; sleep 0.3; done
+  say "one that isn't there is named once" test "$(grep -c 'there is no font “Nonsense”' "$log")" = 1
 }
 secret() {
   # Not in the page's log, not in the clipboard, and only once in what is sent.

@@ -166,7 +166,7 @@ fn one(card: &mut Card, room: &mut Room) {
         Body::List { rows, empty, .. } => {
             title(empty);
             for row in rows {
-                [&mut row.title, &mut row.subtitle, &mut row.note]
+                [&mut row.title, &mut row.subtitle, &mut row.note, &mut row.value]
                     .into_iter()
                     .chain(row.buttons.iter_mut().map(|b| &mut b.label))
                     .for_each(title);

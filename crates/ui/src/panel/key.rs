@@ -5,7 +5,7 @@ use crate::examples::{self, Did};
 use crate::log::items;
 use crate::wanted::is_there;
 use gpui_kit::{prelude::*, *};
-use launcher_core::{Action, Activation, Item, Kind, State};
+use launcher_core::{Action, Activation, Item, Kind, Source, State};
 use std::time::Duration;
 
 /// A key that is about the results waits for them this long.
@@ -214,6 +214,8 @@ impl Panel {
             (false, false, "escape") => self.entry = None,
             (false, _, "enter") => match item.and_then(|n| items(entry).nth(n)).cloned() {
                 Some(item) => self.activate(item, 0, window, cx),
+                // The text of a notification comes from strangers.
+                None if matches!(entry.source, Source::App { .. }) => {}
                 None => self.fill(&entry.input.clone(), window, cx),
             },
             (false, _, "tab") => {

@@ -84,6 +84,25 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
                 )
             }
         }
+        // One with a value that isn't a number, one that is over, and a long one.
+        "codes" => {
+            let code = |id: &str, title: &str, about: &str, value: &str, left| Row {
+                value: value.into(),
+                left: Some(left),
+                buttons: vec![button("copy", "Copy", Tone::Normal)],
+                ..row(id, title, about, "")
+            };
+            let long = "One with a name that is much longer than there is room for beside all the other things in its row";
+            let rows = vec![
+                code("mail", "Mail", "ada@example.org", "482 913", 0.7),
+                code("forge", "Forge", "ada", "067 251", 0.7),
+                code("bank", long, "ada", "3381 0027", 0.12),
+                code("odd", "Odd", "", &"9".repeat(200), f32::NAN),
+                code("over", "Over", "", "000 000", 0.),
+                row("note", "One without a code", "It has no bar either", "note"),
+            ];
+            page("Codes", 1, vec![card("codes", "", 0, Body::List { rows, search: true, empty: "No codes yet.".into() })])
+        }
         "form" => {
             let choice = |value: &str, options: &[&str]| Input::Choice { value: value.into(), options: words(options) };
             let long: Vec<String> = (1..=30).map(|i| format!("Time zone number {i}")).collect();

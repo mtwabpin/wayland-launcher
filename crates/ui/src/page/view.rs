@@ -280,7 +280,17 @@ impl Panel {
             .children(row.check.map(|on| tick(on, &look)))
             .child(div().flex_1().min_w_0().flex().items_baseline().gap(px(10.)).child(title).child(subtitle))
             .child(div().flex_none().text_size(px(13.)).text_color(look.dim).child(row.note.clone()))
+            .children((!row.value.is_empty()).then(|| {
+                let value =
+                    div().flex_none().max_w(relative(0.5)).truncate().font_family(mono()).text_size(px(22.)).line_height(relative(1.2));
+                value.text_color(look.fg).child(row.value.clone())
+            }))
             .children(buttons)
+            .children(row.left.map(|left| {
+                let part = if left.is_finite() { left.clamp(0., 1.) } else { 0. };
+                let bar = div().h_full().w(relative(part)).rounded(px(1.)).bg(look.accent);
+                div().absolute().left(px(10.)).right(px(10.)).bottom(px(2.)).h(px(2.)).rounded(px(1.)).bg(soft(&look)).child(bar)
+            }))
             // On a row with a box, a click means the box.
             .on_click(cx.listener(move |this, _, window, cx| {
                 let act = |s: &mut State| match s.check(c, r) {

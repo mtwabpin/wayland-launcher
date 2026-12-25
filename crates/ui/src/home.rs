@@ -4,7 +4,7 @@ use crate::log::{Part, Row};
 use crate::look::{Look, icon, mono, px, zoom};
 use crate::panel::{Panel, author};
 use gpui_kit::{prelude::*, *};
-use launcher_core::{Block, EntryId, Item, Line, State, Tone};
+use launcher_core::{Block, EntryId, Item, Line, Source, State, Tone};
 use std::time::SystemTime;
 
 /// Longer lines are cut on screen. The store keeps them whole, and so does copying.
@@ -88,6 +88,14 @@ impl Panel {
     fn head(&self, at: usize, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let e = &self.log.entries[at];
         let (id, input, fg) = (e.id, e.input.clone(), look.fg);
+        // A text of strangers, a notification: who it is from stands in place of the line, and nothing of it goes into the prompt, where it would be
+        // one Enter away from running.
+        let app = if let Source::App { name, .. } = &e.source { Some(name.clone()) } else { None };
+        let (typed, title) = (app.is_none(), app.unwrap_or_else(|| e.input.clone()));
+        let sign = match typed {
+            true => div().text_color(look.accent).child("›"),
+            false => div().h(px(21.)).flex().items_center().child(svg().path(icon("bell")).size(px(14.)).text_color(look.dim)),
+        };
         let chosen = self.entry.is_some_and(|(i, _)| i == id);
         let note = match e.state {
             State::Running => Some("running"),
@@ -121,25 +129,27 @@ impl Panel {
             .text_size(px(14.))
             .line_height(px(21.))
             .text_color(look.dim)
-            .child(div().text_color(look.accent).child("›"))
+            .child(sign)
             .child(
                 div()
                     .id("again")
-                    .role(Role::Button)
-                    .aria_label(e.input.clone())
-                    .aria_description(note.unwrap_or("Use it again"))
+                    .aria_label(title.clone())
                     .flex_1()
                     .min_w_0()
                     .line_clamp(5)
                     .text_ellipsis()
-                    .cursor_pointer()
                     .when(chosen, |t| t.text_color(fg))
-                    .when(self.pointing(), |t| t.hover(move |t| t.text_color(fg)))
-                    .child(e.input.clone())
-                    .on_click(cx.listener(move |this, _, window, cx| this.fill(&input, window, cx))),
+                    .child(title)
+                    .when(typed, |t| {
+                        t.role(Role::Button)
+                            .aria_description(note.unwrap_or("Use it again"))
+                            .cursor_pointer()
+                            .when(self.pointing(), |t| t.hover(move |t| t.text_color(fg)))
+                            .on_click(cx.listener(move |this, _, window, cx| this.fill(&input, window, cx)))
+                    }),
             )
             .child(copy)
-            .children(author(&e.source))
+            .children(author(&e.source).filter(|_| typed))
             .children(note)
             .child(time(e.at));
         // The line keeps its place, whether it is chosen or not.

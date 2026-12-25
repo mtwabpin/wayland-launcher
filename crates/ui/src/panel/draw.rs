@@ -6,7 +6,7 @@ use crate::log::items;
 use crate::look::{Look, icon, mono, px, sans, zoom};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::{prelude::*, *};
-use launcher_core::{Icon, Item, Kind, State};
+use launcher_core::{Icon, Item, Kind, Source, State};
 use std::ops::Range;
 use std::time::Instant;
 
@@ -222,7 +222,12 @@ impl Panel {
             };
             let some =
                 [("↑ ↓", "choose"), ("Enter", enter), ("Tab", "what is in it"), ("Ctrl+C", copy), ("Del", "remove"), ("Esc", "back")];
-            let some: Vec<_> = some.into_iter().filter(|(key, _)| *key != "Tab" || items(entry).next().is_some()).collect();
+            let does = |key: &str| match key {
+                "Tab" => items(entry).next().is_some(),
+                "Enter" => item.is_some() || !matches!(entry.source, Source::App { .. }),
+                _ => true,
+            };
+            let some: Vec<_> = some.into_iter().filter(|(key, _)| does(key)).collect();
             return hints(&some, look);
         }
         if self.status.is_chosen() {

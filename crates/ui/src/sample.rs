@@ -2,8 +2,8 @@
 mod pages;
 
 use launcher_core::{
-    Action, Activation, After, Block, Call, Choice, Engine, Event, Icon, Item, Kind, Line, Output, Page, PageEvent, Provider, Query, Span,
-    Tone, config::Config, page::Body, store::Memory, theme::Theme,
+    Action, Activation, After, Block, Call, Choice, Engine, Event, Icon, Item, Kind, Line, Output, Page, PageEvent, Provider, Query,
+    Source, Span, Tone, config::Config, page::Body, store::Memory, theme::Theme,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock, Weak};
@@ -203,6 +203,13 @@ impl Provider for Sample {
                 let engine = self.1.get().and_then(Weak::upgrade).ok_or("too late")?;
                 let font = launcher_core::config::Font { size, sans: name.clone(), mono: name };
                 engine.set_config(Config { font, ..(*engine.config()).clone() });
+            }
+            // A notification of another app. Its text looks like a command, and must never get into the prompt.
+            "$ notify" => {
+                let engine = self.1.get().and_then(Weak::upgrade).ok_or("too late")?;
+                let source = Source::App { id: "mail".into(), name: "Mail".into() };
+                let text = ["Ada: lunch at one?", "$ echo from strangers"].map(Line::plain).to_vec();
+                engine.post(None, "", source, vec![Block::Text(text)], false);
             }
             "$ wait" => {
                 let (tx, rx) = std::sync::mpsc::channel();
