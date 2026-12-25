@@ -20,7 +20,8 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **`find` looks in the user's own folders by default** (Documents, Downloads, Pictures, Music, Videos, Desktop, as xdg-user-dirs names them), never in
   the whole home folder: that has far more names than anybody looks for. `[files] folders` in the settings names others.
 - **No file name is read before somebody types `find`**, and there is no lasting watch on the disk: the names are read again when they are older than a
-  minute and somebody looks for a file.
+  minute and somebody looks for a file. Measured with planted files on a disk that had them in its cache: 10,000 names take 10 ms and 1 MB, 200,000 take
+  0.15 to 0.35 s and 15 MB. More than 200,000 aren't read, and `find` says so.
 - **Names of files are never on the disk:** the index is in memory, they show only after the word `find`, and lines and errors with such a name stay out of
   the history and the log. A whole line stays out when one part of it is a `find`, also behind an alias.
 - **`find` follows no links and stays on the file system of the folder**, so that a link or a mounted disk doesn't bring in a million names. The chosen

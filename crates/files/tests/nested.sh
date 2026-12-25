@@ -36,7 +36,7 @@ ok "Enter opens a file with its app" "until_ '[[ -s $planted/args ]]' && grep -q
 ok "the window hides" "until_ 'launcher status | grep -q hidden'"
 again; rm "$planted/args"; wtype 'find script zebra'; sleep 0.4; wtype -k Return
 ok "a script opens in the editor" "until_ '[[ -s $planted/args ]]' && grep -qx -- '.*/script zebra.sh' $planted/args"
-again; rm "$planted/args"; wtype 'find tool zebra'; sleep 0.4; wtype -k Return; picture 6-a-program-is-not-started
+again; rm "$planted/args"; wtype 'find tool zebra'; sleep 0.4; wtype -k Return; sleep 1; picture 6-a-program-is-not-started # The prompt empties after 0.4 s.
 ok "a program doesn't open, and the window stays" "launcher status | grep -q shown && [[ ! -e $planted/args ]]"
 ok "nothing was run" "[[ ! -e $planted/ran ]]"
 wtype -k Escape; again; wtype 'find letter'; sleep 0.4; wtype -k Right; picture 3-what-else-can-be-done
