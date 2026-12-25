@@ -7,8 +7,8 @@ RULES=more.txt cargo test -p launcher-calendar -- --ignored many_rules
 
 One line each: start|rule|from|to|how many|the first eight and the last one
 Rules that take too long are left out, so another computer may leave out others.
-A few in a thousand with BYWEEKNO differ from ours: dateutil has the week of the first days of a year wrong when the year before is a short one,
-such as 1 January 2022, which is in week 52 (date.isocalendar).
+About one in a thousand differs from ours, each time where dateutil has something of its own: BYWEEKNO=52 or -53 for days at the turn of a year
+(1 January 2022 is in week 52, says date.isocalendar), and BYSETPOS in the week of the start, of which it only sees the days after the start.
 """
 import random
 import signal

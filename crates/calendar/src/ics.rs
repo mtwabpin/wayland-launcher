@@ -7,7 +7,7 @@ use jiff::Span;
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
 use launcher_core::entry::clean;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Result};
 use std::time::Instant;
 
@@ -268,6 +268,10 @@ struct Raw {
     /// It stands in for this one of an event that repeats.
     instead: Option<Stamp>,
     cancelled: bool,
+    /// Which version of the event this is.
+    sequence: u32,
+    /// It has something that we know and leave out, so not all of its times are right.
+    odd: bool,
 }
 
 impl Raw {
@@ -452,8 +456,14 @@ fn event(raw: &mut Raw, p: &Property, zones: &mut Zones) {
         "DTEND" => raw.end = stamp(p.value),
         "DURATION" => raw.length = length(p.value),
         // A second one shouldn't be there.
-        "RRULE" if raw.rule.is_none() => raw.rule = Some(p.value.chars().take(4000).collect()),
-        "RECURRENCE-ID" => raw.instead = stamp(p.value),
+        "RRULE" if raw.rule.is_some() => raw.odd = true,
+        "RRULE" if !p.value.trim().is_empty() => raw.rule = Some(p.value.chars().take(4000).collect()),
+        "SEQUENCE" => raw.sequence = p.value.trim().parse().unwrap_or(0),
+        "RECURRENCE-ID" => {
+            raw.instead = stamp(p.value);
+            // "This one and all that follow".
+            raw.odd |= p.param("RANGE").is_some();
+        }
         "RDATE" if p.value.contains('/') => {
             let mut period = |text: &str| {
                 let (from, to) = text.split_once('/')?;
@@ -471,6 +481,35 @@ fn event(raw: &mut Raw, p: &Property, zones: &mut Zones) {
     }
 }
 
+/// Without the older versions of an event that some files still have.
+fn newest(mut raws: Vec<Raw>) -> Vec<Raw> {
+    let key = |r: &Raw| Some((r.id?, r.instead.map(|s| (s.time, s.utc))));
+    let mut last = HashMap::new();
+    for raw in &raws {
+        if let Some(key) = key(raw) {
+            let sequence = last.entry(key).or_insert(raw.sequence);
+            *sequence = raw.sequence.max(*sequence);
+        }
+    }
+    // Some programs give the same UID to different events, so without a number only what is the same twice is left out.
+    let mut seen = HashSet::new();
+    raws.retain(|r| key(r).is_none_or(|k| last.get(&k) == Some(&r.sequence) && seen.insert((k, r.start.map(|s| s.time), hash(&r.title)))));
+    // One that stood in for another, and was then deleted.
+    let deleted: HashSet<(u64, DateTime, u32)> = raws
+        .iter()
+        .filter(|r| r.instead.is_none() && r.sequence > 0)
+        .flat_map(|r| r.except.iter().filter_map(|s| Some((r.id?, s.time, r.sequence))))
+        .collect();
+    if !deleted.is_empty() {
+        raws.retain(|r| {
+            let (Some(id), Some(instead)) = (r.id, r.instead) else { return true };
+            let newer = last.get(&(id, None)).filter(|s| **s > r.sequence);
+            newer.is_none_or(|s| !deleted.contains(&(id, instead.time, *s)))
+        });
+    }
+    raws
+}
+
 /// From what is written to what can be reckoned with.
 fn settle(found: &mut Found, raws: Vec<Raw>, zones: &[Option<TimeZone>], here: &TimeZone, budget: &mut Budget) {
     let zone = |s: &Stamp| match s {
@@ -479,6 +518,7 @@ fn settle(found: &mut Found, raws: Vec<Raw>, zones: &[Option<TimeZone>], here: &
         _ => here.clone(),
     };
     let moment = |s: &Stamp| zone(s).to_timestamp(s.time).ok().map(|t| t.as_second());
+    let raws = newest(raws);
     // Which of the repeating events lost one to an event that stands in for it.
     let mut replaced: HashMap<u64, Vec<Stamp>> = HashMap::new();
     for raw in &raws {
@@ -516,7 +556,7 @@ fn settle(found: &mut Found, raws: Vec<Raw>, zones: &[Option<TimeZone>], here: &
             })
         };
         let rule = raw.rule.as_ref().filter(|_| repeats).map(|r| Rule::parse(r, start.time, start.dated, until));
-        found.broken += (rule == Some(None)) as usize;
+        found.broken += (rule == Some(None) || raw.odd) as usize;
         let rule = rule.flatten().map(|mut rule| {
             // One that can't be counted to its end must not leave the others without anything.
             let mut fuel = Fuel(budget.fuel.0.min(1_000_000));

@@ -160,10 +160,41 @@ fn what_programs_write_in_other_ways() {
 }
 
 #[test]
+fn older_versions_of_an_event() {
+    let one = |more: &str| format!("BEGIN:VEVENT\nUID:a\nDTSTART;VALUE=DATE:20270104\n{more}\nEND:VEVENT\n");
+    let on = |text: &str| {
+        let found = read(&calendar(text));
+        let all = times(&found, seconds("2026-01-01T00:00:00Z"), seconds("2028-01-01T00:00:00Z"));
+        (all.iter().map(|l| format!("{} {}", &l[5..10], l.rsplit('|').next().unwrap())).collect::<Vec<_>>().join(", "), found.broken)
+    };
+    let weekly = "RRULE:FREQ=WEEKLY;COUNT=3";
+    let (first, second) = (one(&format!("SUMMARY:Old\n{weekly}\nSEQUENCE:1")), one(&format!("SUMMARY:New\n{weekly}\nSEQUENCE:2")));
+    let new = ("01-04 New, 01-11 New, 01-18 New".to_string(), 0);
+    assert_eq!((on(&(first.clone() + &second)), on(&(second.clone() + &first))), (new.clone(), new));
+    assert_eq!(on(&(first.clone() + &one("SEQUENCE:2\nSTATUS:CANCELLED"))).0, "");
+    // The same twice is one. Without a number, two events with one UID are a mistake of the program that wrote them.
+    let same = one("SUMMARY:x");
+    assert_eq!(on(&(same.clone() + &same)).0, "01-04 x");
+    assert_eq!(on(&(same + &one("SUMMARY:y"))).0, "01-04 x, 01-04 y");
+    // One of them was moved. In the first file it was deleted after that.
+    let moved =
+        "BEGIN:VEVENT\nUID:a\nRECURRENCE-ID;VALUE=DATE:20270111\nDTSTART;VALUE=DATE:20270113\nSUMMARY:Moved\nSEQUENCE:1\nEND:VEVENT\n";
+    let deleted = one(&format!("SUMMARY:New\n{weekly}\nSEQUENCE:2\nEXDATE;VALUE=DATE:20270111"));
+    assert_eq!(on(&(moved.to_string() + &deleted)).0, "01-04 New, 01-18 New");
+    assert_eq!(on(&(moved.to_string() + &second)).0, "01-04 New, 01-13 Moved, 01-18 New");
+    // What programs write when there is no rule or no number.
+    assert_eq!(on(&one("SUMMARY:x\nRRULE:")), ("01-04 x".into(), 0));
+    assert_eq!(on(&one("SUMMARY:x\nRRULE:FREQ=WEEKLY;COUNT=-1;UNTIL=20270115")), ("01-04 x, 01-11 x".into(), 0));
+    // What we leave out is said.
+    assert_eq!(on(&one("SUMMARY:x\nRRULE:FREQ=WEEKLY;COUNT=2\nRRULE:FREQ=DAILY;COUNT=2")), ("01-04 x, 01-11 x".into(), 1));
+    assert_eq!(on(&(second + &moved.replace(";VALUE=DATE:20270111", ";RANGE=THISANDFUTURE;VALUE=DATE:20270111"))).1, 1);
+}
+
+#[test]
 fn broken_files() {
     // A rule that isn't understood: the event is there once, and it is said.
     for rule in
-        ["FREQ=EVER", "FREQ=DAILY;BYEASTER=0", "FREQ=DAILY;INTERVAL=0", "FREQ=DAILY;BYMONTH=13", "RSCALE=CHINESE;FREQ=YEARLY", "", "FREQ="]
+        ["FREQ=EVER", "FREQ=DAILY;BYEASTER=0", "FREQ=DAILY;INTERVAL=0", "FREQ=DAILY;BYMONTH=13", "RSCALE=CHINESE;FREQ=YEARLY", "FREQ="]
     {
         let found = read(&event(&format!("UID:x\nSUMMARY:x\nDTSTART:20261225T100000Z\nRRULE:{rule}")));
         assert_eq!((times(&found, 0, seconds("2030-01-01T00:00:00Z")).len(), found.broken), (1, 1), "{rule}");
@@ -303,5 +334,19 @@ fn how_much_it_costs() {
             start.elapsed(),
             memory()
         );
+    }
+}
+
+/// All files of the folder in ICS, to compare with what tests/events.py says about them: ours is written beside each file.
+#[test]
+#[ignore = "needs a folder"]
+fn other_calendars() {
+    let (from, to) = (seconds("2018-01-01T00:00:00+01:00"), seconds("2028-01-01T00:00:00+01:00"));
+    for file in std::fs::read_dir(std::env::var("ICS").expect("ICS=<folder>")).unwrap().flatten() {
+        if file.path().extension().is_some_and(|e| e == "ics") {
+            let found = ics::read(BufReader::new(std::fs::File::open(file.path()).unwrap()), &berlin(), &mut budget()).unwrap();
+            let about = format!("# broken {}, whole {}\n", found.broken, found.whole);
+            std::fs::write(file.path().with_extension("ours"), about + &times(&found, from, to).join("\n")).unwrap();
+        }
     }
 }

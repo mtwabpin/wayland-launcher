@@ -118,7 +118,8 @@ impl Rule {
             match name.trim() {
                 "FREQ" => {}
                 "INTERVAL" => rule.interval = value.parse().ok().filter(|n| (1..=1_000_000).contains(n))?,
-                "COUNT" => rule.count = Some(value.parse().ok().filter(|n| *n > 0)?),
+                // Some write -1 for a rule that isn't counted.
+                "COUNT" => rule.count = Some(value.parse::<i64>().ok()?).filter(|n| *n > 0).map(|n| n.try_into().unwrap_or(u32::MAX)),
                 "UNTIL" => rule.until = Some(until(value)?),
                 "WKST" => rule.week_start = weekday(value)?,
                 "BYMONTH" => rule.months = numbers(value, 1, 12, false)?,
