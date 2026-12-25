@@ -297,6 +297,9 @@ As of 2026-12-25. Nothing here stops daily use.
 - `undo` in a second launcher reaches over a backup that was restored in the first.
 - `backup undo` leaves themes, shaders and plugins that the backup added. Restoring needs up to 1 GB of disk for a moment. What a plugin had planned
   comes late when the backup is old.
+- The agenda leaves out tasks in calendar files, changes to "this and all later" events, a second rule for one event, and calendar servers at home or
+  with a port of their own. Events that somebody declined are shown like all others. When a file describes a time zone under a name that the system
+  knows, the system's rules count.
 - The agenda learns of the todos in a restored backup at their next change, or at 9:00.
 - An alias with a name like `/x` counts more than the search of the log for x.
 - `find` shows folders with the icon of a file, and a single letter takes 0.15 s with 200,000 names.

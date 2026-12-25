@@ -13,7 +13,7 @@ launcher in the state that becomes `drop-7`. The columns:
   guesses, made before anybody looked into the work itself.
 - **Drop:** the version it is planned for. In brackets: nobody asked for it by name, this is a proposal. *later*: useful, but in no drop yet.
 
-In all 326 rows: 117 are there, 61 partly, 101 are missing, and 47 are left out. The rows differ much in size, so this says little about the work left.
+In all 326 rows: 121 are there, 62 partly, 96 are missing, and 47 are left out. The rows differ much in size, so this says little about the work left.
 
 Places in Kolahal are below `app/src/main/java/com/mtwabpin/kolahal/`. Its commands are declared in `commands/CommandCatalog.kt` and
 `commands/ControlSpecs.kt`, and run in the files named above each table.
@@ -138,9 +138,9 @@ notes are plugins.
 | `timer 10m tea` | A countdown | there | `timer` in `tools/timers.rs` | | |
 | `alarm 7:00`, `alarm weekdays 6:30` | An alarm of the clock app | there | `alarm` rings each minute until somebody stops it, 10 minutes at most | | |
 | `alarms`, `stopwatch` | Opens the clock app | there | `timer` lists all, `stopwatch` counts, `tools/timers.rs` | | |
-| `agenda [<days>]`, `agenda <day>` | The events of the calendar | missing | | Read `.ics` files, folders and addresses that the owner chooses. Repeating events and time zones are the hard part. Large, a new crate | 8 |
-| `agenda` with todos and reminders | Everything with a day in one list | missing | | Reminders are in `tools`, todos in a plugin's store: needs a way to ask for both. Medium | 8 |
-| `gui agenda` | The next 14 days as a page | missing | | Small after the rows above | 8 |
+| `agenda [<days>]`, `agenda <day>` | The events of the calendar | there | `calendar/commands.rs`: files, folders and https or webcal addresses that the user adds with `agenda add`. Only read, never written | Tasks (VTODO), changes to "this and all later" events, a second rule for one event | 8 |
+| `agenda` with todos and reminders | Everything with a day in one list | there | `calendar/show.rs`, through `Provider::due` | | 8 |
+| `gui agenda` | The next 14 days as a page | there | `calendar/page.rs`, two weeks | | 8 |
 | `gui totp` | Codes for signing in, import from Aegis | missing | | Keys only in the Secret Service. Medium, a new crate | 11 |
 
 ### Plugins
@@ -203,7 +203,7 @@ In Kolahal: `terminal/commands/SystemCommands.kt`, `LogCommands.kt`, `HelpComman
 | `echo` | Prints text | left out | Proposed: `$ echo` does it | | |
 | `tts <text>`, `stop`, `voices`, `voice`, `speed` | Reads a text aloud | missing | | With a voice that is installed and works offline. Medium, a new crate or `desktop` | 11 |
 | `date`, `date <place>`, `date <day>` | The time here, elsewhere, or how far away a day is | there | `date`, `time` in `tools/dates.rs`, `zones.rs` | | |
-| `cal [<month>]` | A month as a calendar | missing | | Small, `tools` | 8 |
+| `cal [<month>]` | A month as a calendar | there | `calendar/show.rs` | | 8 |
 | `t <command>` | Runs a line in Termux | there | `$` in `tools/shell.rs`, without another app | | |
 | `t open <command>` | Runs it in a terminal window | missing | The setting `terminal` is there, for apps that need one | `$$ htop`, or one more action of `$`. Small, `tools`, `apps` | (8) |
 | `a \| grep b`, `head`, `tail`, `sort`, `uniq`, `count` | Filters for the output | partly | `help \| $ grep app`: every program of the shell, `run` in `tools/shell.rs` | Nothing. The shell can do all of them | |
@@ -404,7 +404,7 @@ In Kolahal: `data/Keys.kt`, shown by `ui/settings/SettingsScreen.kt`, described 
 | Web search (`search.*`) | Six engines or your own | there | `web_search`, `searches` | | |
 | Commands (`commands.off`) | Switches commands off | there | `commands_off` | | |
 | Gestures (`gesture.*`) | | left out | Decided | | |
-| Agenda (`agenda.todos`) | Todos and reminders among the events | missing | | With `agenda` | 8 |
+| Agenda (`agenda.todos`) | Todos and reminders among the events | partly | Always among the events, `calendar/show.rs`. `calendar.days` says how many days | A switch, if somebody misses one. Small | (8) |
 | Notifications (`notifs.dismiss-on-delete`) | Deleting a line dismisses the notification | left out | Proposed: Noctalia owns the notifications | | |
 | Your name (`user.name`) | The name that `fetch` shows | left out | Proposed: the system knows it | | |
 | Widgets (`widgets.*`, `home.pages`) | | left out | Decided | | |

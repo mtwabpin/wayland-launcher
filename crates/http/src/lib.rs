@@ -274,6 +274,10 @@ pub fn with_query(url: &str, query: &BTreeMap<String, String>) -> Result<String,
 pub fn check_link(link: &str) -> Result<String, String> {
     let url = Url::parse(link).map_err(|e| format!("{link}: {e}"))?;
     match url.scheme() {
+        // `https://bank.example@other.example` looks like the bank and opens the other one. Links for people have no name of a user in them.
+        "https" | "http" if !url.username().is_empty() || url.password().is_some() => {
+            Err(format!("not allowed: this link has the name of a user in it and leads to {}", url.host_str().unwrap_or("another website")))
+        }
         "https" | "http" if url.host().is_some() && link.len() <= 4000 => Ok(url.into()),
         _ => Err(format!("not allowed: only http and https links can be opened, not {}", launcher_core::entry::clean(link))),
     }
@@ -319,9 +323,12 @@ mod tests {
             assert!(check(bad).is_err(), "{bad}");
         }
         assert!(header_allowed("X-Key") && !header_allowed("HOST") && !header_allowed("Proxy-Authorization"));
-        assert!(check_link("https://example.org/a b").is_ok());
+        assert!(check_link("https://example.org/a b").is_ok() && check_link("https://example.org/@user?mail=a@example.net").is_ok());
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "/usr/bin/true", "steam://run/1", "-x", "https:"] {
             assert!(check_link(bad).is_err(), "{bad}");
+        }
+        for bad in ["https://bank.example@evil.example/", "https://bank.example:login@evil.example/", "http://:pw@evil.example"] {
+            assert!(check_link(bad).unwrap_err().contains("leads to evil.example"), "{bad}");
         }
     }
 

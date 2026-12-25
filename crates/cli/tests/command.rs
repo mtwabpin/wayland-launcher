@@ -24,6 +24,8 @@ impl Home {
     fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(self.1.join("launcher"));
         c.args(args).env_clear().env("HOME", &self.0).env("XDG_RUNTIME_DIR", &self.0).env("WAYLAND_DISPLAY", "none-1");
+        // Without a PATH the system's own programs are found, and with them a launcher that is installed.
+        c.env("PATH", self.0.join("no-programs"));
         // Without these, D-Bus falls back to the buses of the person at this computer: a test must not be able to shut it down.
         let nowhere = format!("unix:path={}", self.0.join("no-bus").display());
         c.env("DBUS_SESSION_BUS_ADDRESS", &nowhere).env("DBUS_SYSTEM_BUS_ADDRESS", &nowhere);

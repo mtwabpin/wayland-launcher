@@ -119,8 +119,8 @@ impl Own {
     }
 
     pub fn set_alias(&self, engine: &Engine, name: &str, line: Option<&str>) -> Result<(), String> {
-        if line.is_some_and(|line| engine.secret(line)) {
-            return Err("this line has something private in it, such as a key, and an alias is kept in a file. So nothing was saved".into());
+        if line.is_some_and(|line| engine.has_key(line)) {
+            return Err("this line has a key or a private address in it, and an alias is kept in a file. So nothing was saved".into());
         }
         let before = self.settings.choose_alias(name, line)?;
         if before.as_deref() != line {
