@@ -199,7 +199,8 @@ fn plan(settings: &Settings, folder: &Path, with_themes: bool) -> Result<Plan, S
     if file.symlink_metadata().is_err() {
         return Ok(plan);
     }
-    let kept: Kept = serde_json::from_slice(&read(&file, LARGEST)?).map_err(|e| format!("{SETTINGS} can't be read: {e}"))?;
+    let kept: Kept =
+        serde_json::from_slice(&read(&file, LARGEST)?).map_err(|e| format!("{SETTINGS} can't be read: {}", super::short(&e)))?;
     if kept.settings.len() > MANY || kept.aliases.len() > MANY {
         return Err(format!("{SETTINGS} has more settings than there can be"));
     }
@@ -382,6 +383,8 @@ pub fn restore(settings: &Settings, engine: &Engine, folder: &Path, wanted: &[St
         Ok(())
     };
     let [entries, typed] = ["log", "history"].map(wants);
+    // As in `save`. What just ended would be written after the old log is gone, and stay.
+    engine.log(None, 1);
     let result =
         if entries || typed { log::restore(settings.state(), folder, entries, typed, also).map(Some) } else { also().map(|()| None) };
     let counts = result.inspect_err(|_| {
@@ -401,6 +404,7 @@ pub fn restore(settings: &Settings, engine: &Engine, folder: &Path, wanted: &[St
         done.extend((bad > 0).then(|| format!("without {bad} that can't be used")));
     }
     if entries {
+        engine.shared.store.restored();
         show_again(engine);
     }
     // Mistakes in the settings are in the log already.
