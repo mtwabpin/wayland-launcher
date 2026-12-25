@@ -39,6 +39,8 @@ pub struct Choice {
 }
 
 pub struct Db(Mutex<Connection>);
+/// The same in the middle of a step. What a plugin has stored is only here, so that whoever wants it sees first whose it is: `Host::keep`.
+pub struct Step<'a>(&'a Connection);
 
 fn text(e: rusqlite::Error) -> String {
     format!("the plugin database: {e}")
@@ -96,11 +98,13 @@ impl Db {
         launcher_core::lock(&self.0)
     }
 
-    /// All of this or, after an error, nothing. Nobody else can write meanwhile: the same user can have a launcher in another session.
-    fn step<T>(&self, work: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+    /// All of this or, after an error, nothing. Nothing changes meanwhile: the same user can have a launcher in another session, and that one
+    /// waits if this one `writes`.
+    pub fn step<T>(&self, writes: bool, work: impl FnOnce(&Step) -> Result<T, String>) -> Result<T, String> {
         let mut db = self.lock();
-        let step = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(text)?;
-        let done = work(&step)?;
+        let kind = if writes { TransactionBehavior::Immediate } else { TransactionBehavior::Deferred };
+        let step = db.transaction_with_behavior(kind).map_err(text)?;
+        let done = work(&Step(&step))?;
         step.commit().map_err(text)?;
         Ok(done)
     }
@@ -130,7 +134,7 @@ impl Db {
     }
     /// `change` gets what is saved now and answers with what to save. None: leave it as it is. It must not use the database.
     pub fn change_choice(&self, plugin: &str, change: impl FnOnce(Choice) -> Option<Choice>) -> Result<(), String> {
-        self.step(|db| change(Self::read_choice(db, plugin)?).map_or(Ok(()), |new| Self::write_choice(db, plugin, &new)))
+        self.step(true, |db| change(db.choice(plugin)?).map_or(Ok(()), |new| Self::write_choice(db.0, plugin, &new)))
     }
 
     /// The entry of the launcher's log that says why a plugin doesn't work.
@@ -187,17 +191,24 @@ impl Db {
         let sql = "INSERT OR REPLACE INTO setting VALUES (?1, ?2, ?3)";
         self.lock().execute(sql, [plugin, name, &value.to_string()]).map_err(text).map(drop)
     }
+}
+
+impl Step<'_> {
+    pub fn choice(&self, plugin: &str) -> Result<Choice, String> {
+        Db::read_choice(self.0, plugin)
+    }
 
     // ---------- the plugin's own data ----------
 
     // Values stay JSON text here: read, a short one can take a hundred times as much memory, and only the plugin needs that.
     pub fn get(&self, plugin: &str, key: &str) -> Result<Option<String>, String> {
-        let db = self.lock();
+        let db = self.0;
         let mut q = db.prepare_cached("SELECT value FROM store WHERE plugin = ?1 AND key = ?2").map_err(text)?;
         q.query_row([plugin, key], |r| r.get(0)).optional().map_err(text)
     }
 
-    fn put(db: &Connection, plugin: &str, key: &str, value: &Value) -> Result<(), String> {
+    pub fn set(&self, plugin: &str, key: &str, value: &Value) -> Result<(), String> {
+        let db = self.0;
         let value = value.to_string();
         let sql = "SELECT COALESCE(SUM(LENGTH(CAST(key AS BLOB)) + LENGTH(CAST(value AS BLOB)) + 64), 0) FROM store WHERE plugin = ?1 AND key <> ?2";
         let used: i64 = db.prepare_cached(sql).and_then(|mut q| q.query_row([plugin, key], |r| r.get(0))).map_err(text)?;
@@ -207,34 +218,28 @@ impl Db {
         let mut q = db.prepare_cached("INSERT OR REPLACE INTO store VALUES (?1, ?2, ?3)").map_err(text)?;
         q.execute([plugin, key, &value]).map_err(text).map(drop)
     }
-    pub fn set(&self, plugin: &str, key: &str, value: &Value) -> Result<(), String> {
-        Self::put(&self.lock(), plugin, key, value)
-    }
     /// Add to a list: the value gets a new key, "todo/000000000042", higher than all before it.
     pub fn add(&self, plugin: &str, list: &str, value: &Value) -> Result<String, String> {
-        let mut db = self.lock();
-        // In one step, or a launcher in another session could take the same number, and one of the two entries would be lost.
-        let step = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(text)?;
+        let db = self.0;
         let (from, to) = (format!("{list}/"), format!("{list}0")); // "0" comes right after "/".
         // Only keys like ours: after one that the plugin wrote itself the next could be there already.
         let digits = "[0-9]".repeat(12);
         let sql = "SELECT SUBSTR(key, LENGTH(?2) + 1) FROM store WHERE plugin = ?1 AND key > ?2 AND key < ?3 AND SUBSTR(key, LENGTH(?2) + 1) GLOB ?4 ORDER BY key DESC LIMIT 1";
-        let last = step.query_row(sql, [plugin, &from, &to, &digits], |r| r.get::<_, String>(0)).optional().map_err(text)?;
+        let last = db.query_row(sql, [plugin, &from, &to, &digits], |r| r.get::<_, String>(0)).optional().map_err(text)?;
         let next = last.and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) + 1;
         if next >= 1_000_000_000_000 {
             return Err(format!("the list “{}” has no number left", launcher_core::entry::clean(list)));
         }
         let key = format!("{from}{next:012}");
-        Self::put(&step, plugin, &key, value)?;
-        step.commit().map_err(text)?;
+        self.set(plugin, &key, value)?;
         Ok(key)
     }
     pub fn remove(&self, plugin: &str, key: &str) -> Result<bool, String> {
-        let gone = self.lock().execute("DELETE FROM store WHERE plugin = ?1 AND key = ?2", [plugin, key]);
+        let gone = self.0.execute("DELETE FROM store WHERE plugin = ?1 AND key = ?2", [plugin, key]);
         gone.map(|n| n > 0).map_err(text)
     }
     pub fn keys(&self, plugin: &str, prefix: &str) -> Result<Vec<String>, String> {
-        let db = self.lock();
+        let db = self.0;
         let sql = "SELECT key FROM store WHERE plugin = ?1 AND SUBSTR(key, 1, LENGTH(?2)) = ?2 ORDER BY key";
         let mut q = db.prepare_cached(sql).map_err(text)?;
         let rows = q.query_map([plugin, prefix], |r| r.get(0)).map_err(text)?;
@@ -242,7 +247,7 @@ impl Db {
     }
     /// Keys and values whose key starts with `prefix`, in order.
     pub fn all(&self, plugin: &str, prefix: &str) -> Result<Vec<(String, String)>, String> {
-        let db = self.lock();
+        let db = self.0;
         let sql = "SELECT key, value FROM store WHERE plugin = ?1 AND SUBSTR(key, 1, LENGTH(?2)) = ?2 ORDER BY key";
         let mut q = db.prepare_cached(sql).map_err(text)?;
         let rows = q.query_map([plugin, prefix], |r| Ok((r.get(0)?, r.get(1)?))).map_err(text)?;
@@ -256,11 +261,11 @@ impl Db {
         let since = now() - age.min(i64::MAX as u64) as i64;
         let sql = "SELECT value FROM (SELECT * FROM main.cache UNION ALL SELECT * FROM brief.cache)
              WHERE plugin = ?1 AND key = ?2 AND at > ?3 AND at <= ?4 ORDER BY at DESC LIMIT 1";
-        self.lock().query_row(sql, params![plugin, key, since, now()], |r| r.get(0)).ok()
+        self.0.query_row(sql, params![plugin, key, since, now()], |r| r.get(0)).ok()
     }
     /// Best effort: without it the plugin only asks the web again. `disk`: false keeps it in memory.
     pub fn cache(&self, plugin: &str, key: &str, value: &str, disk: bool) {
-        let db = self.lock();
+        let db = self.0;
         let (table, limit) = if disk { ("main.cache", CACHE_LIMIT) } else { ("brief.cache", BRIEF_LIMIT) };
         if key.len() + value.len() > limit {
             return;
@@ -274,6 +279,18 @@ impl Db {
         let _ = db.execute(&sql, params![plugin, limit as i64]);
     }
 
+    pub fn note(&self, plugin: &str, line: &str) {
+        let line: String = launcher_core::entry::clean(line).chars().take(1000).collect();
+        let db = self.0;
+        let _ = db
+            .prepare_cached("INSERT INTO log (plugin, at, line) VALUES (?1, ?2, ?3)")
+            .and_then(|mut q| q.execute(params![plugin, now(), line]));
+        let old = "DELETE FROM log WHERE plugin = ?1 AND n <= (SELECT n FROM log WHERE plugin = ?1 ORDER BY n DESC LIMIT 1 OFFSET ?2)";
+        let _ = db.prepare_cached(old).and_then(|mut q| q.execute(params![plugin, LOG_LINES as i64]));
+    }
+}
+
+impl Db {
     // ---------- timers and log ----------
 
     /// When this timer last ran, in seconds since 1970.
@@ -284,15 +301,6 @@ impl Db {
         let _ = self.lock().execute("INSERT OR REPLACE INTO timer VALUES (?1, ?2, ?3)", params![plugin, timer, at]);
     }
 
-    pub fn note(&self, plugin: &str, line: &str) {
-        let line: String = launcher_core::entry::clean(line).chars().take(1000).collect();
-        let db = self.lock();
-        let _ = db
-            .prepare_cached("INSERT INTO log (plugin, at, line) VALUES (?1, ?2, ?3)")
-            .and_then(|mut q| q.execute(params![plugin, now(), line]));
-        let old = "DELETE FROM log WHERE plugin = ?1 AND n <= (SELECT n FROM log WHERE plugin = ?1 ORDER BY n DESC LIMIT 1 OFFSET ?2)";
-        let _ = db.prepare_cached(old).and_then(|mut q| q.execute(params![plugin, LOG_LINES as i64]));
-    }
     /// The newest lines, oldest first: seconds since 1970 and text.
     pub fn notes(&self, plugin: &str, limit: usize) -> Vec<(i64, String)> {
         let db = self.lock();
@@ -305,9 +313,9 @@ impl Db {
 
     /// Forget a plugin, its data included. Never by half: without its choice nobody would know any more whose data the rest is.
     pub fn forget(&self, plugin: &str) -> Result<(), String> {
-        self.step(|db| {
+        self.step(true, |db| {
             for table in ["choice", "setting", "store", "main.cache", "brief.cache", "timer", "log"] {
-                db.execute(&format!("DELETE FROM {table} WHERE plugin = ?1"), [plugin]).map_err(text)?;
+                db.0.execute(&format!("DELETE FROM {table} WHERE plugin = ?1"), [plugin]).map_err(text)?;
             }
             Ok(())
         })
@@ -321,7 +329,9 @@ mod tests {
 
     #[test]
     fn plugins_are_apart_and_limited() {
-        let db = Db::open(None).unwrap();
+        let whole = Db::open(None).unwrap();
+        let locked = whole.lock();
+        let db = Step(&locked);
         db.set("a", "x", &json!({"n": 1})).unwrap();
         assert_eq!(db.get("a", "x").unwrap().as_deref(), Some("{\"n\":1}"));
         assert_eq!(db.get("b", "x").unwrap(), None);
@@ -347,8 +357,10 @@ mod tests {
         db.set("a", "big", &big).unwrap();
         assert!(db.set("a", "more", &json!("y".repeat(5000))).unwrap_err().contains("full"));
         db.set("b", "more", &json!("y".repeat(5000))).unwrap();
-        db.forget("a").unwrap();
-        assert!(db.all("a", "").unwrap().is_empty() && db.all("b", "").unwrap().len() == 1);
+        drop(locked);
+        whole.forget("a").unwrap();
+        let left = |plugin: &str| whole.step(false, |db| db.all(plugin, "")).unwrap().len();
+        assert_eq!((left("a"), left("b")), (0, 1));
     }
 
     /// Two sessions add to the same list at the same time. No entry takes the place of another one.
@@ -357,18 +369,20 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("one-list-{}", std::process::id()));
         let open = || Db::open(Some(&dir.join("plugins.sqlite"))).unwrap();
         let (one, two) = (open(), open());
-        let add = |db: &Db| (0..200).for_each(|i| drop(db.add("a", "todo", &json!(i)).unwrap()));
+        let add = |db: &Db| (0..200).for_each(|i| drop(db.step(true, |db| db.add("a", "todo", &json!(i))).unwrap()));
         std::thread::scope(|s| {
             s.spawn(|| add(&one));
             s.spawn(|| add(&two));
         });
-        assert_eq!(one.all("a", "todo/").unwrap().len(), 400);
+        assert_eq!(one.step(false, |db| db.all("a", "todo/")).unwrap().len(), 400);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn the_cache_forgets_the_oldest() {
-        let db = Db::open(None).unwrap();
+        let whole = Db::open(None).unwrap();
+        let locked = whole.lock();
+        let db = Step(&locked);
         for i in 0..8 {
             db.cache("a", &i.to_string(), &"x".repeat(1 << 20), true);
         }
@@ -378,21 +392,24 @@ mod tests {
         for i in 0..8 {
             db.cache("a", &format!("{i}{}", "x".repeat(1 << 20)), "{}", true);
         }
-        let size: i64 = db.lock().query_row("SELECT SUM(LENGTH(key) + LENGTH(value)) FROM main.cache", [], |r| r.get(0)).unwrap();
+        let size: i64 = db.0.query_row("SELECT SUM(LENGTH(key) + LENGTH(value)) FROM main.cache", [], |r| r.get(0)).unwrap();
         assert!(size <= CACHE_LIMIT as i64, "{size}");
         // In memory it holds less, and both go when the plugin goes.
         for i in 0..8 {
             db.cache("a", &format!("brief {i}"), &"x".repeat(300 << 10), false);
         }
         assert!(db.cached("a", "brief 4", 60).is_none() && db.cached("a", "brief 5", 60).is_some());
-        db.forget("a").unwrap();
-        let left: i64 =
-            db.lock().query_row("SELECT (SELECT COUNT(*) FROM main.cache) + (SELECT COUNT(*) FROM brief.cache)", [], |r| r.get(0)).unwrap();
+        drop(locked);
+        whole.forget("a").unwrap();
+        let left: i64 = whole
+            .lock()
+            .query_row("SELECT (SELECT COUNT(*) FROM main.cache) + (SELECT COUNT(*) FROM brief.cache)", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(left, 0);
         for i in 0..600 {
-            db.note("a", &format!("line {i}\x1b[31m"));
+            Step(&whole.lock()).note("a", &format!("line {i}\x1b[31m"));
         }
-        let lines = db.notes("a", 1000);
+        let lines = whole.notes("a", 1000);
         assert_eq!((lines.len(), lines[499].1.as_str()), (500, "line 599[31m"));
     }
 }

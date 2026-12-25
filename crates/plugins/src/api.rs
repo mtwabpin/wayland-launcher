@@ -147,36 +147,32 @@ fn key(a: &Args, what: &str) -> Result<String, String> {
 }
 
 fn stored(run: &Run, a: &Args) -> Json {
-    let (db, id) = (&run.host.db, run.plugin.id.as_str());
+    let id = run.plugin.id.as_str();
     if a.name == "store.get" {
-        return db.get(id, &key(a, "key")?).map(|v| v.unwrap_or_else(|| "null".into()).into_bytes());
+        let key = key(a, "key")?;
+        return run.host.keep(&run.plugin, false, |db| db.get(id, &key)).map(|v| v.unwrap_or_else(|| "null".into()).into_bytes());
     }
     let row = |(key, value): (String, String)| format!("{{\"key\":{},\"value\":{value}}}", Value::from(key));
-    let all: Vec<String> = db.all(id, &format!("{}/", key(a, "list")?))?.into_iter().map(row).collect();
+    let list = format!("{}/", key(a, "list")?);
+    let all: Vec<String> = run.host.keep(&run.plugin, false, |db| db.all(id, &list))?.into_iter().map(row).collect();
     Ok(format!("[{}]", all.join(",")).into_bytes())
 }
 
 fn store(run: &mut Run, a: &Args) -> Answer {
-    let (db, id) = (&run.host.db, run.plugin.id.as_str());
-    let key = |what| key(a, what);
-    let keep = |work: &dyn Fn() -> Answer| run.host.keep(&run.plugin, |_| work())?;
-    match a.name {
+    let (id, key) = (run.plugin.id.as_str(), |what| key(a, what));
+    run.host.keep(&run.plugin, a.name != "store.keys", |db| match a.name {
         "store.set" => match a.get(1) {
-            Some(v) => {
-                let key = key("key")?;
-                keep(&|| db.set(id, &key, v).map(|_| Value::Null))
-            }
+            Some(v) => db.set(id, &key("key")?, v).map(|_| Value::Null),
             None => db.remove(id, &key("key")?).map(|_| Value::Null),
         },
         "store.remove" => db.remove(id, &key("key")?).map(Value::from),
         "store.keys" => db.keys(id, &key("start")?).map(|all| all.into_iter().map(Value::from).collect()),
         "store.add" => {
             let value = a.get(1).ok_or("store.add: there is no value")?;
-            let list = key("list")?;
-            keep(&|| db.add(id, &list, value).map(Value::from))
+            db.add(id, &key("list")?, value).map(Value::from)
         }
         _ => Err(format!("there is no function {}", clean(a.name))),
-    }
+    })
 }
 
 fn clock(a: &Args) -> Answer {
@@ -265,7 +261,8 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
         Err(e) => return Ok(Err(e)),
     };
     let key = json!([request.url, request.headers]).to_string();
-    let saved = age.and_then(|age| run.host.db.cached(&run.plugin.id, &key, age)).and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    let saved = |age| run.host.keep(&run.plugin, false, |db| Ok(db.cached(&run.plugin.id, &key, age))).ok()?;
+    let saved = age.and_then(saved).and_then(|s| serde_json::from_str::<Value>(&s).ok());
     let answer = match saved {
         Some(v) => v,
         None => {
@@ -289,7 +286,11 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
             let v = json!({ "status": answer.status, "ok": ok, "headers": answer.headers, "body": answer.body });
             // The address can hold what the user typed.
             if age.is_some() && ok {
-                let _ = run.host.keep(&run.plugin, |db| db.cache(&run.plugin.id, &key, &v.to_string(), !run.private && !run.typing));
+                let disk = !run.private && !run.typing;
+                let _ = run.host.keep(&run.plugin, true, |db| {
+                    db.cache(&run.plugin.id, &key, &v.to_string(), disk);
+                    Ok(())
+                });
             }
             v
         }

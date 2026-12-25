@@ -1,6 +1,6 @@
 //! What all runs share: the plugins that are there, what the user decided about them, and the parts that do things for them.
 use crate::ask::{self, Question};
-use crate::db::{Choice, Db};
+use crate::db::{Choice, Db, Step};
 use crate::files::{self, Held, User};
 use crate::http::Http;
 use crate::manage;
@@ -569,18 +569,26 @@ impl Host {
         self.explain();
     }
 
-    /// Something that a plugin stores. Not when it is no longer in the list: the next one with its id would find it.
-    pub fn keep<T>(&self, plugin: &Plugin, work: impl FnOnce(&Db) -> T) -> Result<T, String> {
+    /// Something that a plugin stores (`writes`) or reads. Not when it is no longer in the list, or was forgotten in another session: the next
+    /// one with its id would find it, or it would read what that one has stored.
+    pub fn keep<T>(&self, plugin: &Plugin, writes: bool, work: impl FnOnce(&Step) -> Result<T, String>) -> Result<T, String> {
+        let gone = || Err(format!("{} isn't there any more", plugin.name()));
         // `forget` takes the plugin out of the list before it deletes anything, and waits for this lock.
         let all = self.plugins.read().unwrap();
         if all.get(&plugin.id).is_none_or(|p| !std::ptr::eq(Arc::as_ptr(p), plugin)) {
-            return Err(format!("{} isn't there any more", plugin.name()));
+            return gone();
         }
-        Ok(work(&self.db))
+        self.db.step(writes, |db| match belongs(db.choice(&plugin.id)?, &plugin.place, &plugin.stamp).agreed {
+            Some(_) => work(db),
+            None => gone(),
+        })
     }
     /// A line for “plugin log”.
     pub fn note(&self, plugin: &Plugin, line: &str) {
-        let _ = self.keep(plugin, |db| db.note(&plugin.id, line));
+        let _ = self.keep(plugin, true, |db| {
+            db.note(&plugin.id, line);
+            Ok(())
+        });
     }
 
     /// Settings with the defaults for those the user hasn't changed.
@@ -878,6 +886,31 @@ mod tests {
         assert_eq!(row("other"), before);
         assert!(said.is_err_and(|e| e.starts_with("the plugin database: ")));
         assert!(two.look(&bank(&two)).is_err() && two.fresh("bank").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// One session forgets the plugin, and the user agrees to another one with its id. A run of the old one is still under way in the other
+    /// session and hasn't looked again. It leaves nothing for the new one, and reads nothing of it.
+    #[test]
+    fn what_an_old_run_stores_and_reads() {
+        let (dir, one, two) = two("old-run");
+        let old = bank(&two);
+        let set = |host: &Host, p: &Plugin, value: i32| host.keep(p, true, |db| db.set("bank", "key", &value.into()));
+        let get = |host: &Host, p: &Plugin| host.keep(p, false, |db| db.get("bank", "key"));
+        set(&two, &old, 1).unwrap();
+        assert_eq!(get(&two, &old), Ok(Some("1".into())));
+        one.forget("bank").unwrap();
+        assert!(set(&two, &old, 2).is_err(), "it left something for the next one");
+        std::fs::rename(dir.join("bank"), dir.join("old")).unwrap();
+        std::fs::create_dir(dir.join("bank")).unwrap();
+        std::fs::copy(dir.join("old/plugin.toml"), dir.join("bank/plugin.toml")).unwrap();
+        one.reload();
+        allow(&one);
+        assert_eq!(get(&one, &bank(&one)), Ok(None));
+        set(&one, &bank(&one), 3).unwrap();
+        assert!(get(&two, &old).is_err() && set(&two, &old, 4).is_err());
+        two.note(&old, "planted");
+        assert_eq!((get(&one, &bank(&one)), one.db.notes("bank", 9)), (Ok(Some("3".into())), vec![]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
