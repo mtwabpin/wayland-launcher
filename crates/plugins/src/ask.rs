@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// The only page the window believes. See `page` for what plugins get.
-const BY: &str = "Permissions";
+pub const BY: &str = "Permissions";
 const FORM: &str = "permissions";
 const FOLDER: &str = "folder";
 
