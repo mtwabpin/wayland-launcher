@@ -92,7 +92,7 @@ local function show()
   page.open {
     title = "Notes", columns = 2, buttons = buttons,
     cards = {
-      { id = "find", submit = "Find", form = { { id = "words", label = "Search", text = wanted } } },
+      { id = "find", submit = false, form = { { id = "words", label = "Search", text = wanted } } },
       list(),
       { id = "note", column = 2, submit = "Save", form = {
         { id = "text", label = "Note", text = note and note.text or "", lines = 16, hint = "Write something" },
