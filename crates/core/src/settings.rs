@@ -1,7 +1,7 @@
 //! Reads the settings: `config.toml` and `themes/*.toml`. The launcher never writes there, because on NixOS nobody can. What is chosen with a
 //! command is kept in the state folder.
 use crate::config::{Config, OnBattery};
-use crate::theme::Theme;
+use crate::theme::{Around, Theme, following, names};
 use crate::{EntryId, parse, paths};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -73,11 +73,14 @@ impl Settings {
         self.folders.last().expect("at least one folder")
     }
 
-    pub fn read(&self) -> Loaded {
+    /// `around` is what a theme can follow, as it is now.
+    pub fn read(&self, around: &Around) -> Loaded {
         let mut out = Loaded { themes: Theme::built_in(), ..Loaded::default() };
         for folder in &self.folders {
             read_themes(&folder.join(THEMES), &mut out);
         }
+        // Those of the user are there already, so they win.
+        following(&mut out.themes, around);
         for folder in &self.folders {
             let path = folder.join(FILE);
             let before = out.problems.len();
@@ -277,8 +280,8 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                             *named = Some(t);
                         }
                         None => {
-                            let names: Vec<_> = themes.iter().map(|t| t.name.as_str()).collect();
-                            file.problem(value.span(), format!("there is no theme “{}”. There are: {}", short(&t), names.join(", ")));
+                            let text = format!("there is no theme “{}”. There are: {}", short(&t), names(themes));
+                            file.problem(value.span(), text);
                         }
                     }
                 }
@@ -480,20 +483,27 @@ mod tests {
         }
         fn read(&self, text: &str) -> Loaded {
             self.write("user/config.toml", text);
-            self.settings().read()
+            self.settings().read(&Around::default())
         }
+    }
+
+    fn nothing_set() -> Loaded {
+        let mut out = Loaded { themes: Theme::built_in(), ..Loaded::default() };
+        following(&mut out.themes, &Around::default());
+        out
     }
 
     #[test]
     fn everything_set() {
         let p = Place::new();
-        assert_eq!(p.settings().read(), Loaded { themes: Theme::built_in(), ..Loaded::default() });
+        assert_eq!(p.settings().read(&Around::default()), nothing_set());
         p.write("system/config.toml", "theme = 'nord'\nresults = 5\naliases.a = 'x'\naliases.b = 'y'");
         let l = p.read(
             "theme = \"mine\"\nglass = 1\nterminal = \"foot -e 'a b'\"\n[aliases]\ngs = \"$ git status | cat 'x\"\nb = 'z && y'\n\
              [wallpaper]\nmax_fps = 30\nbattery = \"slow\"\nidle = 0",
         );
-        assert_eq!(l.problems, ["config.toml, line 1: there is no theme “mine”. There are: gruvbox, gruvbox-light, nord, rose-pine"]);
+        assert_eq!(l.problems.len(), 1, "{:?}", l.problems);
+        assert!(l.problems[0].starts_with("config.toml, line 1: there is no theme “mine”. There are: gruvbox, nord, rose-pine, "));
         let c = l.config;
         assert_eq!((c.theme.name.as_str(), c.glass, c.results, c.terminal.join("+").as_str()), ("nord", 1.0, 5, "foot+-e+a b"));
         assert_eq!(format!("{:?}", c.aliases), r#"{"a": "x", "b": "z && y", "gs": "$ git status | cat 'x"}"#);
@@ -505,7 +515,7 @@ mod tests {
         assert_eq!((folders("[]"), p.read("[files]").config.files.folders), (Some(vec![]), None));
         for wrong in ["'~/A'", "['A']", "['~/A', 1]", "['~other/A']", "['']"] {
             assert_eq!(folders(wrong), None);
-            assert!(p.settings().read().problems[0].contains("line 2: “folders” must be a list of folders"), "{wrong}");
+            assert!(p.settings().read(&Around::default()).problems[0].contains("line 2: “folders” must be a list of folders"), "{wrong}");
         }
         for (address, fine) in [
             ("", true),
@@ -573,7 +583,7 @@ mod tests {
         std::os::unix::fs::symlink("/nowhere/config.toml", p.0.0.join("user/config.toml")).unwrap();
         fs::create_dir_all(p.0.0.join("system/config.toml")).unwrap();
         fs::write(p.0.0.join("user/themes/x.toml"), b"\xff\xfe").unwrap();
-        let l = p.settings().read();
+        let l = p.settings().read(&Around::default());
         // Nobody knows what it says about plugins, so they stay off.
         assert_eq!((l.config, l.problems.len()), (Config { plugins: false, ..Config::default() }, 3), "{:?}", l.problems);
         assert!(l.problems[0].contains("UTF-8") && l.problems[2].contains("doesn't exist"));
@@ -618,7 +628,7 @@ mod tests {
         assert_eq!(p.read("theme = 'nord'\naliases.a = 'file'").config.theme.name, "nord");
         s.choose_theme(Some("rose-pine"), Some("nord")).unwrap();
         s.choose_alias("a", Some("own")).unwrap();
-        let l = s.read();
+        let l = s.read(&Around::default());
         assert_eq!((l.config.theme.name.as_str(), l.theme.as_deref(), l.config.aliases["a"].as_str()), ("rose-pine", Some("nord"), "own"));
         // The user writes another theme into the file: that is newer than the choice.
         assert_eq!(p.read("theme = 'gruvbox-light'").config.theme.name, "gruvbox-light");
@@ -626,9 +636,16 @@ mod tests {
         s.choose_theme(Some("nord"), None).unwrap();
         assert_eq!(p.read("").config.theme.name, "nord");
         assert_eq!(p.read("theme = 'gruvbox'").config.theme.name, "gruvbox");
+        // One that follows the desktop is a theme like any other.
+        assert_eq!(p.read("theme = 'nord-auto'").config.theme.bg, Theme::built_in()[2].bg);
+        let light = s.read(&Around { light: true, wallpaper: None }).config.theme;
+        assert_eq!((light.name.as_str(), light.bg, light.light), ("nord-auto", Theme::built_in()[3].bg, true));
+        // Unless the user has written one with that name.
+        p.write("user/themes/nord-auto.toml", "base = 'rose-pine'");
+        assert_eq!(p.read("theme = 'nord-auto'").config.theme.bg, Theme::built_in()[4].bg);
         s.choose_alias("a", None).unwrap();
-        assert_eq!(s.read().config.aliases.len(), 0);
+        assert_eq!(s.read(&Around::default()).config.aliases.len(), 0);
         fs::write(p.0.0.join("state/chosen.json"), "{").unwrap();
-        assert_eq!(s.read().problems.len(), 0);
+        assert_eq!(s.read(&Around::default()).problems.len(), 0);
     }
 }

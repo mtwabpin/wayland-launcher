@@ -1,6 +1,7 @@
 //! The launcher's own commands, and all command names as search results.
 use crate::provider::{Call, CommandInfo, Output, Provider, Query};
 use crate::settings::{self, Loaded, Settings};
+use crate::theme::{self, Around};
 use crate::{Action, Block, Choice, Engine, Entry, Icon, Item, Kind, Line, NAME, Source, Tone, config::Config, parse, paths, watch};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -36,7 +37,7 @@ impl Default for Commands {
 
 impl Commands {
     pub fn new(settings: Settings) -> Commands {
-        let state = Mutex::new(State { loaded: settings.read(), reported: None });
+        let state = Mutex::new(State { loaded: settings.read(&Around::default()), reported: None });
         Commands(Arc::new(Own { engine: OnceLock::new(), settings, state }))
     }
     /// What to start the engine with.
@@ -53,7 +54,7 @@ impl Own {
     /// Read the settings and tell everyone if they are different, or in any case. Mistakes go into the log once.
     fn apply(&self, engine: &Engine, in_any_case: bool) -> Vec<String> {
         let mut state = self.state.lock().unwrap();
-        let loaded = self.settings.read();
+        let loaded = self.settings.read(&engine.around());
         if in_any_case || loaded.config != *engine.config() {
             engine.set_config(loaded.config.clone());
         }
@@ -91,13 +92,7 @@ impl Own {
         let Loaded { themes, theme: in_file, config, .. } = self.state.lock().unwrap().loaded.clone();
         if what.is_empty() {
             let items = themes.iter().map(|t| {
-                let note = if t.name == config.theme.name {
-                    "In use"
-                } else if t.light {
-                    "Light"
-                } else {
-                    "Dark"
-                };
+                let note = if t.name == config.theme.name { "In use" } else { t.about() };
                 let run = Action::Run(format!("theme {}", t.name));
                 item(format!("theme:{}", t.name), t.name.clone(), note, Kind::Command, 0, run)
             });
@@ -110,7 +105,7 @@ impl Own {
             let names: Vec<_> = themes.iter().map(|t| t.name.as_str()).collect();
             return Err(match parse::closest(&name, names.iter().copied()) {
                 Some(c) => format!("There is no theme “{name}”. Did you mean “{c}”?"),
-                None => format!("There is no theme “{name}”. There are: {}", names.join(", ")),
+                None => format!("There is no theme “{name}”. There are: {}", theme::names(&themes)),
             });
         }
         self.settings.choose_theme(Some(name.as_str()).filter(|n| Some(*n) != in_file.as_deref()), in_file.as_deref())?;
@@ -215,6 +210,10 @@ impl Provider for Commands {
             let problems = own.apply(&*own.engine()?, true);
             if problems.is_empty() { Ok(()) } else { Err(format!("{}\nEverything else applies.", problems.join("\n"))) }
         });
+        // A provider that started earlier may have found out already what a theme can follow.
+        if e.around() != Around::default() {
+            self.0.apply(&e, false);
+        }
         let (own, asked) = (self.0.clone(), self.0.clone());
         let changed = move || own.engine().map(|e| own.apply(&e, false)).is_ok();
         if let Err(e) = watch::folders("settings", move || asked.settings.watched(), changed) {
@@ -531,10 +530,19 @@ mod tests {
         let (_dir, engine, _events, commands) = start();
         let run = |line: &str| run(&engine, line);
         let list = run("theme").1;
-        assert!(list.starts_with("gruvbox\ngruvbox-light\nnord\nrose-pine\n"), "{list}");
+        assert!(list.starts_with("gruvbox\ngruvbox-light\ngruvbox-auto\nnord\n"), "{list}");
         assert_eq!(run("theme Gruvbox Light").1, "Theme is now gruvbox-light.");
         assert!(engine.config().theme.light);
         assert!(run("theme nrod").1.contains("Did you mean “nord”?"));
+
+        // One that follows the desktop changes with it, and the others don't.
+        let light = |light| engine.surround(|around| around.light = light);
+        light(true);
+        assert_eq!(run("theme nord auto").1, "Theme is now nord-auto.");
+        assert!(engine.config().theme.light);
+        light(false);
+        assert!(!engine.config().theme.light);
+        assert_eq!(run("theme gruvbox light").0, State::Done);
 
         // What an alias stands for is taken as it is written.
         assert_eq!(run("alias both = help w && timer 1 | $ cat 'x").0, State::Done);
@@ -570,8 +578,8 @@ mod tests {
             all.sort_by_key(|i| -i.score);
             all.into_iter().map(|i| i.title).collect()
         };
-        assert_eq!(titles("theme ro"), ["theme rose-pine", "theme ro"]);
-        assert_eq!(titles("theme gruvbox"), ["theme gruvbox", "theme gruvbox-light"]);
+        assert_eq!(titles("theme ro"), ["theme rose-pine", "theme rose-pine-light", "theme rose-pine-auto", "theme ro"]);
+        assert_eq!(titles("theme nord"), ["theme nord", "theme nord-light", "theme nord-auto"]);
         // Short words are in too many descriptions.
         assert_eq!((titles("the"), titles("colo")), (vec!["theme".to_string()], vec!["theme".to_string()]));
     }
