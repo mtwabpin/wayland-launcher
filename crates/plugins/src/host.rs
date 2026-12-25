@@ -503,14 +503,19 @@ impl Host {
     /// Change what the user decided about a plugin. Takes effect at once, also for runs that are under way.
     pub fn decide(&self, plugin: &Plugin, change: impl FnOnce(&mut Choice)) -> Result<(), String> {
         let _changing = self.changing.lock().unwrap();
+        let changed = || format!("{} changed in this moment. Try again", plugin.name());
         // The last run of a plugin that is gone must not write its permissions back, and nobody agrees to a folder that came just now.
         if !self.current(plugin) || !plugin.there() {
             self.read_all();
-            return Err(format!("{} changed in this moment. Try again", plugin.name()));
+            return Err(changed());
         }
-        let mut new = Choice::default();
+        let (mut new, mut another) = (Choice::default(), false);
         // From what is saved now, not from the copy in memory: another session can have taken something away since.
         self.db.change_choice(&plugin.id, |saved| {
+            another = saved.place.as_ref().is_some_and(|p| *p != plugin.place);
+            if another {
+                return None;
+            }
             let old = belongs(saved, &plugin.place, &plugin.stamp);
             new = old.clone();
             change(&mut new);
@@ -519,6 +524,13 @@ impl Host {
             }
             (new != old).then(|| new.clone())
         })?;
+        if another {
+            // The user agreed to another one with this id, perhaps in another session. The new list says why this one can't be used.
+            self.read_all();
+            manage::refresh(self);
+            let now = self.plugins().into_iter().find(|p| (&p.folder, &p.place) == (&plugin.folder, &plugin.place));
+            return Err(now.map(|p| p.error.clone()).filter(|e| !e.is_empty()).unwrap_or_else(changed));
+        }
         self.take(plugin, new);
         Ok(())
     }
@@ -832,15 +844,23 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// An earlier plugin with this id left its data. It stays known whose data that is, or the new one could read it without a word.
+    /// An earlier plugin with this id left its data. It stays known whose data that is, or the new one could read it without a word. The second
+    /// session has read the list before that, and still thinks that nothing is saved.
     #[test]
     fn what_belongs_to_another_one_stays() {
-        let (dir, one, _) = two("not-its-own");
-        one.db.choose("bank", &Choice { place: Some("/old/bank".into()), ..one.db.choice("bank") }).unwrap();
+        let (dir, one, two) = two("not-its-own");
+        one.forget("bank").unwrap();
+        [&one, &two].into_iter().for_each(Host::reload);
+        one.db.choose("bank", &Choice { on: true, place: Some("/old/bank".into()), ..Choice::default() }).unwrap();
         one.reload();
         assert!(matches!(bank(&one).status(), Status::Broken(why) if why.contains("left its data here")));
-        one.decide(&bank(&one), |c| c.on = false).unwrap();
-        assert_eq!(one.db.choice("bank").place, Some("/old/bank".into()));
+        assert!(matches!(bank(&two).status(), Status::Asks(_)));
+        for host in [&one, &two] {
+            let said = host.decide(&bank(host), |c| (c.on, c.agreed) = (true, Some(Default::default())));
+            assert_eq!(one.db.choice("bank").place, Some("/old/bank".into()));
+            assert!(said.is_err_and(|e| e.contains("left its data here")));
+            assert!(host.decide(&bank(host), |c| c.on = false).is_err());
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

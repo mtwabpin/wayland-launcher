@@ -158,6 +158,40 @@ fn another_prefix_asks_again() {
     assert_eq!(l.search("pass six")[0].title, "six");
 }
 
+/// Two plugins have the same id, and each session knows only one of them. A yes to the second doesn't hand it what the first one stored.
+#[test]
+fn a_yes_to_the_wrong_one() {
+    for with_question in [false, true] {
+        let one = Launcher::new(folder(), Http::default());
+        let two = Launcher::new(one.dir.clone(), Http::default());
+        let reads = "command('bank', function() return 'reads ' .. tostring(store.get('kept')) end)";
+        add(&two, "second", "bank", &command("bank"), reads);
+        add(&one, "first", "bank", &command("bank"), "command('bank', function() store.set('kept', 'SECRET') return 'kept' end)");
+        one.text("plugin allow bank");
+        assert_eq!(one.text("bank"), "kept");
+        if with_question {
+            let asked =
+                two.others.lock().unwrap().iter().find_map(|e| if let Event::Page(p) = e { Some(p.clone()) } else { None }).unwrap();
+            two.engine.page_event(&asked, PageEvent::Submit { card: "permissions".into(), values: Default::default() });
+            let said = two.wait(|e| if let Event::Page(p) = e { Some(format!("{:?}", p.cards)) } else { None });
+            assert!(said.contains("another plugin with the id “bank”"), "{said}");
+        } else {
+            let e = two.error("plugin allow bank");
+            assert!(e.contains("another plugin with the id “bank”"), "{e}");
+        }
+        // The one that the user agreed to is there now in both sessions, and the other one says why it isn't.
+        assert_eq!((one.text("bank").as_str(), two.text("bank").as_str()), ("kept", "kept"));
+        assert!(two.error("plugin info bank-2").contains(one.dir.join("first").to_str().unwrap()));
+
+        // Without the first one the second can be used, and finds nothing.
+        two.text("plugin forget bank yes");
+        one.text("plugin remove bank yes");
+        two.text("plugin reload");
+        two.text("plugin allow bank");
+        assert_eq!(two.text("bank"), "reads nil");
+    }
+}
+
 /// Something is in the way in the middle of it. Then nothing is gone, the user hears why, and the next try does all of it.
 #[test]
 fn removed_as_a_whole() {
