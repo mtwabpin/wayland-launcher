@@ -197,9 +197,11 @@ Both sides count time and memory. The worker does it for a clear message, the la
    Otherwise `App::compile` gives it to the thread `compiler`. There `ready` in `shader/complete.rs` writes the text for the
    driver: it translates an `.agsl` file (`agsl::translate`), adds what the file leaves out, and puts a limit on every loop (`guard.rs`). A shader that
    isn't ours is then tried in a separate process with limits (`check.rs`).
-   Before all that, `Trying` in `shader/saved.rs` counts the shader and saves the number. One that took the wallpaper down twice in a row stays off at the
-   next start, or the computer would crash at every login. What runs well is forgotten, and logging out is no crash. If the graphics card is reset,
-   the process counts that, starts itself again and gives the new one the numbers (`--after-reset`), in case they can't be saved.
+   Before all that, `Trying` in `shader/saved.rs` counts the shader and saves the number. One that took the wallpaper down twice, without a good
+   end between, stays off at the next start, or the computer would crash at every login. After two good seconds each start takes back its own count,
+   and logging out is no crash. If the graphics card is reset, `Trying::reset` finds out who is to blame: first the shader that is being compiled, then
+   what is on the monitors. The process then starts itself again and hands over the numbers as standard input, because everybody can read a command line
+   (`wallpaper/again.rs`). If only the plain colour is on, it ends.
 6. When it is ready, `App::compiled` saves the choice in `wallpaper.json` and shows it. From then on `wallpaper/view.rs` and `pace.rs` decide when each monitor
    gets its next picture, and `governor.rs` slows down what is too heavy.
 
@@ -261,6 +263,7 @@ Two habits that you will meet everywhere:
 - **Ring instead of ask again.** Threads don't look every second whether something has happened. They sleep in `recv`, `wait` or `poll` until
   somebody wakes them. That is why the hidden launcher costs nothing: in 100 seconds it used no measurable processor time (drop 5, 25 December 2026).
   Two threads do look at the clock: `plugins` once a minute if a plugin has a timer, and `battery` in the wallpaper process every 10 seconds.
+  And while a plugin works, its run looks once a second whether it still may (`Run::may`), because a launcher in another session can't ring here.
 
 When a provider panics, `guard` in `core/engine.rs` catches it: that call fails, and the launcher goes on. If it held a lock in that
 moment, Rust calls the lock poisoned, and `lock().unwrap()` fails from then on. Where the value behind it can't be half changed, `launcher_core::lock`

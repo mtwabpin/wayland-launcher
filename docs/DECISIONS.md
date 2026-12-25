@@ -159,9 +159,12 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **The next entry of the log gets its number from the file, not from the clock:** a clock can be set back, and an entry would replace an old one.
 - **When a plugin's timer ran last is kept in memory too,** because on a full disk the database can't say it, and the timer would run without a pause.
 - **A wallpaper that crashed is started again once, then not until the user chooses one:** a second crash so soon means that the third comes as well.
-- **A shader that took the wallpaper down twice in a row stays off until the user chooses it again.** Logging out after two good seconds is a clean end.
-  After one bad end, a clean one or 10 minutes with pictures clear it. After a reset of the graphics card time clears nothing: one that resets it every
-  11 minutes would then do so for ever.
+- **A shader that took the wallpaper down twice, without a good end between, stays off until the user chooses it again.** Only an end in the first
+  two seconds and a reset of the graphics card are bad ends. A later crash isn't, because a power cut looks the same. Logging out after two good
+  seconds is a good end, and 10 minutes with pictures count as one too, but not after a reset: a shader that resets the card every 11 minutes would
+  then do so for ever. The price: after two resets that another program caused, a good wallpaper is off too, until the user chooses it again.
+- **"plugin remove" first forgets what the plugin has stored, then deletes it.** If something fails between, the plugin is still there and asks again.
+  The other way round, its data could be left for the next plugin with the same name.
 - **One format for all code, by `cargo fmt`, with lines of 140 characters.** Tables are left as they were written, since one entry per line makes them
   three times as long and no easier to read.
 - **The prototypes are only in the tag `drop-5`,** so that a search in the code finds the launcher and nothing else.

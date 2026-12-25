@@ -263,17 +263,22 @@ As of 2026-12-25. Nothing here stops daily use.
 - Opening takes 124 ms (median of 50, nested compositor), and the goal is 100. About 108 of them pass inside GPUI until the window is there.
 - One limit for the memory of all plugins together. 14 workers with 192 MB each could take 2.7 GB. That is calculated, not measured.
 - A slow search of one plugin holds up the results of all others, for 1.5 seconds at most.
+- If another program keeps the plugins' database locked, the first results of a search can come 2 seconds late.
 - A page that sends a large card all the time keeps a processor core busy. The updates per second need a limit.
 - A plugin's page that computes on while the window is hidden should be noticed. The last limit is an hour of processor time.
 - After a login with a very large shader the background stays empty until it is compiled, 3 to 4 seconds. One of ours should stand in after one
   second, but it has to wait for the same driver.
-- The window takes 10 to 20 MB more in the tests with pictures and large pages than two versions ago. The cause is unknown.
+- The window takes 10 to 20 MB more in the tests with pictures and large pages than in `drop-4`. The cause is unknown.
 
 **Safety**
 - The size of a shader is estimated too low for some functions (`smoothstep`, `normalize`, `mod`, `atan`, division of whole numbers). Only the
   trial, with its 1 GB and 20 seconds, stops those.
 - A shader that is light at first and heavy later is stopped only after four slow pictures. One that takes more than a second should be enough.
 - A hard crash can write memory with typed text to the disk, if the system keeps such dumps. The fix is written, but never built or run.
+- A reset of the graphics card while nothing is drawn, for example with a photo or without a monitor, is blamed on the next wallpaper that is chosen.
+- If a harmful wallpaper runs on one monitor while a harmless one is being compiled for the other, the harmless one is blamed first.
+- On a graphics card that can't even draw `contour`, which stands in for the others, the chosen wallpaper gets the blame first.
+- No test simulates a reset of the graphics card, only the rule behind it is tested. A real reset was never tried.
 - `plugin` should say why it paused a plugin, also after a restart.
 - `find` also reads a folder of the same disk that is mounted below a chosen one. And a few kinds of programs (`.msix`, `.class`, `.pyc`) still open
   with their usual app.
@@ -285,6 +290,10 @@ As of 2026-12-25. Nothing here stops daily use.
 - `find` shows folders with the icon of a file, and a single letter takes 0.15 s with 200,000 names.
 - A plugin's timer still runs twice when the same user has a launcher in two sessions and both wake in the same second. A run is only noted at its
   end: noted at its start, one that is cut off by switching the computer off would be skipped.
+- When the window is shown, hidden and shown again at once on a busy processor, a click can get lost. In the test that provokes it, `drop-5` lost 31
+  of 120 and `drop-7` 15 of 120.
+- The test `what_the_log_says_about_the_question` fails about once in a hundred runs on a busy computer: it can take the page of the weather for the
+  question. The launcher itself does nothing wrong there.
 - The open window keeps its size when the resolution or the scale of the monitor changes, until it is opened again.
 - A line from the history that is longer than the prompt shows its beginning. Its end, where the caret is, should be in sight.
 
