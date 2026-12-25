@@ -820,6 +820,9 @@ mod tests {
         run(&engine, "undo");
         assert_eq!(engine.config().glass, 0.14, "a slider is one step");
 
+        run(&engine, "settings changed");
+        let p = newest(&|p| p.cards.iter().any(|c| c.id == "none"));
+        assert!(matches!(&p.cards.last().unwrap().body, Body::Text(lines) if lines[0].0[0].text == "Nothing is changed here."));
         run(&engine, "config results 7");
         run(&engine, "settings changed");
         let only = newest(&|p| field(p, "results").is_some());
@@ -860,6 +863,9 @@ mod tests {
         submit(&p, "new search", &[("search", "gh"), ("address", "https://a.example/?q=%s")]);
         let p = newest(&|p| rows(p, "searches").iter().any(|r| r.id == "gh"));
         assert_eq!(rows(&p, "changed searches").len(), 1);
+        run(&engine, "settings changed");
+        let p = newest(&|p| rows(p, "changed searches").len() == 1);
+        assert!(rows(&p, "searches").is_empty());
         press(&p, "searches", "yt");
         press(&p, "searches", "gh");
         newest(&|p| rows(p, "searches").len() == 2);
