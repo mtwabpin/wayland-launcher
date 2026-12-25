@@ -88,6 +88,8 @@ struct Run {
     refused: Option<(String, String)>,
     /// Goes to the store when the run is done: see `rss.fresh`.
     seen: Vec<(String, Value)>,
+    /// What it asked for and this launcher doesn't have.
+    lacks: Vec<String>,
 }
 
 /// A page as the plugin described it.
@@ -99,11 +101,12 @@ struct Shown {
     notice: String,
     /// When a widget with `refresh` runs again.
     next: Option<f64>,
+    lacks: Vec<String>,
 }
 impl Shown {
     fn new(what: Value, widget: bool) -> Shown {
         let next = number(&what["refresh"]).filter(|_| widget).map(|s| clock::now() + s.clamp(10.0, 3600.0));
-        Shown { what, widget, turned: BTreeSet::new(), notice: String::new(), next }
+        Shown { what, widget, turned: BTreeSet::new(), notice: String::new(), next, lacks: vec![] }
     }
 }
 
@@ -255,6 +258,13 @@ impl Engine {
         let (said, live) = result.inspect_err(|_| drop(s.log.flush()))?;
         if let Some(said) = said.filter(|_| given.event["name"] != "widget") {
             s.log.add(Entry::new(said, ""));
+        }
+        // A run that nobody waits for says nothing about it. `plugin info` does.
+        let lacks = std::mem::take(&mut s.run.lacks);
+        if let Some(page) = &mut s.run.shown {
+            page.lacks = lacks;
+        } else if !lacks.is_empty() && given.event.is_null() {
+            s.log.add(Entry { blocks: vec![("text", vec![lacks.join("\n").into(), "dim".into()])], ..Entry::default() });
         }
         s.log.flush().map_err(Fault::Error)?;
         for (key, seen) in std::mem::take(&mut s.run.seen) {
@@ -430,6 +440,7 @@ impl Engine {
     fn open_screen(&self) -> Result<(), Fault> {
         let open = self.on("start", vec![])?;
         let mut s = self.state.borrow_mut();
+        s.log.flush().map_err(Fault::Error)?;
         let Some(screen) = s.screen.as_mut().filter(|_| open) else { return Ok(()) };
         screen.open = true;
         let mut page = json!({
@@ -455,6 +466,8 @@ impl Engine {
     }
 
     fn on_screen(&self, name: &str, args: &[Value]) -> Result<(), Fault> {
+        // Each event has an entry of its own in the log, if it writes at all.
+        self.state.borrow_mut().log = Log::default();
         let get = |i: usize| args.get(i).unwrap_or(&Value::Null);
         let stay = match name {
             "tick" => {
@@ -480,7 +493,7 @@ impl Engine {
             "closed" => {
                 let _ = self.on("stop", vec![]);
                 self.live.take();
-                return Ok(());
+                return self.state.borrow_mut().log.flush().map_err(Fault::Error);
             }
             _ => true,
         };
@@ -490,6 +503,7 @@ impl Engine {
             drop(s);
             let _ = self.on("stop", vec![]);
             self.live.take();
+            self.state.borrow_mut().log.flush().map_err(Fault::Error)?;
             return host("page.close", vec![]).map(drop).map_err(Fault::Error);
         }
         let Some(screen) = &s.screen else { return Ok(()) };
@@ -515,6 +529,9 @@ impl State {
                 view.put("", json!({ "text": page.notice, "tone": "accent" }));
                 // What the tap did is read first.
                 view.cards.rotate_right(1);
+            }
+            if !page.lacks.is_empty() {
+                view.put("", json!({ "text": page.lacks.join("\n"), "tone": "dim" }));
             }
             if self.pages.len() > 1 {
                 view.button(Action { what: What::Back, label: "Back".into(), form: None, danger: false, above: false }, "normal");

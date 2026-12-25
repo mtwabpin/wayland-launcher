@@ -242,8 +242,15 @@ impl View {
             "clock" => self.clocks(&title, c, around)?,
             "agenda" => self.agenda(&title, c, around.now),
             "image" => {
-                let rows = vec![json!({ "title": line(&c["alt"]), "subtitle": line(&c["caption"]), "note": "Open the picture" })];
-                self.rows(&title, vec![(rows, action(&json!({ "url": c["image"] })))], "");
+                // The launcher gets it, only from a website of `@connects`.
+                let (address, caption) = (text(&c["image"]), line(&c["caption"]));
+                if !address.starts_with("https://") {
+                    return Err("image must be an https address".into());
+                }
+                self.put(&title, json!({ "image": address }));
+                if !caption.is_empty() {
+                    self.put("", json!({ "text": caption, "tone": "dim" }));
+                }
             }
             "versus" => self.versus(&title, c),
             "sky" => self.sky(&title, c, around.now),
@@ -867,6 +874,8 @@ impl View {
                 all.push(("table", vec![c["head"].clone(), c["table"].clone()]));
             } else if !c["progress"].is_null() {
                 all.push(("progress", vec![c["progress"].clone(), c["label"].clone()]));
+            } else if !c["image"].is_null() {
+                all.push(("text", vec![json!([{ "text": c["image"], "tone": "dim" }])]));
             } else if !c["stat"].is_null() {
                 all.push(("text", vec![json!([{ "text": c["stat"], "bold": true }, format!("  {}", line(&c["label"]))])]));
             } else if let Some(series) = c["series"].as_array() {

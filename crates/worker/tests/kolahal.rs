@@ -2,7 +2,7 @@
 mod common;
 use common::{Launcher, Web, folder};
 use launcher_core::page::Body;
-use launcher_core::{Action, Block, Entry, Event, Page, PageEvent, State};
+use launcher_core::{Action, Block, Due, DueKind, Entry, Event, Page, PageEvent, Provider, State};
 use launcher_plugins::Http;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -20,6 +20,45 @@ fn install_as(l: &Launcher, id: &str, name: &str, source: &str) {
     std::fs::write(folder.join(name), source).unwrap();
     l.run("plugin reload");
 }
+/// The other parts of the launcher, with an invented day.
+struct Desk;
+impl Provider for Desk {
+    fn id(&self) -> &str {
+        "desk"
+    }
+    fn answer(&self, what: &str, _: &Value) -> Option<Result<Value, String>> {
+        let in_hours = |h: u64| now() + h * 3600;
+        Some(Ok(match what {
+            "reminders" => json!([
+                { "id": "late-1", "text": "Call Ada", "at": in_hours(5) },
+                { "id": "8", "text": "Take out the bins", "at": in_hours(2), "repeats": "every week" },
+            ]),
+            "reminders.add" => "9".into(),
+            "device.battery" => json!({ "level": 64, "charging": false }),
+            "device.network" => json!({ "online": true, "metered": false }),
+            _ => return None,
+        }))
+    }
+    fn due(&self, _: i64, _: i64) -> Vec<Due> {
+        let event = |id: &str, title: &str, hours: u64, whole_day| Due {
+            id: id.into(),
+            title: title.into(),
+            kind: DueKind::Event,
+            from: (now() + hours * 3600) as i64 * 1000,
+            to: Some((now() + (hours + 1) * 3600) as i64 * 1000),
+            whole_day,
+            note: "Room 4".into(),
+            source: "Work".into(),
+            provider: String::new(),
+            action: None,
+        };
+        vec![event("a", "Meeting", 0, false), event("b", "Fair", 0, true), event("c", "Far away", 24 * 5, false)]
+    }
+}
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
 fn allowed(name: &str, source: &str, http: Http) -> Launcher {
     let l = Launcher::new(folder(), http);
     install(&l, name, source);
@@ -391,20 +430,59 @@ fn a_run_can_not_go_on_or_grow_for_ever() {
     }
 }
 
+/// The user's own lists come with the numbers, the order and the fields that Kolahal's plugins expect.
+#[test]
+fn the_lists_of_the_user() {
+    let l = Launcher::among(vec![Arc::new(Desk)], folder(), Http::default());
+    let source = "-- @title Day\n-- @uses todos, notes, reminders, calendar, feeds, add\n
+local id = todos.add('Buy tea', { due = os.time(), allDay = true, tags = { 'home' } })
+todos.add('Later')
+todos.add('First', { pinned = true, description = 'or second' })
+notes.add('text', { title = 'Title' })
+notes.add('top', { pinned = true })
+log('added', math.type(math.floor(id)) .. ' ' .. math.floor(reminders.add('Tea', os.time() + 60)))
+log('ticked', tostring(todos.setDone(tostring(math.floor(id)), true)) .. ' ' .. tostring(todos.setDone(id, true)) .. ' ' .. tostring(todos.setDone(999, true)))
+for _, t in ipairs(todos.list()) do log('todo', t.text .. ' ' .. tostring(t.done) .. ' ' .. tostring(t.allDay) .. ' ' .. #t.tags) end
+for _, n in ipairs(notes.list()) do log('note', n.text:gsub('\\n', '/') .. ' ' .. math.floor(os.time() - n.created) // 60) end
+for _, r in ipairs(reminders.list()) do log('reminder', r.text .. ' ' .. tostring(r.repeats) .. ' ' .. math.floor(r.id) % 1) end
+for _, e in ipairs(calendar.events()) do log('event', e.title .. ' ' .. tostring(e.allDay) .. ' ' .. tostring(e.ends > e.starts)) end
+log('unread', #feeds.unread())
+log('battery', device.battery().level .. ' ' .. device.network())";
+    install(&l, "day.lua", source);
+    let info = l.text("plugin info day");
+    assert!(info.contains("Your lists") && info.contains("All of this is private"), "{info}");
+    l.text("plugin allow day");
+    let text = l.text("day").replace('\n', " ").replace(".0", "");
+    for part in [
+        "added integer 9",
+        "ticked true false false",
+        "todo First – or second false nil 0 todo Later false nil 0 todo Buy tea true true 1",
+        "note top 0 note Title/text 0",
+        "reminder Take out the bins every week 0 reminder Call Ada nil 0",
+        "event Fair true true event Meeting false true",
+        "unread 0",
+        "battery 64 eth",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("Far away"), "{text}");
+}
+
 /// A screen of characters: `start`, frames, keys and the end.
 #[test]
 fn a_screen_of_its_own() {
     for (name, source) in [
         (
             "rain.lua",
-            "-- @title Rain\n-- @uses tty\nlocal n = 0\ntty.screen { fps = 20, start = function(g) g:put(1, 0, 'hello', 'accent') end,\n  frame = function(g, t, dt) n = n + 1 g.put(0, 1, 'frame ' .. (n > 2 and 'more' or n), { color = 'good', bold = true }) end,\n  key = function(k) if k == 'q' then return false end end, stop = function() store.set('end', 'yes') end }",
+            "-- @title Rain\n-- @uses tty\nlocal n = 0\ntty.screen { fps = 20, start = function(g) g:put(1, 0, 'hello', 'accent') end,\n  frame = function(g, t, dt) n = n + 1 g.put(0, 1, 'frame ' .. (n > 2 and 'more' or n), { color = 'good', bold = true }) end,\n  key = function(k) log('key ' .. k) if k == 'q' then return false end end, stop = function() store.set('end', 'yes') end }",
         ),
         (
             "rain.js",
-            "// @title Rain\n// @uses tty\ntty.screen({ fps: 20, n: 0, start(g) { g.put(1, 0, 'hello', 'accent') },\n  frame(g, t, dt) { this.n++; g.put(0, 1, 'frame ' + (this.n > 2 ? 'more' : this.n), { color: 'good', bold: true }) },\n  key(k) { return k !== 'q' }, stop() { store.set('end', 'yes') } });",
+            "// @title Rain\n// @uses tty\ntty.screen({ fps: 20, n: 0, start(g) { g.put(1, 0, 'hello', 'accent') },\n  frame(g, t, dt) { this.n++; g.put(0, 1, 'frame ' + (this.n > 2 ? 'more' : this.n), { color: 'good', bold: true }) },\n  key(k) { log('key ' + k); return k !== 'q' }, stop() { store.set('end', 'yes') } });",
         ),
     ] {
         let l = allowed(name, source, Http::default());
+        l.engine.opened(); // No frames while nobody sees them.
         l.engine.submit("rain").unwrap();
         let p = page(&l);
         assert_eq!((p.title.as_str(), words(&p)[1].trim_end()), ("Rain", " hello"), "{name}");
@@ -412,7 +490,15 @@ fn a_screen_of_its_own() {
             Event::Card { card, .. } => matches!(&card.body, Body::Grid(g) if g[1].text().starts_with("frame more")).then_some(()),
             _ => None,
         });
-        l.engine.page_event(&p, PageEvent::Key("q".into()));
+        // What it writes meanwhile goes to an entry for each event, and the page stays as it is.
+        for key in ["x", "q"] {
+            l.engine.page_event(&p, PageEvent::Key(key.into()));
+            l.wait(|e| match e {
+                Event::Page(p) => panic!("{name}: {:?}", words(p)),
+                Event::Entry(e) => (e.text() == format!("key {key}")).then_some(()),
+                _ => None,
+            });
+        }
         l.wait(|e| matches!(e, Event::ClosePage { .. }).then_some(()));
     }
 }
@@ -542,7 +628,9 @@ page.show({ title: "Card \u001b[2J " + i, cards: [cards[i]], buttons: Array(99).
             Ok(words) => {
                 assert!(words.len() < 3000 && words.iter().all(|w| !w.contains('\u{1b}') && !w.contains('\u{10F120}')), "{i}: {words:?}")
             }
-            Err(State::Failed(e)) => assert!(e.contains("card") || e.contains("zone") || e.contains("page"), "{i}: {e}"),
+            Err(State::Failed(e)) => {
+                assert!(["card", "zone", "page", "this is too large"].iter().any(|w| e.contains(w)), "{i}: {e}")
+            }
             _ => unreachable!(),
         }
         assert!(l.text("odd count").parse::<usize>().is_ok(), "{i}");
@@ -572,7 +660,8 @@ fn every_plugin_of_a_folder() {
     let mut names: Vec<String> = std::fs::read_dir(&from).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
     names.sort();
     for name in names.iter().filter(|n| only.is_empty() || only.split(',').any(|o| o == *n)) {
-        let l = Launcher::new(folder(), answering(answers.clone()));
+        let l = Launcher::among(vec![Arc::new(Desk)], folder(), answering(answers.clone()));
+        l.engine.opened();
         let from = Path::new(&from).join(name);
         let mut files = BTreeMap::new();
         for ending in ["lua", "js"] {
@@ -603,17 +692,18 @@ fn every_plugin_of_a_folder() {
     }
 }
 
-/// Does it, and prints what came of it.
+/// Does it, and prints what came of it. `{"wait": 3}`: what comes in 3 seconds, and the last picture of a page that moves.
 fn step(l: &Launcher, page: &mut Option<Page>, what: &Value) {
     let start = Instant::now();
     let line = what.as_str().map(|line| l.engine.submit(line).unwrap());
-    if line.is_none() {
+    let (wait, mut cards) = (what["wait"].as_u64(), (0, None));
+    if line.is_none() && wait.is_none() {
         let Some(p) = &*page else { return println!("NO PAGE") };
         let Some(event) = event(p, what) else { return println!("NOT ON THE PAGE") };
         l.engine.page_event(p, event);
     }
     // A line has an end. After a tap nothing says so when nothing happens.
-    let end = start + Duration::from_secs(if line.is_some() { 60 } else { 2 });
+    let end = start + Duration::from_secs(wait.unwrap_or(if line.is_some() { 60 } else { 2 }));
     while Instant::now() < end {
         let Ok(e) = l.events.try_recv() else {
             std::thread::sleep(Duration::from_millis(1));
@@ -624,7 +714,7 @@ fn step(l: &Launcher, page: &mut Option<Page>, what: &Value) {
             Event::Page(p) => {
                 println!("PAGE after {after:?}: {}", words(&p).join("\n  "));
                 *page = Some(Page::clone(&p));
-                if line.is_none() {
+                if line.is_none() && wait.is_none() {
                     return;
                 }
             }
@@ -638,9 +728,14 @@ fn step(l: &Launcher, page: &mut Option<Page>, what: &Value) {
                     return;
                 }
             }
+            Event::Card { card, .. } if wait.is_some() => cards = (cards.0 + 1, Some(card)),
             Event::Entry(_) | Event::Card { .. } | Event::Lines { .. } | Event::Config(_) | Event::Results { .. } => {}
             other => println!("{other:?}"),
         }
+    }
+    if let (n, Some(card)) = cards {
+        let last = Page { cards: vec![card], ..Page::default() };
+        println!("{n} new cards. The last one:{}", words(&last).join("\n  "));
     }
 }
 fn event(p: &Page, what: &Value) -> Option<PageEvent> {
@@ -707,7 +802,11 @@ fn answering(answers: Vec<(String, String)>) -> Http {
                 let found = answers.iter().find(|(part, _)| url.contains(&part.to_lowercase()) || url.contains(part.as_str()));
                 println!("  web: {} {url} {}", head.split(' ').next().unwrap_or_default(), if found.is_some() { "" } else { "NO ANSWER" });
                 let (status, text) = found.map_or(("404 Not Found", ""), |a| ("200 OK", a.1.as_str()));
-                let _ = write!(&stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+                // A picture is written as numbers.
+                let two = |s: &[u8]| u8::from_str_radix(std::str::from_utf8(s).ok()?, 16).ok();
+                let body = text.strip_prefix("hex:").map_or(text.into(), |h| h.as_bytes().chunks(2).filter_map(two).collect::<Vec<u8>>());
+                let _ = write!(&stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = (&stream).write_all(&body);
             });
         }
     });

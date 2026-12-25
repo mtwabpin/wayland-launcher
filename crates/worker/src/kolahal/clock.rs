@@ -56,6 +56,10 @@ pub fn parse_day(text: &str) -> Option<i64> {
     let tm = local(at, false)?;
     (parts.next().is_none() && (tm.tm_mon + 1, tm.tm_mday) == (m, d)).then_some(at)
 }
+/// The start of that day, here.
+pub fn midnight(at: i64) -> i64 {
+    parse_day(&iso(at)).unwrap_or(at)
+}
 pub fn iso(at: i64) -> String {
     local(at, false).map_or_else(String::new, |t| format!("{:04}-{:02}-{:02}", t.tm_year as i64 + 1900, t.tm_mon + 1, t.tm_mday))
 }

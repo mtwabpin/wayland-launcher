@@ -37,6 +37,18 @@ fn phone(name: &str) -> Option<&'static str> {
     })
 }
 
+/// What some of them give on a phone where they know nothing. Plugins handle that, so the rest of what they do still works, and a line under
+/// it says what is missing.
+fn nothing(name: &str, first: &Value) -> Option<Value> {
+    Some(match name {
+        "device.unlocks" if first.is_null() => 0.into(),
+        "device.unlocks" | "notifications.recent" | "apps.list" => json!([]),
+        "device.unlockLimit" | "device.work" => Value::Null,
+        _ if name.starts_with("usage.") => Value::Null,
+        _ => return None,
+    })
+}
+
 impl State {
     fn uses(&self, what: &str) -> bool {
         self.header.uses.iter().any(|u| u == what)
@@ -56,7 +68,12 @@ impl State {
         let said = |i: usize| some(get(i)).filter(|v| !v.is_object() && !v.is_array()).map(text);
         let must = |i: usize| said(i).ok_or_else(|| format!("{name}: argument {} must be text", i + 1));
         if let Some(why) = phone(name) {
-            return Err(format!("{name} doesn't work here: {why}"));
+            let line = format!("{name} doesn't work here: {why}");
+            let nothing = nothing(name, get(0)).ok_or_else(|| line.clone())?;
+            if !self.run.lacks.contains(&line) {
+                self.run.lacks.push(line);
+            }
+            return Ok(nothing);
         }
         match name {
             "log" | "md.log" => {
@@ -321,11 +338,16 @@ impl State {
                         other => return Err(format!("http.request: no field '{}'", plain(other))),
                     }
                 }
+                // Every request of this launcher has the same one, which a plugin can't change.
+                if let Some(headers) = ask.get_mut("headers").and_then(Value::as_object_mut) {
+                    headers.retain(|h, _| !h.eq_ignore_ascii_case("user-agent"));
+                }
                 ask.insert("url".into(), url(&o["url"])?.into());
                 let has = |h: &Value| h.as_object().is_some_and(|h| h.keys().any(|k| k.eq_ignore_ascii_case("content-type")));
                 let kind = some(&o["contentType"]).map(text).or_else(|| o["body"].is_string().then(|| "text/plain; charset=utf-8".into()));
                 if let Some(kind) = kind.filter(|_| !has(&o["headers"])) {
                     let mut headers = o["headers"].as_object().cloned().unwrap_or_default();
+                    headers.retain(|h, _| !h.eq_ignore_ascii_case("user-agent"));
                     headers.insert("Content-Type".into(), kind.into());
                     ask.insert("headers".into(), headers.into());
                 }
@@ -489,11 +511,21 @@ fn files(what: &str, args: &[Value]) -> Answer {
     }
 }
 
+/// Kolahal's entries have numbers, and plugins count on it: `math.floor(t.id)`. Those of our own lists end with one, `todo/000000000012`.
+fn number_of(id: &Value) -> Value {
+    let id = text(id);
+    let end = id.rsplit('/').next().unwrap_or_default();
+    // Others are only told apart by it. 48 bits fit into a number of JavaScript.
+    end.parse::<u64>().ok().filter(|n| *n < 1 << 48).unwrap_or_else(|| hash(&id) >> 16).into()
+}
+
 /// The user's own lists, as this launcher keeps them.
 fn lists(space: &str, what: &str, args: &[Value]) -> Answer {
     let get = |i: usize| args.get(i).unwrap_or(&Value::Null);
-    let most = || number(get(0)).map(|n| (n as i64).into()).into_iter().collect::<Vec<Value>>();
-    let each = |all: Value, one: &dyn Fn(&Value) -> Value| -> Value { items(&all).iter().map(one).collect() };
+    let most = |usual: f64, most: f64| Value::from(number(get(0)).unwrap_or(usual).clamp(1.0, most) as i64);
+    let all = |name: &str, args: Vec<Value>, one: &dyn Fn(&Value) -> Value| -> Result<Vec<Value>, String> {
+        Ok(items(&host(name, args)?).iter().map(one).collect())
+    };
     match (space, what) {
         ("todos", "list") => {
             let day = |t: &Value| t["due"].as_str().and_then(clock::parse_day);
@@ -503,44 +535,88 @@ fn lists(space: &str, what: &str, args: &[Value]) -> Answer {
                     .and_then(|a| a.split_once(':'))
                     .and_then(|(h, m)| Some(h.parse::<i64>().ok()? * 3600 + m.parse::<i64>().ok()? * 60));
                 json!({
-                    "id": t["id"], "text": t["text"], "done": t["done"], "pinned": t["pin"], "tags": t["tags"], "description": null,
+                    "id": number_of(&t["id"]), "text": t["text"], "done": !t["done"].is_null() && t["done"] != false, "pinned": t["pin"] == true,
+                    "tags": t["tags"], "description": null, "when": t["done"],
                     "due": day(t).map(|d| d + at.unwrap_or(0)), "allDay": day(t).map(|_| at.is_none()),
                 })
             };
-            Ok(each(host("lists.todos", vec![])?, &one))
+            let mut all = all("lists.todos", vec![], &one)?;
+            // The open ones first, by day, and of the done ones the last first.
+            let place = |t: &Value| {
+                let (done, last) = (t["done"] == true, -t["when"].as_i64().unwrap_or(0));
+                if done { (true, false, last) } else { (false, t["pinned"] != true, t["due"].as_i64().unwrap_or(i64::MAX)) }
+            };
+            all.sort_by_key(place);
+            all.truncate(200);
+            all.iter_mut().filter_map(Value::as_object_mut).for_each(|t| drop(t.remove("when")));
+            Ok(all.into())
         }
-        ("todos", "setDone") => host("lists.done", vec![get(0).clone(), (*get(1) != false).into()]),
+        ("todos", "setDone") => {
+            let id = number(get(0))
+                .filter(|n| n.fract() == 0.0 && (0.0..1e12).contains(n))
+                .ok_or("todos.setDone: argument 1 must be the id of a todo")?;
+            let done = get(1).as_bool().ok_or("todos.setDone: argument 2 must be true or false")?;
+            host("lists.done", vec![format!("todo/{:012}", id as u64).into(), done.into()])
+        }
         ("notes", "list") => {
-            let one = |n: &Value| json!({ "id": n["id"], "text": n["text"], "changed": n["changed"], "pinned": n["pin"] });
-            Ok(each(host("lists.notes", most())?, &one))
+            let one =
+                |n: &Value| json!({ "id": number_of(&n["id"]), "text": n["text"], "created": n["changed"], "pinned": n["pin"] == true });
+            let mut all = all("lists.notes", vec![most(10.0, 50.0)], &one)?;
+            all.sort_by_key(|n| n["pinned"] != true);
+            Ok(all.into())
         }
         ("reminders", "list") => {
-            let one = |r: &Value| json!({ "id": r["id"], "text": r["text"], "at": r["at"], "repeats": r["repeats"] });
-            Ok(each(host("lists.reminders", vec![])?, &one))
+            let one = |r: &Value| json!({ "id": number_of(&r["id"]), "text": r["text"], "at": r["at"], "repeats": r["repeats"] });
+            let mut all = all("lists.reminders", vec![], &one)?;
+            all.sort_by_key(|r| r["at"].as_f64().map_or(i64::MAX, |at| at as i64));
+            all.truncate(200);
+            Ok(all.into())
         }
         ("calendar", "events") => {
+            let days = most(3.0, 30.0);
+            let today = clock::midnight(clock::now() as i64);
+            // One is only today, not the next 24 hours.
+            let end = clock::midnight(today + days.as_i64().unwrap_or(1) * 86400 + 43200);
             let one = |e: &Value| {
-                let mut all = json!({ "id": e["id"], "title": e["title"], "starts": e["from"], "ends": e["to"], "allDay": e["whole_day"] });
-                (all["where"], all["calendar"]) = (e["note"].clone(), e["source"].clone());
-                all
+                let whole = |v: &Value| v.as_f64().map(|t| t as i64);
+                let from = whole(&e["from"]).unwrap_or(0);
+                json!({
+                    "id": number_of(&e["id"]), "title": e["title"], "starts": if e["whole_day"] == true { from.max(today) } else { from },
+                    "ends": whole(&e["to"]).unwrap_or(from), "allDay": e["whole_day"] == true, "where": e["note"], "calendar": e["source"],
+                })
             };
-            Ok(each(host("lists.events", most())?, &one))
+            let mut all = all("lists.events", vec![days.clone()], &one)?;
+            let starts = |e: &Value| e["starts"].as_i64().unwrap_or(0);
+            all.retain(|e| starts(e) < end);
+            all.sort_by_key(|e| (clock::midnight(starts(e)), e["allDay"] != true, starts(e)));
+            all.truncate(100);
+            Ok(all.into())
         }
         ("feeds", "unread") => {
             let one = |a: &Value| {
                 let summary: String = text(&a["text"]).chars().take(SUMMARY).collect();
-                json!({ "id": a["id"], "feed": a["feed"], "title": a["title"], "link": a["link"], "time": a["date"], "summary": summary })
+                let date = number(&a["date"]).map(|d| clock::iso(d as i64));
+                json!({
+                    "id": a["id"], "feed": a["feed"], "title": a["title"], "link": a["link"], "time": a["date"], "date": date,
+                    "summary": Some(summary).filter(|s| !s.is_empty()),
+                })
             };
-            Ok(each(host("lists.unread", most())?, &one))
+            Ok(all("lists.unread", vec![most(10.0, 50.0)], &one)?.into())
         }
         (_, "add") => {
-            let mut item = json!({ "text": text(get(0)) });
-            let more = if space == "reminders" {
-                item["at"] = get(1).clone();
-                get(2)
-            } else {
-                get(1)
-            };
+            let mut said = text(get(0));
+            let more = if space == "reminders" { get(2) } else { get(1) };
+            // Our todos have one line, and a note's title is its first one.
+            if let Some(description) = some(&more["description"]).filter(|_| space == "todos") {
+                said = format!("{said} – {}", text(description).lines().collect::<Vec<_>>().join(" "));
+            }
+            if let Some(title) = some(&more["title"]).filter(|_| space == "notes") {
+                said = format!("{}\n{said}", text(title));
+            }
+            let mut item = json!({ "text": said });
+            if space == "reminders" {
+                item["at"] = moment("reminders.add", get(1))?.into();
+            }
             for (theirs, ours) in [("tags", "tags"), ("pinned", "pin"), ("repeats", "repeats")] {
                 if let Some(v) = some(&more[theirs]) {
                     item[ours] = v.clone();
@@ -552,7 +628,7 @@ fn lists(space: &str, what: &str, args: &[Value]) -> Answer {
                     item["at"] = clock::clock(due).into();
                 }
             }
-            host("lists.add", vec![space.trim_end_matches('s').into(), item])
+            Ok(number_of(&host("lists.add", vec![space.trim_end_matches('s').into(), item])?))
         }
         _ => Err(format!("there is no {space}.{what}")),
     }

@@ -87,12 +87,10 @@ impl Form {
     pub fn view(&self, typed: &Value, problems: &[(String, String)]) -> View {
         let mut view = View { title: self.title.clone(), ..View::default() };
         let about = |name: &str| problems.iter().find(|p| p.0 == name).map(|p| p.1.as_str());
-        let named = |p: &&(String, String)| match self.fields.iter().find(|f| f.name == p.0) {
-            Some(f) => format!("{}: {}", f.label, p.1),
-            None => p.1.clone(),
-        };
-        if !problems.is_empty() {
-            let said: Vec<String> = problems.iter().take(8).map(|p| named(&p)).collect();
+        // One that belongs to a field is shown there. A form that is only a list of choices has no place for it.
+        let other = problems.iter().filter(|p| self.quick().is_some() || !self.fields.iter().any(|f| f.name == p.0));
+        let said: Vec<&str> = other.take(8).map(|p| p.1.as_str()).collect();
+        if !said.is_empty() {
             view.put("", json!({ "text": said.join("\n"), "tone": "error" }));
         }
         if let Some(all) = self.quick() {
@@ -181,7 +179,6 @@ impl Field {
     fn show(&self, typed: Option<&Value>, problem: Option<&str>) -> Value {
         let start = typed.unwrap_or(&self.start);
         let mut help = vec![];
-        help.extend(problem.map(String::from));
         let mut field = match &self.kind {
             Kind::Switch => json!({ "switch": *start == true }),
             Kind::Choice(all) => {
@@ -216,6 +213,7 @@ impl Field {
         field["id"] = self.name.as_str().into();
         field["label"] = self.label.as_str().into();
         field["help"] = help.join(" · ").into();
+        field["warn"] = problem.into();
         field
     }
     fn label_of(&self, v: &Value) -> String {
@@ -365,12 +363,11 @@ mod tests {
             json!([{ "name": "what", "kind": "text", "label": "What" }, { "name": "n", "kind": "number", "unit": "kg", "optional": true }]),
         );
         let view = f.view(&json!({ "what": "Tea" }), &[("what".into(), "Already in the list".into())]);
-        assert_eq!(view.cards[0]["text"], "What: Already in the list");
-        let fields = &view.cards[1]["form"];
-        assert_eq!(
-            (&fields[0]["text"], &fields[0]["help"], &fields[1]["help"]),
-            (&json!("Tea"), &json!("Already in the list"), &json!("kg · Optional"))
-        );
+        let fields = &view.cards[0]["form"];
+        assert_eq!((&fields[0]["text"], &fields[0]["warn"]), (&json!("Tea"), &json!("Already in the list")));
+        assert_eq!((&fields[1]["help"], &fields[1]["warn"]), (&json!("kg · Optional"), &json!(null)));
+        // One about the whole form comes first.
+        assert_eq!(f.view(&json!({}), &[(String::new(), "Too late".into())]).cards[0]["text"], "Too late");
         assert_eq!(view.buttons.len(), 1);
         // One choice alone is a list, and none at all a question.
         let mood = form(json!([{ "name": "mood", "kind": "choice", "choices": ["good", "bad"] }]));
