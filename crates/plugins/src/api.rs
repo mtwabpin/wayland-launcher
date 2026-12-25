@@ -309,7 +309,11 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
             };
             request.timeout = request.timeout.min(run.left());
             let host = run.host.clone();
-            let answer = match run.slowly(move || host.http.fetch(&rules, &request))? {
+            let strict = !secret.is_empty();
+            let fetch = move || {
+                if strict { host.http.fetch_bytes(&rules, &request).and_then(keys::readable) } else { host.http.fetch(&rules, &request) }
+            };
+            let answer = match run.slowly(fetch)? {
                 Ok(a) => a,
                 Err(e) => {
                     run.used.offline |= !e.starts_with("not allowed");

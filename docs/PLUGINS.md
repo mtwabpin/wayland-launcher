@@ -119,8 +119,12 @@ place, and so does `throw "There is no such city"` in JavaScript, where `e.messa
 **Keys.** `secrets.get("api-key")` never returns the key itself but a text that stands for it, another one in each run. Put it into the value of a
 header, into `query` or into `auth`, as you would do with the key: `{ headers = { Authorization = "Bearer " .. key } }`. The launcher puts the key in
 its place when it sends the request to `host`. Such a request goes nowhere else, also not after a redirect, and a key in the path, the body or
-a request to another site is an error. If the site repeats the key in its answer, the launcher takes it out again. This helps against accidents
-and against a plugin that somebody tricks. It can't help against a site that gives the key away on purpose, or sends it back in a form that nobody expects, such as backwards, in capital letters or with line breaks. When `host` changes, the user has to
+a request to another site is an error. What is promised is only this: the plugin doesn't get the key from the launcher, and if the site repeats it,
+the usual forms are taken out of the answer. These are the key as it is, in capital or small letters, each letter as in JSON, in an address or in HTML,
+in any mixture, and the whole key in hex or base64. A site that sends it back in another form, such as backwards, cut off or with line breaks, could
+give it to the plugin. So a key goes only to the site that it is for. Because of that a request with a key can't have headers that change the form of
+the answer (`Accept-Charset`, `Accept-Encoding`, `Range`, or `charset` in a value), and its answer has to be text in UTF-8. A key with fewer than 8
+letters is too short for all this: the plugin could find it out by trying, and answers lose whatever only looks like it. The user is told so. When `host` changes, the user has to
 agree again and type the key again. A plugin on a timer gets an error while the keyring is locked: nobody is asked for a password out of nowhere.
 
 **Rows** in `out.list` and search results: `title`, `subtitle`, and one of `run = { "command", "argument" }` (its own commands), `copy`, `open` or
