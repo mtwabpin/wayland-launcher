@@ -430,6 +430,13 @@ fn a_run_can_not_go_on_or_grow_for_ever() {
     }
 }
 
+/// On some computers asking for the time is a system call. See `the_time` in hostile.rs.
+#[test]
+fn dates_in_javascript() {
+    let source = "// @title When\nlog(`${new Date(2026, 11, 24, 18, 30).getHours()} ${Date.now() > 1.7e12} ${fmt.day(Date.now() / 1000)}`)";
+    assert_eq!(allowed("when.js", source, Http::default()).text("when"), "18 true Today");
+}
+
 /// The user's own lists come with the numbers, the order and the fields that Kolahal's plugins expect.
 #[test]
 fn the_lists_of_the_user() {

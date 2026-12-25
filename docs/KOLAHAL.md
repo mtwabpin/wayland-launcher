@@ -18,18 +18,28 @@ in Kolahal's guide. This page says what is different here.
   `event`. A tap that shows no new page writes its first line above the page.
 - **Widgets** are pages: `gui habits` opens the widget when a plugin has no page. There is no place where several of them stay.
 - **Cards** are made of the ones that this launcher has: a sky card is its times and a line, a versus card is a table. A deck shows its other side
-  after Enter. A card with a web page (`web`) or a shader only shows its words.
+  after Enter. A picture comes from the websites of `@connects`. A card with a web page (`web`) or a shader only shows its words.
+- **Keys** (`@secret`) are typed on a page of the launcher (`plugin secret gemini`) and stay in your keyring. The plugin gets a text that stands
+  for the key, and the launcher puts the key into the request, only for the website that the header names.
+- **Your lists** (`@uses todos`, `notes`, `reminders`, `calendar`, `feeds`, `add`) are one permission here: who may read one may read all.
 - **`tty.screen`** gets a grid of 80 × 25 characters and every key but Escape.
 - **Limits** are those of every plugin: 5 seconds of processor time for a run, 64 MB, 50 requests, 20,000 lines.
 
 ## What isn't here
-A plugin that uses one of these still loads. The function stops the run with a line that says why, unless there is something better below.
+A plugin that uses one of these still loads, and `plugin info` names what is missing. The plugin gets what it would get on a phone that doesn't
+let it, and goes on. A line under what it shows says so:
 
 | | |
 | --- | --- |
-| `usage.*`, `device.unlocks`, `notifications.*`, `apps.*` | The launcher doesn't tell plugins what you do on this computer |
-| `device.work`, `device.dnd`, `termux.*`, `wallpaper.*`, `backup.*` | A computer has no such thing, or plugins may not change it |
-| `clipboard.get` | Gives nothing, as on a phone while another app is open |
-| `shader.play`, `shader.redraw`, `shader.picture` | Do nothing. The plugin goes on |
+| `usage.*`, `notifications.recent`, `apps.list` | Nothing. The launcher doesn't tell plugins what you do on this computer |
+| `device.unlocks`, `device.unlockLimit`, `device.work` | 0 and nothing. A computer has no such thing |
+| `clipboard.get` | Nothing, as on a phone while another app is open |
+| `shader.play`, `shader.redraw`, `shader.picture` | Nothing, without a line |
+
+These stop the run with a line that says why:
+
+| | |
+| --- | --- |
+| `device.dnd`, `device.setDnd`, `device.setWork`, `device.vpn`, `termux.*`, `wallpaper.*`, `backup.*` | Plugins may not see or change it |
 | `http.request` with `save` or `file`, `http.base64`, `files.delete`, `files.zip`, `db.export` | There are no files that last for one run |
-| `@on` with anything but `boot`, `@share`, `@web`, `@shaders` | Named in `plugin info` |
+| `@on` with anything but `boot`, `@share`, `@web`, `@shaders` | Named in `plugin info`. Nothing runs by itself |
