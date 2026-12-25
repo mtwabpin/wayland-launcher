@@ -106,7 +106,7 @@ fn text(e: rusqlite::Error) -> String {
     match e {
         rusqlite::Error::MultipleStatement => "one statement at a time".into(),
         rusqlite::Error::SqliteFailure(e, _) if e.code == ErrorCode::DiskFull => {
-            format!("the database is full: it may have {} MB", pages::MOST as usize * pages::SIZE >> 20)
+            format!("the database is full: it may have {} MB", (pages::MOST as usize * pages::SIZE) >> 20)
         }
         rusqlite::Error::SqliteFailure(e, _) if e.code == ErrorCode::OutOfMemory => "this needs too much memory".into(),
         rusqlite::Error::SqliteFailure(e, _) if e.code == ErrorCode::AuthorizationForStatementDenied => NOT_HERE.into(),
@@ -235,8 +235,9 @@ impl Base {
     /// Give the launcher what has changed, and the turn back. False: it wasn't the newest version any more, and now it is.
     fn write(&mut self) -> Result<bool, String> {
         let new = as_ours(|| self.db.serialize(MAIN_DB))?;
-        let same = |n: usize, page: &[u8]| self.saved.get(n * pages::SIZE..(n + 1) * pages::SIZE) == Some(page);
-        let changed: Vec<usize> = new.chunks_exact(pages::SIZE).enumerate().filter(|(n, page)| !same(*n, page)).map(|(n, _)| n).collect();
+        let same = |n: usize, page: &[u8; pages::SIZE]| self.saved.get(n * pages::SIZE..(n + 1) * pages::SIZE) == Some(&page[..]);
+        let changed: Vec<usize> =
+            new.as_chunks::<{ pages::SIZE }>().0.iter().enumerate().filter(|(n, page)| !same(*n, page)).map(|(n, _)| n).collect();
         if changed.is_empty() && new.len() == self.saved.len() {
             drop(new);
             return self.leave().map(|()| true);
@@ -252,7 +253,7 @@ impl Base {
         };
         let send = || {
             if changed.len() > pages::CHANGED {
-                return Err(format!("one change can write {} MB at most. Do it in several", pages::CHANGED * pages::SIZE >> 20));
+                return Err(format!("one change can write {} MB at most. Do it in several", (pages::CHANGED * pages::SIZE) >> 20));
             }
             let mut parts = changed.chunks(pages::TO_HOST).peekable();
             loop {

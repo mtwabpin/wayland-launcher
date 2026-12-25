@@ -328,13 +328,13 @@ fn off(loaded: &Loaded, commands: &[CommandInfo]) -> Card {
     let mut rows: Vec<Row> = commands
         .iter()
         .filter(|c| keys::word(&c.name) && !ALWAYS_ON.contains(&c.name.as_str()) && !off.contains(&c.name))
-        .map(|c| Row { id: c.name.clone(), title: c.name.clone(), subtitle: c.about.clone(), check: Some(true), ..Row::default() })
+        .map(|c| Row { id: c.name.clone(), title: c.name.clone(), subtitle: c.about.clone(), on: Some(true), ..Row::default() })
         .collect();
     rows.extend(off.iter().map(|name| Row {
         id: name.clone(),
         title: name.clone(),
         subtitle: "Off".into(),
-        check: Some(false),
+        on: Some(false),
         ..Row::default()
     }));
     rows.sort_by(|a, b| a.title.cmp(&b.title));
