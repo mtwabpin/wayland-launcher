@@ -47,6 +47,8 @@ struct State {
     /// None: nobody has asked for it yet, or it is being read for the first time.
     index: Option<Arc<Index>>,
     read: Option<Instant>,
+    /// Which folders these are. Kept, so that no letter has to wait for the disk.
+    folders: Option<Vec<PathBuf>>,
     /// Stops the reading that goes on now.
     reading: Option<Arc<AtomicBool>>,
     /// The prompt has a `find` in it, so what is found later must get there.
@@ -97,12 +99,16 @@ impl Inner {
             let read = move || {
                 // For this thread only. The disk serves it last, too.
                 let _ = rustix::process::setpriority_process(None, 19);
-                let index = Index::read(me.places.folders(chosen.as_deref()), &LIMITS, &mine);
+                let all = me.places.folders(chosen.as_deref());
+                // What somebody wrote down may be anywhere.
+                let (roots, far) = if chosen.is_some() { (all.clone(), vec![]) } else { me.places.near(all.clone()) };
+                let mut index = Index::read(roots, &LIMITS, &mine);
+                index.far = far;
                 let mut state = me.state();
                 if mine.load(Ordering::Relaxed) {
                     return; // The settings name other folders now.
                 }
-                (state.index, state.read, state.reading) = (Some(Arc::new(index)), Some(Instant::now()), None);
+                (state.index, state.read, state.reading, state.folders) = (Some(Arc::new(index)), Some(Instant::now()), None, Some(all));
                 let asked = state.asked;
                 drop(state);
                 if let Some(engine) = me.engine().filter(|_| asked) {
@@ -118,8 +124,9 @@ impl Inner {
     }
 
     fn folders(&self) -> Vec<PathBuf> {
-        let chosen = self.state().chosen.clone();
-        self.places.folders(chosen.as_deref())
+        let mut state = self.state();
+        let chosen = state.chosen.clone();
+        state.folders.get_or_insert_with(|| self.places.folders(chosen.as_deref())).clone()
     }
 
     /// Where `find` looks, and how to change that.
@@ -134,10 +141,14 @@ impl Inner {
             lines.push(Line::plain("“find” looks for names in these folders and everything below them, without what is hidden:"));
         }
         lines.extend(folders.iter().map(|f| {
-            let name = self.places.short(f);
-            if f.is_dir() { Line::plain(&format!("  {name}")) } else { dim(&format!("  {name} (not there)")) }
+            let name = title(self.places.short(f).as_bytes());
+            match &index {
+                Some(i) if i.far.contains(f) => Line::toned(&format!("  {name} (left out: it is on a network or on a disk that comes and goes. Write it down to search it)"), Tone::Warn),
+                Some(i) if !i.roots.contains(f) && !f.is_dir() => dim(&format!("  {name} (not there)")),
+                _ => Line::plain(&format!("  {name}")),
+            }
         }));
-        if let Some(index) = index {
+        if let Some(index) = &index {
             lines.push(dim(&format!("{} names, only in memory", index.entries.len())));
             if index.full {
                 lines.push(Line::toned(FULL, Tone::Warn));
@@ -200,7 +211,7 @@ impl Provider for Files {
             if let Some(stop) = state.reading.take() {
                 stop.store(true, Ordering::Relaxed);
             }
-            (state.chosen, state.index, state.read) = (config.files.folders.clone(), None, None);
+            (state.chosen, state.index, state.read, state.folders) = (config.files.folders.clone(), None, None, None);
         }
     }
 
@@ -214,18 +225,19 @@ impl Provider for Files {
         self.0.state().asked = wanted.is_some();
         let Some(text) = wanted else { return vec![] };
         let index = self.0.index();
-        let folders = || self.0.folders().iter().map(|f| title(self.0.places.short(f).as_bytes())).collect::<Vec<_>>().join(", ");
+        let names = |folders: &[PathBuf]| folders.iter().map(|f| title(self.0.places.short(f).as_bytes())).collect::<Vec<_>>().join(", ");
         let again = || Action::Fill(query.text.clone());
         if text.is_empty() {
-            let about = note("find", "Type a part of a name".into(), format!("Looks in {}. Enter: how to change that", folders()), SCORE, Action::Run(NAME.into()));
+            let about = note("find", "Type a part of a name".into(), format!("Looks in {}. Enter: how to change that", names(&self.0.folders())), SCORE, Action::Run(NAME.into()));
             return vec![about];
         }
         let Some(index) = index else {
-            return vec![note("find:reading", "Reading the names of your files…".into(), folders(), SCORE, again())];
+            return vec![note("find:reading", "Reading the names of your files…".into(), names(&self.0.folders()), SCORE, again())];
         };
         let mut items = self.0.found(&index, text, query);
         if items.is_empty() {
-            items.push(note("find:none", "No file or folder has this in its name".into(), format!("Looked in {}", folders()), SCORE, Action::Run(NAME.into())));
+            let looked = if index.roots.is_empty() { "There was no folder to look in. Enter: why".into() } else { format!("Looked in {}", names(&index.roots)) };
+            items.push(note("find:none", "No file or folder has this in its name".into(), looked, SCORE, Action::Run(NAME.into())));
         }
         if index.full {
             items.push(note("find:full", "Some names are missing".into(), FULL.into(), SCORE - MOST as i32 - 1, Action::Run(NAME.into())));
@@ -349,7 +361,7 @@ mod tests {
             let find = |text: &str| files.search(&Query::new(text)).remove(0);
             let go = |action: &Action| {
                 let Action::Activate(data) = action else { panic!("{action:?}") };
-                assert_eq!(files.activate(data, &Activation { token: Some("t".into()) }), Ok(After::Hide));
+                assert_eq!(files.activate(data, &Activation { token: Some("t".into()), ..Activation::default() }), Ok(After::Hide));
                 told.recv().unwrap()
             };
             let names = |item: &Item| item.more.iter().map(|m| m.0.clone()).collect::<Vec<_>>();
@@ -406,6 +418,21 @@ mod tests {
         }
     }
 
+    /// An ordinary command, whose line is saved.
+    struct Say;
+    impl Provider for Say {
+        fn id(&self) -> &str {
+            "say"
+        }
+        fn commands(&self) -> Vec<CommandInfo> {
+            vec![CommandInfo { name: "say".into(), usage: String::new(), about: String::new() }]
+        }
+        fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
+            out.text(&call.rest);
+            Ok(())
+        }
+    }
+
     /// With the engine and a log on the disk. Afterwards no file there has a name in it.
     #[test]
     fn names_never_reach_the_disk() {
@@ -415,7 +442,7 @@ mod tests {
         let aliases = [("f".to_string(), "find".to_string())].into();
         let (store, _) = Database::open(&t.path("state"));
         let store = Arc::new(store);
-        let (engine, events) = Engine::new(Config { aliases, ..Config::default() }, store.clone(), vec![files.clone()]);
+        let (engine, events) = Engine::new(Config { aliases, ..Config::default() }, store.clone(), vec![files.clone(), Arc::new(Say)]);
         // The results come by themselves when the names have been read.
         let search = engine.search("find xyz");
         let Event::Results { items, .. } = next(&events, |e| matches!(e, Event::Results { search: s, items, .. } if *s == search && items.iter().any(|i| i.kind == Kind::File))) else {
@@ -438,12 +465,12 @@ mod tests {
         engine.activate(&items[0], 0, Activation::default());
         let failed = next(&events, |e| matches!(e, Event::Entry(e) if e.input == "xyzzy.pdf" && e.state != Ended::Running));
         assert!(matches!(failed, Event::Entry(e) if e.text() == "It is no longer there"));
-        ended(engine.submit("nonsense plugh").unwrap());
+        ended(engine.submit("say plugh").unwrap());
         while !engine.running().is_empty() {
             std::thread::yield_now();
         }
         store.flush();
-        assert_eq!(engine.history(9), ["nonsense plugh"]);
+        assert_eq!(engine.history(9), ["say plugh"]);
         let on_disk = |word: &str| {
             fs::read_dir(t.path("state")).unwrap().any(|f| fs::read(f.unwrap().path()).unwrap().windows(word.len()).any(|w| w == word.as_bytes()))
         };
@@ -456,6 +483,7 @@ mod tests {
         let (files, _) = files(&t, true);
         let mut index = Index::of(vec![t.path("home")]);
         index.full = true;
+        index.far.push(t.path("home/Music"));
         (0..300).for_each(|i| assert!(index.add(0, format!("a{i}").as_bytes(), false, &LIMITS)));
         (files.0.state().index, files.0.state().read) = (Some(Arc::new(index)), Some(Instant::now()));
         let rows = titles(&files, "find a");
@@ -464,7 +492,8 @@ mod tests {
         let out = engine.entry("find", launcher_core::Source::User);
         files.run(&Call::default(), &out).unwrap();
         engine.finish(&out, Ok(()));
-        assert!(engine.log(None, 1)[0].text().contains(FULL));
+        let about = engine.log(None, 1)[0].text();
+        assert!(about.contains(FULL) && about.contains("~/Music (left out: it is on a network"), "{about}");
     }
 
     /// Makes so many names in FILES_COST and measures: FILES_COST=/some/folder FILES_NAMES=200000 cargo test -p launcher-files cost -- --ignored --nocapture

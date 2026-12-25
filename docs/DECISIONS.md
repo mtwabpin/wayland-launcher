@@ -25,6 +25,8 @@ Choices made while building, one line each with the reason. The big ones (langua
   the history and the log. A whole line stays out when one part of it is a `find`, also behind an alias.
 - **`find` follows no links and stays on the file system of the folder**, so that a link or a mounted disk doesn't bring in a million names. The chosen
   folder itself may be a link.
+- **The usual folders are left out when they are on a network or on a disk that comes and goes**, because nobody asked for those: `find` alone says so.
+  A folder that is written down in the settings may be anywhere.
 - **Opening a file never runs it.** A script or a `.desktop` file goes to the app for its kind, mostly an editor.
 - **The confirmation of `logout` warns about unsaved work**: ending the session through logind works with every compositor, but programs can't ask.
 - **Only the centred panel** for now. The side and full-screen styles of the mockup stay possible later, as the plan says.

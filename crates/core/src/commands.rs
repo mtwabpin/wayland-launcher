@@ -186,7 +186,7 @@ impl Own {
             ("wallpaper.max_fps", c.wallpaper.max_fps.to_string()),
             ("wallpaper.battery", format!("{:?}", c.wallpaper.battery).to_lowercase()),
             ("wallpaper.idle", c.wallpaper.idle.to_string()),
-            ("files.folders", c.files.folders.as_ref().map_or("not used yet, for finding files later".into(), |all| all.join(", "))),
+            ("files.folders", c.files.folders.as_ref().map_or("your own folders".into(), |all| all.join(", "))),
         ];
         out.block(Block::Table { head: vec!["Setting".into(), "Value".into()], rows: rows.map(|(k, v)| vec![k.into(), v]).into() });
         if !problems.is_empty() {

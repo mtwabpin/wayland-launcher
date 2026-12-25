@@ -1,7 +1,8 @@
 //! The names of all files and folders in some folders. Only in memory.
 use launcher_core::entry::clean;
 use nucleo_matcher::chars::{normalize, to_lower_case};
-use rustix::fs::{AtFlags, Dir, DirEntry, FileType, Mode, OFlags, open, statat};
+use rustix::fd::{AsFd, OwnedFd};
+use rustix::fs::{AtFlags, Dir, DirEntry, FileType, Mode, OFlags, StatxFlags, open, openat, statat, statx};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,8 @@ pub struct Index {
     pub full: bool,
     /// Folders that couldn't be read.
     pub closed: usize,
+    /// Usual folders that were left out, see `places::Mounts`.
+    pub far: Vec<PathBuf>,
 }
 
 pub struct Entry {
@@ -74,9 +77,9 @@ impl Index {
         let mut ids: Vec<Id> = vec![];
         for root in roots {
             // The same one under two names is read once.
-            match look_into(&root, false) {
-                Ok((_, id)) if ids.contains(&id) => {}
-                Ok((_, id)) => {
+            match enter_chosen(&root).and_then(|dir| id(&dir)) {
+                Ok(id) if ids.contains(&id) => {}
+                Ok(id) => {
                     ids.push(id);
                     index.roots.push(root);
                 }
@@ -96,15 +99,22 @@ impl Index {
 
     fn read_folder(&mut self, number: usize, roots: &[Id], limits: &Limits, stop: &AtomicBool) {
         let (root, path) = self.place(number as u32);
-        let below = number >= self.roots.len();
-        let Ok((mut dir, id)) = look_into(&path, below) else {
+        let entered = if number < self.roots.len() {
+            enter_chosen(&path)
+        } else {
+            let place = open(&path, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).and_then(|at| Ok((id(&at)?, at)));
+            match place {
+                // Something else is mounted there, or it is a chosen folder that has its own turn. Found out without looking into it, which could
+                // wait for a computer in the network, or mount a disk that is only there on demand.
+                Ok((id, _)) if id.0 != roots[root].0 || roots.contains(&id) => return,
+                Ok((_, at)) => openat(&at, ".", FOLDER, Mode::empty()),
+                Err(e) => Err(e),
+            }
+        };
+        let Ok(mut dir) = entered.and_then(Dir::new) else {
             self.closed += 1;
             return;
         };
-        // A chosen folder inside another one has its own turn.
-        if below && (id.0 != roots[root].0 || roots.contains(&id)) {
-            return;
-        }
         while let Some(entry) = dir.read() {
             let Ok(entry) = entry else {
                 self.closed += 1;
@@ -180,14 +190,17 @@ pub fn root_name(root: &Path) -> String {
     title(root.file_name().unwrap_or_default().as_bytes())
 }
 
-fn look_into(path: &Path, below: bool) -> rustix::io::Result<(Dir, Id)> {
-    let mut flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    if below {
-        flags |= OFlags::NOFOLLOW;
-    }
-    let dir = Dir::new(open(path, flags, Mode::empty())?)?;
-    let stat = dir.stat()?;
-    Ok((dir, (stat.st_dev, stat.st_ino)))
+const FOLDER: OFlags = OFlags::DIRECTORY.union(OFlags::CLOEXEC).union(OFlags::NONBLOCK);
+
+/// A chosen folder may be a link, and may be on any disk.
+fn enter_chosen(path: &Path) -> rustix::io::Result<OwnedFd> {
+    open(path, FOLDER, Mode::empty())
+}
+
+/// Without asking a computer in the network.
+fn id(at: &impl AsFd) -> rustix::io::Result<Id> {
+    let stat = statx(at, "", AtFlags::EMPTY_PATH | AtFlags::STATX_DONT_SYNC, StatxFlags::BASIC_STATS)?;
+    Ok(((stat.stx_dev_major as u64) << 32 | stat.stx_dev_minor as u64, stat.stx_ino))
 }
 
 fn is_folder(dir: &Dir, entry: &DirEntry) -> bool {
