@@ -80,9 +80,12 @@ pub fn detached(start: &Start, before: impl FnOnce(i32)) -> Result<(), Failed> {
     let (wait, go) = pipe().map_err(other)?;
     let mut answer = File::from(answer);
 
-    // SAFETY: the child only calls functions that are safe after a fork, and uses only memory prepared above.
+    // SAFETY: the child is a copy of this process with only one thread, this one. A lock that another thread holds at this moment stays
+    // closed in it for ever, so it may only do what needs none (fork(2), signal-safety(7)). `child` keeps to that.
     let middle = unsafe { libc::fork() };
     if middle == 0 {
+        // SAFETY: this is the forked process. What it gets was made above and is still there, and `list` has put a null pointer at the end
+        // of both lists.
         unsafe { child(null.as_raw_fd(), tell.as_raw_fd(), wait.as_raw_fd(), &program, &argv, &envp, &dir) }
     }
     let error = io::Error::last_os_error();
@@ -91,7 +94,7 @@ pub fn detached(start: &Start, before: impl FnOnce(i32)) -> Result<(), Failed> {
         return Err(other(error));
     }
     let mut status = 0;
-    // SAFETY: waits for exactly the process forked above, which ends at once.
+    // SAFETY: the call writes one number, and `status` is one. It waits for exactly the process forked above, which ends at once.
     while unsafe { libc::waitpid(middle, &mut status, 0) } < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {}
     // First comes the process id. Then nothing until the program takes over and the pipe closes by itself, or the step that failed and the error.
     let mut number = || {
@@ -114,7 +117,18 @@ const FOLDER: i32 = 1;
 const PROGRAM: i32 = 2;
 
 /// The child forks once more and ends, so that the program belongs to the system and not to us.
+///
+/// # Safety
+/// Only for a process that was just forked: it closes all files and never comes back. `argv` and `envp` must end with a null pointer, and
+/// everything before it must point to a C string that is still there.
 unsafe fn child(null: RawFd, tell: RawFd, wait: RawFd, program: &CString, argv: &[*const c_char], envp: &[*const c_char], dir: &CString) -> ! {
+    // SAFETY: nothing here takes memory or needs a lock of the launcher. All but two of these functions are on the list in
+    // signal-safety(7). `syscall` goes straight to the kernel. `fork` was on that list, but POSIX no longer promises it. With glibc it
+    // holds: the first fork has opened glibc's own locks again in this process, so the second finds none closed. What libraries registered
+    // with pthread_atfork(3) runs again, too.
+    //
+    // The addresses: `say` passes the length of its list in bytes, `read` has room for the one byte that it asks for, a `sigset_t` is made
+    // of numbers, so all zeros is one, and the C strings and lists are as this function demands.
     unsafe {
         let say = |numbers: &[i32]| {
             libc::write(tell, numbers.as_ptr().cast(), size_of_val(numbers));
@@ -177,9 +191,10 @@ fn above_stdio(fd: OwnedFd) -> io::Result<OwnedFd> {
     if fd.as_raw_fd() > 2 {
         return Ok(fd);
     }
-    // SAFETY: a copy of our own descriptor, which belongs to nobody else.
+    // SAFETY: only numbers go in, and a new descriptor or -1 comes out.
     match unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) } {
         -1 => Err(io::Error::last_os_error()),
+        // SAFETY: the call has just made this descriptor, and nobody else knows it.
         copy => Ok(unsafe { OwnedFd::from_raw_fd(copy) }),
     }
 }

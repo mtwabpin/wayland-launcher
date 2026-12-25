@@ -48,8 +48,11 @@ fn find(program: &str) -> Result<PathBuf, String> {
 
 /// Has it ended? It stays a zombie, so that its number stays its own.
 fn ended(process: i32) -> bool {
+    // SAFETY: `siginfo_t` is made of numbers, so all zeros is one.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: the call writes one `siginfo_t`, and `info` is one.
     let r = unsafe { libc::waitid(libc::P_PID, process as u32, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+    // SAFETY: this field is set when the process has ended, and still 0 when it hasn't (wait(2)).
     r < 0 || unsafe { info.si_pid() } != 0
 }
 
@@ -62,6 +65,9 @@ pub fn run(job: &Job, stopped: impl Fn() -> bool) -> Result<Done, String> {
     }
     // It ends with the launcher, also when that crashes. The kernel looks at the thread that started it, and this one stays until the end.
     let launcher = std::process::id();
+    // SAFETY: this runs in the new process, a copy with only one thread. A lock that another thread held at the fork stays closed there for
+    // ever, also the one for memory. Nothing here needs one: `prctl` is a bare system call in glibc, `getppid` is on the list in
+    // signal-safety(7), and neither error takes memory, because the first is only the number in `errno` and the second only a kind.
     unsafe {
         command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) < 0 {
@@ -106,6 +112,7 @@ pub fn run(job: &Job, stopped: impl Fn() -> bool) -> Result<Done, String> {
     };
     // The whole group, also when the program itself is done: nothing it started stays behind. Before `wait`, because after it the number
     // can belong to somebody else.
+    // SAFETY: two numbers. That the first still means our group is said above.
     unsafe { libc::kill(-group, libc::SIGKILL) };
     let status = child.wait().ok();
     result?;

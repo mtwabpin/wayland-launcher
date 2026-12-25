@@ -31,22 +31,29 @@ fn ok(rc: libc::c_int, what: &str) -> Result<(), String> {
 /// The kernel writes no core dump of this process and starts no crash handler for it (prctl(2), core(5)). This comes before everything
 /// else, because the limit alone isn't enough where it is 0.
 pub fn undumpable() -> Result<(), String> {
+    // SAFETY: this option takes a number, and no address (PR_SET_DUMPABLE(2const)).
     ok(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0 as c_ulong) }, "dumpable")
 }
 
 /// `host` holds the launcher's own namespaces: every one of ours must differ. Any error means that the worker must leave.
 pub fn enter(host: &[u64], mem_bytes: u64) -> Result<(), String> {
+    // SAFETY: nobody here owns a descriptor from 4 on. The launcher hands over only `wire::FD`, and what this process has opened since is
+    // closed again.
     ok(unsafe { libc::close_range(4, u32::MAX, 0) }, "close_range")?;
+    // SAFETY: environ(7) is a list that ends with a null pointer, so there is at least that one to read. Only clearenv(3) would leave no
+    // list at all, and nothing here calls it.
     if unsafe { !(*environ()).is_null() } {
         return Err("the environment is not empty".into());
     }
     let mut core = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: the call writes one `rlimit`, and `core` is one.
     ok(unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut core) }, "getrlimit")?;
     // 1 stops every dump, 0 only those that become a file. For the others see `undumpable`.
     if core.rlim_cur != core.rlim_max || core.rlim_max > 1 {
         return Err("core dumps are not switched off".into());
     }
     // A new, empty key ring instead of the session's.
+    // SAFETY: the call wants a name or null, and null means a ring without a name (KEYCTL_JOIN_SESSION_KEYRING(2const)).
     ok(unsafe { libc::syscall(libc::SYS_keyctl, libc::KEYCTL_JOIN_SESSION_KEYRING, null::<c_char>()) } as i32, "key ring")?;
     // Two links plus one per thread.
     if std::fs::metadata("/proc/self/task").map_err(|e| format!("/proc/self/task: {e}"))?.nlink() != 3 {
@@ -63,24 +70,31 @@ pub fn enter(host: &[u64], mem_bytes: u64) -> Result<(), String> {
     limits(mem_bytes)?;
     // Dropping capabilities resets both of these, so they come after it. Without the second, other programs of the user could look
     // into the worker, and a worker that seccomp kills would leave its memory with the system's crash handler.
+    // SAFETY: this option takes a number, and no address (PR_SET_PDEATHSIG(2const)).
     ok(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as c_ulong) }, "pdeathsig")?;
     undumpable()?;
     landlock()?;
+    // SAFETY: these three have no owner that would close them again: the standard library only knows their numbers. Only a panic would
+    // still write there, and finds it closed. No other file can get one of the numbers, because the next line allows no new descriptor.
     ok(unsafe { libc::close_range(0, 2, 0) }, "close_range")?;
     rlimit(libc::RLIMIT_NOFILE, 0)?; // No new descriptor of any kind from here on.
     seccomp() // Sets no_new_privs too.
 }
 
 fn environ() -> *const *const libc::c_char {
+    // SAFETY: environ(7) declares it like this: `char **environ`. Here it is only read.
     unsafe extern "C" {
         static environ: *const *const libc::c_char;
     }
+    // SAFETY: libc has set it before `main`. Only another thread could change it at this moment, and there is none.
     unsafe { environ }
 }
 
 fn empty_root() -> Result<(), String> {
     // /proc is only a place that surely exists. The old tree is gone after the last step.
     let flags = libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+    // SAFETY: every address is that of a C string in this program, which is always there. For tmpfs the last one, the options, is a string
+    // too (mount(2)).
     unsafe {
         let opts = c"size=4k,nr_inodes=1,mode=0555";
         let (fs, dir) = (c"tmpfs".as_ptr(), c"/proc".as_ptr());
@@ -99,6 +113,8 @@ fn drop_capabilities() -> Result<(), String> {
     let head = Header(0x2008_0522, 0); // _LINUX_CAPABILITY_VERSION_3
     let none = [0u32; 6];
     let zero: c_ulong = 0; // prctl reads its numbers in this width.
+    // SAFETY: the first call takes numbers only. The second reads two structs that are laid out as capget(2) says: a version and a process,
+    // then for this version twice three numbers of 32 bits. The kernel would write to the first only if it didn't know the version.
     unsafe {
         ok(libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_CLEAR_ALL as c_ulong, zero, zero, zero), "ambient")?;
         ok(libc::syscall(libc::SYS_capset, &head, none.as_ptr()) as i32, "capset")
@@ -107,6 +123,7 @@ fn drop_capabilities() -> Result<(), String> {
 
 fn rlimit(what: libc::__rlimit_resource_t, max: u64) -> Result<(), String> {
     let r = libc::rlimit { rlim_cur: max, rlim_max: max };
+    // SAFETY: the call reads one `rlimit`, and `r` is one.
     ok(unsafe { libc::setrlimit(what, &r) }, "setrlimit")
 }
 
@@ -120,6 +137,7 @@ fn limits(mem_bytes: u64) -> Result<(), String> {
     rlimit(libc::RLIMIT_MSGQUEUE, 0)?;
     // Memory can never become executable, also without seccomp.
     let (deny, zero) = (libc::PR_MDWE_REFUSE_EXEC_GAIN as c_ulong, 0 as c_ulong);
+    // SAFETY: this option takes numbers, and no address (PR_SET_MDWE(2const)).
     ok(unsafe { libc::prctl(libc::PR_SET_MDWE, deny, zero, zero, zero) }, "mdwe")
 }
 

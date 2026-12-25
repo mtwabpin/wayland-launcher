@@ -75,7 +75,9 @@ fn start(host: &Host, lang: &'static str, wake: &Wake, slow: impl FnOnce()) -> R
 
 /// The processor time that this thread has used.
 fn ours() -> Duration {
+    // SAFETY: `timespec` is made of numbers, so all zeros is one.
     let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: the call writes one `timespec`, and `t` is one.
     unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
     Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
 }

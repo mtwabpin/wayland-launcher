@@ -38,8 +38,10 @@ pub struct Wake {
 
 impl Wake {
     pub fn new() -> Result<Arc<Wake>, String> {
+        // SAFETY: two numbers go in, and a new descriptor or -1 comes out.
         let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
         check(fd, "eventfd")?;
+        // SAFETY: `check` has let it through, so it is an open descriptor. It is new, and nobody else knows it.
         Ok(Arc::new(Wake { stopped: AtomicBool::new(false), fd: unsafe { OwnedFd::from_raw_fd(fd) } }))
     }
     pub fn stop(&self) {
@@ -48,6 +50,7 @@ impl Wake {
     }
     pub fn ring(&self) {
         let one = 1u64;
+        // SAFETY: the call reads 8 bytes, and that is the size of `one`.
         unsafe { libc::write(self.fd.as_raw_fd(), (&raw const one).cast(), 8) };
     }
     pub fn stopped(&self) -> bool {
@@ -59,6 +62,7 @@ impl Wake {
     }
     pub fn calm(&self) {
         let mut n = 0u64;
+        // SAFETY: the call writes at most 8 bytes, and that is the size of `n`.
         unsafe { libc::read(self.fd.as_raw_fd(), (&raw mut n).cast(), 8) };
     }
 }
@@ -138,6 +142,16 @@ struct Child {
 
 /// Runs in the new process on our memory while we wait (like vfork): raw system calls only.
 extern "C" fn child_main(arg: *mut c_void) -> c_int {
+    // SAFETY: `arg` is the `Child` in `Worker::start`. The thread there stands still until this process ends or its own program takes over,
+    // so everything in `Child` is still there, and nobody else uses it.
+    //
+    // The other threads of the launcher go on, in the same memory. So nothing here takes memory or a lock: each function is a bare system
+    // call in glibc, or like `sigemptyset` only writes to a variable of this function. `errno` is that of the waiting thread, which only
+    // needs it when there is no child. Descriptors, signals and limits are copies that belong to this process, because `clone` got none of
+    // the flags that share them.
+    //
+    // The addresses: `head` and `caps` are laid out as capget(2) says for this version, the other structs are those of the crate `libc`.
+    // `sigset_t` is made of numbers, so all zeros is one. `argv` and `envp` end with a null pointer.
     unsafe {
         let c = &mut *(arg as *mut Child);
         let zero: c_ulong = 0; // prctl reads its numbers in this width.
@@ -198,7 +212,9 @@ impl Worker {
     fn start(exe: &CString, lang: &str, test: &Test) -> Result<Worker, String> {
         let mut pair = [0; 2];
         let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
+        // SAFETY: the call writes two numbers, and `pair` has room for two.
         check(unsafe { libc::socketpair(libc::AF_UNIX, kind, 0, pair.as_mut_ptr()) }, "socketpair")?;
+        // SAFETY: the call above has just opened both, and nobody else knows them.
         let [ours, theirs] = pair.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
 
         let ids: Vec<String> = wire::namespace_ids()?.iter().map(u64::to_string).collect();
@@ -227,6 +243,10 @@ impl Worker {
         };
         let mut stack = Vec::<u128>::with_capacity(4096);
         let mut pidfd: c_int = -1;
+        // SAFETY: `sigset_t` is made of numbers, so all zeros is one. `clone` wants the address behind the stack, which grows down: `stack`
+        // has reserved 4096 times 16 bytes, and `child_main` needs little of that. With CLONE_VFORK this thread stands still until the
+        // child no longer uses our memory (clone(2)). So `stack`, `child` and all that it points to stay where they are for as long, and
+        // nobody else changes them. The kernel writes the new descriptor to `pidfd`. What the child may do: see `child_main`.
         let pid = unsafe {
             // No signal handler may run in the child while it shares our memory.
             let (mut all, mut old): (libc::sigset_t, libc::sigset_t) = std::mem::zeroed();
@@ -241,6 +261,7 @@ impl Worker {
             }
             pid
         };
+        // SAFETY: there is a child, so CLONE_PIDFD has written a new descriptor here, and nobody else knows it.
         let pidfd = unsafe { OwnedFd::from_raw_fd(pidfd) };
         let worker = Worker { pid, pidfd, sock: ours, buf: vec![], dead: None, ready: false };
         if child.errno != 0 {
@@ -269,6 +290,8 @@ impl Worker {
     pub fn used(&self) -> Duration {
         let (mut clock, mut t) = (0, libc::timespec { tv_sec: 0, tv_nsec: 0 });
         // The number of a process that ended stays taken until `how_it_died` asks about it.
+        // SAFETY: the first call writes the number of a clock to `clock`, the second a `timespec` to `t`. The second only runs when there
+        // is a number.
         let good = unsafe { libc::clock_getcpuclockid(self.pid, &mut clock) == 0 && libc::clock_gettime(clock, &mut t) == 0 };
         if good { Duration::new(t.tv_sec as u64, t.tv_nsec as u32) } else { Duration::ZERO }
     }
@@ -292,6 +315,7 @@ impl Worker {
             }
             let mut chunk = [0u8; 16 * 1024];
             // Plain recv: descriptors a worker tries to pass along are dropped by the kernel.
+            // SAFETY: the call writes at most as many bytes as `chunk` has.
             let n = unsafe { libc::recv(self.sock.as_raw_fd(), chunk.as_mut_ptr().cast(), chunk.len(), libc::MSG_DONTWAIT) };
             match n {
                 n if n > 0 => self.buf.extend_from_slice(&chunk[..n as usize]),
@@ -310,6 +334,7 @@ impl Worker {
                 continue;
             }
             let flags = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
+            // SAFETY: the call reads as many bytes as `data` has.
             let n = unsafe { libc::send(self.sock.as_raw_fd(), data.as_ptr().cast(), data.len(), flags) };
             if n > 0 {
                 data = &data[n as usize..];
@@ -333,6 +358,7 @@ impl Worker {
             let ms = left.map_or(-1, |l| l.as_micros().div_ceil(1000) as c_int);
             let mut fds = [(self.sock.as_raw_fd(), events), (wake.fd.as_raw_fd(), libc::POLLIN)]
                 .map(|(fd, events)| libc::pollfd { fd, events, revents: 0 });
+            // SAFETY: `fds` has the two entries that the call is told of. It writes to their `revents`.
             if unsafe { libc::poll(fds.as_mut_ptr(), 2, ms) } > 0 {
                 if fds[1].revents != 0 {
                     wake.calm();
@@ -346,6 +372,7 @@ impl Worker {
     /// The socket closed, so the worker is dead or dying: its own exit status counts.
     fn how_it_died(&mut self) -> End {
         let mut fd = libc::pollfd { fd: self.pidfd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: `fd` is the one entry that the call is told of. It writes to its `revents`.
         unsafe { libc::poll(&mut fd, 1, 1000) };
         self.kill()
     }
@@ -363,6 +390,7 @@ impl Worker {
     /// Which of the first 1024 descriptors are open in the worker, asked of the kernel.
     #[cfg(feature = "testing")]
     pub fn open_descriptors(&self) -> Vec<c_int> {
+        // SAFETY: numbers go in, and out comes -1 or a descriptor that is new in this process, so that nobody else knows it.
         let copy = |n: &c_int| unsafe {
             let fd = libc::syscall(libc::SYS_pidfd_getfd, self.pidfd.as_raw_fd(), *n, 0) as c_int;
             assert!(fd >= 0 || Error::last_os_error().raw_os_error() == Some(libc::EBADF), "{}", Error::last_os_error());
@@ -388,6 +416,7 @@ impl Drop for Worker {
 
 fn kill(process: &OwnedFd) -> End {
     let fd = process.as_raw_fd();
+    // SAFETY: `siginfo_t` is made of numbers, so all zeros is one. With null, the signal comes as if sent by kill(2). `waitid` writes one `siginfo_t`, and with WEXITED only about a process that ended, for which `si_status` is the right field (wait(2)). After an error it is still 0.
     unsafe {
         let mut info: libc::siginfo_t = std::mem::zeroed();
         libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, null::<c_void>(), 0);

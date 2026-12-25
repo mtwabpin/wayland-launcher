@@ -54,6 +54,7 @@ pub type Native = fn(&str, &str) -> String;
 /// The processor time of this process, so that waiting and a busy computer don't count as the plugin's own time.
 fn now_ns() -> u64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: the call writes one `timespec`, and `ts` is one.
     unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
@@ -107,9 +108,12 @@ fn run(prepare: impl Fn(&Engine)) -> Result<(), String> {
     let host: Vec<u64> = host.split(',').filter_map(|n| n.parse().ok()).collect();
 
     // Dates in JavaScript need the time zone, which libc reads from a file the first time.
+    // SAFETY: tzset(3) declares it like this: `void tzset(void)`.
     unsafe extern "C" {
         fn tzset();
     }
+    // SAFETY: it reads the environment and sets variables of libc. That would only be wrong beside another thread that uses them, and
+    // `enter` below checks that there is none.
     unsafe { tzset() };
 
     // The language stops at `mem`. The system limit is the backstop: a growing string needs its old and new copy at once, and the
