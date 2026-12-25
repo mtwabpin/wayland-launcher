@@ -30,7 +30,8 @@ wallpapers. "Launcher" is a working title.
   has stands still. Effects on the text of a page say that a desktop has none behind them
 - **By keyboard:** `↓` in the empty prompt goes into the log, `→` at the end of the line lists what else can be done with a result
 - **Plugins**, still experimental, for todos, notes, the weather, news and currencies, or your own. Each runs in a sandbox, after you agreed to what
-  it asks for
+  it asks for. They can have a database, dates in your agenda, planned runs and a line above the log. Keys for websites stay in your keyring: the
+  launcher puts them into requests to the one website that you agreed to, and takes their usual forms out of its answers
 
 - [docs/PLAN.md](docs/PLAN.md): what it will be, and the milestones
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it is built. [docs/LEARN-RUST.md](docs/LEARN-RUST.md): a path through the code for learning Rust
