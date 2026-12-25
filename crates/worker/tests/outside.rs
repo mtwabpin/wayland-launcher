@@ -597,6 +597,8 @@ fn only_right_after() {
         shown("ran");
         l.engine.page_event(&p, PageEvent::Closed);
     }
+    // `run` only starts it.
+    wait("the last run never came", || desk.ran.lock().unwrap().len() >= 4);
     let ran = desk.ran.lock().unwrap().iter().map(|r| r[..8].to_string()).collect::<Vec<_>>();
     assert_eq!(ran, ["volume 1", "volume 2", "volume 1", "volume 2"]);
 }
