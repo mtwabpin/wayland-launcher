@@ -168,8 +168,9 @@ impl Running {
     }
 
     fn save(&self, inner: &Inner) {
-        if !inner.private {
-            self.shared.store.save(&inner.entry);
+        match inner.private {
+            true => self.shared.store.hold(&inner.entry),
+            false => self.shared.store.save(&inner.entry),
         }
     }
 
@@ -223,6 +224,12 @@ impl Running {
 
     pub(crate) fn entry(&self) -> Entry {
         self.lock().entry.clone()
+    }
+
+    /// The same, or None when it isn't in the log.
+    pub(crate) fn shown(&self) -> Option<Entry> {
+        let inner = self.lock();
+        (!inner.hidden).then(|| inner.entry.clone())
     }
 
     /// Take it out of the log for good. It can still run to its end.

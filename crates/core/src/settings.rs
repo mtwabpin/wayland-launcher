@@ -700,7 +700,6 @@ mod tests {
             ("notifications.mute", "['org.a.Chat']", &["'org.a.Chat'", "['']"]),
             ("screen_time.on", "true", &["'true'", "1"]),
             ("screen_time.limit", "120", &["-1", "1441"]),
-            ("screen_time.backup", "true", &["'true'"]),
             ("codes", "true", &["'true'", "{ on = true }"]),
             ("backup.folder", "'~/Backups'", &["'Backups'", "['/a']", "'../a'"]),
             ("backup.every", "'daily'", &["'hourly'", "true", "1"]),

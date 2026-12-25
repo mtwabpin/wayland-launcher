@@ -25,6 +25,8 @@ jiff = "=1.1.1"
 # For `plugin get`: checksums, and what an update changes. Both are in the window already, in these versions.
 sha2 = "=0.11.3"
 similar = "=2.7.0"
+# The reader of addresses that launcher-http has: both must see the same host in them.
+url = "=2.5.9"
 
 [dev-dependencies]
 launcher-plugins = { path = ".", features = ["testing"] }
