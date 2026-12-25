@@ -305,3 +305,31 @@ fn busy() -> Duration {
     unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) };
     Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
 }
+
+/// A page waits for a key and a worker for the next letter. Meanwhile no thread of the launcher wakes up, not even now and then.
+#[test]
+fn nothing_wakes_up_while_plugins_wait() {
+    if !alone("nothing_wakes_up_while_plugins_wait") {
+        return;
+    }
+    let l = Launcher::new(folder(), Http::default());
+    let lua = "command('w', function() page.open { title = 'x', on = { key = print } } end) search(function(t) return { t } end)";
+    l.install("w", "[[command]]\nname = 'w'\n[search]\nprefix = 'w'\n", &[("main.lua", lua)]);
+    l.text("plugin allow w");
+    l.engine.opened();
+    l.engine.submit("w").unwrap();
+    l.wait(|e| matches!(e, Event::Page(_)).then_some(()));
+    wait("no worker waits", || l.plugins.waits("w"));
+    std::thread::sleep(Duration::from_secs(1));
+    // Of each thread but this one, how often it has slept so far.
+    let slept = || -> Vec<(String, String)> {
+        let own = std::fs::read_link("/proc/thread-self").unwrap();
+        let all = std::fs::read_dir("/proc/self/task").unwrap().flatten().filter(|t| Some(t.file_name().as_os_str()) != own.file_name());
+        let count = |s: String| s.lines().find(|l| l.starts_with("voluntary_ctxt_switches")).unwrap().to_string();
+        all.map(|t| (format!("{t:?}"), count(std::fs::read_to_string(t.path().join("status")).unwrap()))).collect()
+    };
+    let before = slept();
+    assert!(before.len() > 3, "{before:?}");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(slept(), before);
+}

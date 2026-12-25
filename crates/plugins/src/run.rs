@@ -37,6 +37,8 @@ const GRACE: Duration = Duration::from_millis(50);
 
 /// A worker that lets the launcher wait this many times as long without using its time isn't busy but stuck.
 const PATIENCE: u32 = 5;
+/// So often a run that works and asks for nothing sees whether it still may.
+const LOOK: Duration = Duration::from_secs(1);
 
 /// How long a worker may take to start. It needs some 10 ms, but the kernel can hold up every new sandbox for many seconds when the computer is
 /// very busy, and then waiting is better than an error. After `SLOW` the user reads why nothing happens.
@@ -97,6 +99,8 @@ pub enum Stop {
     NoStart(String),
     /// Nor here, but only because the computer was too busy.
     Slow,
+    /// What the user decided can't be read.
+    Unknown(String),
 }
 
 impl Stop {
@@ -113,6 +117,7 @@ impl Stop {
             Stop::Flood => format!("{name} wrote or asked too much and was stopped"),
             Stop::NoStart(why) => format!("{name} could not start: {why}"),
             Stop::Slow => format!("{name} didn't start within {} s, because the computer is very busy. Try again", START.as_secs()),
+            Stop::Unknown(why) => format!("{name} was stopped, because nobody knows whether it still may run: {why}"),
             Stop::Worker(End::Stopped) => return None,
             Stop::Worker(End::Refused(why)) => format!("{name} didn't run, because its sandbox could not be closed: {}", clean(why)),
             Stop::Worker(end) => format!("{name} crashed ({})", describe(end)),
@@ -232,11 +237,8 @@ impl Run {
     }
 
     fn send(&mut self, kind: u8, body: &[u8], limits: Limits) -> Result<Value, Stop> {
-        // Every time, because the worker of an open page can have started long ago.
-        self.host.look(&self.plugin).map_err(Stop::NoStart)?;
-        if self.plugin.ready().is_err() {
-            return Err(Stop::Worker(End::Stopped));
-        }
+        self.may()?; // The worker of an open page can have started long ago.
+        let mut looked = Instant::now();
         (self.end, self.total) = (Instant::now() + limits.total, limits.total);
         // What the launcher does for the plugin counts as the plugin's work, or a loop of large questions would be free.
         let used = |w: &Worker| w.used() + ours();
@@ -244,13 +246,17 @@ impl Run {
         let (mut bytes, mut calls) = (0, 0);
         self.worker.write(kind, &[body], Instant::now() + limits.work * PATIENCE, &self.wake).map_err(Stop::Worker)?;
         loop {
+            if looked.elapsed() >= LOOK {
+                self.may()?;
+                looked = Instant::now();
+            }
             let start = Instant::now();
             let work = (limits.work + GRACE).saturating_sub(used(&self.worker).saturating_sub(before));
             let patience = (limits.work * PATIENCE).saturating_sub(waited);
             if work.is_zero() || patience.is_zero() {
                 return Err(Stop::TimeLimit(limits.work));
             }
-            let end = self.end.min(start + work.max(GRACE / 10).min(patience));
+            let end = self.end.min(start + work.max(GRACE / 10).min(patience)).min(looked + LOOK);
             let message = self.worker.next(Some(self.screen.due().map_or(end, |d| d.min(end))), &self.wake);
             waited += start.elapsed();
             let (kind, body) = match message {
@@ -272,6 +278,8 @@ impl Run {
             }
             match kind {
                 wire::CALL => {
+                    self.may()?;
+                    looked = Instant::now();
                     let answer = api::answer(self, &body)?;
                     // A worker that doesn't read its answers is stopped by the same clock.
                     let until = self.end.min(Instant::now() + limits.work * PATIENCE);
@@ -298,6 +306,17 @@ impl Run {
         }
     }
 
+    /// The end of this run and of what it has started, if the user doesn't want it any more. Switched off here, it is stopped at once. But a
+    /// launcher in another session can't stop it, so a run asks at every step and once a second: never while nothing runs.
+    fn may(&self) -> Result<(), Stop> {
+        let seen = self.host.look(&self.plugin);
+        if seen.is_ok() && self.plugin.ready().is_ok() {
+            return Ok(());
+        }
+        self.wake.stop();
+        Err(seen.map_or_else(Stop::Unknown, |()| Stop::Worker(End::Stopped)))
+    }
+
     /// How long something the plugin asked for may take at most.
     pub fn left(&self) -> Duration {
         self.end.saturating_duration_since(Instant::now())
@@ -307,6 +326,7 @@ impl Run {
     pub fn slowly<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Result<T, Stop> {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || tx.send(work()));
+        let mut looked = Instant::now();
         loop {
             match rx.recv_timeout(Duration::from_millis(10)) {
                 Ok(v) => return Ok(v),
@@ -315,6 +335,10 @@ impl Run {
                 }
                 Err(_) if self.wake.stopped() => return Err(Stop::Worker(End::Stopped)),
                 Err(_) if self.left().is_zero() => return Err(Stop::TimeLimit(self.total)),
+                Err(_) if looked.elapsed() >= LOOK => {
+                    self.may()?;
+                    looked = Instant::now();
+                }
                 Err(_) => {}
             }
         }

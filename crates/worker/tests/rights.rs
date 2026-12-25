@@ -5,7 +5,7 @@ use launcher_core::{Event, PageEvent, Provider, Query, State};
 use launcher_plugins::testing::sql;
 use launcher_plugins::{Http, Options, Plugins};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn add(l: &Launcher, folder: &str, id: &str, toml: &str, lua: &str) -> PathBuf {
     let at = l.dir.join(folder);
@@ -322,6 +322,63 @@ fn a_page_of_a_plugin_that_another_session_switched_off() {
     one.text("plugin enable dice");
     assert_eq!(one.text("dice seen"), "nil 1");
     two.wait(|e| matches!(e, Event::ClosePage { page: p, .. } if *p == page.id).then_some(()));
+}
+
+/// Two sessions with the plugin “busy”, whose runs don't end by themselves for a long time.
+fn busy_sessions() -> (Launcher, Launcher) {
+    let one = Launcher::new(folder(), Http::default());
+    let names = ["asks", "computes", "program", "seen"].map(command).concat();
+    let lua = "command('asks', function() while true do pcall(store.set, 'asks', 1) for _ = 1, 100000 do end end end)
+        command('computes', function() store.set('computes', 1) while true do end end)
+        command('program', function() store.set('program', 1) exec('sh', { '-c', 'echo $$ > PID; sleep 30' }) end)
+        command('seen', function(a) return tostring(store.get(a[1])) end)";
+    let lua = lua.replace("PID", one.dir.join("pid").to_str().unwrap());
+    one.install("busy", &(names + "[permissions]\nexec = { programs = ['sh'], why = 'x' }\n"), &[("main.lua", &lua)]);
+    one.text("plugin allow busy exec");
+    let two = Launcher::with(one.dir.clone(), Http::default(), worker(), Duration::from_secs(20));
+    (one, two)
+}
+
+/// What a run in the second session says at its end, after something happened in the first one while it was under way.
+fn ends_with(one: &Launcher, two: &Launcher, what: &str, happens: impl FnOnce()) -> String {
+    let id = two.engine.submit(what).unwrap();
+    wait("it never began", || one.text(&format!("seen {what}")) == "1");
+    let program = || std::fs::read_to_string(one.dir.join("pid")).unwrap_or_default();
+    if what == "program" {
+        wait("no program", || program().ends_with('\n'));
+    }
+    happens();
+    let start = Instant::now();
+    let e = two.finished(id);
+    assert!(start.elapsed() < Duration::from_secs(4), "{what}: it went on for {:?}: {:?}", start.elapsed(), e.state);
+    if what == "program" {
+        wait("its program goes on", || !Path::new("/proc").join(program().trim()).exists());
+    }
+    let State::Failed(why) = e.state else { panic!("{what}: {e:?}") };
+    why
+}
+
+/// A run is under way in one session when the other one switches its plugin off. It ends then, and doesn't go on for minutes.
+#[test]
+fn a_run_that_another_session_switched_off() {
+    let (one, two) = busy_sessions();
+    for what in ["asks", "computes", "program"] {
+        let why = ends_with(&one, &two, what, || drop(one.text("plugin disable busy")));
+        assert!(why.contains("was stopped, because it was switched off"), "{what}: {why}");
+        one.text("plugin enable busy");
+        two.text("plugin info busy"); // Now it knows that, and the commands are there again.
+    }
+}
+
+/// What the user decided can't be read any more, so nobody knows whether it still may.
+#[test]
+fn a_run_without_its_permissions() {
+    for what in ["asks", "computes", "program"] {
+        let (one, two) = busy_sessions();
+        let database = one.dir.join("launcher/plugins.sqlite");
+        let why = ends_with(&one, &two, what, || sql(&database, "ALTER TABLE choice RENAME TO away"));
+        assert!(why.contains("nobody knows whether it still may run"), "{what}: {why}");
+    }
 }
 
 #[test]
