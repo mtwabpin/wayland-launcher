@@ -217,9 +217,9 @@ control, Nix. All start at once, whatever milestone they belong to. The interfac
 |---|---|
 | `drop-1` | Opens apps: search with icons, most used first, `$` commands, calculator, the look of the mockup |
 | `drop-2` | Milestone 1 complete, with the NixOS module |
-| `drop-3` | Plugins and pages |
-| `drop-4` | Shaders and wallpaper |
-| `drop-5` | Desktop control |
+| `drop-3` | Pages, desktop control and the wallpaper page. Plugins are off |
+| `drop-4` | Plugins on, the wallpaper gallery with ready-made pictures. `drop-4.1`: what is typed by mistake isn't saved |
+| `drop-5` | Finding files. Desktop control came earlier, with `drop-3` |
 
 ## 9. Testing
 - Core parsers: unit tests, plus random input for the prompt, pipes and manifests.
@@ -242,3 +242,36 @@ Decided on 2026-12-24: our code is GPL-3.0-or-later. That also allows porting co
 
 1. **Name.** Also used for the command, config folder and window rules.
 2. **Window.** A centered panel that fits its content, as in the mockup the owner approved on 2026-12-24. Side and full screen stay possible later.
+
+## 12. What is still open
+As of 2026-12-25. Nothing here stops daily use.
+
+**Missing from this plan**
+- `backup`: settings, log and plugins as one file.
+- Scripts: an executable file in `~/.config/launcher/commands/` as a command.
+- `theme` covers colors. A command for the font is missing.
+- Plugins: secrets in the Secret Service, the permission `dbus`, updates, character screens (`grid` with keys), the card `web`.
+- Shaders: values from plugins (rain today, open todos). The wallpaper can take them, but the plugins have no call for it yet.
+- Milestone 6: a catalogue with checksums, and the final name.
+
+**Speed and memory**
+- Opening takes 124 ms (median of 50, nested compositor), and the goal is 100. About 108 of them pass inside GPUI until the window is there.
+- One limit for the memory of all plugins together. 14 workers with 192 MB each could take 2.7 GB. That is calculated, not measured.
+- A slow search of one plugin holds up the results of all others, for 1.5 seconds at most.
+- A page that sends a large card all the time keeps a processor core busy. The updates per second need a limit.
+- A plugin's page that computes on while the window is hidden should be noticed. The last limit is an hour of processor time.
+- The window takes 10 to 20 MB more in the tests with pictures and large pages than two versions ago. The cause is unknown.
+
+**Safety**
+- A shader from elsewhere can freeze the desktop. The protection (a counter in every loop, a trial in a process of its own) isn't finished.
+- A hard crash can write memory with typed text to the disk, if the system keeps such dumps. Written, not tested: `track/core-dumps`.
+- `plugin` should say why it paused a plugin, also after a restart.
+
+**Small things**
+- The field "New" of the todo page should understand "tomorrow", as the command does.
+- `clipboard` and Enter copies again what is copied already. The second row would be the better choice.
+- The help of `timer` and `remind` is too long for its row.
+
+**Never tried**
+- Several monitors, a touch screen, a screen reader, input methods, compositors other than Umbriel.
+- The five plugins with their real websites for a longer time, a full disk, a real program for file dialogs.
