@@ -270,7 +270,9 @@ exec 3>&-; wait $who; cp "$wall" "$HOME/launcher-wallpaper"; "$wall" quit; sleep
 say "wallpaper off" > /dev/null; sleep 0.5; check "off ends it" "$("$wall" status 2>&1 | grep -c 'No wallpaper is running')" "$("$wall" status 2>&1)"; exec 3>&-; wait $who ;;
 again)
 echo "== the wallpaper crashes under the launcher"
-launcher; sleep 1; say "wallpaper koi" > /dev/null; sleep 2.5; first=$(get .pid); kill -USR1 $first
+mkdir -p "$(dirname "$state")"; echo '{"all":{"shader":"koi"}, "mon' > "$state"; launcher; sleep 1; l=$(say log); check "a damaged file: the log says why there is none" "$(grep -c "can't be read.*wallpaper-damaged-.*choose one" <<< "$l")" "$l"
+check "and it is still there" "$(cat "$(dirname "$state")"/wallpaper-damaged-*.json 2>&1 | grep -c '"mon$')" "$(ls "$(dirname "$state")" | tr '\n' ' ')"
+say "wallpaper koi" > /dev/null; sleep 2.5; first=$(get .pid); kill -USR1 $first
 until_is "it is started again" ".pid!=$first and .screens[0].shader==\"koi\"" '[.pid,.screens[0].shader]|tojson'; sleep 2.5; l=$(say log); check "and the log says so" "$(grep -c 'crashed and was started again.*SIGUSR1' <<< "$l")" "$l"
 kill -9 "$(get .pid)"; sleep 1.5; check "but only once" "$("$wall" status 2>&1 | grep -c 'No wallpaper is running')" "$("$wall" status 2>&1)"; l=$(say log); check "and the log says that too" "$(grep -c 'crashed again.*SIGKILL' <<< "$l")" "$l"
 say "wallpaper koi" > /dev/null; until_is "the user can" '.screens[0].shader=="koi"' '.screens[0].shader'; "$wall" quit; sleep 1.5

@@ -289,7 +289,26 @@ impl Shared {
     }
 
     fn saved(&self) -> Saved {
-        Saved::load(self.state.as_ref().unwrap_or(&Saved::path()))
+        Saved::load(&self.file())
+    }
+
+    fn file(&self) -> PathBuf {
+        self.state.clone().unwrap_or_else(Saved::path)
+    }
+
+    /// The same before the first wallpaper is started. A file that can't be read looks as if nobody had chosen one, so none would start,
+    /// and nobody would say why the screen stays empty. While none runs, nobody else writes the file, so it can be put aside here.
+    fn open_saved(&self) -> Saved {
+        let _one = self.starting.lock().unwrap();
+        if client::running() {
+            return self.saved();
+        }
+        let (saved, damaged) = Saved::open(&self.file());
+        if let Some((text, engine)) = damaged.zip(self.engine()) {
+            let then = "There is no wallpaper until you choose one on the page “wallpaper”.";
+            engine.notice("wallpaper", [text.as_str(), then].map(|l| Line::toned(l, Tone::Warn)).into());
+        }
+        saved
     }
 
     /// The thread that keeps the wallpaper up to date.
@@ -375,7 +394,7 @@ impl Shared {
                 _ => return self.greet(config),
             }
         }
-        if self.saved().any() {
+        if self.open_saved().any() {
             let _ = self.ensure(config);
         }
     }
@@ -652,10 +671,11 @@ impl Shared {
     }
 }
 
-/// Whether the wallpaper process ended against its will: killed by a signal, or with the code of a panic. After `quit` and a signal to end
-/// the code is 0. With 1 it has said why, and that is mostly a compositor that is gone, because the user logs out.
+/// Whether the wallpaper process ended against its will: killed by a signal, with the code of a panic, or after a reset of the graphics
+/// card. After `quit` and a signal to end the code is 0. With 1 it has said why, and that is mostly a compositor that is gone, because the
+/// user logs out.
 fn crashed(status: &ExitStatus) -> bool {
-    status.signal().is_some() || status.code() == Some(101)
+    status.signal().is_some() || matches!(status.code(), Some(101 | client::NOT_BACK))
 }
 
 /// Where an image goes. Without a name into the pictures folder, and never over another file there.
@@ -751,8 +771,8 @@ mod tests {
     #[test]
     fn only_some_ends_are_crashes() {
         // As `wait` gives them: a signal, or the code in the second byte.
-        let ends = [libc::SIGSEGV, libc::SIGKILL, 101 << 8, 0, 1 << 8, 124 << 8].map(ExitStatus::from_raw);
-        assert_eq!(ends.each_ref().map(crashed), [true, true, true, false, false, false]);
+        let ends = [libc::SIGSEGV, libc::SIGKILL, 101 << 8, client::NOT_BACK << 8, 0, 1 << 8, 124 << 8].map(ExitStatus::from_raw);
+        assert_eq!(ends.each_ref().map(crashed), [true, true, true, true, false, false, false]);
     }
 
     /// Everything that runs without the wallpaper process: errors, and what the commands say about themselves.

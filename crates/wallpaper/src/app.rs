@@ -830,7 +830,7 @@ impl App {
         let words = Args::again(std::env::args_os().skip(1), AFTER_RESET, self.saved.trying.hand_over());
         let e = std::process::Command::new(program).args(words).exec();
         say!("The wallpaper couldn't start again: {e}");
-        std::process::exit(1)
+        std::process::exit(client::NOT_BACK)
     }
 
     fn count_reset(&mut self) {
