@@ -27,6 +27,11 @@ Choices made while building, one line each with the reason. The big ones (langua
   still fits. The compiler of the graphics driver needs up to about 440 MB for that.
 - **The limit for memory is on a trial process and not on the wallpaper,** because a limit there could end the wallpaper of people who did
   nothing wrong. What is compiled afterwards is the text that was tried, not the file read again.
+- **Every loop in a shader of the user's asks a counter before each turn, also the short ones,** and what can't be rewritten so is refused. It costs
+  16 % more time on the graphics card on average (0 to 36 %, measured with our own shaders). To trust loops that look short cost 7 %, but was
+  a way around the counter. Our own shaders come without it and lose nothing.
+- **A wallpaper that doesn't work any more is still remembered, and `contour` is on in its place.** The launcher says why when it is opened. At
+  the start `contour` also comes after a second if the user's own needs longer than that.
 - **A shader that took too much in the trial is tried again after a day,** because the driver may be a new one by then.
 - **Pinned apps are the most used ones** until the user pins some. In the mockup they are fixed.
 - **Descriptions count in the search only from four letters on**, and after names: otherwise "the" finds nearly every command.

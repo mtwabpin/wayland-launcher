@@ -35,6 +35,9 @@ pub const BUILTIN: &[(&str, &str)] = builtin! {
     "mountains" "pond" "koi" "dunes" "lanterns" "black-hole" "jellyfish" "earth" "rain-valley" "windows" "contour" "humpback" "rain" "photo"
 };
 
+/// What a monitor shows while its own wallpaper isn't ready, or when that doesn't work.
+pub const INSTEAD: (&str, &str) = ("contour", include_str!("../shaders/contour.frag"));
+
 /// The biggest shader file that is read. The largest in the gallery has 50 KB.
 const MAX_FILE: u64 = 1 << 20;
 

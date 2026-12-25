@@ -71,6 +71,8 @@ fn main() {
             engine.opened();
         } else if line == "close" {
             engine.closed();
+        } else if line == "log" {
+            println!("{}", engine.log(None, 1).first().map(|e| e.text().replace('\n', " / ")).unwrap_or_default());
         } else if line == "theme light" {
             let mut config = (*engine.config()).clone();
             (config.theme.light, config.theme.bg, config.theme.fg) = (true, 0xfbf1c7, 0x1d2021);

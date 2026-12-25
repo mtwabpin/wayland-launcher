@@ -125,9 +125,16 @@ restore)
 echo "== after a restart"
 start; "$wall" power --idle 0 --max-fps 30; "$wall" set koi --param koi=0; sleep 0.5; stop; check "a clean end" "$(jq -r 'if .trying=={} then 1 else 0 end' "$state")" "trying $(jq -c .trying "$state")"
 start; sleep 1; yes "the same wallpaper and settings" '.screens[0]|(.shader=="koi" and .params.koi==0)' '.screens[0]|"\(.shader) \(.params)"'
-for i in 1 2; do "$wall" set mountains & sleep 0.15; kill -9 $pid; wait $pid 2>/dev/null; jq '.all.shader="mountains"|.trying.mountains='$i "$state" > "$state.x"; mv "$state.x" "$state"; [[ $i == 1 ]] && { start; sleep 0.5; yes "one crash: tried again" '.screens[0].shader=="mountains" and (.screens[0].plain|not)' '.screens[0].shader'; }; done 2> /dev/null
-start; sleep 1; yes "two crashes: stays off, and says why" '.screens[0].plain and (.error|test("took the wallpaper down twice"))' .error
-"$wall" set mountains; sleep 1; yes "until the user wants it again" '.screens[0].plain|not' '.screens[0].shader'; stop
+for i in 1 2; do "$wall" set mountains & sleep 0.15; kill -9 $pid; wait $pid 2>/dev/null; jq '.all.shader="mountains"|.trying.mountains='$i "$state" > "$state.x"; mv "$state.x" "$state"; [[ $i == 1 ]] && { start; sleep 0.5; yes "one crash: tried again" '.screens[0].shader=="mountains" and (.screens[0].instead|not)' '.screens[0].shader'; }; done 2> /dev/null
+start; sleep 1; yes "two crashes: stays off, and says why" '.screens[0].instead and (.error|test("took the wallpaper down twice"))' .error
+"$wall" set mountains; sleep 1; yes "until the user wants it again" '.screens[0].instead|not' '.screens[0].shader'; stop
+printf 'void mainImage(out vec4 c, in vec2 p) { c = nothing; }\n' > "$shaders/mine.frag"; echo '{"all":{"shader":"mine"}}' > "$state"
+start; until_is "a file that doesn't work any more: one of ours, and why" '.screens[0].instead and (.error|test("mine:1:"))' .error; sleep 0.7; picture ours
+check "it is a picture" "$(magick "$HOME/ours.png" -format '%k' info:) > 50" "$(magick "$HOME/ours.png" -format '%k' info:) colours"
+check "the choice is kept" "$(jq -r 'if .all.shader=="mine" then 1 else 0 end' "$state")" "$(jq -c .all "$state")"
+launcher; sleep 1; echo open >&3; sleep 1; l=$(say log); check "the launcher says so" "$(grep -c 'another one is on for now.*mine:1:' <<< "$l")" "$l"; exec 3>&-; stop
+cp "$root/crates/shader/shaders/earth.frag" "$shaders/mine.frag"; echo '{"all":{"shader":"mine"}}' > "$state"
+start; until_is "a slow one: ours meanwhile" '.screens[0].instead and .error==null' '.screens[0]|[.shader,.instead]'; until_is "then their own" '.screens[0].instead==false' '.screens[0]|[.shader,.instead]'; stop
 echo '{"all"' > "$state"; start; yes "a broken file is no reason to fail" '.screens|length==1' '.screens|length'; stop ;;
 
 heavy)
