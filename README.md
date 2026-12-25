@@ -3,12 +3,17 @@
 A keyboard-first launcher for Wayland, in Rust: one prompt, a lasting log, sandboxed Lua and JavaScript plugins, and GLSL shader
 wallpapers. "Launcher" is a working title.
 
-**It is early**, but usable every day:
+**It is early**, but usable:
 - **Search** for apps (most used first), open windows and commands. `pin`, `hide` and `rename` change what an app is called and where it shows
 - **Type** a sum (`18 * 1.21`), a conversion (`5 ft 3 in to cm`), a date (`next friday`), or `$` and a shell command. Answers and output stay in the log
-- **Commands** for timers, reminders and a stopwatch, open windows, media players and volume, live wallpapers, themes, aliases. `help` lists them all
-- **Not finished:** plugins run, but their pages don't show yet, and the review of their sandbox isn't done: use only plugins you wrote or read
-
+- **Commands** for timers, reminders and a stopwatch, open windows, media players, themes, aliases. `help` lists them all
+- **Control the desktop:** volume and microphone, brightness, Wi-Fi, VPN, Bluetooth, power profile, battery, `lock` and `suspend`. `logout`, `reboot` and
+  `poweroff` ask first. A clipboard history, off until you set `clipboard = true`
+- **Live wallpapers:** `wallpaper` opens a page with a gallery, a preview and the settings of each one. Shader files from elsewhere work too, but take only
+  ones you trust: they run on your graphics card, and a heavy one can slow down or freeze the desktop
+- **By keyboard:** `↓` in the empty prompt goes into the log, `→` at the end of the line lists what else can be done with a result
+- **Plugins**, still experimental, for todos, notes, the weather, news and currencies, or your own. Each runs in a sandbox, after you agreed to what
+  it asks for
 
 - [docs/PLAN.md](docs/PLAN.md): what it will be, and the milestones
 - [docs/mockup/index.html](docs/mockup/index.html): the look, as an interactive page. Open it in a browser
@@ -60,6 +65,13 @@ Trusting a cache means running programs from whoever holds its key.
 [keybinds]
 "Mod+D" = { action = "spawn launcher toggle", repeat = false }
 ```
+You can type at once: the launcher takes the keyboard before its window is drawn. Only in the first moment, while the compositor starts the command,
+can a letter still reach the program below: usually about 13 ms, but 60 ms were seen on a very busy computer. Letters that you type while Super is
+still down go to the compositor's shortcuts, as in any program.
+
+A key can also open a page: `spawn launcher run --show wallpaper`. Unlike `toggle`, it needs a launcher that is running already. Without `--show` the line
+runs in the background and the window stays as it is.
+
 The module starts the launcher with your session, as the user service `launcher`, so that the key only has to show the window. It restarts it after a
 crash. With `programs.launcher.autostart = false` there is no service, and the first press starts it. This needs a session that starts
 `graphical-session.target`, as Umbriel does. If yours doesn't, let the compositor run `launcher start`.
@@ -78,6 +90,22 @@ programs.launcher.settings = {
 `-- quit`. Without step 1, Nix ignores a cache given on the command line unless you are a trusted user, and starts compiling.
 
 The programs load your system's graphics driver. We only test them with the nixpkgs in [flake.nix](flake.nix), so a much older or newer NixOS may fail there.
+
+## Plugins
+On, but none runs before you add it and agree to what it asks for. To switch them all off, set `plugins = false` in `config.toml`, or
+`programs.launcher.settings.plugins = false` on NixOS. It takes effect at once.
+Five come with it:
+
+| | | Asks for |
+|---|---|---|
+| `todo` | A list of things to do, with due days | seeing what you type in the prompt, to find your todos; notifications |
+| `notes` | Write things down and find them again | seeing what you type after `n ` |
+| `weather` | Rain and temperature, and a warning before it rains | the weather service Open-Meteo, notifications |
+| `feeds` | News from the websites you choose | all websites, opening your browser, seeing what you type after `f ` |
+| `currency` | Money, with the reference rates of central banks | the rates from frankfurter.dev; seeing what you type in the prompt, to answer `20 usd to eur`; the clipboard, only to copy a result |
+
+Type `plugin add todo` in the launcher, read what it wants, switch off what you don't like, and agree. `plugin` lists them all.
+To write your own, in Lua or JavaScript, see [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## Licence
 Our code is [GPL-3.0-or-later](LICENSE). The shaders in `crates/shader/shaders` (all but `photo.frag`),

@@ -11,6 +11,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use toml::de::{DeTable, DeValue};
 
+/// All settings at the top of the file. The command “config” shows each of them.
+pub const KEYS: [&str; 10] = ["theme", "glass", "results", "terminal", "web_search", "clipboard", "plugins", "aliases", "wallpaper", "files"];
 pub const FILE: &str = "config.toml";
 const THEMES: &str = "themes";
 const CHOSEN: &str = "chosen.json";
@@ -77,7 +79,12 @@ impl Settings {
         }
         for folder in &self.folders {
             let path = folder.join(FILE);
-            if let Some(text) = read(&path, &mut out.problems) {
+            let before = out.problems.len();
+            let text = read(&path, &mut out.problems);
+            if text.is_none() && out.problems.len() > before {
+                out.config.plugins = false; // Perhaps it says so.
+            }
+            if let Some(text) = text {
                 let name = if folder == self.folder() { FILE.into() } else { paths::short(&path) };
                 read_config(name, &text, &mut out);
             }
@@ -254,7 +261,10 @@ fn entries<'v, 't>(table: &'v DeTable<'t>) -> Vec<(&'v Spanned<std::borrow::Cow<
 
 fn read_config(name: String, text: &str, out: &mut Loaded) {
     let Loaded { config, themes, problems, theme: named, .. } = out;
+    let before = problems.len();
     let (mut file, table) = File::parse(name, text, problems);
+    // Parts of a broken file are lost. If one of them may have been about plugins, they are off.
+    let doubtful = file.problems.len() > before && text.contains("plugins");
     for (key, value) in entries(&table) {
         let name: &str = key.get_ref();
         match name {
@@ -300,6 +310,13 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                 DeValue::Boolean(b) => config.clipboard = *b,
                 _ => file.wrong(name, value, "true or false"),
             },
+            "plugins" => match value.get_ref() {
+                DeValue::Boolean(b) => config.plugins = *b,
+                _ => {
+                    config.plugins = false; // Whoever writes "no" or 0 wants them off.
+                    file.wrong(name, value, "true or false");
+                }
+            },
             "aliases" => {
                 let Some(table) = file.table(name, value) else { continue };
                 for (key, value) in entries(table) {
@@ -328,8 +345,28 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                     }
                 }
             }
-            _ => file.unknown(key, "", &["theme", "glass", "results", "terminal", "web_search", "clipboard", "aliases", "wallpaper"]),
+            "files" => {
+                let Some(table) = file.table(name, value) else { continue };
+                for (key, value) in entries(table) {
+                    if key.get_ref() != "folders" {
+                        file.unknown(key, " of [files]", &["folders"]);
+                        continue;
+                    }
+                    let folder = |v: &Spanned<DeValue>| match v.get_ref() {
+                        DeValue::String(s) if s.starts_with('/') || s.starts_with("~/") || s == "~" => Some(s.to_string()),
+                        _ => None,
+                    };
+                    match value.get_ref() {
+                        DeValue::Array(all) if all.iter().all(|v| folder(v).is_some()) => config.files.folders = Some(all.iter().filter_map(folder).collect()),
+                        _ => file.wrong("folders", value, "a list of folders such as [\"~/Documents\", \"/data/photos\"]"),
+                    }
+                }
+            }
+            _ => file.unknown(key, "", &KEYS),
         }
+    }
+    if doubtful {
+        config.plugins = false;
     }
 }
 
@@ -459,12 +496,32 @@ mod tests {
         assert_eq!((c.wallpaper.max_fps, c.wallpaper.battery, c.wallpaper.idle), (30, OnBattery::Slow, 0));
         assert_eq!(p.read("terminal = ['foot', '-e']").config.terminal, ["foot", "-e"]);
         assert!(p.read("clipboard = true").config.clipboard && p.read("clipboard = 1").problems[0].contains("true or false, not 1"));
+        let folders = |text: &str| p.read(&format!("[files]\nfolders = {text}")).config.files.folders;
+        assert_eq!(folders("['~', '~/A b', '/data']").unwrap(), ["~", "~/A b", "/data"]);
+        assert_eq!((folders("[]"), p.read("[files]").config.files.folders), (Some(vec![]), None));
+        for wrong in ["'~/A'", "['A']", "['~/A', 1]", "['~other/A']", "['']"] {
+            assert_eq!(folders(wrong), None);
+            assert!(p.settings().read().problems[0].contains("line 2: “folders” must be a list of folders"), "{wrong}");
+        }
         for (address, fine) in [
             ("", true), ("https://a.example/find?q=%s&l=en", true), ("http://a.example/?q=%s", false), ("https://a.example/", false),
             ("https://a.example/?q=%s%s", false), ("https://a.example/?q=%s x", false), ("https://a.example/?q=%s\\u0007", false),
         ] {
             let l = p.read(&format!("web_search = \"{address}\""));
             assert_eq!((l.problems.is_empty(), l.config.web_search == address), (fine, fine), "{address} {:?}", l.problems);
+        }
+        // Whoever wants them off and makes a mistake gets them off.
+        assert!(p.read("plugins = true").config.plugins && p.read("").config.plugins && !p.read("plugins = false").config.plugins);
+        for wrong in ["'true'", "1", "'on'", "[true]"] {
+            let l = p.read(&format!("plugins = {wrong}"));
+            assert!(!l.config.plugins && l.problems[0].contains("true or false"), "{wrong} {:?}", l.problems);
+        }
+        // Nor does a file whose words about them may be lost, whatever another file or the start says.
+        for broken in ["plugins = flase", "plugins = true\nplugins = false", "glass = \nplugins = true", "plugins: false"] {
+            let mut l = Loaded { themes: Theme::built_in(), ..Loaded::default() };
+            l.config.plugins = true;
+            read_config("a.toml".into(), broken, &mut l);
+            assert!(!l.config.plugins && !l.problems.is_empty(), "{broken} {:?}", l.problems);
         }
     }
 
@@ -496,7 +553,8 @@ mod tests {
         fs::create_dir_all(p.0.0.join("system/config.toml")).unwrap();
         fs::write(p.0.0.join("user/themes/x.toml"), b"\xff\xfe").unwrap();
         let l = p.settings().read();
-        assert_eq!((l.config, l.problems.len()), (Config::default(), 3), "{:?}", l.problems);
+        // Nobody knows what it says about plugins, so they stay off.
+        assert_eq!((l.config, l.problems.len()), (Config { plugins: false, ..Config::default() }, 3), "{:?}", l.problems);
         assert!(l.problems[0].contains("UTF-8") && l.problems[2].contains("doesn't exist"));
         // Whatever is in the file, reading it ends without a panic.
         let pieces = [

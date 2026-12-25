@@ -6,12 +6,14 @@ mod background;
 mod db;
 mod exec;
 mod files;
+mod hint;
 mod host;
 mod http;
 mod manage;
 mod manifest;
 mod page;
 mod permissions;
+mod places;
 mod plugins;
 #[cfg(feature = "testing")]
 pub mod process;
@@ -20,12 +22,15 @@ mod process;
 mod run;
 mod screen;
 mod templates;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod time;
 mod values;
 mod web;
 
+pub use files::User;
 pub use http::Http;
-pub use plugins::{Options, Plugins};
+pub use plugins::{OFF, Off, Options, Plugins};
 
 /// The provider's name in the engine.
 pub const ID: &str = "plugins";

@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Does every key that is typed after `launcher toggle` reach the prompt, and none the program below?
 #   crates/ui/keys.sh [rounds]                       after tools/build
-# HEAD_START: how many milliseconds a launcher that isn't running yet gets before the first key.
+# It can't know of the command before the command has run. So the rule has no clock in it: what is typed after the command has returned is never lost, and
+# of what is typed earlier only the first letters may be missing, which the program below then has.
+# GAPS="0 10 20 40": only counts, in ROUNDS rounds for each number, how often a letter so many milliseconds after a real launcher key (Super+D)
+# goes to the program below. That is the time the compositor needs to start the command.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
-: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}
+: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
 
 until_yes() { local i; for ((i = 0; i < $1 * 50; i++)); do "${@:2}" && return; sleep 0.02; done; return 1; }
 there() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx "$1"$'\tyes'; }
@@ -20,22 +23,42 @@ inside() {
   sleep 0.2; : > "$out/arrived"
   foot -c /dev/null sh -c "cat > $out/below" 2>/dev/null &
   until_yes 10 eval 'umbriel windows | grep -q foot'; sleep 0.5
-  wtype -d 5 below; sleep 0.2
+
+  if [[ -n $GAPS ]]; then gaps; return; fi
 
   # Not running yet: the command starts it. Every line runs in the shell, so what it writes is what was in the prompt.
-  "$bin/launcher" toggle & wtype -s "$head_start" -d 3 "$(line first)" -k Return
-  say "the very first start, typing $head_start ms after the command" until_yes 12 arrived first
-  "$bin/launcher" hide; until_yes 3 gone
+  "$bin/launcher" toggle; wtype -d 3 "$(line first)" -k Return
+  say "the very first start: what is typed after the command arrives" until_yes 12 arrived first
+  "$bin/launcher" hide; until_yes 3 gone; sleep 0.2
 
-  local i lost=0
-  for ((i = 1; i <= rounds; i++)); do
-    # Even rounds type when the command has ended, odd ones at the same moment.
-    if ((i % 2)); then "$bin/launcher" toggle & else "$bin/launcher" toggle; fi
-    wtype "$(line "$i")" -k Return
-    until_yes 4 arrived "$i" || lost=$((lost + 1))
-    "$bin/launcher" hide; until_yes 3 gone || echo "  FAIL  it doesn't hide in round $i"
+  local mode i all=abcdefghijklmnopqrstuvwxyz below whole early wrong typing
+  for mode in after during; do
+    whole=0 early=0 wrong=0
+    for ((i = 1; i <= rounds; i++)); do
+      : > "$out/below"; : > "$out/same"
+      [[ $mode == after ]] || { wtype -d 2 $all -k Return & typing=$!; }
+      "$bin/launcher" show "\$ >>$out/same echo $i-"
+      if [[ $mode == after ]]; then wtype -d 2 $all -k Return; else wait "$typing"; fi
+      until_yes 4 grep -q "^$i-" "$out/same" || true
+      "$bin/launcher" hide; until_yes 3 gone || echo "  FAIL  it doesn't hide in round $i"
+      sleep 0.05; wtype -k Return; sleep 0.1; below=$(tr -d '\0\n' < "$out/below")
+      if [[ $below$(sed -n "s/^$i-//p" "$out/same") != "$all" ]]; then
+        wrong=$((wrong + 1)); echo "  round $i, $mode: below '$below', prompt '$(cat "$out/same")'"
+      elif [[ -n $below ]]; then early=$((early + 1)); else whole=$((whole + 1)); fi
+    done
+    if [[ $mode == after ]]; then say "typed after the command: $whole of $rounds rounds arrive whole" test "$whole" = "$rounds"
+    else say "typed while it runs: $whole of $rounds whole, the first letters too early in $early, others lost in $wrong" test "$wrong" = 0; fi
   done
-  say "$rounds rounds of typing right after toggle: $lost lost" test "$lost" = 0
+  : > "$out/below"
+
+  whole=0
+  for ((i = 1; i <= rounds; i++)); do
+    "$bin/launcher" toggle; wtype -d 2 "$(line "toggle$i")" -k Return
+    if until_yes 4 arrived "toggle$i"; then whole=$((whole + 1)); fi
+    "$bin/launcher" toggle; until_yes 3 gone
+  done
+  say "toggle too: $whole of $rounds rounds arrive whole" test "$whole" = "$rounds"
+  : > "$out/below"
 
   # Toggles that come too early.
   for ((i = 0; i < 10; i++)); do "$bin/launcher" toggle; sleep "0.0$i"; "$bin/launcher" toggle; done
@@ -47,21 +70,68 @@ inside() {
   "$bin/launcher" hide; until_yes 3 gone
 
   sleep 0.3; wtype -d 2 end -k Return; wtype -M ctrl d -m ctrl; sleep 0.3
-  echo "  the program below got: $(cat "$out/below")"
-  say "nothing else reached the program below" grep -qx belowend "$out/below"
+  say "nothing else reached the program below" test "$(tr -d '\0\n' < "$out/below")" = end
   "$bin/launcher" quit; sleep 0.5
 
-  # A window that hangs must not keep the keyboard.
-  "$bin/launcher-ui" --seconds 40 --show --hang 2 2> "$out/hang" & sleep 2
-  say "a window that will hang is shown" there launcher
-  say "it is gone after a few seconds" until_yes 15 gone
+  held
+
+  # The same with its window on the screen.
+  "$bin/launcher-ui" --seconds 60 --show --hang 8 2> "$out/hang" &
+  say "a window that will hang is shown" until_yes 8 there launcher
+  say "it is gone after a few seconds" until_yes 25 gone
   say "because the program ended itself" grep -q hangs "$out/hang"
 }
 
-if [[ ${1:-} == inside ]]; then inside; echo "the end"; exit; fi
-export rounds=${1:-50} head_start=${HEAD_START:-300} out; out=$(mktemp -d "$TMPDIR/keys.XXXXXX")
-printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$out/nested.toml"
-"$root/tools/nested" -t $((120 + rounds * 4)) -o "${OUTPUTS:-1}" -c "$out/nested.toml" -- bash "$self" inside > "$out/said" 2>&1 || true
-grep -E '^  (ok|FAIL|the program)' "$out/said" || true
+# The launcher key is Super+D here, and Super+F leaves a file. Letters typed while Super is still down go to the compositor's shortcuts, as with any
+# program: docs/DECISIONS.md says why.
+fresh() { "$bin/launcher" hide; until_yes 3 gone; sleep 0.2; }
+held() {
+  "$bin/launcher-ui" --seconds 60 2>/dev/null & local pid=$!
+  sleep 2; "$bin/launcher" show; until_yes 8 there launcher || true
+  wtype -M logo -k f -m logo
+  say "with Super down the compositor's own shortcuts work" until_yes 3 test -e "$out/taken"
+  fresh; wtype -M logo -k d -s 900 -k d -m logo
+  say "the launcher key pressed again closes it, with Super still down" until_yes 3 gone
+  fresh; wtype -M logo -k d -m logo -s 300 -M logo -k d -m logo
+  say "and with Super up in between" until_yes 3 gone
+  "$bin/launcher" quit; until_yes 10 ended $pid || true
+
+  # A window that hangs must not keep the keyboard, nor keep the next launcher from starting.
+  "$bin/launcher-ui" --seconds 60 --hang 3 2>/dev/null & pid=$!; sleep 6; wtype -M logo -k d -m logo; sleep 0.5
+  say "a launcher that hangs is asked to show itself, and leaves nothing on the screen" until_yes 17 gone
+  say "it ends, so that the next start is a fresh one" until_yes 17 ended $pid
+  # Hidden again before anybody noticed that it hangs.
+  "$bin/launcher-ui" --seconds 60 --hang 3 2>/dev/null & pid=$!; sleep 6; "$bin/launcher" show; "$bin/launcher" hide
+  say "also when it was hidden at once" until_yes 17 ended $pid
+  "$bin/launcher-ui" --seconds 60 --hang 3 2>/dev/null & pid=$!; sleep 6; "$bin/launcher" quit 2>/dev/null || true
+  say "quit ends one that hangs" until_yes 12 ended $pid
+}
+ended() { ! kill -0 "$1"; }
+
+gaps() {
+  "$bin/launcher-ui" --seconds 600 2>/dev/null & sleep 2; "$bin/launcher" show; until_yes 5 there launcher; fresh
+  local gap i early
+  for gap in $GAPS; do
+    early=0
+    for ((i = 1; i <= rounds; i++)); do
+      wtype -k Return; sleep 0.05; : > "$out/below"
+      wtype -M logo -k d -m logo $( ((gap)) && echo "-s $gap") -k x -k y -k z; until_yes 3 there launcher; sleep 0.2; fresh; wtype -k Return; sleep 0.1
+      [[ -z $(tr -d '\0\n' < "$out/below") ]] || early=$((early + 1))
+    done
+    echo "  ok    $gap ms after the key: a letter went to the program below in $early of $rounds rounds"
+  done
+}
+
+if [[ ${1:-} == inside ]]; then
+  # It types and clicks, so never on a real screen.
+  [[ ${XDG_RUNTIME_DIR:-} == */nested.*/run ]] || { echo "only inside tools/nested" >&2; exit 2; }
+  inside; echo "the end"; exit
+fi
+export rounds=${1:-50} GAPS=${GAPS:-} out; out=$(mktemp -d "$TMPDIR/keys.XXXXXX")
+printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n[keybinds]\n' > "$out/nested.toml"
+echo "\"Mod+D\" = { action = \"spawn $bin/launcher toggle\", repeat = false }" >> "$out/nested.toml"
+echo "\"Mod+F\" = { action = \"spawn touch $out/taken\", repeat = false }" >> "$out/nested.toml"
+"$root/tools/nested" -t $((300 + rounds * 16)) -o "${OUTPUTS:-1}" -c "$out/nested.toml" -- bash "$self" inside > "$out/said" 2>&1 || true
+grep -E '^  (ok|FAIL|round)' "$out/said" || true
 grep -q '^the end$' "$out/said" || { echo "  FAIL  it stopped before the end: $out/said"; exit 1; }
 ! grep -q FAIL "$out/said"

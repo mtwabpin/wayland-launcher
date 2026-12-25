@@ -1,11 +1,11 @@
 //! Pages in both languages, and the question for permissions.
 mod common;
-use common::{Launcher, folder};
+use common::{Launcher, Web, folder, wait, write};
 use launcher_core::page::{Body, Card, ChartKind, Input};
-use launcher_core::{Event, Page, PageEvent, Source, State, Tone};
+use launcher_core::{Activation, Event, Page, PageEvent, Provider, Source, State, Tone};
 use launcher_plugins::Http;
 use serde_json::json;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering::SeqCst};
 use std::time::Duration;
 
 const LUA: &str = r#"
@@ -20,7 +20,7 @@ local function cards()
     { id = "form", form = { { id = "what", text = "", hint = "Milk" }, { id = "due", label = "Due", date = "2026-12-24" }, { id = "how", choice = "a", options = { "a", "b" } },
       { id = "loud", switch = true }, { id = "size", slider = 5, min = 1, max = 9, step = 1 } }, submit = "Add" },
     { table = { { "a", 1 } }, head = { "x", "y" }, sort = true }, { code = "x = 1", language = "lua" }, { grid = "@@\n @" }, { progress = 0.5, label = "half" },
-    { image = "icon.png" }, { shader = "rain.frag", params = { amount = 0.5 } },
+    { image = "icon.png" },
   }
 end
 command("show", function()
@@ -67,7 +67,7 @@ const cards = () => [
   { id: "form", form: [{ id: "what", text: "", hint: "Milk" }, { id: "due", label: "Due", date: "2026-12-24" }, { id: "how", choice: "a", options: ["a", "b"] },
     { id: "loud", switch: true }, { id: "size", slider: 5, min: 1, max: 9, step: 1 }], submit: "Add" },
   { table: [["a", 1]], head: ["x", "y"], sort: true }, { code: "x = 1", language: "lua" }, { grid: "@@\n @" }, { progress: 0.5, label: "half" },
-  { image: "icon.png" }, { shader: "rain.frag", params: { amount: 0.5 } },
+  { image: "icon.png" },
 ];
 command("show", () => {
   const click = what => { n++; page.card("count", { stat: n, label: what }); };
@@ -104,7 +104,7 @@ const TOML: &str = "[[command]]\nname = 'show'\n[[command]]\nname = 'ticks'\n[[c
 fn launcher(lang: &str, more: &str) -> Launcher {
     let l = Launcher::with(folder(), Http::default(), common::worker(), Duration::from_millis(400));
     let (main, code) = if lang == "lua" { ("main.lua", LUA) } else { ("main.js", JS) };
-    l.install("things", &(TOML.to_string() + more), &[(main, code), ("rain.frag", "void main() {}"), ("icon.png", "not really")]);
+    l.install("things", &(TOML.to_string() + more), &[(main, code), ("rain.frag", "void mainImage(out vec4 c, in vec2 p) {}"), ("icon.png", "not really")]);
     l.text("plugin allow things");
     l
 }
@@ -127,7 +127,7 @@ fn a_page_in_both_languages() {
         assert_eq!(l.text("show"), "opened");
         let p = l.others.lock().unwrap().iter().find_map(|e| if let Event::Page(p) = e { Some(p.clone()) } else { None }).unwrap();
         assert_eq!((p.provider.as_str(), p.title.as_str(), p.tab, p.columns), ("plugins", "Things", 1, 2));
-        assert_eq!(p.by, if lang == "lua" { "Lua plugin" } else { "JavaScript plugin" });
+        assert_eq!(p.by, if lang == "lua" { "Lua plugin: things" } else { "JavaScript plugin: things" });
         let send = |event| l.engine.page_event(&p, event);
         let id = String::from;
         for (event, label) in [
@@ -189,17 +189,12 @@ fn a_page_in_both_languages() {
         closed(&l);
         seen.push(Page { by: String::new(), id: 0, ..Page::clone(&p) });
     }
-    // Both languages say the same, apart from the folder of the picture.
-    for p in &mut seen {
-        let picture = p.cards.iter_mut().find_map(|c| if let Body::Image(path) = &mut c.body { Some(path) } else { None }).unwrap();
-        assert!(picture.ends_with("plugins/things/icon.png") && picture.is_absolute());
-        picture.clear();
-    }
+    // Both languages say the same.
     assert_eq!(seen[0], seen[1]);
     let bodies: Vec<&Body> = seen[0].cards.iter().map(|c| &c.body).collect();
     assert!(matches!(bodies[3], Body::Chart { kind: ChartKind::Bars, selected: Some(2), series, .. } if series[0].values == [Some(1.0), None, Some(2.5)]));
     assert!(matches!(bodies[5], Body::Form { fields, .. } if fields[4].input == Input::Slider { value: 5.0, min: 1.0, max: 9.0, step: 1.0 }));
-    assert!(matches!(bodies[11], Body::Shader { source, params } if source == "void main() {}" && params["amount"] == 0.5));
+    assert!(matches!(bodies[10], Body::Image(p) if &*p.0 == b"not really"));
     assert_eq!((seen[0].cards[0].column, seen[0].cards[1].column), (0, 1));
 }
 
@@ -219,7 +214,7 @@ fn mistakes() {
             (r#"{"title":"x","cards":[{"id":"error!","text":"a"}]}"#, "can't have the id"),
             (r#"{"title":"x","cards":[{"image":"/etc/passwd"}]}"#, "a picture is a png"),
             (r#"{"title":"x","cards":[{"image":"../../../secret.png"}]}"#, "outside the folders"),
-            (r#"{"title":"x","cards":[{"shader":"../other.frag"}]}"#, "outside the folders"),
+            (r#"{"title":"x","cards":[{"shader":"rain.frag"}]}"#, "card 1: shader cards are only for plugins that come with the launcher"),
             (r#"{"title":"x","cards":[{"form":[{"id":"a"}]}]}"#, "needs its value in one of"),
             (r#"{"title":"x","cards":[{"form":[{"id":"a","slider":1,"min":2,"max":2}]}]}"#, "min must be below max"),
             (r#"{"title":"x","cards":[{"form":[{"id":"a","date":"soon"}]}]}"#, "isn't a date"),
@@ -237,13 +232,65 @@ fn mistakes() {
     }
 }
 
+const SKY: [(&str, &str); 2] = [
+    ("main.lua", r#"command("sky", function(a) page.open { title = "Sky", cards = { { id = "c", [a[1]] = "a.frag" } }, on = {
+        button = function() page.card("c", { shader = "a.frag", params = { amount = 0.5 } }) end } } end)"#),
+    ("main.js", r#"command("sky", a => page.open({ title: "Sky", cards: [{ id: "c", [a[0]]: "a.frag" }], on: {
+        button: () => page.card("c", { shader: "a.frag", params: { amount: 0.5 } }) } }))"#),
+];
+
+/// Only a plugin that comes with the launcher has shader cards, whatever another one calls itself and however the card came there.
+#[test]
+fn shader_cards() {
+    const NO: &str = "shader cards are only for plugins that come with the launcher";
+    let (toml, source) = ("[[command]]\nname = 'sky'\n", "void mainImage(out vec4 c, in vec2 p) {}");
+    for main in SKY {
+        let files = [main, ("a.frag", source)];
+        let change = |l: &Launcher| {
+            l.others.lock().unwrap().clear();
+            l.engine.submit("sky text");
+            let p = page(l);
+            assert!(matches!(&p.cards[0].body, Body::Text(_)));
+            l.engine.page_event(&p, PageEvent::Button("go".into()));
+        };
+        let refused = |l: &Launcher| {
+            let e = l.error("sky shader");
+            assert!(e.contains(NO), "{e}");
+            change(l);
+            l.wait(|e| format!("{e:?}").contains(NO).then_some(()));
+            assert!(!format!("{:?}", l.others.lock().unwrap()).contains("mainImage"));
+        };
+        // The user's own, with an id that a later launcher uses too.
+        let l = Launcher::bare(folder(), Http::default());
+        write(&l.dir.join("code/sky"), "sky", toml, &files);
+        l.text(&format!("plugin add {}", l.dir.join("code/sky").display()));
+        l.text("plugin allow sky");
+        refused(&l);
+        let l = l.again(|dir| write(&dir.join("shipped/sky"), "sky", toml, &files));
+        l.text("plugin reload");
+        refused(&l);
+        // The one that comes with the launcher.
+        l.text("plugin remove sky yes");
+        l.text("plugin add sky");
+        l.text("plugin allow sky");
+        l.others.lock().unwrap().clear();
+        l.engine.submit("sky shader");
+        assert!(matches!(&page(&l).cards[0].body, Body::Shader { source: s, .. } if s == source));
+        change(&l);
+        assert!(matches!(card(&l).body, Body::Shader { source: s, params } if s == source && params["amount"] == 0.5));
+    }
+}
+
 #[test]
 fn the_question_for_permissions() {
-    let l = Launcher::new(folder(), Http::default());
+    let l = Launcher::bare(folder(), Http::default());
     let toml = "[[command]]\nname = 'go'\n[permissions.files]\nwhy = 'Keeps your notes'\n[permissions.copy]\nwhy = 'x'\n[permissions.exec]\nprograms = ['echo']\nwhy = 'Says it'\n";
     let lua = "command('go', function(a) return a[1] .. #files.list() .. (pcall(exec, 'echo') and 'exec' or 'no') .. (pcall(copy, 'x') and 'copy' or 'no') end)";
     l.install("notes", toml, &[("main.lua", lua)]);
-    l.engine.submit("go there");
+    // Before that its command doesn't exist, which could be the name of an app. Without such an app the user learns why nothing happens.
+    assert!(l.error("go there").contains("needs your permission first"));
+    let add = format!("plugin add {}", l.dir.join("launcher/plugins/notes").display());
+    l.engine.submit(&add);
     let p = page(&l);
     assert_eq!((p.by.as_str(), p.title.as_str()), ("Permissions", "Allow Notes?"));
     let Body::Form { fields, submit } = &p.cards[1].body else { panic!("{p:?}") };
@@ -263,14 +310,14 @@ fn the_question_for_permissions() {
     assert!(matches!(&page(&l).cards[0].body, Body::Text(t) if t[0].text().contains("Choose the folder")));
     l.engine.page_event(&p, values(l.dir.to_str().unwrap(), true));
     assert!(matches!(&page(&l).cards[0].body, Body::Text(t) if t[0].text().contains("itself")));
-    l.engine.submit("go again");
+    l.engine.submit(&add);
     let p = page(&l);
     std::fs::create_dir(l.dir.join("mine")).unwrap();
     std::fs::write(l.dir.join("mine/a"), "a").unwrap();
     l.engine.page_event(&p, values(l.dir.join("mine").to_str().unwrap(), true));
     assert_eq!(closed(&l), p.id);
-    // The command that asked runs now, with just what was switched on.
-    l.wait(|e| matches!(e, Event::Entry(e) if e.state == State::Done && e.text() == "again1nono").then_some(()));
+    // With just what was switched on.
+    assert_eq!(l.text("go again"), "again1nono");
 
     // An update wants more: only that is new, and what was off stays off.
     l.install("notes", &toml.replace("['echo']", "['echo', 'cat']").replace("[permissions.copy]", "[permissions.notify]\nwhy = 'x'\n[permissions.copy]"), &[("main.lua", lua)]);
@@ -289,4 +336,103 @@ fn the_question_for_permissions() {
     l.engine.page_event(&p, PageEvent::Button("later".into()));
     l.wait(|e| matches!(e, Event::ClosePage { page, .. } if *page == p.id).then_some(()));
     assert!(l.error("go").contains("needs your permission"));
+    // The command that asked runs as soon as the user agrees.
+    l.engine.submit("go at once");
+    let p = page(&l);
+    l.engine.page_event(&p, values("", false));
+    l.wait(|e| matches!(e, Event::Entry(e) if e.input == "go at once" && matches!(&e.state, State::Failed(t) if t.contains("“files” is switched off"))).then_some(()));
+}
+
+/// A plugin closes its page and opens another one from the same handler. The user can use that one too, unless they closed the first meanwhile.
+#[test]
+fn one_page_after_another() {
+    let toml = "[[command]]\nname = 'first'\n[permissions]\ninternet = { hosts = ['web.example.org'], why = 'x' }\n";
+    let lua = r#"
+local seen = ""
+local function note(what) seen = seen .. what .. "," end
+command("first", function()
+  page.open { title = "First", cards = { { text = "x" } }, on = { closed = function() log("first") end, key = function()
+    http.get("https://web.example.org/x")
+    page.close()
+    page.open { title = "Second", cards = { { id = "form", form = { { id = "what", text = "" } } } }, buttons = { { id = "b", label = "B" } }, on = {
+      button = function(id) note(id) end, change = function(_, v) note(v) end, key = function(k) note(k) end, closed = function() log(seen .. "closed") end,
+    } }
+  end } }
+end)"#;
+    let js = r#"
+let seen = "";
+const note = what => { seen += what + ","; };
+command("first", () => page.open({ title: "First", cards: [{ text: "x" }], on: { closed: () => log("first"), key: () => {
+  http.get("https://web.example.org/x");
+  page.close();
+  page.open({ title: "Second", cards: [{ id: "form", form: [{ id: "what", text: "" }] }], buttons: [{ id: "b", label: "B" }], on: {
+    button: id => note(id), change: (_, v) => note(v), key: k => note(k), closed: () => log(seen + "closed"),
+  } });
+} } }));"#;
+    let logged = |l: &Launcher| l.wait(|e| if let Event::Entry(e) = e && e.input == "Two" && e.state != State::Running { Some(e.text()) } else { None });
+    for (main, code) in [("main.lua", lua), ("main.js", js)] {
+        let (web, http) = Web::start("ok");
+        let l = Launcher::bare(folder(), http);
+        l.install("two", toml, &[(main, code)]);
+        l.text("plugin allow two");
+        // The window gives a page the keyboard for the press that it came from, so each of them has to know it.
+        let press = |press| Activation { press, ..Default::default() };
+        l.engine.submit_with("first", press(5));
+        let first = page(&l);
+        l.engine.page_event_with(&first, PageEvent::Key("x".into()), press(6));
+        assert_eq!(closed(&l), first.id);
+        let second = page(&l);
+        assert_eq!((second.title.as_str(), second.id == first.id, first.press, second.press), ("Second", false, 5, 6));
+        for event in [
+            PageEvent::Button("b".into()), PageEvent::Change { card: "form".into(), field: "what".into(), value: json!("Milk") }, PageEvent::Key("k".into()), PageEvent::Closed,
+        ] {
+            l.engine.page_event(&second, event);
+        }
+        assert_eq!(logged(&l), "b,Milk,k,closed");
+
+        web.hold.store(true, SeqCst);
+        let before = web.count("/x");
+        l.engine.submit("first");
+        let first = page(&l);
+        l.engine.page_event(&first, PageEvent::Key("x".into()));
+        wait("the handler doesn't run", || web.count("/x") > before);
+        l.plugins.page_event_with(first.id, PageEvent::Closed, &Default::default());
+        web.hold.store(false, SeqCst);
+        assert_eq!(closed(&l), first.id);
+        let second = page(&l);
+        assert_eq!(closed(&l), second.id);
+        assert_eq!(logged(&l), "closed");
+    }
+}
+
+/// A page that nobody asked for just now doesn't say so.
+#[test]
+fn a_tick_is_no_press() {
+    let lua = "command('two', function() page.open { title = 'First', every = 0.05, cards = { { text = 'x' } }, on = { tick = function()
+        page.close() page.open { title = 'Second', cards = { { text = 'y' } } } end } } end)";
+    let l = Launcher::bare(folder(), Http::default());
+    l.install("two", "[[command]]\nname = 'two'\n", &[("main.lua", lua)]);
+    l.text("plugin allow two");
+    l.engine.opened();
+    l.engine.submit_with("two", Activation { press: 5, ..Default::default() });
+    assert_eq!(page(&l).press, 5);
+    let second = page(&l);
+    assert_eq!((second.title.as_str(), second.press), ("Second", 0));
+}
+
+/// The page behind the question belongs to the press on “Allow”, or it would open without the keyboard.
+#[test]
+fn allow_is_a_press() {
+    let (toml, lua) = ("[[command]]\nname = 'two'\n", "command('two', function() page.open { title = 'Mine', cards = { { text = 'x' } } } end)");
+    let l = Launcher::bare(folder(), Http::default());
+    l.install("two", toml, &[("main.lua", lua)]);
+    l.text("plugin allow two");
+    l.install("two", &format!("{toml}[permissions.copy]\nwhy = 'x'\n"), &[("main.lua", lua)]);
+    let press = |press| Activation { press, ..Default::default() };
+    l.engine.submit_with("two", press(5));
+    let question = page(&l);
+    assert_eq!((question.by.as_str(), question.press), ("Permissions", 5));
+    l.engine.page_event_with(&question, PageEvent::Submit { card: "permissions".into(), values: [("copy".to_string(), json!(true))].into() }, press(6));
+    let mine = page(&l);
+    assert_eq!((mine.title.as_str(), mine.press), ("Mine", 6));
 }

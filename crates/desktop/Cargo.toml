@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 launcher-core.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The version GPUI already has, with exactly its features: "default" would compile GPUI again.
@@ -16,3 +17,6 @@ zbus = { version = "=6.6.0", default-features = false, features = ["default-rt",
 wayland-client = "=0.31.15"
 wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
+
+[dev-dependencies]
+async-channel.workspace = true

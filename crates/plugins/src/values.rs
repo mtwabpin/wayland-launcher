@@ -1,4 +1,6 @@
 //! Turns what a plugin sends into what the launcher shows. Everything is checked and all text is cleaned here.
+use crate::host::Plugin;
+use crate::manifest::Permissions;
 use launcher_core::entry::clean;
 use launcher_core::{Action, Block, Icon, Item, Kind, Line, Span, Tone};
 use serde::Deserialize;
@@ -89,9 +91,18 @@ struct Piece {
     bold: bool,
 }
 
+/// The lines of one text, or the rows of a table. Each takes far more memory here than in the message.
+pub const LINES: usize = 5000;
+/// The cells of a row.
+const CELLS: usize = 100;
+
 /// Text, or a list of pieces: { "plain", { text = "green", tone = "good", bold = true } }.
 pub fn lines(v: &Value, base: Tone) -> Result<Vec<Line>, String> {
+    let long = || format!("a text can have {LINES} lines at most. Show the part that matters");
     if let Some(text) = plain(v) {
+        if text.lines().nth(LINES).is_some() {
+            return Err(long());
+        }
         let mut all: Vec<Line> = text.lines().map(|l| Line::toned(l, base)).collect();
         if all.is_empty() {
             all.push(Line::plain(""));
@@ -100,7 +111,11 @@ pub fn lines(v: &Value, base: Tone) -> Result<Vec<Line>, String> {
     }
     let wrong = "text must be text, or a list of pieces such as { text = \"good\", tone = \"good\" }";
     let mut all = vec![Line::default()];
-    for piece in list(v).ok_or(wrong)? {
+    let pieces = list(v).ok_or(wrong)?;
+    if pieces.len() > LINES {
+        return Err(long());
+    }
+    for piece in pieces {
         let (text, tone, bold) = match plain(piece) {
             Some(t) => (t, base, false),
             None => {
@@ -111,6 +126,9 @@ pub fn lines(v: &Value, base: Tone) -> Result<Vec<Line>, String> {
         for (i, part) in text.split('\n').enumerate() {
             if i > 0 {
                 all.push(Line::default());
+            }
+            if all.len() > LINES {
+                return Err(long());
             }
             let text = clean(part);
             if !text.is_empty() {
@@ -123,11 +141,11 @@ pub fn lines(v: &Value, base: Tone) -> Result<Vec<Line>, String> {
 
 pub fn cells(v: &Value) -> Option<Vec<String>> {
     let text = |v: &Value| if v.is_null() { Some(String::new()) } else { plain(v).map(|t| clean(&t)) };
-    list(v)?.iter().map(text).collect()
+    list(v).filter(|l| l.len() <= CELLS)?.iter().map(text).collect()
 }
 
 /// A block of the log from the arguments of `out.<kind>`.
-pub fn block(kind: &str, args: &Args, plugin: &str, name: &str) -> Result<Block, String> {
+pub fn block(kind: &str, args: &Args, plugin: &Plugin, private: bool) -> Result<Block, String> {
     let wrong = |e: &str| format!("{}: {e}", args.name);
     Ok(match kind {
         "text" => {
@@ -143,10 +161,10 @@ pub fn block(kind: &str, args: &Args, plugin: &str, name: &str) -> Result<Block,
         "table" => {
             let empty = json!([]);
             let head = cells(args.get(0).unwrap_or(&empty)).ok_or_else(|| wrong("the head must be a list of texts"))?;
-            let rows = args.get(1).and_then(list).and_then(|r| r.iter().map(cells).collect::<Option<Vec<_>>>());
-            Block::Table { head, rows: rows.ok_or_else(|| wrong("the rows must be a list of lists of texts"))? }
+            let rows = args.get(1).and_then(list).filter(|r| r.len() <= LINES).and_then(|r| r.iter().map(cells).collect::<Option<Vec<_>>>());
+            Block::Table { head, rows: rows.ok_or_else(|| wrong(&format!("the rows must be a list of lists of texts, {LINES} rows and {CELLS} columns at most")))? }
         }
-        "list" => Block::List(items(args.get(0).unwrap_or(&Value::Null), plugin, name).map_err(|e| wrong(&e))?),
+        "list" => Block::List(items_of(args.get(0).unwrap_or(&Value::Null), plugin, private).map_err(|e| wrong(&e))?),
         _ => return Err(format!("there is no block “{}”", clean(kind))),
     })
 }
@@ -172,7 +190,13 @@ struct Row {
 
 /// The results of a search or the rows of a list. A result never runs a line in the prompt: its title could say one thing and the
 /// line do another. It can only start the plugin's own commands, copy, or open a link, and the last two need permission.
-pub fn items(v: &Value, plugin: &str, name: &str) -> Result<Vec<Item>, String> {
+/// `private`: what a row does later must not reach the disk either.
+pub fn items_of(v: &Value, plugin: &Plugin, private: bool) -> Result<Vec<Item>, String> {
+    let none = Permissions::default();
+    items(v, &plugin.id, plugin.name(), plugin.manifest.as_ref().map_or(&none, |m| &m.permissions), private)
+}
+
+fn items(v: &Value, plugin: &str, name: &str, may: &Permissions, private: bool) -> Result<Vec<Item>, String> {
     if v.is_null() {
         return Ok(vec![]);
     }
@@ -183,13 +207,18 @@ pub fn items(v: &Value, plugin: &str, name: &str) -> Result<Vec<Item>, String> {
                 let words = cells(run).filter(|w| !w.is_empty()).ok_or("run is a list: { \"todo\", \"done\", \"3\" }")?;
                 json!({ "run": words })
             }
-            (None, Some(text), None, None) => json!({ "copy": text }),
-            (None, None, Some(link), None) => json!({ "open": link }),
+            // Said now, and not only when somebody presses Enter.
+            (None, Some(text), None, None) => may.asked("copy").map(|()| json!({ "copy": text }))?,
+            (None, None, Some(link), None) => may.asked("open").map(|()| json!({ "open": link }))?,
             (None, None, None, Some(data)) => json!({ "data": data }),
             (None, None, None, None) => return Ok(None),
             _ => return Err("a result does one thing: run, copy, open or data".into()),
         };
-        Ok(Some(json!({ "plugin": plugin, "do": one })))
+        let mut action = json!({ "plugin": plugin, "do": one });
+        if private {
+            action["private"] = true.into();
+        }
+        Ok(Some(action))
     };
     let make = |v: &Value| {
         let r: Row = match plain(v) {
@@ -198,7 +227,7 @@ pub fn items(v: &Value, plugin: &str, name: &str) -> Result<Vec<Item>, String> {
         };
         let title = clean(&r.title);
         let mut more = vec![];
-        for m in r.more.as_ref().and_then(list).unwrap_or_default() {
+        for m in r.more.as_ref().and_then(list).unwrap_or_default().iter().take(20) {
             let m: Row = object(m)?;
             more.push((clean(&m.title), Action::Activate(action(&m)?.ok_or("each of “more” needs run, copy, open or data")?)));
         }
@@ -214,6 +243,7 @@ pub fn items(v: &Value, plugin: &str, name: &str) -> Result<Vec<Item>, String> {
             score: r.score.filter(|s| s.is_finite()).unwrap_or(500.0).clamp(0.0, 900.0) as i32,
             action: Action::Activate(action(&r)?.unwrap_or(Value::Null)),
             more,
+            choice: launcher_core::Choice::Free, // The host says so. A plugin that names one gets an error, see `Row`.
             provider: crate::ID.into(),
         })
     };
@@ -237,7 +267,8 @@ mod tests {
 
     #[test]
     fn results_cannot_run_lines() {
-        let one = |v: Value| items(&json!([v]), "p", "Plug");
+        let none = Permissions::default();
+        let one = |v: Value| items(&json!([v]), "p", "Plug", &none, false);
         let i = &one(json!({ "title": "Firefox\n", "score": 1e9, "run": ["todo", "&& $ rm"] })).unwrap()[0];
         assert_eq!((i.title.as_str(), i.score, i.subtitle.as_str()), ("Firefox", 900, "Plug"));
         assert_eq!(i.action, Action::Activate(json!({ "plugin": "p", "do": { "run": ["todo", "&& $ rm"] } })));
@@ -245,6 +276,11 @@ mod tests {
         for bad in [json!({ "title": "x", "run": "todo" }), json!({ "title": "x", "fill": "$ rm" }), json!({ "title": "x", "copy": "a", "open": "b" }), json!({ "copy": "a" }), json!(null)] {
             assert!(one(bad.clone()).is_err(), "{bad}");
         }
-        assert!(items(&json!({}), "p", "P").unwrap().is_empty() && items(&json!("x"), "p", "P").is_err());
+        // How sure Enter has to be, and what a result is, the host decides alone.
+        for (name, value) in [("choice", "free"), ("choice", "careful"), ("kind", "app"), ("provider", "apps")] {
+            assert!(one(json!({ "title": "x", name: value })).unwrap_err().contains(name), "{name}");
+        }
+        assert!(items(&json!({}), "p", "P", &none, false).unwrap().is_empty() && items(&json!("x"), "p", "P", &none, false).is_err());
+        assert!(one(json!({ "title": "x", "copy": "a" })).unwrap_err().contains("[permissions.copy]"));
     }
 }

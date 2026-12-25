@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Does desktop control work? Tries it on things of its own and says ok or FAIL for each point: windows in a throwaway compositor, sound in a
-# PipeWire that sees no hardware. Builds what it needs.
-#   crates/desktop/check.sh [windows|sound]
+# Does desktop control work? Tries it on things of its own and says ok or FAIL for each point: windows and clipboard in a throwaway
+# compositor, sound in a PipeWire that sees no hardware. Builds what it needs.
+#   crates/desktop/check.sh [windows|clipboard|sound]
 set -euo pipefail
+shopt -s extglob
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 
 ask() { local l; echo "$1" >&4; while read -r l <&5; do [[ $l == . ]] && return; echo "$l"; done; }
@@ -19,6 +20,11 @@ start() {
   coproc driver { exec "$bin"; }
   exec 4>&"${driver[1]}" 5<&"${driver[0]}" # The ones of a coproc don't reach the parts of a pipe.
   sleep 0.5
+}
+
+at_rest() {
+  local pid=$driver_PID before after; sleep 1; before=$(awk '{ s += $1 } END { print s }' /proc/$pid/task/*/schedstat); sleep 2; after=$(awk '{ s += $1 } END { print s }' /proc/$pid/task/*/schedstat)
+  say "at rest it needs no processor time: $(((after - before) / 1000)) µs in 2 s" test $((after - before)) -lt 3000000
 }
 
 windows() {
@@ -50,9 +56,31 @@ windows() {
   say "and no longer found" soon_answers "? second" ""
   ask "! close first" > /dev/null
   say "Enter on “close first” closes it" soon "! umbriel windows | grep -q First"
-  sleep 1; pid=$driver_PID
-  local before after; before=$(awk '{ s += $1 } END { print s }' /proc/$pid/task/*/schedstat); sleep 2; after=$(awk '{ s += $1 } END { print s }' /proc/$pid/task/*/schedstat)
-  say "at rest it needs no processor time: $(((after - before) / 1000)) µs in 2 s" test $((after - before)) -lt 3000000
+  at_rest
+}
+
+clipboard() {
+  # Never the clipboard of the person at this computer.
+  [[ -n ${WAYLAND_DISPLAY:-} && $XDG_RUNTIME_DIR != /run/user/* && -S $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ]] || { echo "  FAIL  this isn't a compositor of its own"; exit 1; }
+  start
+  local png=$XDG_RUNTIME_DIR/a.png; { printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x07\x80\0\0\x04\x38'; head -c 300000 /dev/urandom; } > "$png"
+  copy() { wl-copy "$@" > /dev/null 2>&1; }
+  say "nothing copied, nothing listed" answers "> clipboard" "The clipboard history is empty*"
+  copy "first thing"; say "a copy is listed" soon_answers "? clipboard" "first thing | just now | *"
+  copy "second thing"; say "the newest first" soon_answers "? clipboard" "second thing |*/first thing |*"
+  copy "   "; copy --sensitive "a password"; head -c 2000000 /dev/zero | tr '\0' x | copy; sleep 0.5; copy "third"
+  say "nothing blank, secret or huge" soon_answers "? clipboard" "third | just now | +([0-9])/second thing | just now | +([0-9])/first thing | just now | +([0-9])"
+  say "search" answers "? clipboard thing sec" "second thing |*"; say "only there" answers "? second" ""
+  say "Enter copies it again" answers "! clipboard first" "first thing*"; say "and it can be pasted" soon '[[ $(timeout 2 wl-paste -n) == "first thing" ]]'
+  say "it is the newest then" answers "? clipboard" "first thing |*/third |*/second thing |*"
+  copy -t image/png < "$png"; say "a picture" soon_answers "? clipboard image" "Image, 1920 × 1080 | PNG, 301 kB, just now |*"
+  copy "after it"; say "text after it" soon_answers "? clipboard" "after it |*"
+  ask "! clipboard image" > /dev/null; say "the picture comes back as it was" soon "timeout 2 wl-paste -t image/png | cmp - '$png'"
+  timeout 2 wl-paste -t image/png | head -c 1 > /dev/null || true; say "a program that stops reading does no harm" answers "? clipboard image" "Image*"
+  wl-copy --foreground "stuck" & local stuck=$!; sleep 0.3; kill -STOP $stuck
+  copy "after a stuck one"; say "nor one that never answers" soon_answers "? clipboard" "after a stuck one |*"; kill -KILL $stuck
+  say "clear" answers "> clipboard clear" "The clipboard history is empty*"; say "is empty" answers "? clipboard" ""
+  at_rest
 }
 
 # In namespaces of its own. Everything it starts ends with it. PipeWire looks clients up in /proc, so that has to be its own too.
@@ -88,10 +116,10 @@ sound() {
 if [[ ${1:-} == inside ]]; then "${@:2}"; echo "the end"; exit; fi
 bin=$(cd "$root" && cargo build --offline -q -p launcher-desktop --example desktop --message-format=json | jq -r 'select(.target.name == "desktop" and .executable) | .executable'); export bin
 code=0
-for part in ${1:-windows sound}; do
+for part in ${1:-windows clipboard sound}; do
   echo "$part"; dir=$(mktemp -d "${TMPDIR:-/tmp}/check.XXXXXX")
   case $part in
-    windows) said=$("$root/tools/nested" -t 60 -- bash "$self" inside windows) || true ;;
+    windows | clipboard) said=$("$root/tools/nested" -t 60 -- bash "$self" inside "$part") || true ;;
     sound) said=$(timeout 60 unshare --user --map-root-user --mount --pid --mount-proc --fork --kill-child bash "$self" inside sound "$dir") || true ;;
   esac
   grep -v '^the end$' <<< "$said" || true

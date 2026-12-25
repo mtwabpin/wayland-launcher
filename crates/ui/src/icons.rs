@@ -1,18 +1,35 @@
 //! App icons and pictures: read and drawn at their exact size off the window's thread, then kept. Any program can install an icon, so the
 //! files are not trusted: they can't name other files, and their size is limited.
-use crate::panel::Panel;
-use gpui_kit::{Context, RenderImage};
+use gpui_kit::RenderImage;
 use image::{Frame, ImageReader, Limits, RgbaImage, imageops::FilterType};
+use launcher_core::{Icon, Item, Kind};
 use resvg::{tiny_skia::Pixmap, usvg};
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{Cursor, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, mpsc};
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
 
-/// None while it is being read, and for good when it can't be.
-type Kept = HashMap<(PathBuf, Room), Option<Arc<RenderImage>>>;
+/// How many of the most used apps are shown.
+pub const APPS: usize = 8;
+/// For the pictures that are read before the scale of the screen is known: enough for twice the size they are shown in.
+const FIRST: Room = Room::Square(84);
+
+/// A picture, as far as it is there.
+#[derive(Clone)]
+pub enum Picture {
+    Reading,
+    Ready(Arc<RenderImage>),
+    /// The file is gone or broken.
+    None,
+}
+
+impl Picture {
+    pub fn ready(self) -> Option<Arc<RenderImage>> {
+        if let Picture::Ready(image) = self { Some(image) } else { None }
+    }
+}
 
 /// The space for a picture, in pixels of the screen.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -23,8 +40,20 @@ pub enum Room {
     Within(u32, u32),
 }
 
-#[derive(Clone, Default)]
-pub struct Icons(Rc<RefCell<Kept>>);
+#[derive(Clone)]
+pub struct Icons(Arc<Shared>);
+
+struct Shared {
+    kept: Mutex<HashMap<(PathBuf, Room), Picture>>,
+    /// Says that there is another picture to show.
+    news: async_channel::Sender<()>,
+    /// The apps for the first window and the number of the search that found them. None once that window is there.
+    first: Mutex<Option<(u64, Vec<Item>)>>,
+}
+
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Threads of their own: a picture that takes for ever must not hold up anything but pictures.
 static WORK: LazyLock<mpsc::Sender<Box<dyn FnOnce() + Send>>> = LazyLock::new(|| {
@@ -43,24 +72,55 @@ static WORK: LazyLock<mpsc::Sender<Box<dyn FnOnce() + Send>>> = LazyLock::new(||
 });
 
 impl Icons {
-    pub fn get(&self, path: &Path, room: Room, cx: &mut Context<Panel>) -> Option<Arc<RenderImage>> {
+    /// Something arrives in the channel whenever there is another picture to show.
+    pub fn new() -> (Icons, async_channel::Receiver<()>) {
+        let (news, receiver) = async_channel::unbounded();
+        (Icons(Arc::new(Shared { kept: Mutex::default(), news, first: Mutex::new(Some((0, vec![]))) })), receiver)
+    }
+
+    pub fn get(&self, path: &Path, room: Room) -> Picture {
         let key = (path.to_path_buf(), room);
-        if let Some(known) = self.0.borrow().get(&key) {
-            return known.clone();
-        }
-        self.0.borrow_mut().insert(key.clone(), None);
-        let (kept, path) = (self.0.clone(), key.0.clone());
-        let (done, drawn) = async_channel::bounded(1);
-        let job = move || drop(done.try_send(std::panic::catch_unwind(|| draw(&path, room)).ok().flatten()));
-        let _ = WORK.send(Box::new(job));
-        cx.spawn(async move |panel, cx| {
-            if let Ok(Some(image)) = drawn.recv().await {
-                kept.borrow_mut().insert(key, Some(Arc::new(image)));
-                let _ = panel.update(cx, |_, cx| cx.notify());
+        let mut kept = lock(&self.0.kept);
+        match kept.get(&key) {
+            Some(Picture::Reading) => {}
+            Some(known) => return known.clone(),
+            None => {
+                kept.insert(key.clone(), Picture::Reading);
+                let shared = self.0.clone();
+                let job = move || {
+                    let image = std::panic::catch_unwind(|| draw(&key.0, key.1)).ok().flatten();
+                    lock(&shared.kept).insert(key, image.map_or(Picture::None, |i| Picture::Ready(Arc::new(i))));
+                    let _ = shared.news.try_send(());
+                };
+                if WORK.send(Box::new(job)).is_err() {
+                    kept.insert((path.to_path_buf(), room), Picture::None);
+                    return Picture::None;
+                }
             }
-        })
-        .detach();
-        None
+        }
+        // Until then, one of another size is better than none.
+        let square = |r: &Room| matches!(r, Room::Square(_));
+        let other = kept.iter().find(|((p, r), picture)| p == path && square(r) && matches!(picture, Picture::Ready(_)));
+        other.filter(|_| square(&room)).map_or(Picture::Reading, |(_, picture)| picture.clone())
+    }
+
+    /// Making the first window keeps its thread busy for some hundred milliseconds, and nothing it is sent arrives until then. So the thread that
+    /// passes the results on also gets their pictures ready.
+    pub fn prepare(&self, search: u64, items: &[Item]) {
+        if let Some(first) = &mut *lock(&self.0.first) {
+            let apps: Vec<Item> = items.iter().filter(|i| i.kind == Kind::App).take(APPS).cloned().collect();
+            for app in &apps {
+                if let Icon::File(path) = &app.icon {
+                    self.get(path, FIRST);
+                }
+            }
+            *first = (search, apps);
+        }
+    }
+
+    /// For the first window: what this search has found so far.
+    pub fn prepared(&self, search: u64) -> Option<Vec<Item>> {
+        lock(&self.0.first).take().filter(|first| first.0 == search).map(|first| first.1)
     }
 }
 
@@ -110,7 +170,7 @@ fn svg(bytes: &[u8], room: Room) -> Option<RgbaImage> {
     RgbaImage::from_raw(width, height, straight.collect())
 }
 
-fn bitmap(bytes: &[u8], room: Room) -> Option<RgbaImage> {
+pub(crate) fn bitmap(bytes: &[u8], room: Room) -> Option<RgbaImage> {
     let most = if let Room::Square(_) = room { 4096 } else { 8192 };
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = Limits::default();
@@ -132,6 +192,44 @@ fn bitmap(bytes: &[u8], room: Room) -> Option<RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use launcher_core::Action;
+
+    #[test]
+    fn the_first_window_finds_its_apps_ready() {
+        let dir = std::env::temp_dir().join(format!("icons-first-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (good, bad) = (dir.join("good.png"), dir.join("bad.png"));
+        RgbaImage::from_pixel(64, 64, image::Rgba([0, 255, 0, 255])).save(&good).unwrap();
+        std::fs::write(&bad, "x").unwrap();
+        let item = |id: &str, kind, icon: Icon| Item {
+            id: id.into(), title: id.into(), subtitle: String::new(), icon, kind, matched: vec![], score: 0,
+            action: Action::Fill(String::new()), more: vec![], provider: String::new(), choice: Default::default(),
+        };
+        let items = [
+            item("a", Kind::App, Icon::File(good.clone())), item("web", Kind::Web, Icon::None), item("b", Kind::App, Icon::File(bad.clone())),
+            item("c", Kind::App, Icon::Builtin(String::new())),
+        ];
+        let (icons, news) = Icons::new();
+        icons.prepare(1, &[]);
+        icons.prepare(2, &items);
+        news.recv_blocking().unwrap();
+        news.recv_blocking().unwrap();
+        // In the size of the screen it isn't there yet, but in another one.
+        let wide = |p: Picture| p.ready().map(|i| i.size(0).width.0);
+        assert_eq!(wide(icons.get(&good, Room::Square(53))), Some(84));
+        news.recv_blocking().unwrap();
+        assert_eq!(wide(icons.get(&good, Room::Square(53))), Some(53));
+        assert!(matches!(icons.get(&good, Room::Within(300, 300)), Picture::Reading), "a picture in the log is no icon");
+        assert!(matches!(icons.get(&bad, FIRST), Picture::None) && matches!(icons.get(&bad, Room::Square(53)), Picture::Reading));
+        let ids = |apps: Option<Vec<Item>>| apps.map(|a| a.into_iter().map(|i| i.id).collect::<Vec<_>>());
+        assert_eq!(ids(icons.prepared(2)).unwrap(), ["a", "b", "c"]);
+        icons.prepare(3, &items);
+        assert_eq!(ids(icons.prepared(3)), None, "only once");
+        let (icons, _news) = Icons::new();
+        icons.prepare(1, &items);
+        assert_eq!(ids(icons.prepared(2)), None, "of an older search");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn draws_what_it_can_and_survives_the_rest() {

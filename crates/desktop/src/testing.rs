@@ -1,7 +1,8 @@
 //! A message bus of its own for each test. Nothing here can start a service or knows the user's bus.
 use crate::bus::Buses;
-use crate::controls::Group;
-use launcher_core::{Call, Engine, Entry, Source, store::Memory};
+use crate::controls::{Controls, Group};
+use launcher_core::config::Config;
+use launcher_core::{Action, After, Call, Engine, Entry, Event, Item, Provider, Source, State, store::Memory};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -57,9 +58,12 @@ impl TestBus {
 
     /// A pretended service. It is there until the connection is dropped.
     pub fn serve(&self, name: &str, path: &str, service: impl zbus::object_server::Interface) -> Connection {
+        self.host(name, |b| b.serve_at(path.to_string(), service))
+    }
+    /// The same with several objects.
+    pub fn host(&self, name: &str, add: impl FnOnce(Builder<'static>) -> Builder<'static>) -> Connection {
         self.check();
-        let (name, path) = (name.to_string(), path.to_string());
-        let builder = Builder::address(self.address.as_str()).name(name).serve_at(path, service);
+        let builder = add(Builder::address(self.address.as_str()).name(name.to_string()));
         zbus::block_on(builder.build()).unwrap()
     }
 }
@@ -82,6 +86,55 @@ pub fn run(group: &impl Group, line: &str) -> Result<String, String> {
     group.run(&call, &out)?;
     engine.finish(&out, Ok(()));
     Ok(engine.log(None, 1).first().map(Entry::text).unwrap_or_default())
+}
+
+/// An engine with one group of commands.
+pub struct Desk(pub Arc<Engine>, async_channel::Receiver<Event>, Arc<Controls>);
+
+impl Desk {
+    pub fn new(group: impl Group, aliases: &[(&str, &str)]) -> Desk {
+        let aliases = aliases.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let config = Config { aliases, ..Default::default() };
+        let controls = Arc::new(Controls(vec![Box::new(group)]));
+        let (engine, events) = Engine::new(config, Arc::new(Memory::default()), vec![controls.clone()]);
+        Desk(engine, events, controls)
+    }
+    pub fn run(&self, line: &str, source: Source) -> Entry {
+        let id = self.0.submit_from(line, source).unwrap();
+        loop {
+            let entry = self.0.log(None, 100).into_iter().find(|e| e.id == id).unwrap();
+            if entry.state != State::Running {
+                return entry;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    /// What Enter on this item does, without a thread of its own.
+    pub fn enter(&self, item: &Item) -> Result<After, String> {
+        let Action::Activate(data) = &item.action else { panic!("{item:?} runs a line") };
+        self.2.activate(data, &Default::default())
+    }
+    /// All results for a text.
+    pub fn search(&self, text: &str) -> Vec<Item> {
+        let number = self.0.search(text);
+        loop {
+            if let Event::Results { search, items, whole: true } = self.1.recv_blocking().unwrap() && search == number {
+                return items;
+            }
+        }
+    }
+    /// What comes for the same text later, without asking.
+    pub fn next_results(&self) -> Vec<Item> {
+        loop {
+            if let Event::Results { items, whole: true, .. } = self.1.recv_blocking().unwrap() {
+                return items;
+            }
+        }
+    }
+    /// What was put into the prompt since the last time.
+    pub fn filled(&self) -> Vec<String> {
+        std::iter::from_fn(|| self.1.try_recv().ok()).filter_map(|e| if let Event::Fill(text) = e { Some(text) } else { None }).collect()
+    }
 }
 
 /// A file that pretended programs write to.

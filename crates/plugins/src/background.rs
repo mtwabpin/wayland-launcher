@@ -2,7 +2,8 @@
 use crate::host::{Host, Plugin, Status};
 use crate::manifest::When;
 use crate::process::Wake;
-use crate::run::{Run, Stop};
+use crate::places::For;
+use crate::run::{Limits, Run, Stop};
 use crate::screen::Target;
 use crate::{manage, time};
 use launcher_core::Source;
@@ -14,8 +15,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Runs at the same time.
-const RUNS: usize = 4;
 /// When there was no internet, a timer tries again after this many seconds.
 const RETRY: i64 = 300;
 /// The clock of a wait stands still while the computer sleeps, so no wait is longer than this many seconds.
@@ -124,9 +123,10 @@ impl Background {
 
     fn run_jobs(self: &Arc<Self>) {
         let mut jobs = self.jobs.lock().unwrap();
-        while jobs.running.len() < RUNS
-            && let Some(job) = jobs.waiting.pop_front()
-        {
+        while jobs.running.len() < For::Later.places() {
+            // One timer and one event of a plugin at a time. Those that wait for a slow server hold up their own plugin, not the others.
+            let free = |j: &Job| !jobs.running.iter().any(|r| (&r.plugin, r.kind) == (&j.plugin, j.kind));
+            let Some(job) = jobs.waiting.iter().position(free).and_then(|i| jobs.waiting.remove(i)) else { return };
             jobs.running.push(job.clone());
             let me = self.clone();
             std::thread::spawn(move || {
@@ -140,8 +140,12 @@ impl Background {
     fn run(&self, job: &Job) {
         let host = &self.host;
         let Some(plugin) = host.plugin(&job.plugin) else { return };
-        let (Ok(manifest), Ok(wake)) = (plugin.ready(), Wake::new()) else { return };
         let began = time::now() as i64;
+        if host.unfit(&plugin).is_some() {
+            host.reload(); // The log says it once, and it doesn't count as a failure of the plugin.
+            return self.ended(job, began, false);
+        }
+        let (Ok(manifest), Ok(wake), Ok(place)) = (plugin.ready(), Wake::new(), host.place(For::Later)) else { return };
         let why = match job.kind {
             "timer" => manifest.timers.iter().find(|t| t.name == job.name).map(|t| t.when.to_string()).unwrap_or_default(),
             "event" => crate::manifest::EVENTS.iter().find(|e| e.0 == job.name).map(|e| e.1.to_string()).unwrap_or_default(),
@@ -150,22 +154,23 @@ impl Background {
         let source = Source::Plugin { id: plugin.id.clone(), why: why.clone() };
         let target = match job.kind {
             "check" => Target::Nowhere,
-            _ => Target::Later { engine: host.engine(), input: plugin.name().into(), source, made: None },
+            _ => Target::Later { engine: host.engine(), input: plugin.name().into(), source, private: false, made: None },
         };
-        let mut run = match Run::new(host, &plugin, target, wake) {
+        let limits = Limits { total: Limits::LATER, ..host.limits() };
+        let mut run = match Run::new(host, &plugin, target, wake, place, limits) {
             Ok(run) => run,
             Err(stop) if job.kind == "check" => return stop.describe(plugin.name()).into_iter().for_each(|line| tell(host, &plugin, &why, line)),
             Err(stop) => {
-                self.ended(job, began, false);
-                return unattended(host, &plugin, &why, &Err(stop), false).into_iter().for_each(|line| tell(host, &plugin, &why, line));
+                self.ended(job, began, stop == Stop::Slow);
+                return unattended(host, &plugin, &why, &Err(stop), false, false).into_iter().for_each(|line| tell(host, &plugin, &why, line));
             }
         };
         if job.kind == "check" {
             return;
         }
-        let result = run.event(job.kind, &job.name, vec![], host.limits()).map(drop);
+        let result = run.event(job.kind, &job.name, vec![], limits).map(drop);
         self.ended(job, began, result.is_err() && run.used.offline);
-        let told = unattended(host, &plugin, &why, &result, run.used.offline);
+        let told = unattended(host, &plugin, &why, &result, run.used.offline, false);
         // In the entry that it made itself every error is shown.
         let line = result.err().and_then(|stop| stop.describe(plugin.name())).filter(|_| run.screen.made());
         run.screen.finish(told.or(line));
@@ -195,7 +200,7 @@ impl Background {
             match p.status() {
                 Status::On => self.jobs.lock().unwrap().add(Job { plugin: p.id.clone(), kind: "check", name: String::new() }),
                 // Without a plugin.toml somebody is still copying it.
-                Status::Broken(e) if p.folder.join("plugin.toml").exists() => tell(&self.host, p, "it was saved", format!("{}: {e}", p.name())),
+                Status::Broken(e) if self.host.trouble(p).is_none() && p.folder.join("plugin.toml").exists() => tell(&self.host, p, "it was saved", format!("{}: {e}", p.name())),
                 _ => {}
             }
         }
@@ -213,23 +218,33 @@ impl When {
 }
 
 /// Keep count of a run that nobody watched. Returns what the user should read about it.
-pub fn unattended(host: &Host, plugin: &Plugin, why: &str, result: &Result<(), Stop>, offline: bool) -> Option<String> {
+pub fn unattended(host: &Host, plugin: &Plugin, why: &str, result: &Result<(), Stop>, offline: bool, private: bool) -> Option<String> {
     let line = match result {
         Ok(()) => return host.count(plugin, None),
         Err(stop) => stop.describe(plugin.name())?,
     };
-    host.db.note(&plugin.id, &format!("{why}: {line}"));
-    // Without internet every plugin that needs it fails. That says nothing about the plugin.
-    if offline { None } else { host.count(plugin, Some(&line)) }
+    if !private {
+        host.note(plugin, &format!("{why}: {line}"));
+    }
+    // Without internet every plugin that needs it fails, and on a stalled computer every one. That says nothing about the plugin.
+    if offline || *result == Err(Stop::Slow) { None } else { host.count(plugin, Some(&line)) }
 }
 
 /// An entry in the log about something that went wrong.
 pub fn tell(host: &Host, plugin: &Plugin, why: &str, line: String) {
+    tell_as(host, plugin, why, line, false);
+}
+/// `private`: it must not reach the disk.
+pub fn tell_as(host: &Host, plugin: &Plugin, why: &str, line: String, private: bool) {
     if let Some(engine) = host.engine().upgrade() {
-        let out = engine.entry(plugin.name(), Source::Plugin { id: plugin.id.clone(), why: why.into() });
-        engine.finish(&out, Err(line));
+        let source = Source::Plugin { id: plugin.id.clone(), why: why.into() };
+        let out = if private { engine.private_entry(plugin.name(), source) } else { engine.entry(plugin.name(), source) };
+        engine.finish(&out, Err(crate::plugins::sentence(line)));
     }
 }
+
+/// The folder itself went away.
+const ITSELF: u32 = libc::IN_MOVE_SELF | libc::IN_DELETE_SELF;
 
 /// Follows the plugins' folders.
 struct Watch {
@@ -260,7 +275,7 @@ impl Watch {
         });
         for path in now {
             let Ok(name) = CString::new(path.as_os_str().as_bytes()) else { continue };
-            let mask = libc::IN_CLOSE_WRITE | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO | libc::IN_ONLYDIR;
+            let mask = libc::IN_CLOSE_WRITE | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO | libc::IN_ONLYDIR | ITSELF;
             // Again for those we know: a folder that was deleted and made again needs a new one.
             let number = unsafe { libc::inotify_add_watch(fd, name.as_ptr(), mask) };
             if number >= 0 {
@@ -304,7 +319,7 @@ impl Watch {
                 let name = Path::new(std::ffi::OsStr::from_bytes(name));
                 let ours = name.extension().is_some_and(|e| e == "lua" || e == "js" || e == "toml") || event.mask & libc::IN_ISDIR != 0;
                 let hidden = name.as_os_str().as_bytes().starts_with(b".");
-                if let Some((path, _)) = self.folders.iter().find(|(_, n)| **n == event.wd).filter(|_| ours && !hidden) {
+                if let Some((path, _)) = self.folders.iter().find(|(_, n)| **n == event.wd).filter(|_| ours && !hidden || event.mask & ITSELF != 0) {
                     changed.push(path.clone());
                 }
             }

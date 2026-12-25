@@ -15,6 +15,7 @@ const REDIRECTS: usize = 5;
 
 #[derive(Clone, Debug, Default)]
 pub struct Request {
+    pub plugin: String,
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
@@ -103,7 +104,7 @@ impl Http {
 
     /// Where to connect to. The connection goes to these very addresses, so a name that leads somewhere else a moment later gains
     /// nothing.
-    fn look_up(&self, host: &str, end: Instant) -> Result<Vec<SocketAddr>, String> {
+    fn look_up(&self, host: &str, plugin: &str, end: Instant) -> Result<Vec<SocketAddr>, String> {
         #[cfg(feature = "testing")]
         if let Some(server) = self.server {
             return Ok(vec![server]);
@@ -112,7 +113,7 @@ impl Http {
         let fixed = Some(self.addresses.clone()).filter(|a| !a.is_empty());
         #[cfg(not(feature = "testing"))]
         let fixed = None;
-        let mut all = fixed.map_or_else(|| web::look_up(host, 443, end), Ok).map_err(|e| match e.kind() {
+        let mut all = fixed.map_or_else(|| web::look_up(host, 443, plugin, end), Ok).map_err(|e| match e.kind() {
             ErrorKind::TimedOut => format!("{host} didn't answer in time"),
             _ => format!("{host} wasn't found. Is there an internet connection?"),
         })?;
@@ -140,6 +141,7 @@ impl Http {
         }
         match url.host() {
             Some(url::Host::Domain(host)) if host_allowed(rules, host) => Ok(()),
+            Some(host @ (url::Host::Ipv4(_) | url::Host::Ipv6(_))) => Err(format!("not allowed: {host} is a number and not a name. Computers in your own network can't be reached")),
             Some(host) => Err(format!("not allowed: {host} isn't among the hosts in plugin.toml ({})", rules.join(", "))),
             None => Err("the address has no host".into()),
         }
@@ -161,7 +163,7 @@ impl Http {
         for _ in 0..=REDIRECTS {
             self.check(&url, rules)?;
             url.set_fragment(None);
-            let answer = self.one(&url, &method, &headers, body.as_deref(), end)?;
+            let answer = self.one(&r.plugin, &url, &method, &headers, body.as_deref(), end)?;
             let next = answer.headers.get("location").filter(|_| [301, 302, 303, 307, 308].contains(&answer.status));
             let Some(next) = next else { return Ok(answer) };
             let next = url.join(next).map_err(|e| format!("{next}: {e}"))?;
@@ -177,7 +179,7 @@ impl Http {
         Err(format!("{}: too many redirects", r.url))
     }
 
-    fn one(&self, url: &Url, method: &str, headers: &[(String, String)], body: Option<&[u8]>, end: Instant) -> Result<Answer, String> {
+    fn one(&self, plugin: &str, url: &Url, method: &str, headers: &[(String, String)], body: Option<&[u8]>, end: Instant) -> Result<Answer, String> {
         let host = url.host_str().unwrap_or_default();
         let uri: Uri = url.as_str().parse().map_err(|e| format!("{url}: {e}"))?;
         // Two readers of addresses have to agree on the host, or the check would be worth nothing.
@@ -204,10 +206,17 @@ impl Http {
             request = request.header(name, value);
         }
         let request = request.body(()).map_err(|e| format!("{host}: {e}"))?;
-        let addresses = self.look_up(host, end)?;
-        let secure = (url.scheme() == "https").then_some(host);
+        let addresses = self.look_up(host, plugin, end)?;
+        #[cfg(feature = "testing")]
+        let plain = self.server.is_some();
+        #[cfg(not(feature = "testing"))]
+        let plain = false;
+        let secure = (url.scheme() == "https" && !plain).then_some(host);
         let answer = web::ask(&addresses, secure, request, body, LIMIT, end).map_err(|e| match e.kind() {
             ErrorKind::TimedOut | ErrorKind::WouldBlock => format!("{host} didn't answer in time"),
+            ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable | ErrorKind::NetworkDown => {
+                format!("{host} can't be reached. Is there an internet connection?")
+            }
             _ => format!("{host}: {e}"),
         })?;
         if answer.body.len() > LIMIT {
@@ -224,6 +233,16 @@ impl Http {
         let body = String::from_utf8(answer.body).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
         Ok(Answer { status: answer.status, headers: names, body })
     }
+}
+
+/// The address with these after the question mark, so that no plugin has to know how a space or an & is written there.
+pub fn with_query(url: &str, query: &BTreeMap<String, String>) -> Result<String, String> {
+    if query.is_empty() {
+        return Ok(url.into());
+    }
+    let mut url = Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
+    url.query_pairs_mut().extend_pairs(query);
+    Ok(url.into())
 }
 
 /// Can this be handed to the browser? Other schemes start other programs.

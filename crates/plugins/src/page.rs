@@ -1,14 +1,14 @@
 //! Pages: what a plugin wrote turned into what the window shows, and the worker that stays while its page is open.
-use crate::background::tell;
+use crate::background::tell_as;
 use crate::host::{Host, Plugin};
 use crate::process::End;
 use crate::run::{Run, Stop};
 use crate::screen::Target;
 use crate::values::{any_text, cells, lines, list, object, plain, tone};
-use crate::{api, files};
+use crate::api;
 use launcher_core::entry::clean;
-use launcher_core::page::{Body, Button, Card, ChartKind, Field, Input, Page, PageEvent, Row, Series};
-use launcher_core::{Engine, Line, Source, Tone};
+use launcher_core::page::{Body, Button, Card, ChartKind, Field, Input, Page, PageEvent, Picture, Row, Series};
+use launcher_core::{Activation, Engine, Line, Source, Tone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -20,6 +20,9 @@ const CARDS: usize = 50;
 const ROWS: usize = 2000;
 const FEW: usize = 20;
 const FIELDS: usize = 50;
+/// The pictures of a page together, in bytes, and its shaders. The window gets a new copy of those with each version of the page.
+const PICTURES: usize = 16 << 20;
+const SHADERS: usize = 256 << 10;
 /// The card that shows what went wrong. No plugin can have one with this id.
 const ERROR: &str = "error!";
 
@@ -232,7 +235,17 @@ fn field(v: &Value) -> Result<Field, String> {
     Ok(Field { label: clean(if f.label.is_empty() { &f.id } else { &f.label }), id: f.id, help: clean(&f.help), warn: String::new(), input })
 }
 
-fn card(v: &Value, number: usize, plugin: &Plugin) -> Result<Card, String> {
+/// Bytes in pictures and in shaders.
+fn weight(cards: &[Card]) -> (usize, usize) {
+    cards.iter().fold((0, 0), |(p, s), c| match &c.body {
+        Body::Image(new) => (p + new.0.len(), s),
+        Body::Shader { source, .. } => (p, s + source.len()),
+        _ => (p, s),
+    })
+}
+
+/// `old`: the cards that are there, without the one that this one replaces.
+fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card]) -> Result<Card, String> {
     let c: CardIn = object(v)?;
     let kinds = [
         ("text", c.text.is_some()), ("stat", c.stat.is_some()), ("progress", c.progress.is_some()), ("image", c.image.is_some()),
@@ -256,7 +269,13 @@ fn card(v: &Value, number: usize, plugin: &Plugin) -> Result<Card, String> {
             let value = c.progress.filter(|v| v.is_finite()).unwrap_or(0.0);
             Body::Progress { value: value.clamp(0.0, 1.0), label: clean(&c.label) }
         }
-        "image" => Body::Image(files::picture(&plugin.folder, c.image.as_deref().unwrap_or_default())?),
+        "image" => {
+            let new = plugin.held()?.picture(c.image.as_deref().unwrap_or_default())?;
+            if weight(old).0 + new.len() > PICTURES {
+                return Err(format!("the pictures of a page can have {} MB together", PICTURES >> 20));
+            }
+            Body::Image(Picture(new.into()))
+        }
         "code" => {
             let text = c.code.as_deref().unwrap_or_default();
             Body::Code { text: text.lines().map(clean).collect::<Vec<_>>().join("\n"), language: clean(&c.language) }
@@ -292,8 +311,19 @@ fn card(v: &Value, number: usize, plugin: &Plugin) -> Result<Card, String> {
             Body::Grid(grid)
         }
         _ => {
+            if !plugin.shipped {
+                return Err("shader cards are only for plugins that come with the launcher".into());
+            }
             let params = if c.params.is_null() || list(&c.params).is_some_and(<[Value]>::is_empty) { BTreeMap::new() } else { object(&c.params)? };
-            Body::Shader { source: api::source(plugin, c.shader.as_deref().unwrap_or_default())?, params }
+            let (file, source) = (c.shader.as_deref().unwrap_or_default(), plugin.held()?.code(c.shader.as_deref().unwrap_or_default())?);
+            // The window insists on it, and says so less clearly.
+            if !source.contains("mainImage") {
+                return Err(format!("{file} has no “void mainImage(out vec4 color, in vec2 p)”"));
+            }
+            if weight(old).1 + source.len() > SHADERS {
+                return Err(format!("the shaders of a page can have {} KB together", SHADERS >> 10));
+            }
+            Body::Shader { source, params }
         }
     };
     if c.id == ERROR {
@@ -310,8 +340,11 @@ fn page(v: &Value, plugin: &Plugin) -> Result<(Page, Option<Duration>), String> 
     if cards.len() > CARDS {
         return Err(format!("a page can have {CARDS} cards at most, not {}", cards.len()));
     }
-    let cards = cards.iter().enumerate().map(|(i, v)| card(v, i + 1, plugin).map_err(|e| format!("card {}: {e}", i + 1)));
-    let cards: Vec<Card> = cards.collect::<Result<_, _>>()?;
+    let mut new = vec![];
+    for (i, v) in cards.iter().enumerate() {
+        new.push(card(v, i + 1, plugin, &new).map_err(|e| format!("card {}: {e}", i + 1))?);
+    }
+    let cards = new;
     let mut ids = BTreeSet::new();
     if let Some(twice) = cards.iter().find(|c| !ids.insert(&c.id)) {
         return Err(format!("two cards have the id “{}”", clean(&twice.id)));
@@ -325,8 +358,8 @@ fn page(v: &Value, plugin: &Plugin) -> Result<(Page, Option<Duration>), String> 
         Some(_) => return Err("every is a number of seconds, 0.03 at least".into()),
     };
     let page = Page {
-        // The window trusts this line. A plugin can't write it.
-        by: if main.ends_with(".js") { "JavaScript plugin" } else { "Lua plugin" }.into(),
+        // The window trusts this line. The id and not the name: only one plugin has it, and nobody can write a sentence into it.
+        by: format!("{} plugin: {}", if main.ends_with(".js") { "JavaScript" } else { "Lua" }, plugin.id),
         title: clean(&p.title),
         tab: p.tab.min(tabs.len().saturating_sub(1)),
         tabs,
@@ -342,7 +375,7 @@ fn page(v: &Value, plugin: &Plugin) -> Result<(Page, Option<Duration>), String> 
 // ---------- an open page ----------
 
 pub enum Message {
-    Event(PageEvent),
+    Event(PageEvent, Activation),
     /// The window is shown again, and the page may be old.
     Shown,
 }
@@ -354,6 +387,8 @@ pub struct Open {
     page: Page,
     every: Option<Duration>,
     events: Option<Receiver<Message>>,
+    /// The window doesn't have this version of the page yet.
+    new: bool,
     /// Cards that the window doesn't have yet, by place.
     changed: BTreeSet<usize>,
     /// The page shows an error on top.
@@ -362,9 +397,12 @@ pub struct Open {
 
 impl Open {
     pub fn changed(&self) -> bool {
-        !self.changed.is_empty()
+        self.new || !self.changed.is_empty()
     }
     pub fn flush(&mut self) {
+        if self.new {
+            return self.show(None);
+        }
         if let Some(e) = self.engine.upgrade() {
             for i in std::mem::take(&mut self.changed) {
                 e.card(crate::ID, self.id, self.page.cards[i].clone());
@@ -373,7 +411,7 @@ impl Open {
     }
     fn show(&mut self, error: Option<&str>) {
         self.changed.clear();
-        self.error = error.is_some();
+        (self.new, self.error) = (false, error.is_some());
         let mut page = self.page.clone();
         if let Some(text) = error {
             let text = text.lines().map(|l| Line::toned(l, Tone::Error)).collect();
@@ -395,23 +433,30 @@ pub fn call(run: &mut Run, name: &str, args: &[Value]) -> Result<Value, String> 
                 return Err("a page opens only when the user asked for it: from a command, a result or another page".into());
             }
             let (page, every) = page(first, &plugin).map_err(|e| format!("page.open: {e}"))?;
+            loaded(run, &page.cards)?;
             let open = match &mut run.screen.page {
                 Some(open) => open,
                 none => {
                     let (id, events) = run.host.open_page(&run.plugin.id);
-                    none.insert(Open { id, engine: run.host.engine(), page: Page::default(), every, events: Some(events), changed: BTreeSet::new(), error: false })
+                    none.insert(Open { id, engine: run.host.engine(), page: Page::default(), every, events: Some(events), new: true, changed: BTreeSet::new(), error: false })
                 }
             };
-            (open.page, open.every) = (Page { id: open.id, ..page }, every);
-            open.show(None);
+            (open.page, open.every) = (Page { id: open.id, press: run.activation.press, ..page }, every);
+            (open.new, open.error) = (true, false);
+            run.screen.soon();
         }
         "page.card" => {
             let open = run.screen.page.as_mut().ok_or("page.card: there is no open page")?;
             let id = plain(first).unwrap_or_default();
             let i = open.page.cards.iter().position(|c| c.id == id).ok_or_else(|| format!("page.card: there is no card “{}”", clean(&id)))?;
-            let new = card(args.get(1).unwrap_or(&Value::Null), 0, &plugin).map_err(|e| format!("page.card: {e}"))?;
-            let old = &mut open.page.cards[i];
-            *old = Card { id, column: old.column, ..new };
+            let mut old = open.page.cards.clone();
+            let column = old.remove(i).column;
+            let new = card(args.get(1).unwrap_or(&Value::Null), 0, &plugin, &old).map_err(|e| format!("page.card: {e}"))?;
+            let new = Card { id, column, ..new };
+            let size = std::slice::from_ref(&new);
+            loaded(run, size)?;
+            let open = run.screen.page.as_mut().expect("just seen");
+            open.page.cards[i] = new;
             open.changed.insert(i);
             run.screen.soon();
         }
@@ -423,6 +468,13 @@ pub fn call(run: &mut Run, name: &str, args: &[Value]) -> Result<Value, String> 
     Ok(Value::Null)
 }
 
+/// Files in cards count like those that the plugin reads itself.
+fn loaded(run: &mut Run, cards: &[Card]) -> Result<(), String> {
+    let (pictures, shaders) = weight(cards);
+    run.used.loaded += pictures + shaders;
+    if run.used.loaded > api::LOADED { Err(format!("more than {} MB of files at a time", api::LOADED >> 20)) } else { Ok(()) }
+}
+
 pub fn close(host: &Host, id: u64) {
     host.forget_page(id);
     if let Some(e) = host.engine().upgrade() {
@@ -432,15 +484,24 @@ pub fn close(host: &Host, id: u64) {
 
 /// Keep the worker of an open page, and hand it what the user does until the page closes.
 pub fn stay(mut run: Run) {
-    let Some(events) = run.screen.page.as_mut().and_then(|p| p.events.take()) else { return };
-    let id = run.screen.page.as_ref().expect("just seen").id;
+    let Some((mut id, mut events)) = run.screen.page.as_mut().and_then(|p| Some((p.id, p.events.take()?))) else { return };
     let (host, plugin) = (run.host.clone(), run.plugin.clone());
     // What it writes to the log from now on isn't part of the command that opened the page.
-    run.screen.write_to(Target::Later { engine: host.engine(), input: plugin.name().into(), source: Source::User, made: None });
+    run.screen.write_to(Target::Later { engine: host.engine(), input: plugin.name().into(), source: Source::User, private: run.private, made: None });
     let (mut waiting, mut ticked) = (VecDeque::new(), Instant::now());
     let error = loop {
         // Closed by the plugin itself, or by what it did last.
-        let Some(every) = run.screen.page.as_ref().map(|p| p.every) else { return };
+        let Some(page) = run.screen.page.as_mut() else { return };
+        let every = page.every;
+        if let Some(new) = page.events.take() {
+            // It closed the page and opened another one. What the user did on the first is over, but if they closed it, that counts for both.
+            let gone = waiting.drain(..).chain(events.try_iter()).any(|m| matches!(m, Message::Event(PageEvent::Closed, _)));
+            (id, events) = (page.id, new);
+            if gone {
+                close(&host, id);
+                waiting.push_back(Message::Event(PageEvent::Closed, Activation::default()));
+            }
+        }
         if waiting.is_empty() {
             let visible = host.engine().upgrade().is_some_and(|e| e.visible());
             let message = match every.filter(|_| visible) {
@@ -454,8 +515,12 @@ pub fn stay(mut run: Run) {
             }
         }
         waiting.extend(events.try_iter());
+        run.activation = Activation::default(); // Only what the user does brings one.
         let event = match waiting.pop_front().expect("not empty") {
-            Message::Event(event) => Some(event),
+            Message::Event(event, activation) => {
+                run.activation = activation;
+                Some(event)
+            }
             Message::Shown if every.is_none() => continue,
             Message::Shown => {
                 ticked = Instant::now();
@@ -464,13 +529,13 @@ pub fn stay(mut run: Run) {
         };
         // A slider sends many values. Only the last one counts.
         if let Some(PageEvent::Change { card, field, .. }) = &event
-            && waiting.iter().any(|m| matches!(m, Message::Event(PageEvent::Change { card: c, field: f, .. }) if c == card && f == field))
+            && waiting.iter().any(|m| matches!(m, Message::Event(PageEvent::Change { card: c, field: f, .. }, _) if c == card && f == field))
         {
             continue;
         }
         let closed = event == Some(PageEvent::Closed);
         let (name, args) = event.map_or(("tick", vec![]), arguments);
-        run.asked = true;
+        run.asked = !closed; // Closed means closed.
         let result = run.event("page", name, args, host.limits());
         run.screen.finish(None);
         if closed {
@@ -486,7 +551,7 @@ pub fn stay(mut run: Run) {
             // The worker is fine and the page too: say what went wrong on top.
             Err(stop @ Stop::Error(_)) => {
                 let line = stop.describe(plugin.name()).unwrap_or_default();
-                host.db.note(&plugin.id, &format!("page: {line}"));
+                run.note(&format!("page: {line}"));
                 if let Some(p) = run.screen.page.as_mut() {
                     p.show(Some(&line));
                 }
@@ -497,8 +562,8 @@ pub fn stay(mut run: Run) {
     };
     close(&host, id);
     if let Some(line) = error {
-        host.db.note(&plugin.id, &format!("page: {line}"));
-        tell(&host, &plugin, "its page was open", line);
+        run.note(&format!("page: {line}"));
+        tell_as(&host, &plugin, "its page was open", line, run.private);
     }
 }
 

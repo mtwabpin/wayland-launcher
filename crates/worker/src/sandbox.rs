@@ -26,6 +26,12 @@ fn ok(rc: libc::c_int, what: &str) -> Result<(), String> {
     if rc < 0 { Err(format!("{what}: {}", Error::last_os_error())) } else { Ok(()) }
 }
 
+/// The kernel writes no core dump of this process and starts no crash handler for it (prctl(2), core(5)). This comes before everything
+/// else, because the limit alone isn't enough where it is 0.
+pub fn undumpable() -> Result<(), String> {
+    ok(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) }, "dumpable")
+}
+
 /// `host` holds the launcher's own namespaces: every one of ours must differ. Any error means that the worker must leave.
 pub fn enter(host: &[u64], mem_bytes: u64) -> Result<(), String> {
     ok(unsafe { libc::close_range(4, u32::MAX, 0) }, "close_range")?;
@@ -34,7 +40,8 @@ pub fn enter(host: &[u64], mem_bytes: u64) -> Result<(), String> {
     }
     let mut core = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
     ok(unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut core) }, "getrlimit")?;
-    if (core.rlim_cur, core.rlim_max) != (1, 1) {
+    // 1 stops every dump, 0 only those that become a file. For the others see `undumpable`.
+    if core.rlim_cur != core.rlim_max || core.rlim_max > 1 {
         return Err("core dumps are not switched off".into());
     }
     // A new, empty key ring instead of the session's.
@@ -55,7 +62,7 @@ pub fn enter(host: &[u64], mem_bytes: u64) -> Result<(), String> {
     // Dropping capabilities resets both of these, so they come after it. Without the second, other programs of the user could look
     // into the worker, and a worker that seccomp kills would leave its memory with the system's crash handler.
     ok(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) }, "pdeathsig")?;
-    ok(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) }, "dumpable")?;
+    undumpable()?;
     landlock()?;
     ok(unsafe { libc::close_range(0, 2, 0) }, "close_range")?;
     rlimit(libc::RLIMIT_NOFILE, 0)?; // No new descriptor of any kind from here on.

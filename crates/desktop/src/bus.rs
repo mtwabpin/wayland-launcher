@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
 use zbus::connection::Builder;
-use zbus::{Connection, DynamicType, OwnedVariant, Type, fdo};
+use zbus::{Connection, DynamicType, OwnedVariant, Type, Variant, fdo};
 
 #[derive(Clone, Debug)]
 pub struct Buses {
@@ -43,6 +43,10 @@ impl Buses {
         self.on(&self.session, work)
     }
 
+    pub fn on_system<T>(&self, work: impl AsyncFnOnce(Bus) -> zbus::Result<T>) -> zbus::Result<T> {
+        self.on(&self.system, work)
+    }
+
     fn on<T>(&self, address: &Option<String>, work: impl AsyncFnOnce(Bus) -> zbus::Result<T>) -> zbus::Result<T> {
         let address = address.as_deref().ok_or_else(|| zbus::Error::Address("there is none".into()))?;
         zbus::block_on(async { work(Bus(Builder::address(address).method_timeout(self.patience).build().await?)).await })
@@ -51,7 +55,7 @@ impl Buses {
 
 /// A connection. Services are named by their name, path and interface.
 pub struct Bus(Connection);
-type Place<'a> = (&'a str, &'a str, &'a str);
+pub type Place<'a> = (&'a str, &'a str, &'a str);
 
 impl Bus {
     pub async fn call<B: Serialize + DynamicType, R: DeserializeOwned + Type>(&self, at: Place<'_>, method: &str, body: &B) -> zbus::Result<R> {
@@ -60,6 +64,9 @@ impl Bus {
     /// All properties of an interface.
     pub async fn properties(&self, (service, path, interface): Place<'_>) -> zbus::Result<Properties> {
         self.call((service, path, "org.freedesktop.DBus.Properties"), "GetAll", &interface).await.map(Properties)
+    }
+    pub async fn set(&self, (service, path, interface): Place<'_>, name: &str, value: Variant<'_>) -> zbus::Result<()> {
+        self.call((service, path, "org.freedesktop.DBus.Properties"), "Set", &(interface, name, value)).await
     }
     pub async fn names(&self) -> zbus::Result<Vec<String>> {
         self.call(("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus"), "ListNames", &()).await
@@ -92,6 +99,7 @@ pub fn explain(who: &str, error: &zbus::Error) -> String {
             fdo::Error::ServiceUnknown(_) | fdo::Error::NameHasNoOwner(_) | fdo::Error::UnknownObject(_) => format!("{who} isn't available on this computer"),
             fdo::Error::NoReply(_) | fdo::Error::TimedOut(_) | fdo::Error::Timeout(_) => format!("{who} doesn't answer"),
             fdo::Error::AccessDenied(_) | fdo::Error::InteractiveAuthorizationRequired(_) => format!("{who} doesn't allow this"),
+            fdo::Error::UnknownMethod(_) | fdo::Error::UnknownInterface(_) | fdo::Error::UnknownProperty(_) => format!("{who} can't do this here"),
             other => format!("{who} refused: {}", plain(&other.to_string())),
         },
         zbus::Error::MethodError(_, Some(text), _) => format!("{who} refused: {}", plain(text)),

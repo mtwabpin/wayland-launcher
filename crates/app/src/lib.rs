@@ -11,7 +11,7 @@ pub fn outside(event: &Event) {
             let (url, token) = (url.clone(), activation.token.clone());
             let open = move || {
                 if let Err(why) = launcher_apps::open_url(&url, token.as_deref()) {
-                    launcher_desktop::notify("The link didn't open", &why);
+                    launcher_desktop::notify("The link didn't open", &launcher_core::sentence(&why));
                 }
             };
             if let Err(e) = std::thread::Builder::new().spawn(open) {
@@ -23,9 +23,20 @@ pub fn outside(event: &Event) {
     }
 }
 
+/// What the launcher says ends up in a file, and the message of a crash may have in it what the user has typed. So only those are written that
+/// are the same every time.
+fn crashes_tell_no_secrets() {
+    std::panic::set_hook(Box::new(|crash| {
+        let what = crash.payload().downcast_ref::<&str>().unwrap_or(&"the message isn't written down, because it may have something in it that was typed");
+        let place = crash.location().map(|l| l.to_string()).unwrap_or_default();
+        launcher_core::complain(format!("crashed at {place}: {what}"));
+    }));
+}
+
 /// Start the launcher and its socket. `Error::Running` when there is one in this Wayland session already: say so and end.
 /// Call `Engine::end` at the very end.
 pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::Error> {
+    crashes_tell_no_secrets();
     let claim = server::claim("")?;
     let commands = Commands::default();
     let config = commands.config();
@@ -34,7 +45,11 @@ pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::
     providers.extend(launcher_desktop::providers(Box::new(move |id| apps.of_window(id))));
     providers.push(Arc::new(launcher_shader::Shaders::default()));
     // Last, so that no plugin can take the name of a command of our own.
+    // With `plugins = false` it reads and starts nothing, until the setting changes.
     let plugins = launcher_plugins::Plugins::new(launcher_plugins::Options::default()).map(|p| providers.push(Arc::new(p)));
+    if plugins.is_err() {
+        providers.push(Arc::new(launcher_plugins::Off));
+    }
     let (log, problem) = Database::open(&paths::state());
     let (engine, events) = Engine::new(config, Arc::new(log), providers);
     if let Some(p) = problem {

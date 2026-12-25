@@ -1,7 +1,7 @@
 //! The launcher's own commands, and all command names as search results.
 use crate::provider::{Call, CommandInfo, Output, Provider, Query};
 use crate::settings::{self, Loaded, Settings};
-use crate::{Action, Block, Engine, Entry, Icon, Item, Kind, Line, NAME, Source, Tone, config::Config, parse, paths, watch};
+use crate::{Action, Block, Choice, Engine, Entry, Icon, Item, Kind, Line, NAME, Source, Tone, config::Config, parse, paths, watch};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Scores in the groups the apps use. An app that starts with the text comes before a command that does.
@@ -179,10 +179,14 @@ impl Own {
             ("glass", c.glass.to_string()),
             ("results", c.results.to_string()),
             ("terminal", terminal),
+            ("web_search", if c.web_search.is_empty() { "off".into() } else { c.web_search.clone() }),
+            ("clipboard", if c.clipboard { "on" } else { "off" }.into()),
             ("aliases", c.aliases.len().to_string()),
+            ("plugins", if c.plugins { "on, experimental" } else { "off" }.into()),
             ("wallpaper.max_fps", c.wallpaper.max_fps.to_string()),
             ("wallpaper.battery", format!("{:?}", c.wallpaper.battery).to_lowercase()),
             ("wallpaper.idle", c.wallpaper.idle.to_string()),
+            ("files.folders", c.files.folders.as_ref().map_or("not used yet, for finding files later".into(), |all| all.join(", "))),
         ];
         out.block(Block::Table { head: vec!["Setting".into(), "Value".into()], rows: rows.map(|(k, v)| vec![k.into(), v]).into() });
         if !problems.is_empty() {
@@ -218,7 +222,7 @@ impl Provider for Commands {
             ("theme", "[name]", "Change the colours"),
             ("alias", "[name] [= line]", "Short names for longer lines"),
             ("history", "[text]", "Lines you typed before. “history clear” forgets them"),
-            ("clear", "", "Empty the log"),
+            ("clear", "", "Empty the log, on the disk too"),
             ("config", "[reload]", "The settings, and what is wrong with them"),
         ]
         .map(|(name, usage, about)| CommandInfo { name: name.into(), usage: usage.into(), about: about.into() })
@@ -264,7 +268,7 @@ impl Provider for Commands {
 
 fn item(id: String, title: String, subtitle: &str, kind: Kind, score: i32, action: Action) -> Item {
     let icon = Icon::Builtin(if kind == Kind::History { "history" } else { "command" }.into());
-    Item { id, title, subtitle: subtitle.into(), icon, kind, matched: vec![], score, action, more: vec![], provider: String::new() }
+    Item { id, title, subtitle: subtitle.into(), icon, kind, matched: vec![], score, action, more: vec![], choice: Default::default(), provider: String::new() }
 }
 
 /// What Enter does on the name of a command: run it, or wait for what it needs.
@@ -294,8 +298,11 @@ fn search(text: &str, engine: &Engine) -> Vec<Item> {
     for (c, alias) in &all {
         let id = format!("{}:{}", if *alias { "alias" } else { "command" }, c.name);
         if args {
+            // One that takes nothing doesn't fit: “poweroff now” is a question of its provider, which has its own row. Plugins often don't say
+            // what their commands take.
+            let fits = rest.is_empty() || !c.usage.is_empty() || *alias || engine.runs(&c.name) == Some("plugins");
             // The command is known, so this line is the best answer there is.
-            if c.name == word {
+            if c.name == word && fits {
                 let about = if c.usage.is_empty() { c.about.clone() } else { format!("{} {}  {}", c.name, c.usage, c.about) };
                 let action = if rest.is_empty() { enter(c) } else { Action::Run(text.trim_end().into()) };
                 out.push(Item { matched: letters(word), ..item(id, text.trim_end().into(), &about, Kind::Command, EXACT, action) });
@@ -311,8 +318,8 @@ fn search(text: &str, engine: &Engine) -> Vec<Item> {
         } else {
             continue;
         };
-        let matched = if score == ABOUT { vec![] } else { letters(word) };
-        out.push(Item { matched, ..item(id, c.name.clone(), &c.about, Kind::Command, score, enter(c)) });
+        let (matched, choice) = if score == ABOUT { (vec![], Choice::ByHand) } else { (letters(word), Choice::Free) };
+        out.push(Item { matched, choice, ..item(id, c.name.clone(), &c.about, Kind::Command, score, enter(c)) });
     }
     out.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
     out
@@ -342,6 +349,13 @@ fn help(engine: &Engine, about: &str, out: &Output) -> Result<(), String> {
         out.dim(&c.about);
         if c.name == "history" {
             out.dim("A line that starts with a space runs, but isn't kept: not here, and not in the log once the launcher has restarted.");
+            out.dim("The same goes for a line with something in it that is no command. It may be a password that was meant for another window.");
+        }
+        if c.name == "clear" {
+            out.dim("The lines you typed are still in the history: “history clear” forgets them.");
+        }
+        if c.name == "clipboard" {
+            out.dim("Passwords stay out only when the program they come from marks them as secret. Some password managers don't.");
         }
         known = true;
     }
@@ -389,13 +403,26 @@ mod tests {
             "other"
         }
         fn commands(&self) -> Vec<CommandInfo> {
-            [("timer", "<time> [name]", "A countdown"), ("weather", "[city]", "Rain and temperature"), ("$", "<command>", "Shell")]
-                .map(|(a, b, c)| CommandInfo { name: a.into(), usage: b.into(), about: c.into() })
-                .into()
+            [
+                ("timer", "<time> [name]", "A countdown"), ("weather", "[city]", "Rain and temperature"), ("$", "<command>", "Shell"),
+                ("poweroff", "", "Switch the computer off"),
+            ]
+            .map(|(a, b, c)| CommandInfo { name: a.into(), usage: b.into(), about: c.into() })
+            .into()
         }
         fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
             out.text(&call.line);
             Ok(())
+        }
+    }
+
+    struct Plugins;
+    impl Provider for Plugins {
+        fn id(&self) -> &str {
+            "plugins"
+        }
+        fn commands(&self) -> Vec<CommandInfo> {
+            vec![CommandInfo { name: "feed".into(), usage: String::new(), about: String::new() }]
         }
     }
 
@@ -405,7 +432,7 @@ mod tests {
         fs::create_dir(dir.0.join("config")).unwrap();
         write(&dir, "[aliases]\nw = 'weather oslo'\nhelp2 = 'help'\ntick = 'timer 1m'\n");
         let commands = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
-        let (engine, events) = Engine::new(commands.config(), Arc::new(Memory::default()), vec![Arc::new(commands.clone()), Arc::new(Other)]);
+        let (engine, events) = Engine::new(commands.config(), Arc::new(Memory::default()), vec![Arc::new(commands.clone()), Arc::new(Other), Arc::new(Plugins)]);
         (dir, engine, events, commands)
     }
     fn write(dir: &Folder, text: &str) {
@@ -436,6 +463,11 @@ mod tests {
         assert_eq!(find("timer "), [("timer".into(), EXACT, Action::Fill("timer ".into()))]);
         assert_eq!(find("w oslo")[0].2, run("w oslo"));
         assert_eq!(find("rain"), [("weather".into(), ABOUT, run("weather"))]);
+        // Commands that take nothing.
+        assert_eq!((find("poweroff now"), find("poweroff ")[0].2.clone()), (vec![], run("poweroff")));
+        assert_eq!(find("feed now")[0].2, run("feed now"), "a plugin may not have said what its command takes");
+        let choice = |text: &str| search(text, &engine)[0].choice;
+        assert_eq!([choice("rain"), choice("weat")], [Choice::ByHand, Choice::Free], "a word of the description is no reason to run it");
         for nothing in ["", " ", "$ help", "firefox", "helpx y", "ra"] {
             assert_eq!(find(nothing), [], "{nothing}");
         }
@@ -450,6 +482,7 @@ mod tests {
         assert_eq!(run("help timer").1, "timer <time> [name]\nA countdown\nAliases that use it: tick");
         assert_eq!(run("help w").1, "“w” is short for: weather oslo");
         assert!(matches!(run("help nothing").0, State::Failed(e) if e.contains("no command “nothing”")));
+        assert!(run("help history").1.contains("“history clear” forgets them") && run("help clear").1.contains("“history clear” forgets them"));
         assert_eq!(run("history help w").1, "help w");
         assert_eq!(run("history nowhere").1, "No line with “nowhere”.");
         assert_eq!(run("clear").0, State::Done);
@@ -486,7 +519,11 @@ mod tests {
             assert!(matches!(state, State::Failed(_)) && text.contains(part), "{line}: {text}");
         }
         assert!(run("alias").1.contains("w\tweather oslo"));
-        assert!(run("config").1.contains("theme\tgruvbox-light"));
+        let config = run("config").1;
+        assert!(config.contains("theme\tgruvbox-light"));
+        for key in settings::KEYS {
+            assert!(config.lines().any(|l| l.starts_with(key)), "“config” doesn't show {key}");
+        }
 
         let titles = |text: &str| -> Vec<String> {
             let mut all = commands.search(&Query::new(text));

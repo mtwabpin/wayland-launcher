@@ -28,7 +28,14 @@ pub trait Provider: Send + Sync + 'static {
     fn commands(&self) -> Vec<CommandInfo> {
         vec![]
     }
+    /// What the user can do about a line that nobody runs, as a whole sentence: how to add the plugin for it, or how to switch it on. None if it
+    /// means nothing to you either. Only asked about lines that nobody runs, not while the user types, so it may take a moment. A line without a
+    /// hint may be a password that was meant for another window, and never reaches the disk: so only answer what you are sure of.
+    fn hint(&self, _line: &str) -> Option<String> {
+        None
+    }
     /// Lines without a command word that this provider runs: "$ ls", "18 * 1.21". Asked in the order the providers were added.
+    /// They are kept in the log, so say no to what only looks a little like it.
     fn accepts(&self, _line: &str) -> bool {
         false
     }
@@ -36,6 +43,11 @@ pub trait Provider: Send + Sync + 'static {
     /// compare text here.
     fn keeps(&self, _line: &str) -> bool {
         true
+    }
+    /// True for a command that must never reach the disk, not in the history and not in the log, because of what is typed after it. The window
+    /// still shows it. The engine asks for each command of a line, also for those behind an alias, and then none of the line is saved.
+    fn private(&self, _command: &str) -> bool {
+        false
     }
     /// Run a command, on a thread of its own. Return when it is finished; write to `out` meanwhile. An error becomes a red line.
     fn run(&self, _call: &Call, _out: &Output) -> Result<(), String> {
@@ -54,6 +66,10 @@ pub trait Provider: Send + Sync + 'static {
 
     /// The user did something on a page of this provider.
     fn page_event(&self, _page: u64, _event: crate::PageEvent) {}
+    /// The same for those who open another page as the answer. The engine calls only this one.
+    fn page_event_with(&self, page: u64, event: crate::PageEvent, _activation: &Activation) {
+        self.page_event(page, event);
+    }
 }
 
 pub struct Query {
@@ -101,6 +117,8 @@ pub struct Call {
 pub struct Activation {
     /// An xdg-activation token, so that the compositor lets the new window have the focus.
     pub token: Option<String>,
+    /// Which Enter or click of the user this comes from, for `Page::press`. 0: none.
+    pub press: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,9 +127,9 @@ pub enum After {
     Stay,
 }
 
-/// Where a running command writes. Cheap to clone and usable from any thread. Block numbers count from 0 in the order they were added.
+/// Where a running command writes, and the id of the provider that runs it, or "". Cheap to clone and usable from any thread. Block numbers count from 0 in the order they were added.
 #[derive(Clone)]
-pub struct Output(pub(crate) Arc<Running>);
+pub struct Output(pub(crate) Arc<Running>, pub(crate) Arc<str>);
 
 impl Output {
     pub fn text(&self, text: &str) {
@@ -123,13 +141,24 @@ impl Output {
     pub fn big(&self, text: &str) {
         self.block(Block::Big(crate::entry::clean(text)));
     }
+    /// Several providers can write into one entry, as in “theme && windows”.
+    pub(crate) fn of(&self, provider: &str) -> Output {
+        Output(self.0.clone(), provider.into())
+    }
+    /// Enter on a row of a list goes to the provider that made it.
+    fn signed(&self, mut block: Block) -> Block {
+        if let Block::List(items) = &mut block {
+            items.iter_mut().filter(|i| i.provider.is_empty()).for_each(|i| i.provider = self.1.to_string());
+        }
+        block
+    }
     /// Add a block and get its number, for `set` and `append`.
     pub fn block(&self, block: Block) -> usize {
-        self.0.block(block)
+        self.0.block(self.signed(block))
     }
     /// Replace a block, for progress and lines that update in place.
     pub fn set(&self, number: usize, block: Block) {
-        self.0.set(number, block);
+        self.0.set(number, self.signed(block));
     }
     /// Add lines to a Text or Output block. The engine keeps the last 10,000 lines and sends updates in batches, so call it freely.
     pub fn append(&self, number: usize, lines: Vec<Line>) {
@@ -145,10 +174,15 @@ impl Output {
     }
     /// For a command before a "|": only the next one sees what it writes, but it is stopped together with this one.
     pub(crate) fn scratch(&self) -> Output {
-        let scratch = Output(self.0.scratch());
+        let scratch = Output(self.0.scratch(), self.1.clone());
         let running = scratch.0.clone();
         self.on_stop(move || running.stop());
         scratch
+    }
+    /// Nothing of this entry reaches the disk: the line began with a space, or holds something private. If you save the line yourself, start it
+    /// again later, or make another entry about it, keep that promise.
+    pub fn private(&self) -> bool {
+        self.0.private()
     }
     /// The user asked to stop.
     pub fn stopped(&self) -> bool {

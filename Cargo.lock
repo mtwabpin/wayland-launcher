@@ -3198,7 +3198,9 @@ dependencies = [
 name = "launcher-desktop"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "launcher-core",
+ "rustix",
  "serde",
  "serde_json",
  "wayland-client",
@@ -3260,11 +3262,14 @@ dependencies = [
 name = "launcher-ui"
 version = "0.1.0"
 dependencies = [
+ "ashpd",
  "async-channel",
  "gpui-kit",
  "image",
+ "jiff",
  "launcher-app",
  "launcher-core",
+ "launcher-shader",
  "libc",
  "raw-window-handle",
  "resvg",
@@ -3314,6 +3319,7 @@ dependencies = [
  "launcher-worker",
  "libc",
  "mlua",
+ "roxmltree",
  "rquickjs",
  "seccompiler",
  "serde_json",

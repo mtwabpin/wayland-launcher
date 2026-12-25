@@ -41,10 +41,7 @@ impl Panel {
         let look = Look::of(cx);
         match self.log.row(row) {
             Row::Pins => self.pinned(&look, window, cx),
-            Row::Empty => {
-                let text = "The log is empty. What you run shows up here.";
-                div().px(px(18.)).pb(px(18.)).text_color(look.dim).child(text).into_any_element()
-            }
+            Row::Empty => self.empty(&look, cx),
             Row::Head(e) => self.head(e, &look, cx),
             Row::Body(e, part) => self.body(e, part, &look, window, cx),
         }
@@ -53,9 +50,12 @@ impl Panel {
     fn pinned(&mut self, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let pins = self.pins.clone();
         let button = |(i, item): (usize, &Item)| {
-            let own = item.clone();
+            let (own, other) = (item.clone(), item.clone());
             div()
                 .id(("pin", i))
+                .role(Role::Button)
+                .aria_label(item.title.clone())
+                .aria_selected(self.pin == Some(i))
                 .flex_none()
                 .w(px(76.))
                 .py(px(8.))
@@ -68,10 +68,13 @@ impl Panel {
                 .border_2()
                 .border_color(if self.pin == Some(i) { look.accent } else { transparent_black() })
                 .cursor_pointer()
-                .hover(|b| b.bg(look.hover))
+                .when(self.pointing(), |b| b.hover(|b| b.bg(look.hover)))
                 .child(self.tile(item, 42., 11., look.surface, window, cx))
                 .child(div().w_full().truncate().text_center().text_size(px(13.)).child(item.title.clone()))
-                .on_click(cx.listener(move |this, _, window, cx| this.activate(own.clone(), window, cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                    this.open_menu(other.clone(), cx);
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| this.activate(own.clone(), 0, window, cx)))
         };
         let buttons: Vec<_> = pins.iter().enumerate().map(button).collect();
         let row = div().flex().gap(px(6.)).px(px(18.)).pt(px(if pins.is_empty() { 10. } else { 14. }));
@@ -81,6 +84,7 @@ impl Panel {
     fn head(&self, at: usize, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let e = &self.log.entries[at];
         let (id, input, fg) = (e.id, e.input.clone(), look.fg);
+        let chosen = self.entry.is_some_and(|(i, _)| i == id);
         let note = match e.state {
             State::Running => Some("running"),
             State::Stopped => Some("stopped"),
@@ -88,13 +92,15 @@ impl Panel {
         };
         let copy = div()
             .id("copy")
-            .invisible()
-            .group_hover("entry", |c| c.visible())
+            .role(Role::Button)
+            .aria_label("Copy")
+            .when(!chosen, |c| c.invisible())
+            .when(!chosen && self.pointing(), |c| c.group_hover("entry", |c| c.visible()))
             .cursor_pointer()
             .h(px(21.))
             .flex()
             .items_center()
-            .child(svg().path(icon("copy")).size(px(16.)).text_color(look.dim))
+            .child(svg().path(icon(if self.copied == Some(id) { "check" } else { "copy" })).size(px(16.)).text_color(look.dim))
             .on_click(cx.listener(move |this, _, _, cx| this.copy_entry(id, cx)));
         let line = div()
             .id(("head", id as u64))
@@ -102,10 +108,11 @@ impl Panel {
             .flex()
             .items_start()
             .gap(px(10.))
-            .pt(px(12.))
-            .when(e.blocks.is_empty(), |l| l.pb(px(12.)))
-            .border_t_1()
-            .border_color(look.hover)
+            .mx(px(-10.))
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(10.))
+            .when(chosen, |l| l.bg(look.surface))
             .font_family(MONO)
             .text_size(px(14.))
             .line_height(px(21.))
@@ -114,12 +121,16 @@ impl Panel {
             .child(
                 div()
                     .id("again")
+                    .role(Role::Button)
+                    .aria_label(e.input.clone())
+                    .aria_description(note.unwrap_or("Use it again"))
                     .flex_1()
                     .min_w_0()
                     .line_clamp(5)
                     .text_ellipsis()
                     .cursor_pointer()
-                    .hover(move |t| t.text_color(fg))
+                    .when(chosen, |t| t.text_color(fg))
+                    .when(self.pointing(), |t| t.hover(move |t| t.text_color(fg)))
                     .child(e.input.clone())
                     .on_click(cx.listener(move |this, _, window, cx| this.fill(&input, window, cx))),
             )
@@ -127,6 +138,8 @@ impl Panel {
             .children(author(&e.source))
             .children(note)
             .child(time(e.at));
+        // The line keeps its place, whether it is chosen or not.
+        let line = div().border_t_1().border_color(look.hover).pt(px(8.)).when(e.blocks.iter().all(empty), |l| l.pb(px(8.))).child(line);
         self.end(at, e.blocks.iter().all(empty), div().px(px(18.)).child(line))
     }
 
@@ -141,7 +154,6 @@ impl Panel {
         let row = div()
             .px(px(18.))
             .pl(px(36.))
-            .when(part.block == 0 && part.at == 0, |r| r.pt(px(4.)))
             .when(part.last, |r| r.pb(px(12.)));
         let mono = |r: Div| r.font_family(MONO).text_size(px(14.)).line_height(px(21.));
         let row = match block {
@@ -170,9 +182,14 @@ impl Panel {
             Block::List(items) => {
                 let (item, look) = (items[part.at].clone(), *look);
                 let own = item.clone();
+                let before = e.blocks[..part.block].iter().map(|b| if let Block::List(l) = b { l.len() } else { 0 }).sum::<usize>();
+                let chosen = self.entry == Some((e.id, Some(before + part.at)));
                 row.child(
                     div()
                         .id(("item", part.at))
+                        .role(Role::Button)
+                        .aria_label(item.title.clone())
+                        .aria_description(item.subtitle.clone())
                         .flex()
                         .items_center()
                         .gap(px(12.))
@@ -181,17 +198,18 @@ impl Panel {
                         .px(px(10.))
                         .rounded(px(10.))
                         .cursor_pointer()
-                        .hover(|r| r.bg(look.hover))
+                        .when(self.pointing(), |r| r.hover(|r| r.bg(look.hover)))
+                        .when(chosen, |r| r.bg(look.surface))
                         .child(self.tile(&item, 28., 7., look.surface, window, cx))
                         .child(div().min_w_0().truncate().child(item.title.clone()))
                         .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(look.dim).child(item.subtitle.clone()))
-                        .on_click(cx.listener(move |this, _, window, cx| this.activate(own.clone(), window, cx))),
+                        .on_click(cx.listener(move |this, _, window, cx| this.activate(own.clone(), 0, window, cx))),
                 )
             }
             Block::Image(path) => {
                 let scale = window.scale_factor();
-                let image = self.icons.get(path, Room::Within((460. * scale) as u32, (320. * scale) as u32), cx);
-                row.children(image.map(|image| {
+                let image = self.icons.get(path, Room::Within((460. * scale) as u32, (320. * scale) as u32));
+                row.children(image.ready().map(|image| {
                     let size = image.size(0).map(|v| px(v.0 as f32 / scale));
                     img(image).w(size.width).h(size.height).rounded(px(10.)).my(px(4.))
                 }))
@@ -203,6 +221,8 @@ impl Panel {
     pub fn copy_entry(&mut self, id: EntryId, cx: &mut Context<Self>) {
         if let Some(e) = self.log.entries.iter().find(|e| e.id == id) {
             let text = e.text();
+            self.copied = Some(id);
+            cx.notify();
             cx.write_to_clipboard(ClipboardItem::new_string(if text.is_empty() { e.input.clone() } else { text }));
         }
     }

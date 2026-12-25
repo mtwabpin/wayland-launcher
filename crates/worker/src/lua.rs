@@ -74,8 +74,12 @@ impl Engine {
             Ok(v) => Ok((true, from_json(lua, &v, false)?)),
             Err(e) => Ok((false, Value::String(lua.create_string(format!("not JSON: {e}"))?))),
         })?;
+        let feed = lua.create_function(|lua, s: LuaString| match crate::feed::parse(&s.to_string_lossy()) {
+            Ok(v) => Ok((true, from_json(lua, &v, false)?)),
+            Err(e) => Ok((false, Value::String(lua.create_string(e)?))),
+        })?;
         let prelude = lua.load(include_str!("prelude.lua")).set_name("=launcher").into_function()?;
-        let dispatch = prelude.call((ask, &load, encode, decode, crate::names::ALL.to_vec()))?;
+        let dispatch = prelude.call((ask, &load, encode, decode, feed, crate::names::ALL.to_vec()))?;
         // The global hook also covers coroutines.
         lua.set_global_hook(HookTriggers::new().every_nth_instruction(10_000), |_, _| {
             check_time();

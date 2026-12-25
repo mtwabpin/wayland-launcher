@@ -88,7 +88,7 @@ const CASES: &[(&str, &str, Want)] = &[
     ("return http.get('http://api.example.org/keep?/echo', {}).body:sub(1, 3)", "return http.get('http://api.example.org/keep?/echo', {}).body.slice(0, 3)", Text("GET")),
     ("http.get('http://evil.example/json')", "http.get('http://evil.example/json')", Error("evil.example isn't among the hosts")),
     ("http.get('http://api.example.org/to?http://evil.example/json')", "http.get('http://api.example.org/to?http://evil.example/json')", Error("evil.example isn't among the hosts")),
-    ("http.get('http://api.example.org/to?http://127.0.0.1/json')", "http.get('http://api.example.org/to?http://127.0.0.1/json')", Error("127.0.0.1 isn't among")),
+    ("http.get('http://api.example.org/to?http://127.0.0.1/json')", "http.get('http://api.example.org/to?http://127.0.0.1/json')", Error("127.0.0.1 is a number")),
     ("http.get('http://api.example.org/to?file:///etc/hostname')", "http.get('http://api.example.org/to?file:///etc/hostname')", Error("not allowed: file:")),
     ("http.get('http://api.example.org/loop')", "http.get('http://api.example.org/loop')", Error("too many redirects")),
     ("http.get('http://api.example.org/big')", "http.get('http://api.example.org/big')", Error("more than 4 MB")),
@@ -168,7 +168,7 @@ fn the_same_in_both_languages() {
     for lang in ["lua", "js"] {
         let given = l.dir.join(format!("given-{lang}"));
         std::fs::create_dir(&given).unwrap();
-        assert!(l.error(&format!("{lang}-0")).contains("needs your permission first"));
+        assert!(l.asks(lang) && l.error(&format!("{lang}-0")).contains("needs your permission first"));
         l.text(&format!("plugin allow {lang}"));
         l.text(&format!("plugin allow {lang} exec"));
         l.text(&format!("plugin allow {lang} files {}", given.display()));
@@ -213,7 +213,7 @@ fn permissions() {
         command('copy', function() copy('x') end)";
     let toml = "[[command]]\nname = 'get'\n[[command]]\nname = 'cached'\n[[command]]\nname = 'copy'\n[permissions.internet]\nhosts = ['api.example.org']\nwhy = 'Gets it'\n";
     l.install("web", toml, &[("main.lua", lua)]);
-    assert!(l.error("get").contains("plugin allow web"));
+    assert!(l.asks("web") && l.error("get").contains("needs your permission first"));
     assert!(l.text("plugin info web").contains("Only api.example.org. Its reason: Gets it"));
     assert!(l.text("plugin allow web").contains("may use: Internet"));
     assert_eq!(l.text("get"), "200");
@@ -243,7 +243,7 @@ fn permissions() {
     l.text(&format!("plugin allow disk files {}", l.dir.join("fine").display()));
     assert!(l.error("disk").contains("write = true"));
     l.text("plugin disable web");
-    assert!(l.error("get").contains("isn't a command"));
+    assert!(l.error("get").contains("is switched off"));
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn search_results() {
 #[test]
 fn managing() {
     let l = Launcher::new(folder(), Http::default());
-    assert!(l.text("plugin").contains("No plugins yet"));
+    assert!(l.text("plugin").contains("These come with the launcher"));
     for lang in ["lua", "js"] {
         l.text(&format!("plugin new hello-{lang} {lang}"));
         let e = l.run(&format!("hello-{lang} world"));
@@ -312,11 +312,11 @@ fn managing() {
     let away = l.dir.join("away");
     l.text(&format!("plugin new linked js {}", away.display()));
     assert!(l.text("linked").starts_with("Hello you!"));
-    assert!(l.error("plugin remove linked").contains("its folder stays"));
+    assert!(l.text("plugin remove linked").contains("its folder stays"));
     l.text("plugin remove linked yes");
     assert!(away.join("main.js").exists() && l.error("linked").contains("isn't a command"));
     assert!(l.text(&format!("plugin add {}", away.display())).contains("Needs no permissions"));
-    assert!(l.error("linked").contains("permission"));
+    assert!(l.asks("linked") && l.error("linked").contains("needs your permission first"));
     l.text("plugin allow linked");
     assert!(l.text("linked").contains("Run 1,")); // Its old data is gone.
 

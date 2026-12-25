@@ -28,7 +28,7 @@ jobs:
   cache:
     if: github.event.repository.visibility == 'public'
     runs-on: ubuntu-24.04
-    timeout-minutes: 120 # with GPUI, which took 20 minutes with 4 threads of a Ryzen 5 4600H; without it about 10
+    timeout-minutes: 180 # GPUI took 20 minutes with 4 threads of a Ryzen 5 4600H, and is lost when the limit ends the job before the push
     steps:
       - name: Check that the token and the cache exist
         env:
@@ -61,27 +61,49 @@ jobs:
             echo "missing=true" >> "$GITHUB_OUTPUT"
           fi
 
-      # GPUI is a step of its own (nix/package.nix). It comes from the cache, until nix/gpui changes.
-      - name: Build it
+      # A few bytes first, so that a wrong token shows now and not after an hour of compiling. Cachix is from the nixpkgs in flake.lock.
+      - name: Get Cachix
+        if: steps.find.outputs.missing
+        run: |
+          nix build --inputs-from . --out-link "$RUNNER_TEMP/cachix" nixpkgs#cachix.bin
+          echo "$RUNNER_TEMP/cachix-bin/bin" >> "$GITHUB_PATH"
+          echo "$GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/wayland-launcher-token-test"
+      - name: Try the token
+        if: steps.find.outputs.missing
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: cachix push "$CACHE" "$(nix-store --add "$RUNNER_TEMP/wayland-launcher-token-test")"
+
+      # GPUI is a step of its own (nix/package.nix). It comes from the cache, until nix/gpui changes. Pushed at once, so that it stays
+      # when something after it fails.
+      #
+      # `cachix push` uploads what a path needs at run time, minus what the cache and cache.nixos.org have: only our own are left.
+      # When the 5 GB of the account are full, Cachix drops what was not used for longest, except pins: the last 3 versions and the
+      # last GPUI stay. A version is about 20 MB, GPUI 500 MB.
+      - name: Build GPUI
         if: steps.find.outputs.missing
         run: |
           nix build --print-build-logs --out-link "$RUNNER_TEMP/gpui" .#default.gpui
-          nix build --print-build-logs --out-link "$RUNNER_TEMP/package" .#default
-          echo "Not from cache.nixos.org, so this is what the cache must hold:"
-          nix path-info --recursive --size --human-readable --sigs "$RUNNER_TEMP/gpui" "$RUNNER_TEMP/package" | grep -v 'cache\.nixos\.org-1:'
-          # Cachix from the nixpkgs in flake.lock, fetched before any step has the token.
-          nix build --inputs-from . --out-link "$RUNNER_TEMP/cachix" nixpkgs#cachix.bin
-
-      # `cachix push` uploads what these need at run time, minus what the cache and cache.nixos.org have: only our own two are left.
-      # When the 5 GB of the account are full, Cachix drops what was not used for longest, except pins: the last 3 versions and the
-      # last GPUI stay. A version is about 20 MB, GPUI 500 MB.
-      - name: Push it
+          df -h /
+      - name: Push GPUI
         if: steps.find.outputs.missing
         env:
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
         run: |
-          cachix=$RUNNER_TEMP/cachix-bin/bin/cachix
-          "$cachix" push "$CACHE" "$RUNNER_TEMP/gpui" "$RUNNER_TEMP/package"
-          "$cachix" pin "$CACHE" wayland-launcher "$RUNNER_TEMP/package" --keep-revisions 3 &&
-            "$cachix" pin "$CACHE" wayland-launcher-gpui "$RUNNER_TEMP/gpui" --keep-revisions 1 ||
-            echo "::warning::It is in the cache, but could not be pinned."
+          cachix push "$CACHE" "$RUNNER_TEMP/gpui"
+          cachix pin "$CACHE" wayland-launcher-gpui "$(readlink -f "$RUNNER_TEMP/gpui")" --keep-revisions 1 || echo "::warning::GPUI is in the cache, but could not be pinned."
+
+      - name: Build the launcher
+        if: steps.find.outputs.missing
+        run: |
+          nix build --print-build-logs --out-link "$RUNNER_TEMP/package" .#default
+          echo "Not from cache.nixos.org, so this is what the cache must hold:"
+          nix path-info --recursive --size --human-readable --sigs "$RUNNER_TEMP/package" | grep -v 'cache\.nixos\.org-1:'
+          df -h /
+      - name: Push the launcher
+        if: steps.find.outputs.missing
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          cachix push "$CACHE" "$RUNNER_TEMP/package"
+          cachix pin "$CACHE" wayland-launcher "$(readlink -f "$RUNNER_TEMP/package")" --keep-revisions 3 || echo "::warning::It is in the cache, but could not be pinned."

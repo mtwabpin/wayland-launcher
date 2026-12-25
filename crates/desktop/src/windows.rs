@@ -11,6 +11,8 @@ const MAX_RESULTS: usize = 20;
 const START: i32 = 780;
 const WORD: i32 = 680;
 const INSIDE: i32 = 480;
+/// Lifts a window above the names of commands.
+const ABOVE: i32 = 2000;
 
 /// Name and icon of the app that a window belongs to, by the window's app id.
 pub type AppOf = Box<dyn Fn(&str) -> Option<(String, Icon)> + Send + Sync>;
@@ -66,6 +68,7 @@ impl Windows {
             score,
             action: act(what),
             more: vec![more],
+            choice: Default::default(),
             provider: ID.into(),
         }
     }
@@ -93,6 +96,7 @@ impl Windows {
                 score: 0,
                 action: Action::Activate(json!({ "run": self.run, "workspace": w.id })),
                 more: vec![],
+                choice: Default::default(),
                 provider: ID.into(),
             };
             out.block(Block::List(all.iter().map(item).collect()));
@@ -182,7 +186,10 @@ impl Provider for Windows {
             "" => return vec![],
             _ => (text, "focus"),
         };
-        self.find(text).into_iter().take(MAX_RESULTS).map(|hit| self.item(hit, what)).collect()
+        // After "focus" and Enter the prompt waits for a name: then the windows come before the command. "close" stays careful.
+        let more = if word == "focus" && rest.is_empty() { ABOVE } else { 0 };
+        let raised = |item: Item| Item { score: item.score + more, ..item };
+        self.find(text).into_iter().take(MAX_RESULTS).map(|hit| raised(self.item(hit, what))).collect()
     }
 
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {

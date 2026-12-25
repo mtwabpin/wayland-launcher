@@ -1,9 +1,9 @@
 //! Volume, mute, and which speakers and microphone to use. Asks `wpctl`, the command of WirePlumber: linking PipeWire's library would make
 //! every launcher need it, also where there is no PipeWire.
-use crate::controls::{Group, quoted};
+use crate::controls::{Group, called, percent, row};
 use crate::program::{self, Failed};
 use launcher_core::entry::clean;
-use launcher_core::{Action, Block, Call, Icon, Item, Kind, Output};
+use launcher_core::{Block, Call, Output};
 use std::time::Duration;
 
 const PATIENCE: Duration = Duration::from_secs(3);
@@ -60,7 +60,7 @@ impl Sound {
         if text == "mute" {
             self.ask(&["set-mute", &id, if device.muted { "0" } else { "1" }])?;
         } else if !text.is_empty() {
-            let volume = wanted(text, device.volume).ok_or("Write a volume from 0 to 100, or a step such as +5 or -5")?;
+            let volume = percent(text, device.volume).ok_or("Write a volume from 0 to 100, or a step such as +5 or -5")?;
             self.ask(&["set-volume", &id, &format!("{volume}%")])?;
             // Whoever turns it up wants to hear something.
             if device.muted && volume > 0 {
@@ -70,7 +70,9 @@ impl Sound {
         // What it is now, not what it should be.
         let now = if text.is_empty() { device } else { self.chosen(side)? };
         let label = if now.muted { format!("{}: muted, at {} %", now.name, now.volume) } else { format!("{}: {} %", now.name, now.volume) };
-        out.block(Block::Progress { value: now.volume.min(100) as f32 / 100.0, label });
+        // Nothing to hear, nothing in the bar.
+        let heard = if now.muted { 0 } else { now.volume.min(100) };
+        out.block(Block::Progress { value: heard as f32 / 100.0, label });
         Ok(())
     }
 
@@ -82,13 +84,11 @@ impl Sound {
                 return Err(if side == Side::Output { "There is no sound output" } else { "There is no microphone" }.into());
             }
             devices.sort_by_key(|d| !d.chosen);
-            out.block(Block::List(devices.iter().map(|d| d.item(command)).collect()));
+            let about = |d: &Device| [if d.chosen { "in use, " } else { "" }, &if d.muted { "muted".into() } else { format!("{} %", d.volume) }].concat();
+            out.block(Block::List(devices.iter().map(|d| row(command, &d.name, about(d))).collect()));
             return Ok(());
         }
-        let small = name.to_lowercase();
-        let found = devices.iter().find(|d| d.name.to_lowercase() == small);
-        let found = found.or_else(|| devices.iter().find(|d| small.split_whitespace().all(|word| d.name.to_lowercase().contains(word))));
-        let found = found.ok_or_else(|| format!("Nothing here is called “{name}”. “{command}” lists what there is"))?;
+        let found = called(&devices, |d| &d.name, name).ok_or_else(|| format!("Nothing here is called “{name}”. “{command}” lists what there is"))?;
         self.ask(&["set-default", &found.id.to_string()])?;
         // PipeWire changes over a moment later, or not at all when the launcher runs with limited rights.
         let mut tries = 0..10;
@@ -98,17 +98,6 @@ impl Sound {
         }
         out.text(&format!("Sound {} {}", if side == Side::Output { "comes from" } else { "is recorded with" }, found.name));
         Ok(())
-    }
-}
-
-/// The new volume. Steps start from the present one. More than 100 % only makes sound worse.
-fn wanted(text: &str, now: u32) -> Option<u32> {
-    let text = text.trim_end_matches('%').trim();
-    let step = |sign: char| text.strip_prefix(sign)?.trim().parse::<u32>().ok().filter(|n| *n <= 100);
-    match (step('+'), step('-')) {
-        (Some(n), _) => Some((now + n).min(100)),
-        (_, Some(n)) => Some(now.saturating_sub(n)),
-        _ => text.parse().ok().filter(|n| *n <= 100),
     }
 }
 
@@ -141,24 +130,6 @@ fn devices(status: &str, side: Side) -> Vec<Device> {
     .collect()
 }
 
-impl Device {
-    fn item(&self, command: &str) -> Item {
-        let volume = if self.muted { "muted".into() } else { format!("{} %", self.volume) };
-        Item {
-            id: format!("{command}:{}", self.id),
-            title: self.name.clone(),
-            subtitle: if self.chosen { format!("in use, {volume}") } else { volume },
-            icon: Icon::Builtin("command".into()),
-            kind: Kind::Command,
-            matched: vec![],
-            score: 0,
-            action: Action::Run(format!("{command} {}", quoted(&self.name))),
-            more: vec![],
-            provider: String::new(),
-        }
-    }
-}
-
 impl Group for Sound {
     fn commands(&self) -> &[(&str, &str, &str)] {
         &[
@@ -185,6 +156,7 @@ impl Group for Sound {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controls::quoted;
     use crate::testing::{Log, run};
 
     const STATUS: &str = "PipeWire 'pipewire-0' [1.6.12, me@here, cookie:1]
@@ -224,16 +196,6 @@ Settings
         assert_eq!(devices(STATUS, Side::Input), [device(31, "Fake microphone", 100, false, false)]);
         for nothing in ["", "Audio", "Audio\n ├─ Sinks:", "Video\n ├─ Sinks:\n │  *   70. A screen  [vol: 1.00]"] {
             assert_eq!(devices(nothing, Side::Output), []);
-        }
-    }
-
-    #[test]
-    fn volumes() {
-        for (text, now, want) in [
-            ("30", 50, Some(30)), ("30%", 50, Some(30)), ("+5", 50, Some(55)), ("+ 5 %", 98, Some(100)), ("-5", 3, Some(0)), ("0", 9, Some(0)),
-            ("100", 0, Some(100)), ("101", 0, None), ("loud", 0, None), ("", 0, None), ("+", 0, None), ("--5", 9, None), ("+4294967295", 9, None), ("1.5", 0, None),
-        ] {
-            assert_eq!(wanted(text, now), want, "{text}");
         }
     }
 

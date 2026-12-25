@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Does a field for a file ask for one, and does the launcher survive it? With real keys in a throwaway compositor, and a pretended program for file
+# dialogs on a bus of its own (samples/dialogs.py). Says ok or FAIL for each point.
+#   crates/ui/dialog.sh [folder for screenshots]      after `tools/build`, about 35 s
+# UI_BIN: a folder with other programs to test.
+set -euo pipefail
+self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
+: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
+
+inside() {
+  umbriel msg cheatsheet-close >/dev/null 2>&1 || true
+  # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
+  wtype -s 110000 & sleep 0.2
+  swaybg -c '#5a7a6a' >/dev/null 2>&1 & sleep 0.3
+  local bus=$XDG_RUNTIME_DIR/bus service; export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
+  cat > "$bus.conf" <<X
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><listen>unix:path=$bus</listen><auth>EXTERNAL</auth>
+<policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy></busconfig>
+X
+  dbus-daemon --config-file="$bus.conf" --nofork --nopidfile --nosyslog & await 5 test -S "$bus"
+  cd "$shots"; python3 "$root/crates/ui/samples/dialogs.py" > asked 2>&1 & service=$!
+  cd "$shots"; await 5 grep -q ready asked
+
+  echo '/tmp/a b.png' > mode; field; shot before
+  say "a page opens no dialog by itself" not grep -q '^asked' asked
+  wtype -k Return; say "Enter in a field for a file does, and the launcher hides" until_yes 2 not mapped; sleep 0.3
+  say "it asks once, and without a parent" test "$(grep '^asked' asked)" = "asked for 'Choose a file' with the parent ''"
+  say "it comes back with the answer" until_yes 4 mapped; sleep 0.6; shot chosen
+  say "the page gets the path" told '"/tmp/a b.png"'
+
+  echo cancel > mode; field; wtype -k Return; await 2 not mapped
+  say "it comes back after a cancel" until_yes 4 mapped; sleep 0.4; say "with nothing for the page" not told
+  wtype /tmp/typed; sleep 0.6; say "and the path can be typed" told '"/tmp/typed"'
+
+  echo never > mode; field; wtype -k Return; await 2 not mapped; sleep 1
+  say "without an answer it stays hidden" not mapped
+  touch files/toggle; say "its key shows it" until_yes 3 mapped; sleep 0.5; shot never
+  wtype /tmp/typed; sleep 0.6; say "the page is still there" told '"/tmp/typed"'
+
+  echo late > mode; field; wtype -k Return; await 2 not mapped; touch files/toggle; await 3 mapped; sleep 0.4
+  wtype -k Escape; sleep 0.3; say "the page is closed meanwhile" grep -q '^page Closed' log
+  wtype fi; sleep 0.2; touch now; await 3 answered 3; sleep 0.7; shot late
+  say "then a late answer goes nowhere" not grep -q 'late.png' log; say "and nothing breaks" kill -0 "$pid"
+
+  kill $service; wait $service 2>/dev/null || true
+  field; wtype -k Return; sleep 1.5; shot none; say "without such a program it stays" mapped
+  say "and says why on its error output" grep -q 'no dialog for files' log
+  wtype /tmp/typed; sleep 0.6; say "and the path can be typed too" told '"/tmp/typed"'
+}
+
+# A fresh program with a page, and the keyboard in its field for a file.
+field() {
+  if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+  "$bin/launcher-ui" --seconds 40 --show --sample "$shots/files" > log 2>&1 & pid=$!; await 10 mapped; sleep 0.5
+  wtype 'page form'; sleep 0.2; wtype -k Return; sleep 0.8
+  local i; for i in {1..7}; do wtype -k Tab; done; sleep 0.3
+}
+told() { grep -q "^page Change .*\"photo\".*${1:-}" log; }
+answered() { [[ $(grep -c '^answered' asked) = "$1" ]]; }
+mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
+not() { ! "$@"; }
+until_yes() { local i; for ((i = 0; i < $1 * 20; i++)); do "${@:2}" && return; sleep 0.05; done; return 1; }
+await() { until_yes "$@" || echo "  FAIL  waited $1 s in vain for: ${*:2}"; } # When it is no point of its own.
+say() { local text=$1; shift; if "$@" >/dev/null 2>&1; then echo "  ok    $text"; else echo "  FAIL  $text"; fi; }
+shot() { grim "$shots/$1.png"; }
+
+if [[ ${1:-} == inside ]]; then
+  # It types, so never on a real screen.
+  [[ ${XDG_RUNTIME_DIR:-} == */nested.*/run ]] || { echo "only inside tools/nested" >&2; exit 2; }
+  inside; echo "the end"; exit
+fi
+
+export root shots; shots=$(realpath -m "${1:-$TMPDIR/ui-dialog}"); mkdir -p "$shots/files"
+rm -f "${shots:?}/now" "${shots:?}/asked" "${shots:?}/files/toggle"
+printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$shots/nested.toml"
+"$root/tools/nested" -t 100 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
+grep -E '^  (ok|FAIL)' "$shots/said" || true
+grep -q '^the end$' "$shots/said" || { echo "  FAIL  it stopped before the end: $shots/said"; exit 1; }
+echo "screenshots: $shots"
+! grep -q FAIL "$shots/said"

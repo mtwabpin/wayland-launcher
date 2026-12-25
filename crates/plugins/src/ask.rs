@@ -6,7 +6,7 @@ use crate::manage;
 use crate::manifest::Permissions;
 use launcher_core::entry::clean;
 use launcher_core::page::{Body, Button, Card, Field, Input, Page};
-use launcher_core::{Activation, Line, PageEvent, Tone};
+use launcher_core::{Activation, Line, Output, PageEvent, Source, Tone};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -19,24 +19,44 @@ const FOLDER: &str = "folder";
 #[derive(Clone)]
 pub struct Question {
     pub plugin: String,
-    /// What the page shows. The user agrees to this and not to what plugin.toml says by then.
-    pub shown: Permissions,
+    shown: Shown,
     /// The line to run once the user agreed.
     pub line: Option<String>,
+    /// It came from a line that must not reach the disk, so nothing that follows from it may.
+    private: bool,
 }
 
-pub fn show(host: &Host, p: &Plugin, line: Option<String>) {
-    show_with(host, p, line, None);
+/// What the page says. The user agrees to exactly this, and not to what is there by then.
+#[derive(Clone, PartialEq)]
+struct Shown {
+    folder: PathBuf,
+    stamp: String,
+    permissions: Permissions,
+    leftover: Option<String>,
 }
 
-fn show_with(host: &Host, p: &Plugin, line: Option<String>, problem: Option<&str>) {
-    if let Some(m) = &p.manifest {
-        let id = host.ask(Question { plugin: p.id.clone(), shown: m.permissions.clone(), line });
-        page(host, p, id, problem);
+fn shown(p: &Plugin) -> Option<Shown> {
+    let permissions = p.manifest.as_ref()?.permissions.clone();
+    Some(Shown { folder: p.folder.clone(), stamp: p.stamp.clone(), permissions, leftover: p.leftover() })
+}
+
+/// `line`: runs once the user agreed. `press`: of the user, see `Activation`. `out`: of the line that asks.
+pub fn show(host: &Host, p: &Plugin, line: Option<&str>, press: u64, out: &Output) {
+    // The space in front says that it stays private, as it did the first time.
+    let line = line.map(|l| if out.private() { format!(" {l}") } else { l.into() });
+    show_with(host, p, line, press, out.private(), None);
+}
+
+fn show_with(host: &Host, p: &Plugin, line: Option<String>, press: u64, private: bool, problem: Option<&str>) {
+    if let Some(shown) = shown(p) {
+        let id = host.ask(Question { plugin: p.id.clone(), shown, line, private });
+        page(host, p, id, press, problem);
+    } else if problem.is_some() {
+        crate::background::tell(host, p, "it asked for permission", format!("{}: {}", p.name(), p.error));
     }
 }
 
-fn page(host: &Host, p: &Plugin, id: u64, problem: Option<&str>) {
+fn page(host: &Host, p: &Plugin, id: u64, press: u64, problem: Option<&str>) {
     let (Some(m), Some(engine)) = (&p.manifest, host.engine().upgrade()) else { return };
     let choice = p.choice();
     let new = choice.agreed.as_ref().map(|old| m.permissions.more_than(old));
@@ -48,7 +68,7 @@ fn page(host: &Host, p: &Plugin, id: u64, problem: Option<&str>) {
         fields.push(Field {
             id: w.id.into(),
             label: if is_new { format!("{} (new)", w.title) } else { w.title.into() },
-            help: format!("{}. Its reason: {}", w.detail, clean(&w.why)),
+            help: clean(&w.text()),
             warn: w.warning.unwrap_or_default(),
             input: Input::Switch(on),
         });
@@ -67,10 +87,14 @@ fn page(host: &Host, p: &Plugin, id: u64, problem: Option<&str>) {
         (None, true) => "This plugin asks for nothing special. It can only show things and remember its own data.",
         (None, false) => "This plugin runs in a sandbox. It gets only what you switch on here.",
     }));
-    text.push(Line::toned(&format!("{} {}, from {}", p.id, m.version, p.folder.display()), Tone::Dim));
+    text.extend(p.leftover().map(|t| Line::toned(&t, Tone::Warn)));
+    text.extend(manage::words(m));
+    let from = if p.shipped { "comes with the launcher".into() } else { format!("from {}", p.folder.display()) };
+    text.push(Line::toned(&format!("{} {}, {from}", p.id, m.version), Tone::Dim));
     let card = |id: &str, body| Card { id: id.into(), title: String::new(), column: 0, body };
     let page = Page {
         id,
+        press,
         by: BY.into(),
         title: format!("Allow {}?", m.name),
         columns: 1,
@@ -81,21 +105,33 @@ fn page(host: &Host, p: &Plugin, id: u64, problem: Option<&str>) {
     engine.page(crate::ID, page);
 }
 
-pub fn event(host: &Host, id: u64, question: &Question, event: PageEvent) {
+pub fn event(host: &Host, id: u64, question: &Question, event: PageEvent, activation: &Activation) {
     match event {
         PageEvent::Closed => host.forget_page(id),
         PageEvent::Submit { card, values } if card == FORM => {
+            if host.plugin(&question.plugin).is_none_or(|p| !p.there()) {
+                host.reload();
+                manage::refresh(host);
+            }
             let Some(p) = host.plugin(&question.plugin) else { return crate::page::close(host, id) };
-            if p.manifest.as_ref().map(|m| &m.permissions) != Some(&question.shown) {
+            // `decide` makes sure that this is still the plugin when the answer counts.
+            if shown(&p).as_ref() != Some(&question.shown) {
                 crate::page::close(host, id);
-                return show_with(host, &p, question.line.clone(), Some("The plugin changed while you were reading. Please look again."));
+                return show_with(host, &p, question.line.clone(), activation.press, question.private, Some("The plugin changed while you were reading. Please look again."));
             }
             match agree(host, &p, &values) {
-                Err(problem) => page(host, &p, id, Some(&problem)),
+                Err(problem) => page(host, &p, id, activation.press, Some(&problem)),
                 Ok(()) => {
                     crate::page::close(host, id);
-                    if let (Some(engine), Some(line)) = (host.engine().upgrade(), &question.line) {
-                        engine.submit_with(line, Activation::default());
+                    let Some(engine) = host.engine().upgrade() else { return };
+                    if let Some(p) = host.plugin(&p.id) {
+                        let source = Source::Plugin { id: p.id.clone(), why: "you agreed".into() };
+                        let out = if question.private { engine.private_entry(p.name(), source) } else { engine.entry(p.name(), source) };
+                        out.text(&manage::may(&p));
+                        engine.finish(&out, Ok(()));
+                    }
+                    if let Some(line) = &question.line {
+                        engine.submit_with(line, activation.clone());
                     }
                 }
             }
@@ -114,13 +150,15 @@ fn agree(host: &Host, p: &Plugin, values: &BTreeMap<String, Value>) -> Result<()
         if folder.is_empty() {
             return Err("Choose the folder it may use, or switch Files off".into());
         }
-        folders.push(files::check_choice(&manage::home(folder), &host.taken())?);
+        folders.push(files::check_choice(&host.user, &manage::home(folder), &host.taken(), m.permissions.writes())?);
     }
     host.decide(p, |c| {
+        let new = m.permissions.new_since(c.agreed.as_ref());
         c.allowed = m.permissions.wants().iter().map(|w| w.id).filter(|id| on(id)).map(String::from).collect();
         (c.on, c.paused, c.failures, c.agreed) = (true, false, 0, Some(m.permissions.clone()));
-        // The folders after the first were given with a command; they stay as long as files are allowed.
-        let more = c.folders.iter().skip(1).filter(|f| !folders.contains(f)).cloned().collect::<Vec<_>>();
+        // The folders after the first were given with a command; they stay as long as files are allowed and it can do no more with them.
+        let fits = |f: &&PathBuf| host.user.fit(&files::existing(f), m.permissions.writes()).is_ok();
+        let more = c.folders.iter().skip(1).filter(|f| !new.contains(&"files") && !folders.contains(f)).filter(fits).cloned().collect::<Vec<_>>();
         c.folders = if folders.is_empty() { vec![] } else { folders.into_iter().chain(more).collect() };
     })?;
     manage::refresh(host);

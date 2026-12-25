@@ -1,6 +1,7 @@
 //! Timers, events, saving, and what happens to a plugin that keeps failing.
 mod common;
 use common::{Launcher, folder, write};
+use launcher_core::config::Config;
 use launcher_core::{Entry, Event, Source, State};
 use launcher_plugins::Http;
 use std::time::Duration;
@@ -20,6 +21,14 @@ fn quiet(l: &Launcher) {
     std::thread::sleep(Duration::from_millis(300));
     while let Ok(e) = l.events.try_recv() {
         assert!(!matches!(&e, Event::Entry(e) if e.source != Source::User), "{e:?}");
+    }
+}
+
+fn until(mut done: impl FnMut() -> bool) {
+    let start = std::time::Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(20), "it never happened");
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -60,26 +69,32 @@ fn a_plugin_that_keeps_failing_is_paused() {
     let bad = "on('opened', function() error('boom') end) command('fine', function() return 'fine' end)";
     l.install("bad", "events = ['opened']\n[[command]]\nname = 'fine'\n", &[("main.lua", bad)]);
     l.text("plugin allow bad");
-    let open = || {
-        l.engine.opened();
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    open();
+    // An event that comes while the last one is still busy is dropped, so wait for each.
+    let failed = |times: usize| until(|| l.text("plugin log bad").matches("the window opens: Bad: main.lua:1: boom").count() == times);
+    l.engine.opened();
     let (why, e) = by_itself(&l);
     assert!(why == "the window opens" && matches!(&e.state, State::Failed(t) if t == "Bad: main.lua:1: boom"), "{e:?}");
-    (0..3).for_each(|_| open());
-    quiet(&l); // Said once. The rest is in its own log.
-    open();
+    failed(1);
+    l.others.lock().unwrap().clear();
+    for times in 2..=4 {
+        std::thread::sleep(Duration::from_millis(50));
+        l.engine.opened();
+        failed(times);
+    }
+    // Said once. The rest is in its own log.
+    assert!(!l.others.lock().unwrap().iter().any(|e| matches!(e, Event::Entry(e) if e.source != Source::User)));
+    std::thread::sleep(Duration::from_millis(50));
+    l.engine.opened();
     assert!(matches!(by_itself(&l).1.state, State::Failed(t) if t.contains("failed 5 times in a row and is paused")));
-    open();
+    l.engine.opened();
     quiet(&l);
     assert!(l.error("fine").contains("plugin enable bad"));
-    assert_eq!(l.text("plugin log bad").matches("the window opens: Bad: main.lua:1: boom").count(), 5);
+    failed(5);
     // Saving a better one starts it again.
     let main = l.dir.join("launcher/plugins/bad/main.lua");
     std::fs::write(&main, "on('opened', function() log('better') end) command('fine', function() return 'fine' end)").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    open();
+    until(|| !l.text("plugin").contains("paused"));
+    l.engine.opened();
     assert_eq!(by_itself(&l).1.text(), "better");
     assert_eq!(l.text("fine"), "fine");
 }
@@ -105,7 +120,7 @@ fn saving() {
         std::fs::rename(away.join(".plugin.toml.tmp"), away.join("plugin.toml")).unwrap();
     };
     save(&toml.replace("[[command]]", "[[comand]]"));
-    assert!(matches!(by_itself(&l).1.state, State::Failed(t) if t.contains("plugin.toml, line 8: “comand” isn't known here")));
+    assert!(by_itself(&l).1.text().contains("Work can't be used: plugin.toml, line 8: “comand” isn't known here"));
     let more = toml.clone() + "[[command]]\nname = 'more'\n[permissions.exec]\nprograms = ['sleep']\nwhy = 'x'\n";
     save(&more);
     std::thread::sleep(Duration::from_millis(300));
@@ -122,12 +137,42 @@ fn saving() {
             l.engine.submit(stop);
         }
         let e = l.finished(id);
-        assert!(matches!(&e.state, State::Failed(t) if t.contains("was stopped, because")), "{e:?}");
+        // It may just have asked for its program, which was refused then.
+        assert!(matches!(&e.state, State::Failed(t) if t.contains("was stopped, because") || t.contains("switched off")), "{e:?}");
         l.text("plugin enable work");
     }
 
     // A plugin that somebody copies into the folder is there, and asks.
     write(&l.dir.join("launcher/plugins/copied"), "copied", "[[command]]\nname = 'copied'\n", &[("main.js", "command('copied', () => 'yes')")]);
     std::thread::sleep(Duration::from_millis(400));
-    assert!(l.error("copied").contains("needs your permission"));
+    assert!(l.asks("copied") && l.error("copied").contains("needs your permission first"));
+}
+
+/// The setting `plugins` is switched off while plugins are at work.
+#[test]
+fn switched_off_while_running() {
+    let l = Launcher::new(folder(), Http::default());
+    let lua = "command('spin', function() while true do end end) on('opened', function() log('hello') end) command('fine', function() return 'fine' end)";
+    l.install("busy", "events = ['opened']\n[search]\nprefix = 'b'\n[[command]]\nname = 'spin'\n[[command]]\nname = 'fine'\n", &[("main.lua", lua)]);
+    l.text("plugin allow busy");
+    assert_eq!(l.text("fine"), "fine");
+    let spin = l.engine.submit("spin").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let start = std::time::Instant::now();
+    l.engine.set_config(Config { plugins: false, ..Config::default() });
+    l.finished(spin);
+    assert!(start.elapsed() < Duration::from_secs(2), "it went on for {:?}", start.elapsed());
+    assert!(matches!(l.run("fine").state, State::Failed(_)));
+    for line in ["plugin", "plugin allow busy", "plugin reload", "plugin new other"] {
+        assert_eq!(l.error(line), launcher_plugins::OFF);
+    }
+    l.engine.opened();
+    quiet(&l);
+    for text in ["busy", "b x", "weather"] {
+        let n = l.engine.search(text);
+        assert!(l.wait(|e| if let Event::Results { search, items, .. } = e && *search == n { Some(items.is_empty()) } else { None }));
+    }
+    // And on again.
+    l.engine.set_config(Config::default());
+    assert_eq!(l.text("fine"), "fine");
 }

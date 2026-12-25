@@ -7,7 +7,7 @@ use launcher_core::NAME;
 use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use wayland_client::{
@@ -43,13 +43,27 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use xkbcommon::xkb;
 
 /// A window that hangs would hold the keyboard for good, and our surface every click. So while it is shown, it has to answer from time to
-/// time. If it doesn't, the program ends, which gives everything back.
+/// time, and once more when it is hidden. If it doesn't, the program ends, which gives everything back, and the next start is a fresh one.
 const ASK: Duration = Duration::from_secs(1);
 const LIMIT: Duration = Duration::from_secs(6);
+/// Nothing can answer while the first window loads the graphics, and without a graphics card that takes long.
+const LIMIT_FIRST: Duration = Duration::from_secs(30);
 /// If no window has taken the keyboard after this time, something is wrong and the user gets it back. The first window also loads the
 /// graphics, which took 2.5 seconds on a busy computer.
 const PATIENCE: Duration = Duration::from_secs(5);
 const PATIENCE_FIRST: Duration = Duration::from_secs(15);
+/// How long the window waits for our surface, which usually takes one or two milliseconds.
+const FIRST: Duration = Duration::from_millis(100);
+/// What the compositor sends to say which key is which.
+pub fn keymap(context: &xkb::Context, fd: OwnedFd, size: u32) -> Option<xkb::Keymap> {
+    // Read, not mapped: the compositor may take the file away.
+    let mut text = vec![0; size as usize];
+    std::fs::File::from(fd).read_exact_at(&mut text, 0).ok()?;
+    let end = text.iter().position(|b| *b == 0).unwrap_or(text.len());
+    text.truncate(end);
+    let text = String::from_utf8(text).ok()?;
+    xkb::Keymap::new_from_string(context, text, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS)
+}
 
 pub enum Found {
     Key(Keystroke),
@@ -60,9 +74,12 @@ pub enum Found {
 }
 
 enum Order {
-    Grab,
+    /// With who waits for it, and whether somebody was first: this thread, or the window that opens without it.
+    Grab(mpsc::Sender<()>, Arc<AtomicBool>),
     Settle(mpsc::Sender<()>),
     Release,
+    Ready(mpsc::SyncSender<()>),
+    Warm,
 }
 
 /// The other end of the thread. Orders are carried out one after the other.
@@ -72,6 +89,7 @@ pub struct Keys {
     wake: Arc<OwnedFd>,
     screens: Arc<Mutex<Vec<(i32, i32)>>>,
     answered: Arc<AtomicBool>,
+    grabs: Arc<AtomicU32>,
 }
 
 impl Keys {
@@ -79,7 +97,7 @@ impl Keys {
     pub fn start(found: impl Fn(Found) + Send + 'static) -> Option<Keys> {
         let (orders, todo) = mpsc::channel();
         let wake = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).ok()?);
-        let keys = Keys { orders, wake, screens: Arc::default(), answered: Arc::default() };
+        let keys = Keys { orders, wake, screens: Arc::default(), answered: Arc::default(), grabs: Arc::default() };
         let (own, (ready, wait)) = (keys.clone(), mpsc::channel());
         let run = move || {
             let Some((mut state, queue)) = State::new(Box::new(found), &own) else { return };
@@ -96,9 +114,22 @@ impl Keys {
         let _ = rustix::io::write(&*self.wake, &1u64.to_ne_bytes());
     }
 
-    /// The keyboard is ours as soon as the compositor reads this.
+    /// When this returns, the compositor shows our surface, and only then may a window open: of two surfaces the later one lies above, and ours
+    /// would get every click that is meant for the window. If it takes too long, the window has to do without.
     pub fn grab(&self) {
-        self.order(Order::Grab);
+        let ((done, wait), taken) = (mpsc::channel(), Arc::<AtomicBool>::default());
+        self.order(Order::Grab(done, taken.clone()));
+        let late = |time| wait.recv_timeout(time).is_err();
+        // A surface that comes after the window would also take the keyboard from it. So once it is on its way, it is worth a longer wait.
+        if late(FIRST) && (!taken.swap(true, Relaxed) || late(4 * FIRST)) {
+            launcher_core::complain("the window opens without waiting any longer for the keyboard. A click beside it won't hide it this time");
+        }
+        self.grabs.fetch_add(1, Relaxed); // Not before: a window that opens meanwhile may lie below.
+    }
+
+    /// How many of our surfaces the compositor has had. A window from before the last one lies below it.
+    pub fn grabs(&self) -> u32 {
+        self.grabs.load(Relaxed)
     }
 
     /// The window is there. When this returns, all keys from before have been handed over, and the window has the keyboard alone.
@@ -114,6 +145,16 @@ impl Keys {
 
     pub fn release(&self) {
         self.order(Order::Release);
+    }
+
+    /// Answers as soon as what is typed comes to us, or at once when nothing is to be shown.
+    pub fn ready(&self, done: mpsc::SyncSender<()>) {
+        self.order(Order::Ready(done));
+    }
+
+    /// The graphics are loaded: from now on a window comes quickly, or something is wrong.
+    pub fn warm(&self) {
+        self.order(Order::Warm);
     }
 
     /// Width and height of every screen, as windows see them.
@@ -139,6 +180,9 @@ struct State {
     outputs: Vec<Output>,
     screens: Arc<Mutex<Vec<(i32, i32)>>>,
     covers: Vec<Cover>,
+    /// The compositor has given us the keyboard, and who waits for that.
+    got: bool,
+    waiting: Vec<mpsc::SyncSender<()>>,
     /// Since when we have the keyboard, until the window has it.
     since: Option<Instant>,
     patience: Duration,
@@ -165,6 +209,8 @@ struct Cover {
     surface: WlSurface,
     layer: ZwlrLayerSurfaceV1,
     viewport: Option<WpViewport>,
+    /// The compositor has said how large it is, and got its pixel.
+    there: bool,
 }
 
 fn compose(context: &xkb::Context) -> Option<xkb::compose::State> {
@@ -199,6 +245,8 @@ impl State {
             outputs: vec![],
             screens: keys.screens.clone(),
             covers: vec![],
+            got: false,
+            waiting: vec![],
             since: None,
             patience: PATIENCE_FIRST,
             shown: None,
@@ -224,11 +272,29 @@ impl State {
             queue.dispatch_pending(self).ok()?;
             while let Ok(order) = todo.try_recv() {
                 match order {
-                    Order::Grab => self.grab(),
+                    Order::Grab(done, taken) => {
+                        if !taken.swap(true, Relaxed) {
+                            self.grab();
+                            let began = Instant::now();
+                            while self.covers.iter().any(|c| !c.there) && began.elapsed() < 3 * FIRST {
+                                queue.roundtrip(self).ok()?;
+                            }
+                            let there = self.covers.iter().all(|c| c.there);
+                            queue.roundtrip(self).ok()?; // Now it has read the answer too, and shows them.
+                            if !there || done.send(()).is_err() {
+                                self.release();
+                                self.shown = None;
+                            }
+                        }
+                    }
                     Order::Release => {
                         self.release();
-                        (self.shown, self.asked) = (None, None);
+                        if self.shown.take().is_some() && self.asked.is_none() {
+                            self.ask();
+                        }
                     }
+                    Order::Ready(done) => self.waiting.push(done),
+                    Order::Warm => self.patience = PATIENCE,
                     Order::Settle(done) => {
                         // Everything the compositor sent us before it gave the keyboard to the window.
                         queue.roundtrip(self).ok()?;
@@ -244,6 +310,11 @@ impl State {
                     }
                 }
             }
+            if self.got || self.since.is_none() {
+                for done in self.waiting.drain(..) {
+                    let _ = done.try_send(());
+                }
+            }
             if self.since.is_some_and(|s| s.elapsed() > self.patience) {
                 crate::trace("no window came");
                 self.release();
@@ -252,19 +323,18 @@ impl State {
             if self.answered.swap(false, Relaxed) {
                 self.asked = None;
             }
-            if self.asked.is_some_and(|a| a.elapsed() > LIMIT) {
-                crate::complain("the window hangs, so the program ends to give the keyboard back");
+            if self.asked.is_some_and(|a| a.elapsed() > if self.patience == PATIENCE { LIMIT } else { LIMIT_FIRST }) {
+                launcher_core::complain("the window hangs, so the program ends to give the keyboard back");
                 crate::leave(1);
             }
             if self.asked.is_none() && self.shown.is_some_and(|at| at <= Instant::now()) {
-                (self.found)(Found::StillThere);
-                self.asked = Some(Instant::now());
                 self.shown = Some(Instant::now() + ASK);
+                self.ask();
             }
             self.connection.flush().ok()?;
             let Some(reading) = queue.prepare_read() else { continue };
             let soon = if self.since.is_some() { ASK / 4 } else { ASK };
-            let left = self.shown.map(|_| Timespec { tv_sec: soon.as_secs() as i64, tv_nsec: soon.subsec_nanos() as i64 });
+            let left = self.shown.or(self.asked).map(|_| Timespec { tv_sec: soon.as_secs() as i64, tv_nsec: soon.subsec_nanos() as i64 });
             let server = reading.connection_fd();
             let mut fds = [PollFd::new(&server, PollFlags::IN), PollFd::new(wake, PollFlags::IN)];
             match poll(&mut fds, left.as_ref()) {
@@ -285,13 +355,20 @@ impl State {
         }
     }
 
+    fn ask(&mut self) {
+        (self.found)(Found::StillThere);
+        self.asked = Some(Instant::now());
+    }
+
     fn grab(&mut self) {
         if !self.covers.is_empty() {
             return;
         }
         crate::trace("grab");
-        self.since = Some(Instant::now());
-        self.shown = Some(Instant::now() + self.patience);
+        let now = Instant::now();
+        self.since = Some(now);
+        self.got = false;
+        self.shown = Some(now + ASK);
         let outputs: Vec<_> = self.outputs.iter().map(|o| (Some(o.name), Some(o.output.clone()))).collect();
         let outputs = if outputs.is_empty() || self.viewporter.is_none() { vec![(None, None)] } else { outputs };
         for (i, (name, output)) in outputs.into_iter().enumerate() {
@@ -306,7 +383,7 @@ impl State {
             }
             layer.set_keyboard_interactivity(if i == 0 { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
             surface.commit();
-            self.covers.push(Cover { output: name, surface, layer, viewport });
+            self.covers.push(Cover { output: name, surface, layer, viewport, there: false });
         }
     }
 
@@ -405,7 +482,8 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
         let Some(i) = state.covers.iter().position(|c| c.layer == *layer) else { return };
         match event {
             zwlr_layer_surface_v1::Event::Configure { serial, width, height } => {
-                let cover = &state.covers[i];
+                let cover = &mut state.covers[i];
+                cover.there = true;
                 layer.ack_configure(serial);
                 if let Some(v) = &cover.viewport {
                     v.set_destination(width.max(1) as i32, height.max(1) as i32);
@@ -424,18 +502,12 @@ impl Dispatch<WlKeyboard, ()> for State {
     fn event(state: &mut State, _: &WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
         match event {
             wl_keyboard::Event::Keymap { format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1), fd, size } => {
-                // Read, not mapped: the compositor may take the file away.
-                let mut text = vec![0; size as usize];
-                if std::fs::File::from(fd).read_exact_at(&mut text, 0).is_err() {
-                    return;
-                }
-                let end = text.iter().position(|b| *b == 0).unwrap_or(text.len());
-                text.truncate(end);
-                let Ok(text) = String::from_utf8(text) else { return };
-                let map = xkb::Keymap::new_from_string(&state.context, text, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS);
-                state.layout = map.map(|m| xkb::State::new(&m));
+                state.layout = keymap(&state.context, fd, size).map(|m| xkb::State::new(&m));
             }
-            wl_keyboard::Event::Enter { .. } => crate::trace("keyboard"),
+            wl_keyboard::Event::Enter { .. } => {
+                crate::trace("keyboard");
+                state.got = true;
+            }
             wl_keyboard::Event::Leave { .. } => crate::trace("keyboard gone"),
             wl_keyboard::Event::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {
                 if let Some(layout) = &mut state.layout {

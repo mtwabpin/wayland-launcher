@@ -57,8 +57,11 @@ impl Engine {
                 String::from_utf8(answer).map_err(|_| Exception::throw_message(&ctx, "the answer isn't text"))
             })?;
             let evaluate = Function::new(ctx.clone(), evaluate_in)?;
+            let feed = Function::new(ctx.clone(), |ctx: Ctx, text: String| {
+                crate::feed::parse(&text).map(|v| v.to_string()).map_err(|e| Exception::throw_message(&ctx, &e))
+            })?;
             let prelude: Function = eval(&ctx, include_str!("prelude.js"), "launcher")?;
-            let dispatch: Function = prelude.call((ask, evaluate, crate::names::ALL.to_vec()))?;
+            let dispatch: Function = prelude.call((ask, evaluate, feed, crate::names::ALL.to_vec()))?;
             rquickjs::Result::Ok(Persistent::save(&ctx, dispatch))
         })?;
         Ok(Engine { dispatch: Some(dispatch), context, _runtime: runtime })

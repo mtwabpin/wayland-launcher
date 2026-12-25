@@ -1,0 +1,122 @@
+//! The fields of a form.
+use super::graphic::short;
+use super::state::{Did, State, Stop};
+use super::view::{name, reveal, ring, soft};
+use super::{Field, Open};
+use crate::look::{Look, MONO};
+use crate::panel::Panel;
+use gpui_kit::component::input::{Input as TextInput, Textarea};
+use gpui_kit::{prelude::*, *};
+use launcher_core::Tone;
+use launcher_core::page::Input;
+
+type Act = fn(&mut State, usize, usize) -> Did;
+
+impl Panel {
+    pub(super) fn page_field(&self, open: &Open, c: usize, f: usize, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let Some(field) = open.state.field(c, f) else { return div().into_any_element() };
+        let (stop, look) = (Stop::Field(c, f), *look);
+        let hover = look.hover;
+        let small = |t: &str, colour: Hsla| (!t.is_empty()).then(|| div().text_size(px(13.)).text_color(colour).child(t.to_string()));
+        let about = || [small(&field.help, look.dim), small(&field.warn, look.tone(Tone::Warn))].into_iter().flatten();
+        let click = |act: Act, cx: &mut Context<Self>| clicked((c, f), act, cx);
+        let arrow = |sign: &'static str, act: Act, cx: &mut Context<Self>| {
+            let arrow = div().id(SharedString::from(format!("{stop:?} {sign}"))).size(px(36.)).flex().flex_none().items_center().justify_center();
+            arrow.rounded(px(8.)).cursor_pointer().hover(move |a| a.bg(hover)).on_click(click(act, cx)).child(sign)
+        };
+        let arrows = |cx: &mut Context<Self>| (arrow("‹", |s, c, f| s.step(c, f, -1), cx), arrow("›", |s, c, f| s.step(c, f, 1), cx));
+        let control = match &field.input {
+            Input::Switch(on) => {
+                let knob = div().absolute().top(px(3.)).size(px(16.)).rounded(px(8.));
+                let knob = if *on { knob.right(px(3.)).bg(look.bg) } else { knob.left(px(3.)).bg(look.dim) };
+                let switch = div().relative().flex_none().w(px(40.)).h(px(24.)).rounded(px(12.)).border_1().child(knob);
+                let switch = if *on { switch.bg(look.accent).border_color(look.accent) } else { switch.bg(look.surface).border_color(look.dim) };
+                let label = div().flex_1().min_w_0().child(field.label.clone()).children(about());
+                let row = div().id(name(stop)).flex().gap(px(12.)).py(px(4.)).cursor_pointer();
+                let row = row.child(switch.children(ring(open, stop, 12., &look))).child(label);
+                return row.on_click(click(|s, c, f| s.activate(Stop::Field(c, f)), cx)).into_any_element();
+            }
+            Input::Text { .. } => self.page_text(open, stop, &look),
+            Input::Folder(_) | Input::File(_) => {
+                let choose = div().id(SharedString::from(format!("{stop:?} choose"))).flex().flex_none().items_center().h(px(44.)).px(px(16.));
+                let choose = choose.rounded(px(10.)).border_1().border_color(look.fg.opacity(0.28)).cursor_pointer().hover(move |b| b.bg(hover));
+                let choose = choose.child("Choose").on_click(click(|_, c, f| Did::Pick(c, f), cx));
+                div().flex().gap(px(8.)).child(div().flex_1().min_w_0().child(self.page_text(open, stop, &look))).child(choose).into_any_element()
+            }
+            // All of them, as long as that is clear at a glance.
+            Input::Choice { value, options } if options.len() <= 8 && options.iter().map(|o| o.chars().count() + 4).sum::<usize>() < 90 => {
+                let all = options.iter().enumerate().map(|(i, o)| {
+                    let (on, new) = (o == value, o.clone());
+                    let option = div().id(SharedString::from(format!("{stop:?} {i}"))).h(px(36.)).px(px(12.)).flex().items_center().rounded(px(8.));
+                    let option = option.cursor_pointer().child(o.clone()).map(|d| match on {
+                        true => d.bg(soft(&look)).font_weight(FontWeight::MEDIUM),
+                        false => d.text_color(look.dim).hover(move |d| d.bg(hover)),
+                    });
+                    option.on_click(cx.listener(move |this, _, window, cx| {
+                        let new = new.clone();
+                        this.page_click(stop, move |s| s.set(c, f, new.into()), window, cx);
+                    }))
+                });
+                let all: Vec<_> = all.collect();
+                div().flex().child(boxed(open, stop, &look).p(px(3.)).flex_wrap().gap(px(2.)).children(all)).into_any_element()
+            }
+            Input::Choice { value, options } => {
+                let at = options.iter().position(|o| o == value).map(|i| format!("{} of {}", i + 1, options.len()));
+                let value = div().flex_1().min_w_0().truncate().text_center().child(value.clone());
+                let count = div().flex_none().text_size(px(13.)).text_color(look.dim).children(at);
+                let (back, on) = arrows(cx);
+                boxed(open, stop, &look).p(px(3.)).items_center().gap(px(8.)).child(back).child(value).child(count).child(on).into_any_element()
+            }
+            Input::Date(date) => {
+                let shown = date.parse::<jiff::civil::Date>().map(|d| d.strftime("%a %-d %B %Y").to_string()).unwrap_or_else(|_| "No date".into());
+                let shown = div().w(px(190.)).text_center().text_color(if date.is_empty() { look.dim } else { look.fg }).child(shown);
+                let (back, on) = arrows(cx);
+                div().flex().child(boxed(open, stop, &look).p(px(3.)).items_center().child(back).child(shown).child(on)).into_any_element()
+            }
+            Input::Slider { value, min, max, .. } => {
+                let (value, min, max) = (*value, *min, *max);
+                let part = if max > min { ((value - min) / (max - min)).clamp(0., 1.) } else { 0. };
+                let bar = || div().absolute().top(px(13.)).left_0().h(px(4.)).rounded(px(2.));
+                let knob = div().absolute().top(px(7.)).left(relative(part)).ml(px(-8.)).size(px(16.)).rounded(px(8.)).bg(look.accent);
+                let track = div().relative().h(px(30.)).mx(px(8.)).child(bar().w_full().bg(soft(&look)));
+                let track = track.child(bar().w(relative(part)).bg(look.accent)).child(knob);
+                let track = track.child(self.page_pointer(stop, move |s, x| s.slide(c, f, x), cx));
+                let head = div().flex().justify_between().child(field.label.clone());
+                let head = head.child(div().font_family(MONO).text_color(look.dim).child(short(value)));
+                let track = div().relative().mt(px(5.)).child(track).children(ring(open, stop, 8., &look));
+                return div().text_size(px(14.)).child(head).child(track).children(about()).into_any_element();
+            }
+        };
+        let label = (!field.label.is_empty()).then(|| div().mb(px(4.)).text_size(px(14.)).child(field.label.clone()));
+        // Before the control, which would ask to be seen without its label and help.
+        let whole = (open.state.focus == Some(stop)).then(|| reveal(open));
+        div().relative().children(whole).children(label).child(control).children(about()).into_any_element()
+    }
+
+    pub(super) fn page_text(&self, open: &Open, stop: Stop, look: &Look) -> AnyElement {
+        let text = open.state.name(stop).and_then(|n| open.texts.get(&n)).map(|t| match &t.input {
+            Field::One(input) => TextInput::new(input).appearance(false).px_0().h(px(42.)).text_size(px(16.)).into_any_element(),
+            Field::Many(input) => {
+                let height = open.state.lines(stop).clamp(2, 12) as f32 * 24. + 12.;
+                Textarea::new(input).appearance(false).px_0().h(px(height)).text_size(px(16.)).into_any_element()
+            }
+        });
+        // Several lines bring some space of their own.
+        let side = if open.state.typing(stop) == Some(true) { 2. } else { 12. };
+        boxed(open, stop, look).px(px(side)).min_h(px(44.)).items_center().w_full().children(text).into_any_element()
+    }
+}
+
+fn clicked((c, f): (usize, usize), act: Act, cx: &mut Context<Panel>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<> {
+    let panel = cx.weak_entity();
+    move |_, window, cx| {
+        let _ = panel.update(cx, |this, cx| this.page_click(Stop::Field(c, f), |s| act(s, c, f), window, cx));
+    }
+}
+
+/// The frame of a field, in the accent colour while it has the focus.
+fn boxed(open: &Open, stop: Stop, look: &Look) -> Div {
+    let on = open.state.focus == Some(stop);
+    let frame = div().relative().flex().rounded(px(10.)).border_1().border_color(if on { look.accent } else { look.fg.opacity(0.28) });
+    frame.bg(look.bg.opacity(0.6)).children(on.then(|| reveal(open)))
+}

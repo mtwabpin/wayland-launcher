@@ -1,24 +1,32 @@
 //! A launcher without a window, with plugins in a folder of its own, and a small web server that stands in for the internet.
 #![allow(dead_code)]
+use launcher_core::config::Config;
 use launcher_core::{Activation, Engine, Entry, Event, Item, State, store::Memory};
-use launcher_plugins::{Http, Options, Plugins};
+use launcher_plugins::{Http, Options, Plugins, User};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 pub struct Launcher {
     pub engine: Arc<Engine>,
+    pub plugins: Arc<Plugins>,
     pub events: async_channel::Receiver<Event>,
     pub dir: PathBuf,
     /// Events that were not about the entry somebody waited for.
-    pub others: std::sync::Mutex<Vec<Event>>,
+    pub others: Mutex<Vec<Event>>,
+    pub log: Arc<Memory>,
 }
 
 pub fn worker() -> PathBuf {
     env!("CARGO_BIN_EXE_launcher-worker").into()
+}
+
+/// The official plugins, in this repository.
+pub fn shipped() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins").canonicalize().unwrap()
 }
 
 pub fn folder() -> PathBuf {
@@ -36,11 +44,37 @@ impl Launcher {
     }
     /// `work`: how long a command may work.
     pub fn with(dir: PathBuf, http: Http, worker: PathBuf, work: Duration) -> Launcher {
+        Launcher::beside(Some(shipped()), dir, http, worker, work)
+    }
+    /// Without the official plugins, so that a test can have one with such a name.
+    pub fn bare(dir: PathBuf, http: Http) -> Launcher {
+        Launcher::beside(None, dir, http, worker(), Duration::from_secs(5))
+    }
+    pub fn beside(shipped: Option<PathBuf>, dir: PathBuf, http: Http, worker: PathBuf, work: Duration) -> Launcher {
+        // Never the real home of whoever runs the tests.
+        let home = dir.join("home");
+        let user = User::new(|name| (name == "HOME").then(|| home.clone().into()), dir.join("etc"));
+        Launcher::of(user, shipped, dir, http, worker, work)
+    }
+    pub fn of(user: User, shipped: Option<PathBuf>, dir: PathBuf, http: Http, worker: PathBuf, work: Duration) -> Launcher {
+        Launcher::start(user, shipped, dir, http, worker, work, Arc::default())
+    }
+    /// End it and start a new one with the same files and log. The plugins in the folder “shipped” come with it.
+    pub fn again(mut self, between: impl FnOnce(&Path)) -> Launcher {
+        let (dir, log) = (std::mem::take(&mut self.dir), self.log.clone());
+        drop(self);
+        between(&dir);
+        let home = dir.join("home");
+        let user = User::new(|name| (name == "HOME").then(|| home.clone().into()), dir.join("etc"));
+        let shipped = Some(dir.join("shipped")).filter(|s| s.is_dir());
+        Launcher::start(user, shipped, dir, Http::default(), worker(), Duration::from_secs(5), log)
+    }
+    fn start(user: User, shipped: Option<PathBuf>, dir: PathBuf, http: Http, worker: PathBuf, work: Duration, log: Arc<Memory>) -> Launcher {
         let home = dir.join("launcher");
-        let options = Options { folder: home.join("plugins"), database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
-        let plugins = Arc::new(Plugins::new(options).unwrap());
-        let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![plugins]);
-        Launcher { engine, events, dir, others: Default::default() }
+        let options = Options { folder: home.join("plugins"), shipped, database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
+        let plugins = Arc::new(Plugins::of(user, options).unwrap());
+        let (engine, events) = Engine::new(Config::default(), log.clone(), vec![plugins.clone()]);
+        Launcher { engine, plugins, events, dir, others: Default::default(), log }
     }
 
     /// Put a plugin into the folder and let the launcher see it.
@@ -50,11 +84,11 @@ impl Launcher {
     }
 
     pub fn event(&self) -> Event {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(60); // The kernel alone can hold up a new sandbox for 10.
         loop {
             match self.events.try_recv() {
                 Ok(e) => return e,
-                Err(_) if Instant::now() > end => panic!("nothing happened for 20 seconds"),
+                Err(_) if Instant::now() > end => panic!("nothing happened for 60 seconds"),
                 Err(_) => std::thread::sleep(Duration::from_micros(200)),
             }
         }
@@ -90,6 +124,10 @@ impl Launcher {
             s => panic!("{line}: {s:?}"),
         }
     }
+    /// Nobody agreed to this plugin, or not any more. Its commands don't exist.
+    pub fn asks(&self, id: &str) -> bool {
+        self.text(&format!("plugin info {id}")).contains(&format!("“plugin allow {id}” to agree"))
+    }
     /// All results for this text.
     pub fn search(&self, text: &str) -> Vec<Item> {
         let n = self.engine.search(text);
@@ -118,6 +156,46 @@ pub fn write(folder: &Path, id: &str, manifest: &str, files: &[(&str, &str)]) {
     std::fs::write(folder.join("plugin.toml"), head + manifest).unwrap();
     for (name, text) in files {
         std::fs::write(folder.join(name), text).unwrap();
+    }
+}
+
+pub fn wait(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Every host name leads here too. It keeps every request from the beginning, gives them all the same answer, and none while it holds.
+pub struct Web {
+    asked: Mutex<Vec<String>>,
+    pub hold: AtomicBool,
+    pub answer: Mutex<&'static str>,
+}
+impl Web {
+    pub fn start(answer: &'static str) -> (Arc<Web>, Http) {
+        let (web, listener) = (Arc::new(Web { asked: Mutex::default(), hold: AtomicBool::new(false), answer: Mutex::new(answer) }), TcpListener::bind("127.0.0.1:0").unwrap());
+        let (me, at) = (web.clone(), listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let web = me.clone();
+                std::thread::spawn(move || {
+                    let Some((head, _)) = request(&mut BufReader::new(stream.try_clone().unwrap())) else { return };
+                    web.asked.lock().unwrap().push(head.split(' ').nth(1).unwrap_or_default().into());
+                    let start = Instant::now();
+                    while web.hold.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(5) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    let answer = *web.answer.lock().unwrap();
+                    let _ = write!(&stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
+                });
+            }
+        });
+        (web, Http::with_server(at))
+    }
+    pub fn count(&self, path: &str) -> usize {
+        self.asked.lock().unwrap().iter().filter(|p| *p == path).count()
     }
 }
 
@@ -179,9 +257,14 @@ fn answer(mut out: impl Write, head: &str, body: &[u8]) -> Option<()> {
             lines.sort_by_key(|l| l.to_lowercase());
             reply("200 OK", "", format!("{method}\n{}\n{}", lines.join("\n").to_lowercase(), String::from_utf8_lossy(body)).as_bytes())
         }
+        ("/objects", _) => reply("200 OK", "", format!("[{}0]", r#"{"a":0},"#.repeat(500_000)).as_bytes()),
         ("/big", _) => reply("200 OK", "", &vec![b'x'; 5 << 20]),
         ("/slow", _) => {
             std::thread::sleep(Duration::from_secs(3));
+            None
+        }
+        ("/hang", _) => {
+            std::thread::sleep(Duration::from_secs(60));
             None
         }
         ("/drip", _) => {
@@ -213,9 +296,38 @@ fn answer(mut out: impl Write, head: &str, body: &[u8]) -> Option<()> {
         }
         ("/packed", _) => reply("200 OK", "Content-Encoding: gzip\r\n", b"\x1f\x8b"),
         ("/empty", _) => write!(out, "HTTP/1.1 204 No Content\r\n\r\n").ok(),
+        ("/v1/search", query) if query.contains("name=Nowhere") => reply("200 OK", "", br#"{"generationtime_ms":0.1}"#),
+        ("/v1/search", query) if query.contains("name=Broken") => reply("500 Internal Server Error", "", b""),
+        ("/v1/search", query) => {
+            let name = if query.contains("name=New+York") { "New York" } else { "Utrecht" };
+            reply("200 OK", "", format!(r#"{{"results":[{{"id":1,"name":"{name}","latitude":52.09083,"longitude":5.12222,"country":"The Netherlands"}}]}}"#).as_bytes())
+        }
+        ("/v1/forecast", _) => reply("200 OK", "", forecast().as_bytes()),
+        ("/website", _) => reply("200 OK", "", br#"<html><link rel="stylesheet" href="x"><link rel="alternate" type="application/rss+xml" href="/feed"></html>"#),
         ("/feed", _) => reply("200 OK", "", FEED.as_bytes()),
+        // A good feed, then for a moment an empty one, then something else. Slow from the second time on.
+        ("/moment", _) => {
+            static TIMES: AtomicUsize = AtomicUsize::new(0);
+            let n = TIMES.fetch_add(1, Ordering::Relaxed);
+            if n > 0 {
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            reply("200 OK", "", [FEED, "<rss><channel><title>Moment</title></channel></rss>", "{}"][n.min(2)].as_bytes())
+        }
         _ => reply("404 Not Found", "", b"nothing here"),
     }
+}
+
+/// As Open-Meteo answers: two days, with rain from the hour after next, for three hours.
+fn forecast() -> String {
+    let hour = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() / 3600 * 3600;
+    let times: Vec<u64> = (0..48).map(|i| hour + i * 3600 - 7200).collect();
+    let rain: Vec<f64> = (0..48).map(|i| match i { 4 => 0.5, 5 => 2.5, 6 => 1.0, _ => 0.0 }).collect();
+    serde_json::json!({
+        "timezone": "UTC", "current": { "time": hour, "temperature_2m": 11.4, "apparent_temperature": 9.0, "weather_code": 61, "wind_speed_10m": 18.4 },
+        "hourly": { "time": times, "temperature_2m": vec![10.6; 48], "precipitation": rain, "weather_code": vec![3; 48] },
+        "daily": { "time": [hour, hour + 86400], "weather_code": [61, 3], "temperature_2m_max": [12.5, 13.0], "temperature_2m_min": [10.5, null], "precipitation_sum": [10.5, 0.0] },
+    }).to_string()
 }
 
 pub const FEED: &str = r#"<?xml version="1.0"?><rss version="2.0"><channel><title>News</title>

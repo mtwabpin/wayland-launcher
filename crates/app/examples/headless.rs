@@ -15,6 +15,10 @@ fn main() {
         match event {
             Event::Quit => break,
             Event::Show { .. } => engine.opened(),
+            Event::Reveal(press) => {
+                let _ = press.send(if engine.visible() { 0 } else { engine.press() });
+                engine.opened();
+            }
             Event::Hide => engine.closed(),
             _ => {}
         }

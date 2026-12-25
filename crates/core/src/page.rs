@@ -11,7 +11,7 @@ pub struct Page {
     pub id: u64,
     /// Who gets the events. Set by the engine.
     pub provider: String,
-    /// "Lua plugin", "Permissions". Set by the launcher and never by a plugin, so that no plugin can pass itself off as the launcher.
+    /// "Lua plugin: weather", "Permissions". Set by the launcher and never by a plugin, so that no plugin can pass itself off as the launcher.
     pub by: String,
     pub title: String,
     pub tabs: Vec<String>,
@@ -22,6 +22,9 @@ pub struct Page {
     pub buttons: Vec<Button>,
     /// ("space", "Pause"): shown as hints, and sent to the plugin.
     pub keys: Vec<(String, String)>,
+    /// `Activation::press` of the command, the result or the event that this page answers. Only the answer to the last thing the user did
+    /// gets the keyboard by itself. 0 for a page that nobody asked for just now. Set by the launcher and never by a plugin.
+    pub press: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

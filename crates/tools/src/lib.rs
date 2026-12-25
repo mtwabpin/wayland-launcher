@@ -123,8 +123,8 @@ impl Provider for Tools {
             info("convert", "<amount> to <unit>", "Convert units. Also without the word: 5 ft 3 in to cm, 20 c to f, 1 GB in MiB"),
             info("date", "[<date>]", "A date, or a sum with dates: next friday, today + 3 weeks, days until 24 dec"),
             info("time", "[<city>]", "The time here or in another place: time tokyo, 15:00 london in new york"),
-            info("timer", "[<length> [<name>] | stop [<name>]]", "Count down in the log: timer 10m tea. Alone, it lists all timers and reminders"),
-            info("remind", "<when> <what>", "A notification at a time: remind 15:30 call, remind tomorrow 9:00 water the plants"),
+            info("timer", "[<length> [<name>] | stop [<name>]]", "Count down in the log: timer 10m tea. Alone, it lists all. A space in front keeps it out of the saved log"),
+            info("remind", "<when> <what>", "At a time: remind 15:30 call, remind tomorrow 9:00 rent. A space in front keeps it out of the saved log"),
             info("stopwatch", "[<name>]", "Count up until you stop it"),
         ]
     }
@@ -132,6 +132,7 @@ impl Provider for Tools {
     fn search(&self, query: &Query) -> Vec<Item> {
         let item = |id: &str, icon: &str, kind, title: String, subtitle: &str, action, more| Item {
             id: id.into(), title, subtitle: subtitle.into(), icon: Icon::Builtin(icon.into()), kind, matched: vec![], score: 2000, action, more,
+            choice: Default::default(),
             provider: String::new(),
         };
         if let Some(command) = shell_command(&query.text) {
@@ -141,15 +142,28 @@ impl Provider for Tools {
             };
             return vec![item("shell", "terminal", Kind::Command, title, "Runs in your shell, output goes into the log", action, vec![])];
         }
-        let (word, rest) = query.text.trim().split_once(' ').unwrap_or_default();
-        let Some(Ok(a)) = asked(word, rest).or_else(|| answer(&query.text, true)) else { return vec![] };
-        let more = a.more.into_iter().map(|(name, text)| (name, Action::Copy(text)));
-        let more = std::iter::once(("Keep in the log".into(), Action::Run(query.text.trim().into()))).chain(more).collect();
-        vec![item("answer", "sum", Kind::Answer, a.shown, &a.about, Action::Copy(a.copied), more)]
+        let text = query.text.trim();
+        let (word, rest) = text.split_once(' ').unwrap_or_default();
+        let (a, line) = match asked(word, rest) {
+            Some(Ok(a)) => (a, text),
+            _ => {
+                let Some(Ok(a)) = answer(text, true) else { return vec![] };
+                // Of "1000 * 1.5 +" only the finished part can be run.
+                let parts = text.char_indices().rev().map(|(i, c)| text[..i + c.len_utf8()].trim_end());
+                (a, parts.into_iter().find(|part| answer(part, false).is_some()).unwrap_or(text))
+            }
+        };
+        let more = std::iter::once(("Copy".into(), a.copied)).chain(a.more).map(|(name, text)| (name, Action::Copy(text))).collect();
+        vec![item("answer", "sum", Kind::Answer, a.shown, &a.about, Action::Run(line.into()), more)]
     }
 
     fn accepts(&self, line: &str) -> bool {
         shell_command(line).is_some() || answer(line, false).is_some()
+    }
+
+    fn private(&self, command: &str) -> bool {
+        let (word, rest) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
+        matches!(word, "timer" | "remind" | "stopwatch") && self.timers.private(word, rest)
     }
 
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
@@ -193,10 +207,12 @@ mod tests {
         while pids().len() < 2 {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let alive = |pid: &String| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
-        assert!(pids().iter().all(alive));
+        // Z and X are dead: nobody has asked how it ended yet, or somebody is doing it right now.
+        let dead = |stat: &String| [") Z ", ") X "].iter().any(|state| stat.contains(state));
+        let alive = || -> Vec<String> { pids().iter().filter_map(|pid| std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()).filter(|s| !dead(s)).collect() };
+        assert_eq!(alive().len(), 2);
         engine.end();
-        assert!(!pids().iter().any(alive));
+        assert_eq!(alive(), [""; 0]);
     }
 
     #[test]
@@ -204,7 +220,9 @@ mod tests {
         let tools = tools();
         let first = |text: &str| tools.search(&Query::new(text)).into_iter().next();
         let item = first("1000 * 1.5 +").unwrap();
-        assert_eq!((item.title.as_str(), item.score, item.action), ("1,500", 2000, Action::Copy("1500".into())));
+        assert_eq!((item.title.as_str(), item.score, item.action), ("1,500", 2000, Action::Run("1000 * 1.5".into())));
+        assert_eq!(item.more, [("Copy".into(), Action::Copy("1500".into()))]);
+        assert_eq!(first("5 mi to km").unwrap().more.len(), 2);
         assert_eq!(first("$ ls  -l").unwrap().action, Action::Run("$ ls  -l".into()));
         assert_eq!(first("$").unwrap().action, Action::Fill("$ ".into()));
         assert_eq!((first("firefox"), first(""), first("1/0")), (None, None, None));
