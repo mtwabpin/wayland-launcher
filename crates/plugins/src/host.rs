@@ -2,6 +2,7 @@
 use crate::ask::{self, Question};
 use crate::db::{Choice, Db, Step};
 use crate::files::{self, Held, User};
+use crate::kolahal;
 use crate::manage;
 use crate::manifest::{self, Manifest};
 use crate::page::Message;
@@ -471,7 +472,7 @@ impl Host {
         let base = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let (own, held) = (place.as_os_str().is_empty(), Held::open(&folder));
         let stamp = held.as_ref().map(Held::stamp).unwrap_or_default();
-        let mut read = held.as_ref().map_err(String::clone).and_then(Held::manifest).and_then(|t| manifest::parse(&t));
+        let mut read = held.as_ref().map_err(String::clone).and_then(|h| kolahal::manifest(h, &base));
         if let Ok(m) = &mut read
             && self.official(&place.to_string_lossy()).is_none()
             && self.borrowed(&m.name)

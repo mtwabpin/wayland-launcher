@@ -8,6 +8,7 @@ mod exec;
 mod files;
 mod hint;
 mod host;
+pub mod kolahal;
 mod manage;
 mod manifest;
 mod page;
