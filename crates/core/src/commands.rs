@@ -534,6 +534,24 @@ mod tests {
     }
 
     #[test]
+    fn a_key_never_becomes_an_alias() {
+        let (dir, engine, _events, _commands) = start();
+        for line in [
+            "codes add otpauth://totp/a?secret=b", "HXDMVJECJJWSRB3H", "help | copy otpauth://totp/a",
+            "config calendar.sources https://a.example/key",
+        ] {
+            let (state, text) = run(&engine, &format!("alias x = {line}"));
+            assert!(state != State::Done && text.contains("private") && !text.contains(line), "{line}: {text}");
+            assert!(engine.secret(&format!("alias x = {line}")) && engine.history(9).is_empty(), "{line}");
+        }
+        assert!(!engine.config().aliases.contains_key("x"));
+        assert!(
+            !fs::read_dir(dir.0.join("state")).into_iter().flatten().flatten().any(|f| fs::read(f.path()).is_ok_and(|t| !t.is_empty()))
+        );
+        assert_eq!(run(&engine, "alias x = help w").0, State::Done);
+    }
+
+    #[test]
     fn themes_and_aliases() {
         let (_dir, engine, _events, commands) = start();
         let run = |line: &str| run(&engine, line);
