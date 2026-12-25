@@ -1,11 +1,12 @@
 //! Timers, events, saving, and what happens to a plugin that keeps failing.
 mod common;
-use common::{Launcher, Web, folder, wait, write};
+use common::{Launcher, Web, folder, wait, worker, write};
 use launcher_core::config::Config;
-use launcher_core::{Entry, Event, Source, State};
-use launcher_plugins::Http;
+use launcher_core::{Engine, Entry, Event, Source, State, Store};
 use launcher_plugins::testing::{Limit, alone};
-use std::sync::atomic::Ordering::SeqCst;
+use launcher_plugins::{Http, Options, Plugins, User};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 /// The next finished entry that a plugin made by itself.
@@ -233,6 +234,47 @@ fn no_room_for_another_thread() {
     std::thread::sleep(Duration::from_millis(500));
     l.engine.opened();
     assert_eq!(by_itself(&l).1.text(), "hello");
+}
+
+/// A log that crashes as soon as the plugin “Clock” writes to it.
+#[derive(Default)]
+struct Cracked(AtomicUsize);
+impl Store for Cracked {
+    fn save(&self, entry: &Entry) {
+        if entry.input == "Clock" {
+            self.0.fetch_add(1, SeqCst);
+            panic!("on purpose");
+        }
+    }
+    fn load(&self, _: Option<i64>, _: usize) -> Vec<Entry> {
+        vec![]
+    }
+    fn remove(&self, _: i64) {}
+    fn clear(&self) {}
+    fn typed(&self, _: &str) {}
+    fn history(&self, _: usize) -> Vec<String> {
+        vec![]
+    }
+    fn forget(&self, _: Option<&str>) {}
+}
+
+/// Something in the launcher itself crashes in the middle of a run. That was a run too.
+#[test]
+fn a_timer_that_crashes_the_launchers_part() {
+    let dir = folder();
+    let home = dir.join("launcher");
+    let lua = "timer('fetch', function() log('x') end)";
+    write(&home.join("plugins/clock"), "clock", "[[timer]]\nname = 'fetch'\nevery = '30m'\n", &[("main.lua", lua)]);
+    let (http, work) = (Http::default(), Duration::from_secs(5));
+    let options = Options { folder: home.join("plugins"), shipped: None, database: None, own: vec![], worker: worker(), http, work };
+    let plugins = Arc::new(Plugins::of(User::new(|_| None, dir.join("etc")), options).unwrap());
+    let log = Arc::new(Cracked::default());
+    let (engine, _events) = Engine::new(Config::default(), log.clone(), vec![plugins]);
+    engine.submit("plugin allow clock").unwrap();
+    wait("the timer never ran", || log.0.load(SeqCst) > 0);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(log.0.load(SeqCst), 1, "“every 30 min” ran again and again");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The processor time that this process has used.

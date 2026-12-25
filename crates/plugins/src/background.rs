@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// When there was no internet, a timer tries again after this many seconds.
+/// When a timer didn't get what it needs, such as the internet, it tries again after this many seconds.
 const RETRY: i64 = 300;
 /// When there was no room for another thread, what waits for one tries again after this many seconds.
 const SHORTAGE: i64 = 5;
@@ -141,7 +141,10 @@ impl Background {
             let Some(i) = jobs.waiting.iter().position(free) else { return true };
             let (me, job) = (self.clone(), jobs.waiting[i].clone());
             let work = move || {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.run(&job)));
+                let began = time::now() as i64;
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.run(&job))).is_err() {
+                    me.ended(&job, began, false); // Or the timer would be due again at once, and crash again.
+                }
                 me.jobs.lock().unwrap().running.retain(|j| *j != job);
                 me.wake.ring();
             };
@@ -164,7 +167,8 @@ impl Background {
             host.reload(); // The log says it once, and it doesn't count as a failure of the plugin.
             return self.ended(job, began, false);
         }
-        let (Ok(manifest), Ok(wake), Ok(place)) = (plugin.ready(), Wake::new(), host.place(For::Later)) else { return };
+        let Ok(manifest) = plugin.ready() else { return };
+        let (Ok(wake), Ok(place)) = (Wake::new(), host.place(For::Later)) else { return self.ended(job, began, true) };
         let why = match job.kind {
             "timer" => manifest.timers.iter().find(|t| t.name == job.name).map(|t| t.when.to_string()).unwrap_or_default(),
             "event" => crate::manifest::EVENTS.iter().find(|e| e.0 == job.name).map(|e| e.1.to_string()).unwrap_or_default(),
@@ -195,12 +199,13 @@ impl Background {
         run.screen.finish(told.or(line));
     }
 
-    fn ended(&self, job: &Job, began: i64, offline: bool) {
+    /// `soon`: it wasn't a real run, and is worth another try.
+    fn ended(&self, job: &Job, began: i64, soon: bool) {
         if job.kind != "timer" {
             return;
         }
         let mut jobs = self.jobs.lock().unwrap();
-        if offline {
+        if soon {
             jobs.retry.insert(job.clone(), began + RETRY);
         } else {
             jobs.retry.remove(job);
@@ -355,21 +360,30 @@ impl Watch {
 mod tests {
     use super::*;
     use crate::db::Db;
+    use crate::testing::{Limit, alone};
     use crate::{Http, User};
+
+    /// The plugin “clock”, with a timer that is due every 30 minutes.
+    fn clock(dir: &Path) -> (Arc<Background>, Job) {
+        std::fs::create_dir_all(dir.join("clock")).unwrap();
+        let toml = "id = 'clock'\nname = 'Clock'\nversion = '1'\napi = 1\nmain = 'main.lua'\n[[timer]]\nname = 'fetch'\nevery = '30m'\n";
+        std::fs::write(dir.join("clock/plugin.toml"), toml).unwrap();
+        let (db, work) = (Db::open(None).unwrap(), Duration::from_secs(1));
+        let host = Host::new(dir.into(), None, vec![], User::default(), db, Http::default(), Path::new("/nowhere"), work).unwrap();
+        host.switch(true);
+        allow(&host);
+        (Background::new(Arc::new(host)), Job { plugin: "clock".into(), kind: "timer", name: "fetch".into() })
+    }
+    fn allow(host: &Host) {
+        host.decide(&host.plugin("clock").unwrap(), |c| (c.on, c.agreed) = (true, Some(Default::default()))).unwrap();
+    }
 
     /// What is in memory is newer than what a full disk kept, also after the clock was set back.
     #[test]
     fn when_a_timer_ran_last() {
         let dir = std::env::temp_dir().join(format!("last-run-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("clock")).unwrap();
-        let toml = "id = 'clock'\nname = 'Clock'\nversion = '1'\napi = 1\nmain = 'main.lua'\n[[timer]]\nname = 'fetch'\nevery = '30m'\n";
-        std::fs::write(dir.join("clock/plugin.toml"), toml).unwrap();
-        let (db, work) = (Db::open(None).unwrap(), Duration::from_secs(1));
-        let host = Arc::new(Host::new(dir.clone(), None, vec![], User::default(), db, Http::default(), Path::new("/nowhere"), work).unwrap());
-        host.switch(true);
-        let allow = || host.decide(&host.plugin("clock").unwrap(), |c| (c.on, c.agreed) = (true, Some(Default::default()))).unwrap();
-        allow();
-        let (b, job) = (Background::new(host.clone()), Job { plugin: "clock".into(), kind: "timer", name: "fetch".into() });
+        let (b, job) = clock(&dir);
+        let host = &b.host;
         let due = |now| {
             let next = b.timers(now);
             let waits = b.jobs.lock().unwrap().waiting.pop_front().is_some();
@@ -393,8 +407,24 @@ mod tests {
         host.reload();
         assert_eq!(b.timers(6800), None);
         assert!(b.jobs.lock().unwrap().last.is_empty());
-        allow();
+        allow(host);
         assert_eq!(due(6801), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Without a file descriptor for it a run can't even begin.
+    #[test]
+    fn a_timer_without_a_file_descriptor() {
+        if !alone("background::tests::a_timer_without_a_file_descriptor") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("no-files-{}", std::process::id()));
+        let (b, job) = clock(&dir);
+        let none = Limit::no_files();
+        b.run(&job);
+        drop(none);
+        let now = time::now() as i64;
+        assert!(b.timers(now).is_some_and(|next| next > now + RETRY / 2), "it is due again at once");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

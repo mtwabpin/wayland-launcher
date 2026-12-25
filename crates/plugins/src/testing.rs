@@ -39,6 +39,10 @@ impl Limit {
         assert!(std::thread::Builder::new().spawn(|| ()).is_err(), "the test itself doesn't work here");
         limit
     }
+    /// No file can be opened, and nothing else that needs a number like one.
+    pub fn no_files() -> Limit {
+        Limit::new(libc::RLIMIT_NOFILE, 0)
+    }
     fn new(what: libc::__rlimit_resource_t, most: u64) -> Limit {
         let mut before = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
         // SAFETY: it only writes to the struct that it is given.
