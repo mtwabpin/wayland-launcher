@@ -7,6 +7,7 @@
 //! is a colour without its alpha, a picture is read with `photo.eval(p)`, and y counts from the top. For the first of these one has to know what
 //! type an expression has. So `Translator` reads the code like a compiler does, but it never complains: what it doesn't understand stays as it
 //! is, and the driver says what is wrong.
+use launcher_core::entry::clean;
 use crate::Header;
 use crate::tokens::{Token, is_name, tokens};
 use std::collections::{HashMap, HashSet};
@@ -16,6 +17,8 @@ use std::path::Path;
 const MOST: usize = 200_000;
 /// Brackets inside brackets.
 const DEEP: usize = 100;
+/// Pictures that go into a shader. Each gets a function.
+const PICTURES: usize = 16;
 /// Functions with the same name that are looked at.
 const SAME_NAME: usize = 64;
 
@@ -96,7 +99,7 @@ fn follow(value: &str, min: f32, max: f32) -> Option<(String, f32)> {
         _ => return None,
     };
     let factor = factor.or((min == 0.0).then_some(max / most)).filter(|f| f.is_finite())?;
-    (!name.contains(char::is_whitespace)).then(|| (name.to_string(), factor))
+    (!name.contains(char::is_whitespace) && clean(name) == name).then(|| (name.to_string(), factor))
 }
 
 /// What a line such as `// @image photo Photo` says.
@@ -429,6 +432,9 @@ impl<'a> Translator<'a> {
             }
             let names: Vec<usize> = (kind + 1..end).filter(|&k| is_name(self.text(k)) && (k == kind + 1 || matches!(self.previous(k), "," | "]"))).collect();
             if self.text(kind) == "shader" {
+                if self.shaders.len() + names.len() > PICTURES {
+                    return Err(self.odd(i, &format!("more than {PICTURES} pictures go into it")));
+                }
                 (i..=end).for_each(|k| self.new[k] = Some(String::new()));
                 for &k in &names {
                     let name = self.text(k);
@@ -458,7 +464,10 @@ impl<'a> Translator<'a> {
                     self.new[k] = Some(if size.is_some() { "photoSize".into() } else { name.into() });
                 } else if RESERVED.contains(&name) || name.contains("__") || name.starts_with("gl_") || OURS.contains(&name) {
                     let new = self.fresh(name);
-                    self.renamed.push((new.clone(), name.into()));
+                    // Those of the launcher have a value already, and this one must not take its place.
+                    if !OURS.contains(&name) {
+                        self.renamed.push((new.clone(), name.into()));
+                    }
                     self.names.insert(name, new);
                 } else {
                     // The renderer knows it, or a setting has this name.
@@ -700,7 +709,7 @@ impl<'a> Translator<'a> {
     }
 
     fn declaration(&mut self, of: Type<'a>) -> Option<()> {
-        let each = self.brackets()?;
+        let each = self.brackets(0)?;
         loop {
             let name = self.text(self.at);
             if !is_name(name) {
@@ -710,7 +719,7 @@ impl<'a> Translator<'a> {
             if self.text(self.at) == "(" && self.blocks.is_empty() {
                 return self.function(name, of);
             }
-            let array = self.brackets()? || each;
+            let array = self.brackets(0)? || each;
             if self.text(self.at) == "=" {
                 self.at += 1;
                 let v = self.value(0, 0)?;
@@ -724,13 +733,13 @@ impl<'a> Translator<'a> {
         }
     }
 
-    /// Goes over the `[8]` of an array. True if there is one.
-    fn brackets(&mut self) -> Option<bool> {
+    /// Goes over the `[8]` of an array. True if there is one. `deep` goes on counting: a value can have brackets with a value in them.
+    fn brackets(&mut self, deep: usize) -> Option<bool> {
         let mut any = false;
         while self.text(self.at) == "[" {
             self.at += 1;
             if self.text(self.at) != "]" {
-                self.value(0, 0)?;
+                self.value(0, deep + 1)?;
             }
             self.expect("]")?;
             any = true;
@@ -758,11 +767,11 @@ impl<'a> Translator<'a> {
             let word = self.text(self.at);
             let of = self.named(word)?;
             self.at += 1;
-            let each = self.brackets()?;
+            let each = self.brackets(0)?;
             let name = self.text(self.at);
             if is_name(name) {
                 self.at += 1;
-                let array = self.brackets()? || each;
+                let array = self.brackets(0)? || each;
                 self.declare(name, of, array);
                 takes.push(if array { Type::Unknown } else { of });
             } else if word != "void" {
@@ -794,14 +803,14 @@ impl<'a> Translator<'a> {
             self.at = self.after_qualifiers(self.at);
             let of = self.named(self.text(self.at))?;
             self.at += 1;
-            let each = self.brackets()?;
+            let each = self.brackets(0)?;
             loop {
                 let field = self.text(self.at);
                 if !is_name(field) {
                     return None;
                 }
                 self.at += 1;
-                let array = self.brackets()? || each;
+                let array = self.brackets(0)? || each;
                 self.fields.insert((name, field), (of, array));
                 all.push(if array { Type::Unknown } else { of });
                 if self.text(self.at) != "," {
@@ -937,7 +946,7 @@ impl<'a> Translator<'a> {
                 // `float[2](1., 2.)`
                 None => {
                     if let Some(each) = self.named(word) {
-                        self.brackets()?;
+                        self.brackets(deep)?;
                         self.list(deep)?.iter().for_each(|v| self.fit(v, each));
                         (of, array) = (each, true);
                     }
@@ -1256,6 +1265,8 @@ mod tests {
         // The renderer still finds the inputs, and no new name is one that was there.
         let old: Vec<&str> = t.renamed.iter().map(|r| r.1.as_str()).collect();
         assert_eq!(old, ["patch", "filter"]);
+        // But one with the name of something of the launcher's own doesn't get in its way.
+        assert!(translate("uniform float sk_height;\nhalf4 main(float2 p) { return half4(sk_height); }").unwrap().renamed.is_empty());
         assert!(t.renamed.iter().all(|r| all.contains(r.0.as_str()) && r.0 != "patch_1"), "{:?}", t.renamed);
     }
 
@@ -1318,15 +1329,21 @@ mod tests {
         let main = "half4 main(float2 p) { return half4(1); }\n";
         let mut slowest = (Duration::ZERO, 0);
         let many = |s: &str, n: usize| s.repeat(n);
-        let deep = |a: &str, b: &str| format!("{main}float x = {}1{};", many(a, 150_000), many(b, 150_000));
+        // With more of them the file has too many words, and nobody looks at the brackets.
+        let deep = |a: &str, b: &str| {
+            let text = format!("{main}float x = {}1{};", many(a, 45_000), many(b, 45_000));
+            assert!(!translate(&text).is_err_and(|e| e.contains("too large")), "{a}");
+            text
+        };
         let names: String = (0..60_000).map(|i| format!("a_b_{i} ")).collect();
         let lines: String = (1..700).map(|i| format!("a{}b ", "_".repeat(i))).collect();
         let functions: String = (0..12_000).map(|i| format!("float f(float a) {{ return f({i}); }}\n")).collect();
         let cases = [
-            deep("(", ")"), deep("f(", ")"), deep("a[", "]"), deep("-", ""), deep("- ", ""), deep("{", "}"), deep("1?", ":1"), deep("x=", ""), deep("1?1:", ""),
+            deep("(", ")"), deep("f(", ")"), deep("a[", "]"), deep("float[", "]"), deep("half4[", ""), deep("void[", "]"), deep("-", ""), deep("- ", ""), deep("{", "}"), deep("1?", ":1"), deep("x=", ""), deep("1?1:", ""),
             format!("{main}float x = 1{};", many("+1", 400_000)), format!("{main}void f(float x) {{ x{}; }}", many(".xxx", 200_000)),
             format!("{main}void f(float x) {{ x{}; }}", many(".x1", 90_000)), format!("{main}void f(float x[9]) {{ x{}; }}", many("[1]", 90_000)),
-            format!("{main}{}", many("layout(", 90_000)), format!("{main}{}", many("uniform shader a;", 25_000)), format!("{main}{names}{lines}"),
+            format!("{main}{}", many("layout(", 90_000)), format!("{main}{}", many("uniform shader a;", 25_000)),
+            format!("{main}uniform shader {}b;", many("a,", 95_000)), (0..48_000).map(|i| format!("// @param a{i} 0..1 = 1 A\n")).collect(), format!("{main}{names}{lines}"),
             format!("{main}{functions}"), format!("{main}{}", many("for(", 60_000)), format!("{main}{}", many("struct a{", 60_000)),
             format!("{main}{}", many("float main;", 60_000)), format!("{main}uniform float {};", many("a,", 90_000)), many("half4 main(", 60_000),
             many("\n", 1_000_000), many("/*", 500_000), many("\u{1F600}", 250_000), many("x", 1_000_000), format!("{main}float x = {};", many("9", 1_000_000)),

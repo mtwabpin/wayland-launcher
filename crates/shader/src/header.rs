@@ -1,5 +1,9 @@
 //! Settings in a shader's comments: `// @fps 20`, `// @param birds 0..7 = 5 Birds`, `// @param fit fill|edges|whole = edges Photo`.
 use crate::tokens::is_name;
+use launcher_core::entry::clean;
+
+/// More settings than anybody would look through.
+const MOST: usize = 100;
 
 /// Why a shader with `needs_page` shows nothing.
 pub const NO_PAGE: &str = "It changes the text on the page behind it, and behind a wallpaper there is nothing.";
@@ -54,8 +58,8 @@ impl Header {
             let Some(rest) = rest.strip_prefix('@') else { continue };
             let (key, value) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
             let value = value.trim();
-            let text = || Some(launcher_core::entry::clean(value)).filter(|v| !v.is_empty());
-            let mut problem = |text: String| h.problems.push((i + 1, text));
+            let text = || Some(clean(value)).filter(|v| !v.is_empty());
+            let mut problem = |text: String| h.problems.push((i + 1, clean(&text)));
             match key {
                 "name" => h.name = text(),
                 "description" => h.description = text(),
@@ -64,7 +68,7 @@ impl Header {
                 "tags" => h.tags = value.split(',').map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect(),
                 "animated" => h.animated = true,
                 "needs" if value.trim() == "photo" => h.needs_photo = true,
-                "image" => h.photo = Some(value.split_once(' ').map_or("Photo", |v| v.1).trim().into()),
+                "image" => h.photo = Some(clean(value.split_once(' ').map_or("Photo", |v| v.1).trim())),
                 "fps" => match value.parse::<f64>() {
                     Ok(f) if f > 0.0 && f <= 1000.0 => h.fps = Some(f),
                     _ => problem(format!("@fps needs a number above 0, not “{value}”")),
@@ -74,6 +78,7 @@ impl Header {
                     _ => problem(format!("@still needs a time in seconds, not “{value}”")),
                 },
                 "param" => match param(value) {
+                    Some(_) if h.params.len() == MOST => problem(format!("there are more than {MOST} settings")),
                     Some(p) if h.params.iter().any(|q| q.id == p.id) => problem(format!("there are two parameters called “{}”", p.id)),
                     Some(p) => h.params.push(p),
                     None => problem(format!("@param looks like “speed 0.5..2.0 = 1.0 Speed”, not “{value}”")),
@@ -108,15 +113,15 @@ fn param(s: &str) -> Option<Param> {
         Some((l, f)) => (l.trim(), Some(follow(f)?)),
         None => (label.trim(), None),
     };
-    let choices: Vec<String> = if range.contains('|') { range.split('|').map(|c| c.trim().into()).collect() } else { vec![] };
+    let choices: Vec<String> = if range.contains('|') { range.split('|').map(|c| clean(c.trim())).collect() } else { vec![] };
     let (min, max, default, integer) = if choices.is_empty() {
         let (min, max) = range.split_once("..")?;
         (min.parse().ok()?, max.parse().ok()?, default.parse().ok()?, ![min, max, default].iter().any(|n| n.contains('.')))
     } else {
-        let i = choices.iter().position(|c| c == default)?;
+        let i = choices.iter().position(|c| *c == clean(default))?;
         (0.0, choices.len() as f32 - 1.0, i as f32, true)
     };
-    let label = launcher_core::entry::clean(if label.is_empty() { id } else { label });
+    let label = clean(if label.is_empty() { id } else { label });
     let p = Param { id: id.into(), min, max, default, integer, label, choices, follow };
     let named = is_name(id) && !id.starts_with("gl_") && !id.starts_with('_') && !p.choices.iter().any(String::is_empty);
     (named && p.min.is_finite() && p.max.is_finite() && p.min <= p.max && (p.min..=p.max).contains(&p.default)).then_some(p)
@@ -125,7 +130,7 @@ fn param(s: &str) -> Option<Param> {
 fn follow(s: &str) -> Option<(String, f32)> {
     let (name, factor) = s.split_once('*').unwrap_or((s, "1"));
     let name = name.trim();
-    (!name.is_empty() && !name.contains(char::is_whitespace)).then_some((name.into(), factor.trim().parse().ok().filter(|f: &f32| f.is_finite())?))
+    (!name.is_empty() && !name.contains(char::is_whitespace) && clean(name) == name).then_some((name.into(), factor.trim().parse().ok().filter(|f: &f32| f.is_finite())?))
 }
 
 #[cfg(test)]
@@ -153,5 +158,20 @@ mod tests {
         assert_eq!(fit.read("3").unwrap_err(), "“fit” is one of fill, edges, whole, not “3”");
         assert_eq!(wet.follow, Some(("weather.rain".into(), 0.1)));
         assert!(wet.read("nan").is_err() && wet.read("7").is_err());
+    }
+
+    #[test]
+    fn what_cannot_be_seen_does_not_reach_the_page() {
+        let h = Header::parse("// @image a My \u{202e}photo\n// @param b on\u{200b}|off = on\u{200b} Way\n// @param c 0..1 = 1 C @follow x\u{202e}y\n// @fps \u{202e}a");
+        assert_eq!((h.photo.as_deref(), &h.params[0].choices[..], h.params.len()), (Some("My photo"), &["on".to_string(), "off".into()][..], 1));
+        assert!(h.problems.len() == 2 && !h.problems.iter().any(|p| p.1.contains('\u{202e}')), "{:?}", h.problems);
+    }
+
+    #[test]
+    fn the_number_of_settings_ends() {
+        let text: String = (0..50_000).map(|i| format!("// @param a{i} 0..1 = 1 A\n")).collect();
+        let start = std::time::Instant::now();
+        assert_eq!(Header::parse(&text).params.len(), MOST);
+        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
     }
 }
