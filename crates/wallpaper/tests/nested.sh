@@ -193,7 +193,7 @@ crash() { kill -9 $pid; wait $pid 2> /dev/null; }
 is_on='([.screens[].instead]|any|not) and .error==null' what='[.screens[].shader,.error]|tojson'
 unproven() { check "$1" "$(jq "if .unproven==$2 then 1 else 0 end" "$state")" "$(jq -c .unproven "$state")"; }
 start; "$wall" power --idle 0 --max-fps 30; "$wall" set light; crash; unproven "a crash in the first two seconds is counted" '{"light":1}'
-start; sleep 3; unproven "a second start" '{"light":2}'; stop; unproven "with a clean end: forgotten" '{}'; start; sleep 0.5; yes "so it is still on" "$is_on" "$what"
+start; sleep 3; unproven "two good seconds take back one, and not the one before" '{"light":1}'; crash; start; sleep 3; unproven "a crash after them isn't counted" '{"light":1}'; stop; unproven "with a clean end: forgotten" '{}'; start; sleep 0.5; yes "so it is still on" "$is_on" "$what"
 crash; start; sleep 0.5; crash; start; sleep 0.5; yes "two crashes in a row: off" '.screens[0].instead and (.error|test("twice"))' "$what"
 stop; start; sleep 0.5; yes "a clean end doesn't change that" '.screens[0].instead' "$what"; "$wall" set light; sleep 0.5; yes "but the user can" "$is_on" "$what"
 magick -size 300x200 xc:orange "$HOME/a.png"; magick -size 300x200 xc:navy "$HOME/b.png"; umbriel output-create VIRT-1 1280x720@60; sleep 0.5

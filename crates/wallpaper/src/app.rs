@@ -419,9 +419,7 @@ impl App {
     fn instead(&mut self) -> Rc<Compiled> {
         let (name, text) = INSTEAD;
         if self.stand_in.source.name != name && !self.saved.trying.refuses(name) {
-            if self.saved.trying.count_stand_in(name) {
-                self.save();
-            }
+            self.saved.trying.stand_in(name);
             self.good_since = None;
             let source = Source { name: name.into(), text: text.into(), path: None, builtin: true };
             match self.renderer.compile(&source) {

@@ -87,27 +87,30 @@ impl Saved {
     }
 }
 
-/// Counts for each shader how many starts in a row ended badly with it. One that takes the wallpaper down twice stays off, or the computer
-/// would crash at every login.
+/// Counts for each shader how many bad ends the wallpaper had with it since the last good one. After two of them it stays off, or the
+/// computer would crash at every login.
 ///
-/// Every start counts a shader before it is compiled, and saves that, since afterwards it may be too late. What runs well is forgotten, and
-/// what happens to the rest depends on how the process ends:
-/// - by a signal or `quit` (`end`): it is forgotten.
-/// - The compositor is gone (`lost`), mostly because the user logs out: what has run well is forgotten, for the rest the count stays.
-/// - The graphics card was reset (`reset`): those that were on are counted once more.
-/// - In a crash nobody calls anything any more, so the count stays.
+/// Every start counts a shader in advance, before it is compiled, and saves that, since afterwards it may be too late. After two good
+/// seconds it takes back this one count, and never more: what earlier starts have left stays. What happens to that depends on how the
+/// process ends:
+/// - by a signal or `quit` (`end`): it is cleared.
+/// - The compositor is gone (`lost`), mostly because the user logs out: the same for what has run well. For the rest the count stays.
+/// - The graphics card was reset (`reset`): one more for the shader that did it.
+/// - In a crash nobody calls anything any more, so the numbers are as they were saved last.
+///
+/// Ten minutes with pictures clear it as well, because some computers are never switched off.
 ///
 /// Each function that changes a number says so, because then it has to be saved.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Trying {
-    starts: BTreeMap<String, u32>,
-    /// Those that this process has compiled. It isn't saved, so all others were counted by earlier ones.
+    bad_ends: BTreeMap<String, u32>,
+    /// Those that this process has compiled. It isn't saved, so all others are from earlier ones.
     #[serde(skip)]
     tried: BTreeSet<String>,
-    /// Those of them that have run well since they were compiled last.
+    /// Those of them that are counted in advance: they haven't run well yet since they were compiled last.
     #[serde(skip)]
-    good: BTreeSet<String>,
+    counted: BTreeSet<String>,
     /// The process before this one has ended with a reset of the graphics card.
     #[serde(skip)]
     after_reset: bool,
@@ -129,10 +132,10 @@ impl<'a> Shown<'a> {
     }
 }
 
-/// So long everything has to run before a first bad end is forgotten. Most of what a driver doesn't like shows at once.
+/// So long everything has to run until a start takes back its count. Most of what a driver doesn't like shows at once.
 const GOOD: Duration = Duration::from_secs(2);
-/// After two bad ends or more, a shader needs so much time in which pictures of it are drawn. 2 seconds would prove nothing: one that
-/// resets the graphics card after 10 would be forgotten each time, and start again for ever.
+/// In so much time with pictures of it, a shader clears what earlier starts have left. 2 seconds would prove nothing: one that resets the
+/// graphics card after 10 would be cleared each time, and start again for ever.
 const VERY_GOOD: Duration = Duration::from_secs(600);
 
 impl Trying {
@@ -148,64 +151,68 @@ impl Trying {
         serde_json::to_string(self).unwrap_or_default()
     }
 
-    /// It is about to be compiled. Once for each process, however many photos, monitors and new versions of the file there are: they all
-    /// end together, so that is one bad end. Only what was forgotten since then counts again, because the file may be another one now.
+    /// It is about to be compiled. Once, however many photos, monitors and new versions of the file there are: they all end together, so
+    /// that is one bad end. After two good seconds the next version counts again.
     pub fn count(&mut self, shader: &str) -> bool {
-        self.good.remove(shader);
-        let counts = self.tried.insert(shader.into()) || !self.starts.contains_key(shader);
-        if counts {
+        self.tried.insert(shader.into());
+        let first = self.counted.insert(shader.into());
+        if first {
             self.add(shader);
         }
-        counts
+        first
     }
 
-    /// The same for the one that stands in while another isn't ready or doesn't work. A crash is far more likely the fault of the other
-    /// one, so it isn't counted before it has reset the graphics card.
-    pub fn count_stand_in(&mut self, shader: &str) -> bool {
-        if self.starts.contains_key(shader) {
-            return self.count(shader);
-        }
+    /// The same for the one that stands in while another isn't ready or doesn't work. It isn't counted in advance, because a crash is far
+    /// more likely the fault of the other one. Only a reset counts against it.
+    pub fn stand_in(&mut self, shader: &str) {
         self.tried.insert(shader.into());
-        false
     }
 
     fn add(&mut self, shader: &str) {
-        let n = self.starts.entry(shader.into()).or_default();
+        let n = self.bad_ends.entry(shader.into()).or_default();
         *n = n.saturating_add(1);
     }
 
     /// The user has chosen it and wants to see it, whatever happened before.
     pub fn afresh(&mut self, shader: &str) {
-        self.starts.remove(shader);
+        self.bad_ends.remove(shader);
         self.tried.remove(shader);
-        self.good.remove(shader);
+        self.counted.remove(shader);
     }
 
     /// It took the wallpaper down twice, and this process hasn't touched it.
     pub fn refuses(&self, shader: &str) -> bool {
-        self.starts.get(shader).is_some_and(|n| *n >= 2) && !self.tried.contains(shader)
+        self.bad_ends.get(shader).is_some_and(|n| *n >= 2) && !self.tried.contains(shader)
     }
 
-    /// It has a mistake, so there is an answer and no crash. That says nothing about what happened before.
+    /// It has a mistake, so there is an answer and no crash. That is as if nobody had tried it.
     pub fn answered(&mut self, shader: &str) -> bool {
-        let forget = self.starts.get(shader) == Some(&1) && self.tried.remove(shader);
-        forget && self.starts.remove(shader).is_some()
+        self.tried.remove(shader);
+        let counted = self.counted.remove(shader);
+        if counted {
+            self.take_back(shader);
+        }
+        counted
     }
 
     /// Everything has run well for `time`, since the last shader was ready. `drawn` says for how long pictures of a shader were drawn,
     /// without the time in which it stood still.
     pub fn ran(&mut self, time: Duration, drawn: impl Fn(&str) -> Duration) -> bool {
-        if time > GOOD && self.good.len() < self.tried.len() {
-            self.good.clone_from(&self.tried);
-        }
-        let (good, after_reset) = (&self.good, self.after_reset);
-        forget(&mut self.starts, |shader, n| good.contains(shader) && (n < 2 || !after_reset && drawn(shader) > VERY_GOOD))
+        let good = if time > GOOD { std::mem::take(&mut self.counted) } else { BTreeSet::new() };
+        good.iter().for_each(|s| self.take_back(s));
+        let proven = |shader: &str| !self.after_reset && self.has_run_well(shader) && drawn(shader) > VERY_GOOD;
+        let proven: Vec<String> = self.bad_ends.keys().filter(|s| proven(s)).cloned().collect();
+        self.clear(&proven) || !good.is_empty()
     }
 
     /// How long everything has to run until `ran` learns something new. None: nobody has to wait for it. The longer proof needs pictures,
     /// and they come by themselves.
     pub fn next(&self) -> Option<Duration> {
-        (self.good.len() < self.tried.len()).then_some(GOOD)
+        (!self.counted.is_empty()).then_some(GOOD)
+    }
+
+    fn has_run_well(&self, shader: &str) -> bool {
+        self.tried.contains(shader) && !self.counted.contains(shader)
     }
 
     /// The graphics card was reset while `compiling` was in the compiler and `shown` on the monitors. Those that are most likely to blame
@@ -213,8 +220,8 @@ impl Trying {
     /// screen for a moment. False: nobody is to blame, so nothing would ever put an end to it.
     pub fn reset(&mut self, compiling: Option<&str>, shown: &[Shown]) -> bool {
         let blamed = self.to_blame(compiling, shown);
-        // For the others this is no bad end, so what this process has counted for them doesn't stay.
-        let others: Vec<String> = self.tried.difference(&self.good).filter(|s| !blamed.contains(*s)).cloned().collect();
+        // For the others this is no bad end.
+        let others: Vec<String> = self.counted.difference(&blamed).cloned().collect();
         others.iter().for_each(|s| self.take_back(s));
         blamed.iter().for_each(|s| self.add(s));
         !blamed.is_empty()
@@ -227,35 +234,35 @@ impl Trying {
             return [shader.to_string()].into();
         }
         let on: BTreeSet<String> = shown.iter().map(Shown::drawn).filter(|s| self.tried.contains(*s)).map(String::from).collect();
-        let new: BTreeSet<String> = on.difference(&self.good).cloned().collect();
+        let new: BTreeSet<String> = on.intersection(&self.counted).cloned().collect();
         if new.is_empty() { on } else { new }
     }
 
     /// The opposite of `add`.
     fn take_back(&mut self, shader: &str) {
-        if let Some(n) = self.starts.get_mut(shader) {
+        if let Some(n) = self.bad_ends.get_mut(shader) {
             *n = n.saturating_sub(1);
         }
-        self.starts.retain(|_, n| *n > 0);
+        self.bad_ends.retain(|_, n| *n > 0);
     }
 
-    /// The compositor is gone, as after every logout. So that is a clean end for what has run well. If it was gone sooner, nobody knows
+    /// The compositor is gone, as after every logout. So that is a good end for what has run well. If it was gone sooner, nobody knows
     /// why, and the count stays.
     pub fn lost(&mut self) -> bool {
-        forget(&mut self.starts, |shader, _| self.good.contains(shader))
+        let good: Vec<String> = self.tried.difference(&self.counted).cloned().collect();
+        self.clear(&good)
     }
 
-    /// A clean end, by a signal or `quit`: whatever this process has tried did no harm. What it refused still may.
+    /// A good end, by a signal or `quit`: whatever this process has tried did no harm. What it refused still may.
     pub fn end(&mut self) -> bool {
-        forget(&mut self.starts, |shader, _| self.tried.contains(shader))
+        let all: Vec<String> = self.tried.iter().cloned().collect();
+        self.clear(&all)
     }
-}
 
-/// Whether there was any for which `which` is true.
-fn forget(starts: &mut BTreeMap<String, u32>, which: impl Fn(&str, u32) -> bool) -> bool {
-    let before = starts.len();
-    starts.retain(|shader, n| !which(shader, *n));
-    starts.len() < before
+    /// Whether there was anything to clear.
+    fn clear(&mut self, shaders: &[String]) -> bool {
+        shaders.iter().filter(|s| self.bad_ends.remove(*s).is_some()).count() > 0
+    }
 }
 
 #[cfg(test)]
@@ -276,8 +283,8 @@ mod tests {
         numbers(&serde_json::to_string(t).unwrap())
     }
 
-    fn starts(t: &Trying) -> u32 {
-        t.starts.get("a").copied().unwrap_or(0)
+    fn bad_ends(t: &Trying) -> u32 {
+        t.bad_ends.get("a").copied().unwrap_or(0)
     }
 
     fn on(chosen: &str) -> Shown<'_> {
@@ -297,9 +304,9 @@ mod tests {
         assert_eq!(serde_json::to_string(&t).unwrap(), r#"{"a":1,"b":1}"#);
         // Chosen again, it is as if nothing had been.
         t.afresh("a");
-        assert_eq!((starts(&t), t.count("a"), starts(&t)), (0, true, 1));
+        assert_eq!((bad_ends(&t), t.count("a"), bad_ends(&t)), (0, true, 1));
         let mut full = numbers(r#"{"a":4294967295}"#);
-        assert!(full.count("a") && starts(&full) == u32::MAX);
+        assert!(full.count("a") && bad_ends(&full) == u32::MAX);
         // What ran well before it was chosen again is no reason not to wait for the next one.
         let mut t = Trying::default();
         t.count("a");
@@ -312,7 +319,7 @@ mod tests {
     fn a_new_version_of_a_proven_file_can_crash_twice_and_not_three_times() {
         let (mut t, mut crashes) = (Trying::default(), 0);
         t.count("a");
-        assert!(run(&mut t, 3) && starts(&t) == 0);
+        assert!(run(&mut t, 3) && bad_ends(&t) == 0);
         while !t.refuses("a") {
             t.count("a");
             crashes += 1;
@@ -335,29 +342,33 @@ mod tests {
         // Neither time nor a clean end changes that, only the user.
         assert!(!run(&mut t, 5000) && !t.lost() && !t.end() && t.next().is_none() && t.refuses("a"));
         t.afresh("a");
-        assert!(!t.refuses("a") && t.count("a") && starts(&t) == 1);
+        assert!(!t.refuses("a") && t.count("a") && bad_ends(&t) == 1);
     }
 
     #[test]
-    fn a_good_start_forgets_one_bad_end() {
+    fn a_good_start_takes_back_its_own_count_and_no_other() {
         // The first start.
         let mut t = Trying::default();
         t.count("a");
         assert_eq!(t.next(), Some(GOOD));
-        assert!(!t.ran(GOOD, |_| GOOD) && run(&mut t, 3) && starts(&t) == 0);
+        assert!(!t.ran(GOOD, |_| GOOD) && run(&mut t, 3) && bad_ends(&t) == 0);
         assert_eq!(t.next(), None, "nothing to wait for");
-        // One bad end before. It needs a clean end now, or ten minutes.
-        for clean in [true, false] {
+        // One bad end before. It needs a good end now, or ten minutes.
+        for how in 0..3 {
             let mut t = numbers(r#"{"a":1}"#);
             t.count("a");
-            assert!(!run(&mut t, 3) && starts(&t) == 2 && !t.refuses("a") && t.next().is_none());
-            assert!(if clean { t.end() } else { run(&mut t, 601) });
-            assert!(starts(&t) == 0 && !next_start(&t).refuses("a"));
+            assert!(bad_ends(&t) == 2 && run(&mut t, 3) && bad_ends(&t) == 1 && t.next().is_none());
+            assert!([t.clone().end(), t.clone().lost(), run(&mut t, 601)][how]);
+            assert_eq!(bad_ends(&t), 0);
         }
-        // An end that is neither: then two starts in a row had no good end.
+        // Crashes after that count neither for it nor against it. Mostly it isn't its fault: the power goes, or the memory was needed.
         let mut t = numbers(r#"{"a":1}"#);
+        for _ in 0..5 {
+            assert!(!t.refuses("a") && t.count("a"));
+            run(&mut t, 300);
+            t = next_start(&t);
+        }
         t.count("a");
-        run(&mut t, 300);
         assert!(next_start(&t).refuses("a"));
     }
 
@@ -370,7 +381,7 @@ mod tests {
             t.count("a");
             run(&mut t, time);
             t.lost();
-            assert_eq!(starts(&t), then, "after {time} seconds");
+            assert_eq!(bad_ends(&t), then, "after {time} seconds");
             t = next_start(&t);
         }
         // A shader that ends the compositor right away looks like that, and mustn't do it at every login.
@@ -396,8 +407,8 @@ mod tests {
         t.count("b");
         let drawn = |shader: &str| seconds(if shader == "a" { 601 } else { 0 });
         // "b" stood still all the time or was on a monitor that is gone, "c" is from an earlier start and for one that isn't there.
-        assert!(t.ran(seconds(5000), drawn));
-        assert_eq!((serde_json::to_string(&t).unwrap(), t.next()), (r#"{"b":2,"c":1}"#.into(), None));
+        assert!(t.ran(seconds(3), |_| seconds(3)) && t.ran(seconds(5000), drawn));
+        assert_eq!((serde_json::to_string(&t).unwrap(), t.next()), (r#"{"b":1,"c":1}"#.into(), None));
         assert!(t.end());
         assert_eq!(serde_json::to_string(&t).unwrap(), r#"{"c":1}"#);
     }
@@ -406,16 +417,16 @@ mod tests {
     fn a_mistake_in_the_file_is_no_crash() {
         let mut t = Trying::default();
         t.count("a");
-        assert!(t.answered("a") && starts(&t) == 0 && !t.answered("a"));
+        assert!(t.answered("a") && bad_ends(&t) == 0 && !t.answered("a"));
         // The next compile is one as any other.
-        assert!(t.count("a") && starts(&t) == 1);
+        assert!(t.count("a") && bad_ends(&t) == 1);
         // It doesn't make up for a crash.
         let mut t = next_start(&t);
         t.count("a");
-        assert!(!t.answered("a") && starts(&t) == 2);
+        assert!(t.answered("a") && bad_ends(&t) == 1 && !t.end() && !t.lost() && bad_ends(&t) == 1);
         // And what an earlier start counted isn't an answer to this one.
         let mut t = numbers(r#"{"a":1}"#);
-        assert!(!t.answered("a") && starts(&t) == 1);
+        assert!(!t.answered("a") && bad_ends(&t) == 1);
     }
 
     /// Nobody is there to stop it: the process starts itself again after each reset. That it gets the numbers from the one before and not
@@ -470,9 +481,9 @@ mod tests {
         assert_eq!(reset(of("{}", &["koi", "mine"], &[]), None, &[on("koi")]), blamed(r#"{"koi":1}"#));
         // What stands in did it, and not the one that it is there for.
         let mut t = of("{}", &["koi"], &[]);
-        t.count_stand_in("ours");
+        t.stand_in("ours");
         let instead = |stand_in| Shown { chosen: "mine", stand_in: Some(stand_in) };
-        assert_eq!(reset(t.clone(), None, &[on("koi"), instead("ours")]), blamed(r#"{"ours":1}"#));
+        assert_eq!(reset(t.clone(), None, &[instead("ours")]), blamed(r#"{"ours":1}"#));
         assert_eq!(reset(t, None, &[instead("a plain colour")]), (false, "{}".into()));
     }
 
@@ -480,24 +491,25 @@ mod tests {
     fn one_that_stands_in_is_blamed_for_resets_and_not_for_crashes() {
         let mut t = Trying::default();
         for _ in 0..5 {
-            assert!(!t.refuses("a") && !t.count_stand_in("a"));
+            assert!(!t.refuses("a"));
+            t.stand_in("a");
             t = next_start(&t);
         }
         for resets in 0..2 {
             assert!(!t.refuses("a"), "after {resets}");
-            t.count_stand_in("a");
+            t.stand_in("a");
             run(&mut t, 700);
             assert!(t.reset(None, &[Shown { chosen: "b", stand_in: Some("a") }]));
             t = Trying::after_reset(&t.hand_over()).unwrap();
         }
         assert!(t.refuses("a"));
-        assert_eq!(serde_json::to_string(&t).unwrap(), r#"{"a":3}"#);
+        assert_eq!(serde_json::to_string(&t).unwrap(), r#"{"a":2}"#);
     }
 
     /// Everything that can happen, in every order, however long: it goes on until no step leads to anything new. Next to it is the same
-    /// rule in other words: how many starts in a row ended badly.
+    /// rule in other words: how many bad ends there were since the last good one.
     #[test]
-    fn it_is_refused_after_two_bad_ends_in_a_row_and_never_else() {
+    fn it_is_refused_after_two_bad_ends_and_never_else() {
         #[derive(Clone, Copy, Debug)]
         enum Now {
             Compiled,
@@ -529,19 +541,6 @@ mod tests {
             compiled: bool,
             /// Has run for two seconds since then.
             good: bool,
-            /// A crash isn't its fault any more.
-            proven: bool,
-        }
-        impl Rule {
-            fn if_it_ends_badly(&self) -> u32 {
-                self.bad_ends + (self.compiled && !self.proven) as u32
-            }
-            fn ran(&mut self, proven: bool) {
-                self.good = self.compiled;
-                if self.compiled && (self.bad_ends == 0 || proven) {
-                    (self.bad_ends, self.proven) = (0, true);
-                }
-            }
         }
         let mut seen = BTreeSet::new();
         let mut todo = VecDeque::from([(Trying::default(), "{}".to_string(), Rule::default(), vec![])]);
@@ -560,52 +559,42 @@ mod tests {
                     // The wallpaper says so only if the shader isn't at work already.
                     Mistake if r.compiled => continue,
                     Compiled => {
-                        (r.compiled, r.good, r.proven) = (true, false, false);
+                        (r.compiled, r.good) = (true, false);
                         t.count("a")
                     }
-                    Mistake => {
-                        // Not even a start, unless there was a bad end before.
-                        r.compiled = r.bad_ends > 0;
-                        t.count("a") | t.answered("a")
-                    }
+                    Mistake => t.count("a") | t.answered("a"),
                     Chosen => {
-                        (r.bad_ends, r.compiled, r.good, r.proven) = (0, true, false, false);
+                        (r.bad_ends, r.compiled, r.good) = (0, true, false);
                         t.afresh("a");
                         t.count("a")
                     }
-                    TwoSeconds => {
-                        r.ran(false);
-                        run(&mut t, 3)
-                    }
-                    TenMinutes => {
-                        r.ran(!r.after_reset);
-                        run(&mut t, 601)
-                    }
-                    TenMinutesPaused => {
-                        r.ran(false);
-                        t.ran(seconds(601), |_| seconds(1))
-                    }
-                    CleanEnd => {
-                        r.ran(true);
-                        t.end()
-                    }
-                    LoggedOut => {
-                        if r.good {
-                            r.ran(true);
+                    TwoSeconds | TenMinutes | TenMinutesPaused => {
+                        r.good = r.compiled;
+                        if let (TenMinutes, true, false) = (now, r.compiled, r.after_reset) {
+                            r.bad_ends = 0;
                         }
-                        t.lost()
+                        match now {
+                            TwoSeconds => run(&mut t, 3),
+                            TenMinutes => run(&mut t, 601),
+                            _ => t.ran(seconds(601), |_| seconds(1)),
+                        }
+                    }
+                    CleanEnd | LoggedOut => {
+                        let clean = matches!(now, CleanEnd);
+                        if r.good || clean && r.compiled {
+                            (r.bad_ends, r.good) = (0, true);
+                        }
+                        if clean { t.end() } else { t.lost() }
                     }
                     ResetByFirstPicture => {
-                        (r.compiled, r.proven) = (true, false);
-                        r.bad_ends = r.if_it_ends_badly() + 1;
-                        r.compiled = false;
+                        (r.bad_ends, r.compiled) = (r.bad_ends + 2, false);
                         t.count("a");
                         t.reset(Some("a"), &[])
                     }
                     Reset | ResetOfAll => {
-                        r.bad_ends = r.if_it_ends_badly() + r.compiled as u32;
-                        // Another one is there in its place then, and is to blame.
+                        // If it isn't on, another one is there in its place, and is to blame.
                         let stand_in = (!r.compiled).then_some("ours");
+                        r.bad_ends += if !r.compiled { 0 } else { 1 + !r.good as u32 };
                         r.compiled = false;
                         t.reset(None, &[Shown { chosen: "a", stand_in }])
                     }
@@ -616,7 +605,7 @@ mod tests {
                     }
                 };
                 if !r.disk_full {
-                    r.in_file = r.if_it_ends_badly();
+                    r.in_file = r.bad_ends + (r.compiled && !r.good) as u32;
                     if changed {
                         file = serde_json::to_string(&t).unwrap();
                     }
@@ -628,7 +617,7 @@ mod tests {
                     }
                     Reset | ResetByFirstPicture => {
                         t = Trying::after_reset(&t.hand_over()).unwrap();
-                        r = Rule { after_reset: true, compiled: false, good: false, proven: false, ..r };
+                        r = Rule { after_reset: true, compiled: false, good: false, ..r };
                     }
                     _ => {}
                 }
@@ -639,51 +628,61 @@ mod tests {
         assert!(seen.len() > 50, "only {} states", seen.len());
     }
 
-    /// Nobody may lose a wallpaper that never did any harm. In a life without a crash and without a reset there are only good ends and
-    /// logouts. Of two starts in a row that have compiled a shader, one has to have run well for two seconds since then, or ended well.
-    /// Then nothing is ever refused, in whatever order the rest happens.
+    /// Nobody may lose a wallpaper that does no harm. Two things speak against a shader: an end of any kind before it has run well for two
+    /// seconds, and a reset of the graphics card while it was on. If there was only one of them since the last good end, it isn't refused,
+    /// in whatever order the rest happens. The rest is everything else: any number of crashes and power cuts later than that, resets by the
+    /// first picture of another shader, and all that is done with the other one.
     #[test]
-    fn without_a_crash_nothing_is_refused() {
+    fn nothing_is_refused_for_one_bad_end() {
         #[derive(Clone, Copy, Debug)]
         enum Now {
             Compiled(usize),
             Mistake(usize),
             Chosen(usize),
+            ResetByFirstPicture(usize),
             TwoSeconds,
             TenMinutes,
             CleanEnd,
             LoggedOut,
+            PowerCut,
+            Reset,
         }
         use Now::*;
-        /// What this start and the one before know of a shader.
         #[derive(Clone, Copy, Debug, Default)]
         struct Life {
             compiled: bool,
             good: bool,
-            short_before: bool,
+            /// So much speaks against it. More than two is as bad as two.
+            against: u32,
         }
         const SHADERS: [&str; 2] = ["a", "b"];
         let mut seen = BTreeSet::new();
         let mut todo = VecDeque::from([(Trying::default(), [Life::default(); 2], vec![])]);
         while let Some((t, lives, story)) = todo.pop_front() {
-            assert!(!SHADERS.iter().any(|s| t.refuses(s)), "{story:?}: {t:?}");
+            for (shader, life) in SHADERS.into_iter().zip(lives) {
+                assert!(life.against >= 2 || !t.refuses(shader), "{shader} after {story:?}: {t:?}");
+            }
             if !seen.insert(format!("{t:?} {lives:?}")) {
                 continue;
             }
-            let of_one = [Compiled as fn(usize) -> Now, Mistake, Chosen].into_iter().flat_map(|now| [now(0), now(1)]);
-            for now in of_one.chain([TwoSeconds, TenMinutes, CleanEnd, LoggedOut]) {
+            let of_one = [Compiled as fn(usize) -> Now, Mistake, Chosen, ResetByFirstPicture].into_iter().flat_map(|now| [now(0), now(1)]);
+            for now in of_one.chain([TwoSeconds, TenMinutes, CleanEnd, LoggedOut, PowerCut, Reset]) {
                 let (mut t, mut lives) = (t.clone(), lives);
                 match now {
+                    Compiled(i) | Mistake(i) | ResetByFirstPicture(i) if t.refuses(SHADERS[i]) => continue,
                     Mistake(i) if lives[i].compiled => continue,
-                    Compiled(i) | Mistake(i) | Chosen(i) => {
-                        if let Chosen(_) = now {
-                            t.afresh(SHADERS[i]);
-                        }
+                    Mistake(i) => {
                         t.count(SHADERS[i]);
-                        if let Mistake(_) = now {
-                            t.answered(SHADERS[i]);
-                        }
+                        t.answered(SHADERS[i]);
+                    }
+                    Compiled(i) => {
+                        t.count(SHADERS[i]);
                         (lives[i].compiled, lives[i].good) = (true, false);
+                    }
+                    Chosen(i) => {
+                        t.afresh(SHADERS[i]);
+                        t.count(SHADERS[i]);
+                        lives[i] = Life { compiled: true, ..Life::default() };
                     }
                     TwoSeconds | TenMinutes => {
                         run(&mut t, if let TwoSeconds = now { 3 } else { 601 });
@@ -691,22 +690,38 @@ mod tests {
                     }
                     CleanEnd => {
                         t.end();
-                        lives.iter_mut().for_each(|l| l.good = l.compiled);
+                        lives.iter_mut().filter(|l| l.compiled).for_each(|l| (l.good, l.against) = (true, 0));
                     }
-                    LoggedOut => drop(t.lost()),
+                    LoggedOut => {
+                        t.lost();
+                        lives.iter_mut().filter(|l| l.good).for_each(|l| l.against = 0);
+                    }
+                    PowerCut => {}
+                    ResetByFirstPicture(i) => {
+                        t.count(SHADERS[i]);
+                        let on = SHADERS.map(on);
+                        t.reset(Some(SHADERS[i]), &on);
+                        // It did that itself, and the other one had nothing to do with it.
+                        (lives[i].against, lives[1 - i].good) = (2, true);
+                    }
+                    Reset => {
+                        t.reset(None, &SHADERS.map(on));
+                        lives.iter_mut().filter(|l| l.compiled).for_each(|l| l.against += 1);
+                    }
                 }
-                if let CleanEnd | LoggedOut = now {
-                    let short = |l: &Life| l.compiled && !l.good;
-                    if lives.iter().any(|l| l.short_before && short(l)) {
-                        continue; // Two short ones in a row: not such a life.
-                    }
-                    lives = lives.map(|l| Life { short_before: if l.compiled { short(&l) } else { l.short_before }, ..Life::default() });
-                    t = next_start(&t);
+                if let CleanEnd | LoggedOut | PowerCut | Reset | ResetByFirstPicture(_) = now {
+                    let early = |l: &Life| (l.compiled && !l.good) as u32;
+                    lives = lives.map(|l| Life { against: (l.against + early(&l)).min(2), ..Life::default() });
+                    t = if let Reset | ResetByFirstPicture(_) = now {
+                        Trying::after_reset(&t.hand_over()).unwrap()
+                    } else {
+                        next_start(&t)
+                    };
                 }
                 todo.push_back((t, lives, [&story[..], &[now]].concat()));
             }
         }
-        assert!(seen.len() > 100, "only {} states", seen.len());
+        assert!(seen.len() > 300, "only {} states", seen.len());
     }
 
     #[test]
