@@ -3,12 +3,16 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 pub struct Folder(PathBuf);
 
+/// Tests run beside each other, and two of them may have the same name.
+static NUMBER: AtomicU32 = AtomicU32::new(0);
+
 impl Folder {
     pub fn new(name: &str) -> Folder {
-        let dir = std::env::temp_dir().join(format!("files-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("files-{}-{}-{name}", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed)));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         Folder(dir.canonicalize().unwrap())
