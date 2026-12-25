@@ -47,11 +47,14 @@ pub fn room(folder: &Path, go_on: &mut dyn FnMut(u64, u64) -> bool) -> Result<Ro
     // The folder that somebody names may be a link.
     let top = open(folder, OPEN, Mode::empty()).map_err(why)?;
     let stat = look(&top, c"").map_err(why)?;
-    let place = place(&stat);
+    walk(Dir::new(top).map_err(why)?, stat.stx_blocks.saturating_mul(512), place(&stat), go_on)
+}
+
+/// `own` is what the folder itself takes, and only what is on `place` counts.
+fn walk(top: Dir, own: u64, place: Place, go_on: &mut dyn FnMut(u64, u64) -> bool) -> Result<Room, String> {
     let mut room = Room::default();
     let mut linked = HashSet::new();
-    let own = stat.stx_blocks * 512;
-    let mut way = vec![Level { dir: Dir::new(top).map_err(why)?, name: OsString::new(), bytes: own, largest: Default::default() }];
+    let mut way = vec![Level { dir: top, name: OsString::new(), bytes: own, largest: Default::default() }];
     room.direct = own;
     room.bytes = own;
     while let Some(level) = way.last_mut() {
@@ -68,7 +71,7 @@ pub fn room(folder: &Path, go_on: &mut dyn FnMut(u64, u64) -> bool) -> Result<Ro
         if matches!(name.to_bytes(), b"." | b"..") {
             continue;
         }
-        let stat = match level.dir.fd().map_err(why).and_then(|fd| look(fd, name).map_err(why)) {
+        let stat = match level.dir.fd().and_then(|fd| look(fd, name)) {
             Ok(stat) => stat,
             Err(_) => continue, // Gone in the meantime.
         };
@@ -233,26 +236,38 @@ mod tests {
 
     #[test]
     fn other_file_systems_stay_out() {
-        // The folders of the kernel are mounted in each other on every Linux.
-        let apart = all(Path::new("/dev")).apart;
-        assert!(apart.contains(&"shm".into()) || apart.contains(&"pts".into()), "{apart:?}");
+        let t = Folder::new("apart");
+        t.file("home/a/b/x", &"x".repeat(1_000_000));
+        t.file("home/y", &"x".repeat(20_000));
+        let top = || open(t.path("home"), OPEN, Mode::empty()).unwrap();
+        let (dev, minor, mount) = place(&look(top(), c"").unwrap());
+        // Nobody can mount something for a test, so the folders below are said to be somewhere else than the one that is looked through.
+        for other in [(dev, minor, mount + 1), (dev, minor + 1, mount)] {
+            let room = walk(Dir::new(top()).unwrap(), 0, other, &mut |_, _| true).unwrap();
+            assert_eq!((room.apart, room.folders, room.files, room.whole), (vec!["a".into()], vec![], 1, true));
+            assert!(room.bytes < 100_000 && room.bytes == room.direct);
+        }
+        // And a place is another one where something is mounted.
+        let of = |path: &str| place(&look(open(path, OPEN, Mode::empty()).unwrap(), c"").unwrap());
+        assert!(of("/") != of("/proc") && of("/proc") == of("/proc/self"));
     }
 
-    /// Of the computer it runs on, in numbers only, with LOOK_AT=<folder>
-    /// `cargo test --release -p launcher-system real_home -- --ignored --nocapture`
+    /// How long 100,000 files take, in a tree that it makes and deletes again, best on a real disk:
+    /// `LARGE_IN=<folder> cargo test -p launcher-system a_large_folder -- --ignored --nocapture`
     #[test]
     #[ignore]
-    fn real_home() {
-        let start = std::time::Instant::now();
-        let found = all(Path::new(&std::env::var_os("LOOK_AT").unwrap()));
-        println!(
-            "{} files, {} MB, {} folders, {} closed, {} apart in {:?}",
-            found.files,
-            found.bytes / 1_000_000,
-            found.folders.len(),
-            found.closed,
-            found.apart.len(),
-            start.elapsed()
-        );
+    fn a_large_folder() {
+        let t = Folder::within(&std::env::var_os("LARGE_IN").map_or_else(std::env::temp_dir, Into::into), "large");
+        for n in 0..5000 {
+            let folder = t.path(&format!("{}/{}/{n}", n % 10, n % 100));
+            fs::create_dir_all(&folder).unwrap();
+            (0..20).for_each(|file| fs::write(folder.join(file.to_string()), "").unwrap());
+        }
+        for round in 1..=3 {
+            let start = std::time::Instant::now();
+            let found = all(&t.path(""));
+            println!("{round}: {} files and folders in {:?}", found.files, start.elapsed());
+            assert_eq!(found.files, 100_000 + 5000 + 100 + 10);
+        }
     }
 }

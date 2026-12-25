@@ -263,23 +263,3 @@ fn plugins_hear_only_what_they_may() {
     assert_eq!(ask("device.network").as_deref(), Some(r#"{"metered":null,"online":false}"#));
     assert_eq!(ask("reminders"), None);
 }
-
-/// Looks at the computer it runs on, changes nothing and prints no names: `cargo test -p launcher-system real -- --ignored --nocapture`
-#[test]
-#[ignore]
-fn real_computer() {
-    let start = std::time::Instant::now();
-    let known = [device::battery(&World::current()), device::network(&World::current())].iter().filter(|v| !v.is_null()).count();
-    println!("{known} of 2 about the device in {:?}", start.elapsed());
-    for line in ["data", "installs", "fetch"] {
-        let system = System { app_of: Box::new(|_| Err("no".into())), world: Box::new(World::current) };
-        let start = std::time::Instant::now();
-        let entry = run(system, line);
-        println!("{line}: {} lines in {:?}", entry.text().lines().count(), start.elapsed());
-    }
-    let (start, world) = (std::time::Instant::now(), World::current());
-    let mounts = disks::mounts(&world);
-    let disks = disks::disks(&world, &mounts, &crate::testing::output());
-    let known = disks.iter().filter(|d| d.size.is_some()).count();
-    println!("{} mounts on {} disks, size known of {known}, in {:?}", mounts.len(), disks.len(), start.elapsed());
-}

@@ -1,6 +1,6 @@
 //! A folder for one test, gone at its end.
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 pub struct Folder(PathBuf);
@@ -10,7 +10,11 @@ static NUMBER: AtomicU32 = AtomicU32::new(0);
 
 impl Folder {
     pub fn new(name: &str) -> Folder {
-        let dir = std::env::temp_dir().join(format!("system-{}-{}-{name}", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed)));
+        Folder::within(&std::env::temp_dir(), name)
+    }
+    /// In another place than usual.
+    pub fn within(place: &Path, name: &str) -> Folder {
+        let dir = place.join(format!("system-{}-{}-{name}", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir_all(&dir).unwrap();
         Folder(dir)
     }

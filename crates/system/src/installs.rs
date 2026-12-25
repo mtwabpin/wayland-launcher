@@ -31,6 +31,8 @@ pub fn show(world: &World, most: &str, out: &Output) -> Result<(), String> {
     if all.is_empty() {
         return Err("only NixOS and Nix keep what was installed before, so nothing is known about it here".into());
     }
+    // With many versions and a busy disk it takes some seconds.
+    let at = out.block(Block::Text(vec![Line::toned(&format!("Comparing {} versions", all.len()), Tone::Dim)]));
     let mut known = HashMap::new();
     let mut lines: Vec<Line> = vec![];
     let oldest = all.first().map(|g| g.when).unwrap_or_default();
@@ -38,6 +40,7 @@ pub fn show(world: &World, most: &str, out: &Output) -> Result<(), String> {
     let mut news: Vec<(i64, Vec<Line>)> = vec![];
     for generation in &all {
         if out.stopped() {
+            out.set(at, Block::Text(vec![Line::toned("Stopped", Tone::Dim)]));
             return Ok(());
         }
         let apps = apps(world, &generation.path, &mut known);
@@ -59,7 +62,7 @@ pub fn show(world: &World, most: &str, out: &Output) -> Result<(), String> {
         lines.push(Line::plain("No app came, went or changed"));
     }
     lines.push(Line::toned(&format!("The oldest version that is still there is from {}", date(oldest)), Tone::Dim));
-    out.block(Block::Text(lines));
+    out.set(at, Block::Text(lines));
     Ok(())
 }
 
