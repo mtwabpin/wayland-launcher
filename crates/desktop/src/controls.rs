@@ -1,10 +1,17 @@
 //! The commands that control the desktop, in groups. One provider for all: each provider costs a thread.
+use launcher_core::config::Config;
 use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, Output, Provider, Query};
 use serde_json::Value;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 pub trait Group: Send + Sync + 'static {
     fn start(&self, _engine: &Weak<Engine>) {}
+    /// See `Provider::configure`.
+    fn configure(&self, _config: &Arc<Config>) {}
+    /// See `Provider::private`.
+    fn private(&self, _command: &str) -> bool {
+        false
+    }
     /// See `Provider::keeps`.
     fn keeps(&self, _line: &str) -> bool {
         true
@@ -25,6 +32,10 @@ pub trait Group: Send + Sync + 'static {
     fn closed(&self) {}
     /// Name, usage, and what it is for.
     fn commands(&self) -> &[(&str, &str, &str)];
+    /// Whether it runs this command. The first group that says yes does, so one can take a part of what another one offers.
+    fn wants(&self, call: &Call) -> bool {
+        self.commands().iter().any(|c| c.0 == call.name)
+    }
     fn run(&self, call: &Call, out: &Output) -> Result<(), String>;
 }
 
@@ -77,6 +88,12 @@ impl Provider for Controls {
     fn start(&self, engine: Weak<Engine>) {
         self.0.iter().for_each(|g| g.start(&engine));
     }
+    fn configure(&self, config: &Arc<Config>) {
+        self.0.iter().for_each(|g| g.configure(config));
+    }
+    fn private(&self, command: &str) -> bool {
+        self.0.iter().any(|g| g.private(command))
+    }
     fn keeps(&self, line: &str) -> bool {
         self.0.iter().all(|g| g.keeps(line))
     }
@@ -101,7 +118,7 @@ impl Provider for Controls {
         self.0.iter().for_each(|g| g.closed());
     }
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
-        let mine = |g: &dyn Group| if call.name.is_empty() { g.accepts(&call.line) } else { g.commands().iter().any(|c| c.0 == call.name) };
+        let mine = |g: &dyn Group| if call.name.is_empty() { g.accepts(&call.line) } else { g.wants(call) };
         let group = self.0.iter().map(|g| &**g).find(|g| mine(*g));
         group.ok_or_else(|| format!("“{}” isn't a command for the desktop", call.name))?.run(call, out)
     }
