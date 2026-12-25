@@ -102,9 +102,15 @@ fn run(command: &str, mut a: Args) -> Result<String, String> {
             let (photo, pairs) = (a.text("--photo")?.map(|p| full(&p)), a.all("--param")?);
             let shader = spec(&a.word().ok_or("Which shader? “list” shows them")?);
             let params = params(&shader, &pairs)?;
-            Wallpaper::Set { output, shader, params, photo }
+            Wallpaper::Set { output, shader, params, photo, follow: BTreeMap::new() }
         }
-        "off" => Wallpaper::Set { output: a.text("--output")?, shader: "off".into(), params: BTreeMap::new(), photo: None },
+        "off" => Wallpaper::Set {
+            output: a.text("--output")?,
+            shader: "off".into(),
+            params: BTreeMap::new(),
+            photo: None,
+            follow: BTreeMap::new(),
+        },
         "pause" => Wallpaper::Pause { why: a.text("--why")?.unwrap_or(app::USER.into()) },
         "resume" => Wallpaper::Resume { why: a.text("--why")?.unwrap_or(app::USER.into()) },
         "power" => {

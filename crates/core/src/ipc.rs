@@ -57,9 +57,18 @@ pub enum Wallpaper {
         shader: String,
         #[serde(default)] params: BTreeMap<String, f32>,
         #[serde(default)] photo: Option<PathBuf>,
+        /// What the user lets follow a value: "boats" -> "todo.open", "speed" -> "battery * 0.02". Without a value the number in `params` counts.
+        #[serde(default)] follow: BTreeMap<String, String>,
+    },
+    /// Show a shader with `@once` over the wallpaper, one time.
+    Play {
+        shader: String,
+        #[serde(default)] params: BTreeMap<String, f32>,
+        #[serde(default)] photo: Option<PathBuf>,
     },
     Power { power: crate::config::Power },
     /// Live numbers by name: "weather.rain" = 0.4. A parameter with `@follow weather.rain` takes them.
+    /// These are all that there are now: one that isn't in it any more is gone.
     Values { values: BTreeMap<String, f32> },
     Theme { theme: crate::theme::Theme },
     Status,

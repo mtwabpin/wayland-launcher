@@ -552,7 +552,7 @@ impl Shared {
             if !saved.any() {
                 return Err("There is no wallpaper to turn off".into());
             }
-            Wallpaper::Set { output, shader: "off".into(), params: BTreeMap::new(), photo: None }
+            Wallpaper::Set { output, shader: "off".into(), params: BTreeMap::new(), photo: None, follow: BTreeMap::new() }
         } else if words.is_empty() {
             // Settings for what is on now. The others stay as they are.
             let now = match &output {
@@ -562,13 +562,19 @@ impl Shared {
             let now = now.ok_or("There is no wallpaper yet. “wallpaper koi” shows one")?;
             let mut params = now.params.clone();
             params.extend(settings(&self.gallery.find(&now.shader)?.header(), &pairs)?);
-            Wallpaper::Set { output, shader: now.shader.clone(), params, photo: photo.take().or(now.photo.clone()) }
+            Wallpaper::Set {
+                output,
+                shader: now.shader.clone(),
+                params,
+                photo: photo.take().or(now.photo.clone()),
+                follow: BTreeMap::new(),
+            }
         } else {
             let shader = spec(&self.list.lock().unwrap(), &words);
             let shader =
                 shader.ok_or_else(|| format!("There is no wallpaper called “{}”. “wallpaper” alone shows them all", words.join(" ")))?;
             let params = settings(&self.gallery.find(&shader)?.header(), &pairs)?;
-            Wallpaper::Set { output, shader, params, photo }
+            Wallpaper::Set { output, shader, params, photo, follow: BTreeMap::new() }
         };
         drop(engine);
         let problems = self.show(&message)?;

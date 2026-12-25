@@ -584,7 +584,8 @@ impl App {
                 self.quit = true;
                 done("")
             }
-            Wallpaper::Set { output, shader, params, photo } => {
+            Wallpaper::Play { .. } => failed("This version can't play anything over the wallpaper yet"),
+            Wallpaper::Set { output, shader, params, photo, .. } => {
                 let names: Vec<&str> = self.screens.iter().map(|s| s.name.as_str()).collect();
                 if let Some(o) = output.as_deref().filter(|o| !names.contains(o) && !self.saved.monitors.contains_key(*o)) {
                     let e = failed(&format!("There is no monitor called “{o}”, only {}", names.join(", ")));

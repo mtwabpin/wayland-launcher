@@ -149,7 +149,7 @@ impl Shared {
                     return;
                 };
                 drop(wishes);
-                let message = match shared.show(&Wallpaper::Set { output, shader, params, photo }) {
+                let message = match shared.show(&Wallpaper::Set { output, shader, params, photo, follow: Default::default() }) {
                     Ok(problems) => (problems, Tone::Warn),
                     Err(e) => (e, Tone::Error),
                 };
