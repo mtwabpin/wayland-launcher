@@ -23,6 +23,9 @@ impl Panel {
         let (look, wide) = (Look::of(cx), f32::from(self.room().width) / zoom() - 38.);
         let Some(open) = &mut self.page else { return div().into_any_element() };
         open.state.seen();
+        if open.tabs.1.replace(open.state.page.tab) != Some(open.state.page.tab) {
+            open.tabs.0.scroll_to_item(open.state.page.tab);
+        }
         let two = open.state.page.columns == 2 && wide >= NARROW;
         let width = if two { (wide - 18.) / 2. } else { wide };
         for (card, shown) in open.state.page.cards.iter().zip(&open.state.shown) {
@@ -97,6 +100,7 @@ impl Panel {
                 .flex()
                 .flex_none()
                 .items_center()
+                .when(i == 0, |t| t.ml_auto()) // At the right side, but only while there is room: what doesn't fit is there to be scrolled to.
                 .rounded(px(10.))
                 .cursor_pointer()
                 .text_color(if on { look.fg } else { look.dim })
@@ -142,7 +146,7 @@ impl Panel {
             .child(back)
             .child(div().min_w_0().truncate().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(page.title.clone()))
             .child(by)
-            .child(div().id("tabs").flex().flex_1().min_w_0().justify_end().gap(px(4.)).overflow_x_scroll().children(tabs))
+            .child(div().id("tabs").flex().flex_1().min_w_0().gap(px(4.)).overflow_x_scroll().track_scroll(&open.tabs.0).children(tabs))
     }
 
     /// `width` is what the card has, for things that have to fit.

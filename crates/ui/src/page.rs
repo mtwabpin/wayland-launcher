@@ -29,6 +29,8 @@ pub struct Open {
     /// Has the keyboard when no text field has it.
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// The row of tabs, and the one that was brought into view last.
+    tabs: (ScrollHandle, Option<usize>),
     /// Lists and tables that are long enough to scroll by themselves, by the id of their card.
     lists: HashMap<String, UniformListScrollHandle>,
     texts: HashMap<Name, Text>,
@@ -145,6 +147,7 @@ impl Panel {
             state: State::new(page),
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            tabs: (ScrollHandle::new(), None),
             lists: HashMap::new(),
             texts: HashMap::new(),
             unsent: HashMap::new(),
@@ -174,6 +177,7 @@ impl Panel {
         for open in [&mut self.page, &mut self.behind].into_iter().flatten() {
             open.state.forget_secrets();
             open.texts.clear();
+            open.tabs.1 = None; // The next window may be narrower.
         }
     }
 

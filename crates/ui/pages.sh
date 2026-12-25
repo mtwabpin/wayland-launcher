@@ -6,7 +6,7 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
-parts=(question late todo form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters search)
+parts=(question late todo form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters search tabs)
 limit=70 # Seconds for one part.
 
 question() {
@@ -118,6 +118,12 @@ strangers() {
   wtype -k Return; sleep 0.3; shot strangers-enter; click 640 387; click 560 446; sleep 0.3; shot strangers-click; wtype -k Return; sleep 0.3
   wtype -k Escape; sleep 0.1; wtype '$ x'; sleep 0.2; wtype -k Return; sleep 0.4
   say "nothing of a notification gets into the prompt" test "$(grep '^ran' "$log" | paste -sd'|')" = 'ran $ notify|ran $ x'
+}
+tabs() {
+  # Nine of them don't fit beside the title.
+  start tabs; page tabs; shot tabs; wtype -M ctrl -M shift -k Tab -m shift -m ctrl; sleep 0.4; shot tabs-last
+  wtype -M ctrl -k Tab -m ctrl; sleep 0.4; shot tabs-first; say "back at the first one, it is where it was" cmp -s "$shots/tabs.png" "$shots/tabs-first.png"
+  click 840 191; sleep 0.4; shot tabs-second; say "a click on the second one" told 'Tab(1)'
 }
 search() {
   local l

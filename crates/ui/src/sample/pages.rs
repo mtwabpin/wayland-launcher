@@ -84,6 +84,11 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
                 )
             }
         }
+        // More of them than there is room for beside the title.
+        "tabs" => Page {
+            tabs: words(&["Look", "Search", "Wallpaper", "Calendar", "Plugins", "Private", "More", "Commands", "Aliases"]),
+            ..page("Nine tabs", 1, vec![card("about", "", 0, Body::Text(vec![Line::plain("The one that is chosen is always in view.")]))])
+        },
         // One with a value that isn't a number, one that is over, and a long one.
         "codes" => {
             let code = |id: &str, title: &str, about: &str, value: &str, left| Row {
