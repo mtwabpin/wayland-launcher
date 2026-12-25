@@ -146,6 +146,11 @@ secret() {
   wtype half; sleep 0.2; touch "$shots/files/toggle"; await 3 not mapped; touch "$shots/files/toggle"; await 3 mapped; sleep 0.4; shot secret-again
   wtype -k Tab; wtype -k Return; sleep 0.4; say "and a window that was hidden has forgotten it" test "$(grep -c '"key": Null' "$log")" = 2
   say "it is in no other line" test "$(grep -c xyzzy1 "$log")" = 1
+  # What the window tells the input method, on the wire.
+  listens() { grep -oE 'zwp_text_input_v3[@#][0-9]+\.(enable|disable)' "$log" | tail -1 | cut -d. -f2; }
+  local a b c; wire=1 start secret-wire; page secret; a=$(listens); wtype -k Tab; sleep 0.3; b=$(listens); wtype -M shift -k Tab -m shift; sleep 0.3; c=$(listens)
+  if [[ -z $a ]]; then echo "  skipped  input methods: this compositor has none"
+  else say "an input method hears nothing of it ($a, $b, $c)" test "$a $b $c" = "enable disable enable"; fi
 }
 screen() {
   start screen; page screen; shot screen
@@ -247,7 +252,7 @@ ours() {
 
 start() {
   stop
-  log="$shots/$1.log"; "$bin/launcher-ui" --seconds 40 --show --sample "$shots/files" > "$log" 2>&1 & pid=$!
+  log="$shots/$1.log"; WAYLAND_DEBUG=${wire:-0} "$bin/launcher-ui" --seconds 40 --show --sample "$shots/files" > "$log" 2>&1 & pid=$!
   await 10 mapped; sleep 0.5
 }
 stop() { if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; }
