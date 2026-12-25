@@ -175,7 +175,7 @@ inside() {
 
   # When the compositor is gone, that is an error for whoever started us, and not a crash. Everything is saved and cleaned up before.
   "$bin/launcher-ui" --seconds 20 --show --lose 4 2> "$shots/lost" & pid=$!; await 3 mapped; sleep 0.3
-  wtype 'echo kept' -k Return; sleep 0.3
+  wtype '$ echo kept' -k Return; sleep 0.3
   code=0; wait $pid || code=$?; say "an end of the connection ends it with an error" test $code = 1
   say "and says so" grep -q 'connection to the compositor has ended' "$shots/lost"
   say "and the log is kept" grep -rq 'echo kept' "$XDG_STATE_HOME"
