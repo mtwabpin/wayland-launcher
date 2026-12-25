@@ -1,8 +1,8 @@
 //! What a plugin may do belongs to this one plugin, and to what the user has seen.
 mod common;
-use common::{Launcher, folder, wait, worker, write};
+use common::{Launcher, folder, server, wait, worker, write};
 use launcher_core::{Event, PageEvent, Provider, Query, State};
-use launcher_plugins::testing::sql;
+use launcher_plugins::testing::{locked, sql};
 use launcher_plugins::{Http, Options, Plugins};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -388,6 +388,47 @@ fn a_plugin_that_another_session_forgot() {
     let e = two.run("dice");
     assert!(matches!(&e.state, State::Failed(why) if why.contains("needs your permission first")), "it ran: {e:?}");
     assert!(one.asks("dice") && two.asks("dice"));
+}
+
+/// In the second session a plugin stores without a pause, and each time everything it has is added up. In the first one the user can still switch
+/// it off, and other plugins can store something.
+#[test]
+fn a_greedy_plugin_leaves_others_their_turn() {
+    let one = Launcher::new(folder(), Http::default());
+    let greedy = "command('greedy', function() while true do pcall(store.set, 'one more', 1) end end)";
+    one.install("greedy", &command("greedy"), &[("main.lua", greedy)]);
+    one.install("modest", &command("modest"), &[("main.lua", "command('modest', function() store.set('one', 1) return 'done' end)")]);
+    one.text("plugin allow greedy");
+    one.text("plugin allow modest");
+    let many = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 48000)
+        INSERT INTO store SELECT 'greedy', printf('list/%012d', i), '1' FROM n";
+    sql(&one.dir.join("launcher/plugins.sqlite"), many);
+    let two = Launcher::new(one.dir.clone(), Http::default());
+    for _ in 0..4 {
+        for _ in 0..4 {
+            two.engine.submit("greedy").unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(one.text("modest"), "done");
+        one.text("plugin disable greedy");
+        one.text("plugin enable greedy");
+        two.text("plugin info greedy"); // Now it knows that, and the command is there again.
+    }
+}
+
+/// What is typed stays in memory, and what the web answers to it as well. So a search doesn't wait for a session that writes.
+#[test]
+fn a_search_while_another_session_writes() {
+    let l = Launcher::new(folder(), Http::with_server(server().0));
+    let toml = "[search]\nprefix = 's'\n[permissions]\ninternet = { hosts = ['a.example.org'], why = 'x' }\n";
+    let lua = "search(function(t) http.get('https://a.example.org/json', { query = { q = t }, cache = '30m' }) return { t } end)";
+    l.install("s", toml, &[("main.lua", lua)]);
+    l.text("plugin allow s");
+    l.search("s first"); // Now it has a worker.
+    let _locked = locked(&l.dir.join("launcher/plugins.sqlite"));
+    let start = Instant::now();
+    assert_eq!(l.search("s second").len(), 1);
+    assert!(start.elapsed() < Duration::from_secs(1), "it waited for {:?}", start.elapsed());
 }
 
 /// A yes to one thing is no yes to the rest of an update.

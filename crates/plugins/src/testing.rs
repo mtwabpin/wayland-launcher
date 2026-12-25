@@ -17,6 +17,13 @@ pub fn sql(file: &std::path::Path, what: &str) {
     rusqlite::Connection::open(file).unwrap().execute_batch(what).unwrap();
 }
 
+/// As long as this lives, nobody else can write to the database, as if a launcher in another session did so all the time.
+pub fn locked(file: &std::path::Path) -> impl Drop + use<> {
+    let db = rusqlite::Connection::open(file).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    db
+}
+
 /// Runs the test with this name again as a process of its own, because it changes the limits of its whole process. True in that process.
 pub fn alone(name: &str) -> bool {
     if std::env::var_os("ALONE").is_some() {

@@ -101,7 +101,18 @@ impl Db {
     /// All of this or, after an error, nothing. Nothing changes meanwhile: the same user can have a launcher in another session, and that one
     /// waits if this one `writes`.
     pub fn step<T>(&self, writes: bool, work: impl FnOnce(&Step) -> Result<T, String>) -> Result<T, String> {
+        self.step_after(|_| Ok(()), writes, work)
+    }
+    /// The same after a first `look` at something that takes longer. The launcher in the other session doesn't wait for that, or a plugin that
+    /// stores without a pause would leave it no turn. In this launcher nobody comes between the two.
+    pub fn step_after<T>(
+        &self,
+        look: impl FnOnce(&Step) -> Result<(), String>,
+        writes: bool,
+        work: impl FnOnce(&Step) -> Result<T, String>,
+    ) -> Result<T, String> {
         let mut db = self.lock();
+        look(&Step(&db))?;
         let kind = if writes { TransactionBehavior::Immediate } else { TransactionBehavior::Deferred };
         let step = db.transaction_with_behavior(kind).map_err(text)?;
         let done = work(&Step(&step))?;
@@ -207,19 +218,22 @@ impl Step<'_> {
         q.query_row([plugin, key], |r| r.get(0)).optional().map_err(text)
     }
 
-    pub fn set(&self, plugin: &str, key: &str, value: &Value) -> Result<(), String> {
-        let db = self.0;
-        let value = value.to_string();
-        let sql = "SELECT COALESCE(SUM(LENGTH(CAST(key AS BLOB)) + LENGTH(CAST(value AS BLOB)) + 64), 0) FROM store WHERE plugin = ?1 AND key <> ?2";
-        let used: i64 = db.prepare_cached(sql).and_then(|mut q| q.query_row([plugin, key], |r| r.get(0))).map_err(text)?;
-        if used as usize + key.len() + value.len() + 64 > STORE_LIMIT {
+    /// Is there room for `bytes` more, without what is saved under the key that it `replaces`? With many entries that takes milliseconds.
+    pub fn room(&self, plugin: &str, replaces: Option<&str>, bytes: usize) -> Result<(), String> {
+        let sql = "SELECT COALESCE(SUM(LENGTH(CAST(key AS BLOB)) + LENGTH(CAST(value AS BLOB)) + 64), 0) FROM store WHERE plugin = ?1 AND key IS NOT ?2";
+        let used: i64 = self.0.prepare_cached(sql).and_then(|mut q| q.query_row(params![plugin, replaces], |r| r.get(0))).map_err(text)?;
+        if used as usize + bytes + 64 > STORE_LIMIT {
             return Err(format!("this plugin's storage is full: it may keep {} MB", STORE_LIMIT >> 20));
         }
-        let mut q = db.prepare_cached("INSERT OR REPLACE INTO store VALUES (?1, ?2, ?3)").map_err(text)?;
-        q.execute([plugin, key, &value]).map_err(text).map(drop)
+        Ok(())
     }
-    /// Add to a list: the value gets a new key, "todo/000000000042", higher than all before it.
-    pub fn add(&self, plugin: &str, list: &str, value: &Value) -> Result<String, String> {
+    /// Ask first whether there is `room`.
+    pub fn set(&self, plugin: &str, key: &str, value: &str) -> Result<(), String> {
+        let mut q = self.0.prepare_cached("INSERT OR REPLACE INTO store VALUES (?1, ?2, ?3)").map_err(text)?;
+        q.execute([plugin, key, value]).map_err(text).map(drop)
+    }
+    /// Add to a list: the value gets a new key, "todo/000000000042", higher than all before it. Ask first whether there is `room`.
+    pub fn add(&self, plugin: &str, list: &str, value: &str) -> Result<String, String> {
         let db = self.0;
         let (from, to) = (format!("{list}/"), format!("{list}0")); // "0" comes right after "/".
         // Only keys like ours: after one that the plugin wrote itself the next could be there already.
@@ -332,31 +346,33 @@ mod tests {
         let whole = Db::open(None).unwrap();
         let locked = whole.lock();
         let db = Step(&locked);
-        db.set("a", "x", &json!({"n": 1})).unwrap();
+        db.set("a", "x", "{\"n\":1}").unwrap();
         assert_eq!(db.get("a", "x").unwrap().as_deref(), Some("{\"n\":1}"));
         assert_eq!(db.get("b", "x").unwrap(), None);
         for i in 1..=12 {
-            assert_eq!(db.add("a", "todo", &json!(i)).unwrap(), format!("todo/{i:012}"));
+            assert_eq!(db.add("a", "todo", &i.to_string()).unwrap(), format!("todo/{i:012}"));
         }
-        db.set("a", "todos", &json!("not in the list")).unwrap();
+        db.set("a", "todos", "\"not in the list\"").unwrap();
         let all = db.all("a", "todo/").unwrap();
         assert_eq!(all.iter().map(|(_, v)| v.parse::<i64>().unwrap()).collect::<Vec<_>>(), (1..=12).collect::<Vec<_>>());
         for (key, next) in
             [("odd/9", "odd/000000000001"), ("odd/18446744073709551615", "odd/000000000002"), ("odd/abcdefghijkl", "odd/000000000003")]
         {
-            db.set("a", key, &json!(0)).unwrap();
-            assert_eq!(db.add("a", "odd", &json!(1)).unwrap(), next);
+            db.set("a", key, "0").unwrap();
+            assert_eq!(db.add("a", "odd", "1").unwrap(), next);
         }
-        db.set("a", "odd/999999999999", &json!(0)).unwrap();
-        assert!(db.add("a", "odd", &json!(1)).unwrap_err().contains("no number left"));
+        db.set("a", "odd/999999999999", "0").unwrap();
+        assert!(db.add("a", "odd", "1").unwrap_err().contains("no number left"));
         assert!(db.remove("a", "todo/000000000012").unwrap() && !db.remove("b", "x").unwrap());
 
         // Full, but only for this plugin. Replacing a value doesn't count twice.
-        let big = json!("x".repeat(STORE_LIMIT - 5000));
+        let big = "x".repeat(STORE_LIMIT - 5000);
+        assert!(db.room("a", Some("big"), big.len()).is_ok());
         db.set("a", "big", &big).unwrap();
-        db.set("a", "big", &big).unwrap();
-        assert!(db.set("a", "more", &json!("y".repeat(5000))).unwrap_err().contains("full"));
-        db.set("b", "more", &json!("y".repeat(5000))).unwrap();
+        assert!(db.room("a", Some("big"), big.len()).is_ok() && db.room("a", None, big.len()).is_err());
+        assert!(db.room("a", Some("more"), 5000).unwrap_err().contains("full"));
+        assert!(db.room("b", Some("more"), 5000).is_ok());
+        db.set("b", "more", "1").unwrap();
         drop(locked);
         whole.forget("a").unwrap();
         let left = |plugin: &str| whole.step(false, |db| db.all(plugin, "")).unwrap().len();
@@ -369,7 +385,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("one-list-{}", std::process::id()));
         let open = || Db::open(Some(&dir.join("plugins.sqlite"))).unwrap();
         let (one, two) = (open(), open());
-        let add = |db: &Db| (0..200).for_each(|i| drop(db.step(true, |db| db.add("a", "todo", &json!(i))).unwrap()));
+        let add = |db: &Db| (0..200).for_each(|i| drop(db.step(true, |db| db.add("a", "todo", &i.to_string())).unwrap()));
         std::thread::scope(|s| {
             s.spawn(|| add(&one));
             s.spawn(|| add(&two));

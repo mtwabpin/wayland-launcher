@@ -572,13 +572,23 @@ impl Host {
     /// Something that a plugin stores (`writes`) or reads. Not when it is no longer in the list, or was forgotten in another session: the next
     /// one with its id would find it, or it would read what that one has stored.
     pub fn keep<T>(&self, plugin: &Plugin, writes: bool, work: impl FnOnce(&Step) -> Result<T, String>) -> Result<T, String> {
+        self.keep_after(plugin, |_| Ok(()), writes, work)
+    }
+    /// With a first `look`, see `Db::step_after`.
+    pub fn keep_after<T>(
+        &self,
+        plugin: &Plugin,
+        look: impl FnOnce(&Step) -> Result<(), String>,
+        writes: bool,
+        work: impl FnOnce(&Step) -> Result<T, String>,
+    ) -> Result<T, String> {
         let gone = || Err(format!("{} isn't there any more", plugin.name()));
         // `forget` takes the plugin out of the list before it deletes anything, and waits for this lock.
         let all = self.plugins.read().unwrap();
         if all.get(&plugin.id).is_none_or(|p| !std::ptr::eq(Arc::as_ptr(p), plugin)) {
             return gone();
         }
-        self.db.step(writes, |db| match belongs(db.choice(&plugin.id)?, &plugin.place, &plugin.stamp).agreed {
+        self.db.step_after(look, writes, |db| match belongs(db.choice(&plugin.id)?, &plugin.place, &plugin.stamp).agreed {
             Some(_) => work(db),
             None => gone(),
         })
@@ -895,7 +905,7 @@ mod tests {
     fn what_an_old_run_stores_and_reads() {
         let (dir, one, two) = two("old-run");
         let old = bank(&two);
-        let set = |host: &Host, p: &Plugin, value: i32| host.keep(p, true, |db| db.set("bank", "key", &value.into()));
+        let set = |host: &Host, p: &Plugin, value: i32| host.keep(p, true, |db| db.set("bank", "key", &value.to_string()));
         let get = |host: &Host, p: &Plugin| host.keep(p, false, |db| db.get("bank", "key"));
         set(&two, &old, 1).unwrap();
         assert_eq!(get(&two, &old), Ok(Some("1".into())));

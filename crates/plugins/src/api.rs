@@ -1,4 +1,5 @@
 //! Answers what a plugin asks. The names are in `names`; every permission is checked here, each time.
+use crate::db::Step;
 use crate::run::{Run, Stop};
 use crate::values::{Args, any_text, block, list, object, tone};
 use crate::{exec, files, http, manifest, page, time};
@@ -160,15 +161,21 @@ fn stored(run: &Run, a: &Args) -> Json {
 
 fn store(run: &mut Run, a: &Args) -> Answer {
     let (id, key) = (run.plugin.id.as_str(), |what| key(a, what));
-    run.host.keep(&run.plugin, a.name != "store.keys", |db| match a.name {
-        "store.set" => match a.get(1) {
+    let value = a.get(1).map(Value::to_string);
+    let room = |db: &Step| match (a.name, &value) {
+        ("store.set", Some(v)) => key("key").and_then(|key| db.room(id, Some(&key), key.len() + v.len())),
+        ("store.add", Some(v)) => db.room(id, None, key("list")?.len() + "/000000000000".len() + v.len()),
+        _ => Ok(()),
+    };
+    run.host.keep_after(&run.plugin, room, a.name != "store.keys", |db| match a.name {
+        "store.set" => match &value {
             Some(v) => db.set(id, &key("key")?, v).map(|_| Value::Null),
             None => db.remove(id, &key("key")?).map(|_| Value::Null),
         },
         "store.remove" => db.remove(id, &key("key")?).map(Value::from),
         "store.keys" => db.keys(id, &key("start")?).map(|all| all.into_iter().map(Value::from).collect()),
         "store.add" => {
-            let value = a.get(1).ok_or("store.add: there is no value")?;
+            let value = value.as_deref().ok_or("store.add: there is no value")?;
             db.add(id, &key("list")?, value).map(Value::from)
         }
         _ => Err(format!("there is no function {}", clean(a.name))),
@@ -287,7 +294,8 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
             // The address can hold what the user typed.
             if age.is_some() && ok {
                 let disk = !run.private && !run.typing;
-                let _ = run.host.keep(&run.plugin, true, |db| {
+                // In memory it is only for this launcher, so the one in the other session needn't wait.
+                let _ = run.host.keep(&run.plugin, disk, |db| {
                     db.cache(&run.plugin.id, &key, &v.to_string(), disk);
                     Ok(())
                 });
