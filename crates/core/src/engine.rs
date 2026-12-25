@@ -6,7 +6,7 @@ use crate::store::Store;
 use crate::turn::Turn;
 use crate::{Action, Item, parse};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -79,6 +79,8 @@ struct Commands {
 
 pub(crate) struct Shared {
     pub events: async_channel::Sender<Event>,
+    /// See `Engine::unseen`.
+    pub unseen: Arc<AtomicUsize>,
     pub store: Arc<dyn Store>,
     config: Mutex<Arc<crate::config::Config>>,
     results: Mutex<Results>,
@@ -148,6 +150,7 @@ impl Engine {
         let last = store.last_id();
         let shared = Arc::new(Shared {
             events,
+            unseen: Arc::default(),
             store,
             config: Mutex::new(Arc::new(config)),
             results: Mutex::default(),
@@ -545,6 +548,11 @@ impl Engine {
 
     // ---------- everything else ----------
 
+    /// For a window that puts events into a queue of its own: it keeps the number of those that wait there in this counter. While there are
+    /// many, here or in the channel, the output of commands is held back and put together, or it would fill the memory when the window hangs.
+    pub fn unseen(&self) -> Arc<AtomicUsize> {
+        self.shared.unseen.clone()
+    }
     pub fn commands(&self) -> Vec<CommandInfo> {
         self.commands.lock().unwrap().all.clone()
     }

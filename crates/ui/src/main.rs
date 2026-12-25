@@ -231,7 +231,7 @@ fn main() {
 /// Looks at the events on a thread of its own before the window gets them, so that a busy window can't delay taking the keyboard.
 /// Toggle becomes Show or Hide on the way, and Reveal becomes Show.
 fn on_time(events: async_channel::Receiver<Event>, engine: Arc<Engine>, wanted: Arc<AtomicBool>, keys: Option<Keys>, icons: Icons) -> queue::Receiver {
-    let (to, out) = queue::new();
+    let (to, out) = queue::new(engine.unseen());
     std::thread::spawn(move || {
         while let Ok(event) = events.recv_blocking() {
             if let Event::Ready(done) = event {

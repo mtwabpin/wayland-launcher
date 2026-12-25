@@ -1,24 +1,39 @@
 //! What the window hasn't read yet. Of the news for a page only the newest counts: a plugin that is quicker than the window would fill the
-//! memory otherwise.
+//! memory otherwise. The output of commands is held back by the engine, which gets to know how much waits here.
 use launcher_core::Event;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-type Waiting = Arc<Mutex<VecDeque<Event>>>;
+struct Waiting {
+    events: Mutex<VecDeque<Event>>,
+    /// How many there are, for `Engine::unseen`.
+    count: Arc<AtomicUsize>,
+}
 
-pub struct Sender(Waiting, async_channel::Sender<()>);
-pub struct Receiver(Waiting, async_channel::Receiver<()>);
+pub struct Sender(Arc<Waiting>, async_channel::Sender<()>);
+pub struct Receiver(Arc<Waiting>, async_channel::Receiver<()>);
 
-pub fn new() -> (Sender, Receiver) {
-    let waiting = Waiting::default();
+pub fn new(count: Arc<AtomicUsize>) -> (Sender, Receiver) {
+    let waiting = Arc::new(Waiting { events: Mutex::default(), count });
     let (to, news) = async_channel::bounded(1);
     (Sender(waiting.clone(), to), Receiver(waiting, news))
+}
+
+impl Waiting {
+    fn change<T>(&self, how: impl FnOnce(&mut VecDeque<Event>) -> T) -> T {
+        let mut events = self.events.lock().unwrap();
+        let result = how(&mut events);
+        // While the lock is held, or an older number could replace a newer one.
+        self.count.store(events.len(), Ordering::Relaxed);
+        result
+    }
 }
 
 impl Sender {
     /// False when the window is gone.
     pub fn send(&self, event: Event) -> bool {
-        put(&mut self.0.lock().unwrap(), event);
+        self.0.change(|waiting| put(waiting, event));
         let _ = self.1.try_send(()); // When it is full, the window has been told already.
         !self.1.is_closed()
     }
@@ -37,7 +52,7 @@ impl Receiver {
         }
     }
     pub fn now(&self) -> Option<Event> {
-        self.0.lock().unwrap().pop_front()
+        self.0.change(VecDeque::pop_front)
     }
 }
 
@@ -84,8 +99,11 @@ fn put(waiting: &mut VecDeque<Event>, event: Event) {
 #[cfg(test)]
 mod tests {
     use super::put;
-    use launcher_core::Event;
+    use crate::icons::Icons;
     use launcher_core::page::{Body, Card, Page};
+    use launcher_core::{Block, Engine, Event, Line, Source, engine::MAX_LINES, store::Memory};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
     use std::{collections::VecDeque, sync::Arc};
 
     fn card(id: &str, text: &str) -> Card {
@@ -132,5 +150,44 @@ mod tests {
         assert_eq!(left([news("a", "x", "1"), news("a", "y", "1"), page(&[("x", "2")])]), ["a page x=2"], "the page is newer");
         assert_eq!(left([news("a", "x", "1"), close(), news("a", "x", "2")]), ["a x=1", "close", "a x=2"]);
         assert_eq!(left([page(&[("x", "1")]), close(), page(&[("x", "2")])]), ["a page x=1", "close", "a page x=2"]);
+    }
+
+    /// `$ yes` while the window's thread hangs, through everything that lies between the command and the window.
+    #[test]
+    fn a_window_that_hangs_holds_back_fast_output() {
+        let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
+        let queue = crate::on_time(events, engine.clone(), Arc::default(), None, Icons::new().0);
+        let out = engine.entry("yes", Source::User);
+        let block = out.block(Block::Output(vec![]));
+        let numbered = |from: usize, to: usize| (from..to).map(|i| Line::plain(&i.to_string())).collect::<Vec<_>>();
+        let (start, mut next) = (Instant::now(), 0);
+        while start.elapsed() < Duration::from_secs(2) {
+            out.append(block, numbered(next, next + 100));
+            next += 100;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let waiting: Vec<Event> = std::iter::from_fn(|| queue.now()).collect();
+        assert!(waiting.len() < 70, "{} events wait", waiting.len());
+
+        // It goes on, and shows the end of the output without a gap.
+        let mut shown: Vec<Line> = vec![];
+        let mut waiting = waiting.into_iter();
+        let end = Instant::now() + Duration::from_secs(10);
+        while shown.last().is_none_or(|l| l.text() != (next - 1).to_string()) {
+            assert!(Instant::now() < end, "the last line doesn't come");
+            match waiting.next().or_else(|| queue.now()) {
+                None => std::thread::sleep(Duration::from_millis(1)),
+                Some(Event::Entry(e)) => shown = if let Some(Block::Output(l)) = e.blocks.first() { l.clone() } else { vec![] },
+                Some(Event::Lines { lines, dropped, replaced, .. }) => {
+                    shown.truncate(shown.len() - replaced);
+                    shown.extend(lines);
+                    shown.drain(..dropped);
+                }
+                Some(other) => panic!("{other:?}"),
+            }
+        }
+        assert!(shown.len() >= MAX_LINES.min(next), "{} lines", shown.len());
+        assert!(shown == numbered(next - shown.len(), next));
+        assert_eq!(engine.unseen().load(Ordering::Relaxed), 0);
     }
 }

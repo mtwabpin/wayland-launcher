@@ -168,7 +168,7 @@ impl Running {
     }
 
     fn flush(&self, inner: &mut Inner) {
-        if self.shared.events.len() >= BUSY {
+        if self.shared.events.len() + self.shared.unseen.load(Ordering::Relaxed) >= BUSY {
             return;
         }
         if std::mem::take(&mut inner.whole) {
