@@ -303,6 +303,34 @@ fn searches_the_web_last_and_only_when_asked() {
     assert_eq!(opened(), "https://duckduckgo.com/?q=%22two%20words%22%20more");
     engine.submit("gs");
     assert_eq!(opened(), "https://duckduckgo.com/?q=git%20status");
+    // The searches with a name: those that come with the launcher, and the user's own.
+    let own = [("gh", "https://a.example/?q=%s"), ("wiki", "https://b.example/%s"), ("open", "https://never.example/%s")];
+    let searches = own.map(|(name, address)| (name.to_string(), address.to_string())).into();
+    engine.set_config(Config { searches, commands_off: vec!["apps".into()], ..Config::default() });
+    let about = |name: &str| engine.commands().into_iter().find(|c| c.name == name).map(|c| c.about);
+    assert_eq!((about("gh").as_deref(), about("yt"), about("apps")), (Some("Search a.example in your browser"), None, None));
+    assert!(about("open").unwrap().contains("Open an app"), "a search can't take the name of a command");
+    engine.submit("gh a & b");
+    assert_eq!(opened(), "https://a.example/?q=a%20%26%20b");
+    // Typed is not sent: no row for it while it is only typed, and nothing without words, or by somebody else than the user.
+    assert!(!list("wiki cats").contains(&"web".into()));
+    for (line, source, part) in [
+        ("wiki", launcher_core::Source::User, "hat to search for: wiki"),
+        ("wiki cats", launcher_core::Source::Timer, "not a plugin"),
+        ("open https://a.example/?q=cats", launcher_core::Source::Timer, "not a plugin"),
+        ("web cats", launcher_core::Source::Plugin { id: "x".into(), why: String::new() }, "not a plugin"),
+    ] {
+        let id = engine.submit_from(line, source).unwrap();
+        let end = loop {
+            if let launcher_core::Event::Entry(e) = events.recv_blocking().unwrap()
+                && e.id == id
+                && e.state != launcher_core::State::Running
+            {
+                break e;
+            }
+        };
+        assert!(matches!(&end.state, launcher_core::State::Failed(e) if e.contains(part)) && !out.exists(), "{end:?}");
+    }
     // Switched off.
     engine.set_config(Config { web_search: String::new(), ..Config::default() });
     assert_eq!(list("what's new?"), Vec::<String>::new());
@@ -741,6 +769,50 @@ fn commands_change_what_is_shown() {
             && bad("open file:///etc/passwd").contains("Only http")
             && bad("open https://a.example").contains("no browser")
     );
+}
+
+/// `info` and `open` never mean different apps, and everything it shows works as it is.
+#[test]
+fn info_is_about_the_app_that_opens() {
+    let t = Folder::new("details");
+    let out = witness(&t, "bin/web");
+    entry(
+        &t,
+        "one/applications/browser.desktop",
+        "Web",
+        "Exec=web --name %c %U\nGenericName=Browser\nComment=Reads pages\nStartupWMClass=Navigator\nActions=new;\n[Desktop Action new]\nName=New window\nExec=web --new",
+    );
+    entry(&t, "one/applications/odd && \"id\".desktop", "Web", "Exec=gone\nTerminal=true");
+    entry(&t, "one/applications/mail.desktop", "Mail", "Exec=web");
+    let apps = apps(&t);
+    // Asked before anything is loaded.
+    let web = apps.details(" web ").unwrap_err();
+    assert!(web.contains("several apps called web") && web.contains("browser.desktop"), "{web}");
+    let web = apps.details("browser.desktop").unwrap();
+    assert_eq!((web.id.as_str(), web.title.as_str(), web.about.as_str()), ("browser.desktop", "Web", "Browser"));
+    assert_eq!((web.command, web.window.as_str(), web.terminal), (["web", "--name", "Web"].map(String::from).into(), "Navigator", false));
+    assert_eq!((web.program, web.file), (Some(t.path("bin/web")), t.path("one/applications/browser.desktop")));
+    assert_eq!(web.items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Web", "New window"]);
+    assert!(web.items[0].id != web.items[1].id && web.items.iter().all(|i| i.provider == ID));
+
+    // What the menu runs, for a name that isn't one word.
+    let all = apps.search(&Query::new("web"));
+    let odd = all.iter().find(|i| i.id.starts_with("odd")).unwrap();
+    let (name, action) = odd.more.last().unwrap();
+    assert_eq!((name.as_str(), action), ("Info", &Action::Run(r#"info "odd && \"id\".desktop""#.into())));
+    let odd = apps.details("odd && \"id\".desktop").unwrap();
+    assert_eq!((odd.program, odd.terminal, odd.about.as_str()), (None, true, ""));
+
+    // Hidden ones only by their exact name, as with `open`.
+    apps.0.change(|m| drop(m.hidden.insert("mail.desktop".into()))).unwrap();
+    assert_eq!(apps.details("mail").unwrap().id, "mail.desktop");
+    assert!(apps.details("mai").unwrap_err().contains("no app fits"));
+    assert!(apps.details("  ").unwrap_err().contains("name an app"));
+
+    let Action::Activate(data) = &web.items[1].action else { panic!() };
+    apps.activate(data, &Activation::default()).unwrap();
+    assert!(wait(&out).contains("arg:--new"));
+    settle(&apps);
 }
 
 /// Reads the real folders of this machine, changes nothing and starts nothing: `cargo test -p launcher-apps real -- --ignored --nocapture`

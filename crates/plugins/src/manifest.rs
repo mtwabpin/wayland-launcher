@@ -2,11 +2,16 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ops::Range;
+use std::sync::Arc;
 use toml::Spanned;
 
 /// Events a plugin can listen to with `events = ["opened"]` and `on("opened", ...)`.
-pub const EVENTS: &[(&str, &str)] =
-    &[("start", "the launcher has started"), ("opened", "the window opens"), ("closed", "the window is hidden")];
+pub const EVENTS: &[(&str, &str)] = &[
+    ("start", "the launcher has started"),
+    ("opened", "the window opens"),
+    ("closed", "the window is hidden"),
+    ("changed", "another plugin changed its lists"),
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -21,6 +26,8 @@ pub struct Manifest {
     pub events: Vec<String>,
     pub settings: Vec<Setting>,
     pub permissions: Permissions,
+    /// It is a shared plugin of Kolahal, without a plugin.toml. See `kolahal.rs`.
+    pub kolahal: Option<Arc<crate::kolahal::Header>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -108,6 +115,26 @@ pub struct Permissions {
     pub files: Option<Files>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exec: Option<Exec>,
+    /// Starts commands of the launcher.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<Plain>,
+    /// The user's todos, notes and so on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lists: Option<Plain>,
+    /// Comes from `[[secret]]`, not from `[permissions]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<Key>,
+}
+
+/// A key for a service on the web, which only the user types.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Key {
+    pub name: String,
+    #[serde(default)]
+    pub about: String,
+    /// The only host that gets it. "*": the user says which one.
+    pub host: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -162,6 +189,8 @@ struct Raw {
     events: Vec<Spanned<String>>,
     #[serde(default)]
     setting: Vec<Spanned<RawSetting>>,
+    #[serde(default)]
+    secret: Vec<Spanned<Key>>,
     permissions: Option<Spanned<Permissions>>,
 }
 
@@ -204,7 +233,7 @@ pub fn duration(s: &str) -> Option<u64> {
     number.parse::<u64>().ok()?.checked_mul(unit).filter(|s| *s <= 366 * 86400)
 }
 
-fn time_of_day(s: &str) -> Option<u32> {
+pub fn time_of_day(s: &str) -> Option<u32> {
     let (h, m) = s.split_once(':')?;
     let part = |s: &str, max: u32| (s.len() == 2).then(|| s.parse::<u32>().ok()).flatten().filter(|n| *n <= max);
     Some(part(h, 23)? * 60 + part(m, 59)?)
@@ -212,7 +241,7 @@ fn time_of_day(s: &str) -> Option<u32> {
 
 /// "api.example.org", "*.example.org" for everything below it, or "*" for all websites. Whole countries, addresses and this computer
 /// are out.
-fn is_host_rule(rule: &str) -> bool {
+pub fn is_host_rule(rule: &str) -> bool {
     if rule == "*" {
         return true;
     }
@@ -230,6 +259,11 @@ fn is_host_rule(rule: &str) -> bool {
         && labels.iter().all(|l| label(l))
         && last.chars().any(|c| c.is_ascii_lowercase())
         && !["local", "localhost", "internal", "lan", "home", "arpa"].contains(&last)
+}
+
+/// Is this one host among those of these rules?
+pub fn covers(rules: &[String], host: &str) -> bool {
+    rules.iter().any(|r| r == host || r.strip_prefix('*').is_some_and(|end| host.len() > end.len() && host.ends_with(end)))
 }
 
 struct Reader<'a>(&'a str);
@@ -352,7 +386,36 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     if permissions.search.is_some() {
         return Err(r.error(span, "there is no permission “search”. Write its reason into [search]: why = \"Finds your notes\""));
     }
+    if !permissions.secrets.is_empty() {
+        return Err(r.error(span, "keys aren't in [permissions]. Write each one as [[secret]] with name, about and host"));
+    }
     check_permissions(&r, span, &mut permissions)?;
+    for k in raw.secret {
+        let (at, mut k) = (k.span(), k.into_inner());
+        let fine = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+        if k.name.is_empty() || k.name.len() > 40 || !k.name.chars().all(fine) || permissions.secrets.iter().any(|o| o.name == k.name) {
+            return Err(r.inside(at, &k.name, "each secret needs a name of its own, with letters, digits, _ and -"));
+        }
+        k.about = launcher_core::entry::clean(&k.about);
+        if k.about.trim().is_empty() || k.about.chars().count() > 200 {
+            return Err(r.error(at, "each secret needs about = \"...\", which says where the user gets it"));
+        }
+        let hosts = permissions.internet.as_ref().map(|i| i.hosts.as_slice()).unwrap_or_default();
+        if k.host != "*" && (k.host.starts_with('*') || !is_host_rule(&k.host)) {
+            return Err(r.inside(
+                at,
+                &k.host,
+                format!("“{}” isn't one host. Write “api.example.org”, or “*” if the user names it", k.host),
+            ));
+        }
+        if !(hosts.iter().any(|h| *h == k.host) || k.host != "*" && covers(hosts, &k.host)) {
+            return Err(r.inside(at, &k.host, format!("“{}” isn't among the hosts of [permissions.internet]", k.host)));
+        }
+        permissions.secrets.push(k);
+        if permissions.secrets.len() > 10 {
+            return Err(r.error(at, "a plugin can have 10 secrets at most"));
+        }
+    }
     if let Some(s) = &raw.search {
         let (at, s) = (s.span(), s.get_ref());
         if !s.prefix.is_empty() && !is_word(&s.prefix) {
@@ -380,6 +443,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         events: raw.events.into_iter().map(Spanned::into_inner).collect(),
         settings,
         permissions,
+        kolahal: None,
     })
 }
 
@@ -391,6 +455,8 @@ fn check_permissions(r: &Reader, at: Range<usize>, p: &mut Permissions) -> Resul
         p.open.as_mut().map(|p| &mut p.why),
         p.files.as_mut().map(|p| &mut p.why),
         p.exec.as_mut().map(|p| &mut p.why),
+        p.commands.as_mut().map(|p| &mut p.why),
+        p.lists.as_mut().map(|p| &mut p.why),
     ];
     for why in reasons.into_iter().flatten() {
         let clean = launcher_core::entry::clean(why);
@@ -496,6 +562,39 @@ why = "Gets the forecast"
             let e = parse(&WEATHER.replacen(from, to, 1)).unwrap_err();
             assert!(e.starts_with(&format!("plugin.toml, line {line}: ")) && e.contains(words), "{to}: {e}");
         }
+    }
+
+    #[test]
+    fn keys() {
+        let with = |key: &str| parse(&format!("{WEATHER}\n[[secret]]\n{key}"));
+        let m = with("name = \"api-key\"\nabout = \"From \\u001b[1myour account\"\nhost = \"a.example.org\"").unwrap();
+        assert_eq!((m.permissions.secrets.len(), m.permissions.secrets[0].about.as_str()), (1, "From [1myour account"));
+        let good = "name = \"k\"\nabout = \"x\"\nhost = \"a.example.org\"";
+        for (from, to, line, words) in [
+            ("\"k\"", "\"k y\"", 30, "a name of its own"),
+            ("\"k\"", "\"site k\"", 30, "a name of its own"),
+            ("\"x\"", "\" \"", 29, "says where"),
+            ("a.example.org", "*.example.org", 32, "one host"),
+            ("a.example.org", "https://a.example.org", 32, "one host"),
+            ("a.example.org", "10.0.0.1", 32, "one host"),
+            ("a.example.org", "example.org", 32, "isn't among the hosts"),
+            ("a.example.org", "aexample.org", 32, "isn't among the hosts"),
+            ("a.example.org", "*", 32, "isn't among the hosts"),
+            ("host", "hosts", 32, "“hosts” isn't known here"),
+        ] {
+            let e = with(&good.replacen(from, to, 1)).unwrap_err();
+            assert!(e.starts_with(&format!("plugin.toml, line {line}: ")) && e.contains(words), "{to}: {e}");
+        }
+        assert!(with(&format!("{good}\n[[secret]]\n{good}")).unwrap_err().contains("a name of its own"));
+        let many: String = (0..11).map(|i| format!("{}\n[[secret]]\n", good.replace("\"k\"", &format!("\"k{i}\"")))).collect();
+        assert!(with(many.trim_end_matches("[[secret]]\n")).unwrap_err().contains("10 secrets at most"));
+        assert!(
+            parse(&WEATHER.replace(
+                "[permissions.internet]",
+                "[permissions]\nsecrets = [{ name = \"k\", about = \"x\", host = \"*\" }]\n[permissions.internet]"
+            ))
+            .is_err()
+        );
     }
 
     /// Cut and garbled manifests give an error, never a panic.

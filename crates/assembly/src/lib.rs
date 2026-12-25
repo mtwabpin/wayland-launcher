@@ -44,16 +44,18 @@ pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::
     let commands = Commands::default();
     let config = commands.config();
     let apps = Arc::new(launcher_apps::Apps::new());
+    let all_apps = apps.clone();
     let mut providers: Vec<Arc<dyn Provider>> = vec![Arc::new(commands), Arc::new(launcher_tools::Tools::default()), apps.clone()];
     providers.extend(launcher_desktop::providers(Box::new(move |id| apps.of_window(id))));
     providers.push(Arc::new(launcher_files::Files::default()));
     providers.push(Arc::new(launcher_shader::Shaders::default()));
     let secrets = launcher_secrets::keyring();
+    providers.push(Arc::new(launcher_core::Find::default()));
     providers.push(Arc::new(launcher_calendar::Agenda::default()));
     providers.push(Arc::new(launcher_backup::Backup::default()));
     providers.push(Arc::new(launcher_codes::Codes::new(secrets.clone())));
     providers.push(Arc::new(launcher_assistant::Assistant::new(secrets.clone())));
-    providers.push(Arc::new(launcher_system::System::default()));
+    providers.push(Arc::new(launcher_system::System::new(Box::new(move |app| all_apps.details(app)))));
     // Last, so that no plugin can take the name of a command of our own.
     // With `plugins = false` it reads and starts nothing, until the setting changes.
     let plugins =

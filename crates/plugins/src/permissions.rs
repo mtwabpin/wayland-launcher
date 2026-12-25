@@ -1,5 +1,5 @@
 //! What a plugin may do: what it asks for in plugin.toml, and what the user agreed to.
-use crate::manifest::Permissions;
+use crate::manifest::{Key, Permissions};
 use crate::{db::Choice, exec};
 
 /// One permission, in words.
@@ -23,19 +23,31 @@ impl Want {
     }
 }
 
-pub const IDS: [&str; 7] = ["internet", "search", "notify", "copy", "open", "files", "exec"];
+pub const IDS: [&str; 10] = ["internet", "secrets", "search", "notify", "copy", "open", "commands", "lists", "files", "exec"];
 
 impl Permissions {
     pub fn wants(&self) -> Vec<Want> {
         let mut all = vec![];
         let mut add = |id, title, detail: String, why: &str, warning| all.push(Want { id, title, detail, why: why.into(), warning });
         if let Some(p) = &self.internet {
+            // An update can ask for the internet long after the user agreed to the lists.
+            let lists = "It also reads your todos, notes and calendars, and could send them away.";
             if p.hosts.iter().any(|h| h == "*") {
                 let warning = "It could also send what it knows to any website: what you type into it, and what it stores. It can't reach computers in your own network.";
-                add("internet", "Internet", "Any website".into(), &p.why, Some(warning.into()));
+                let warning = if self.lists.is_some() { format!("{warning} {lists}") } else { warning.into() };
+                add("internet", "Internet", "Any website".into(), &p.why, Some(warning));
             } else {
-                add("internet", "Internet", format!("Only {}", p.hosts.join(", ")), &p.why, None);
+                add("internet", "Internet", format!("Only {}", p.hosts.join(", ")), &p.why, self.lists.is_some().then(|| lists.into()));
             }
+        }
+        if !self.secrets.is_empty() {
+            let one = |k: &Key| match k.host.as_str() {
+                "*" => format!("“{}” for a website that you name ({})", k.name, k.about),
+                host => format!("“{}” for {host} ({})", k.name, k.about),
+            };
+            let all: Vec<String> = self.secrets.iter().map(one).collect();
+            let detail = format!("Uses keys that you type, without seeing them. Each goes only to its website: {}", all.join(", "));
+            add("secrets", "Keys", detail, "", None);
         }
         if let Some(p) = &self.search {
             let detail = match p.prefix.as_str() {
@@ -52,6 +64,26 @@ impl Permissions {
         }
         if let Some(p) = &self.open {
             add("open", "Links", "Opens web pages in your browser".into(), &p.why, None);
+        }
+        if let Some(p) = &self.commands {
+            let detail =
+                "Starts harmless commands of the launcher, such as volume or pause, right after you did something with this plugin";
+            add("commands", "Commands", detail.into(), &p.why, None);
+        }
+        if let Some(p) = &self.lists {
+            let detail = "Reads your todos, notes, reminders, calendars and unread articles, adds to the first three, and ticks todos";
+            let out = [
+                ("the internet", self.internet.is_some()),
+                ("your browser", self.open.is_some()),
+                ("programs", self.exec.is_some()),
+                ("writing files", self.writes()),
+            ];
+            let out: Vec<&str> = out.iter().filter(|o| o.1).map(|o| o.0).collect();
+            let warning = match out.is_empty() {
+                true => "All of this is private. This plugin asks for nothing that could send it away".into(),
+                false => format!("All of this is private, and this plugin could send it away: it also asks for {}", out.join(" and ")),
+            };
+            add("lists", "Your lists", detail.into(), &p.why, Some(warning));
         }
         if let Some(p) = &self.files {
             let detail =
@@ -81,6 +113,9 @@ impl Permissions {
             }
         };
         add("internet", self.internet.as_ref().is_some_and(|p| new(&p.hosts, old.internet.as_ref().map(|o| &o.hosts))));
+        // For another host too: the user gave the key for the old one.
+        let known = |k: &Key| old.secrets.iter().any(|o| (&o.name, &o.host) == (&k.name, &k.host));
+        add("secrets", !self.secrets.iter().all(known));
         // Another word is new, because it can be one that something else uses.
         add(
             "search",
@@ -89,6 +124,8 @@ impl Permissions {
         add("notify", self.notify.is_some() && old.notify.is_none());
         add("copy", self.copy.is_some() && old.copy.is_none());
         add("open", self.open.is_some() && old.open.is_none());
+        add("commands", self.commands.is_some() && old.commands.is_none());
+        add("lists", self.lists.is_some() && old.lists.is_none());
         add("files", self.files.as_ref().is_some_and(|p| old.files.as_ref().is_none_or(|o| p.write && !o.write)));
         add("exec", self.exec.as_ref().is_some_and(|p| new(&p.programs, old.exec.as_ref().map(|o| &o.programs))));
         all
@@ -107,6 +144,10 @@ impl Permissions {
     pub fn asked(&self, id: &str) -> Result<(), String> {
         let asked = match id {
             "internet" => self.internet.is_some(),
+            "secrets" if self.secrets.is_empty() => return Err("not allowed: plugin.toml has no [[secret]]".into()),
+            "secrets" => true,
+            "commands" => self.commands.is_some(),
+            "lists" => self.lists.is_some(),
             "search" => self.search.is_some(),
             "notify" => self.notify.is_some(),
             "copy" => self.copy.is_some(),
@@ -153,6 +194,18 @@ mod tests {
             ..Permissions::default()
         };
         assert_eq!(more.more_than(&old), ["internet", "notify", "files", "exec"]);
+
+        // A key for another website is a new one, and so is every permission for the first time.
+        let key = |host: &str| Permissions {
+            secrets: vec![Key { name: "k".into(), about: "x".into(), host: host.into() }],
+            commands: Some(Plain { why: "x".into() }),
+            lists: Some(Plain { why: "x".into() }),
+            ..Permissions::default()
+        };
+        assert_eq!(key("a.org").more_than(&old), ["secrets", "commands", "lists"]);
+        assert_eq!(key("b.org").more_than(&key("a.org")), ["secrets"]);
+        assert_eq!(key("*").more_than(&key("a.org")), ["secrets"]);
+        assert!(key("a.org").more_than(&key("a.org")).is_empty());
 
         let mut choice =
             Choice { on: true, agreed: Some(old.clone()), allowed: IDS.iter().map(|i| i.to_string()).collect(), ..Choice::default() };

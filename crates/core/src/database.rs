@@ -1,8 +1,11 @@
 //! The log on disk, in SQLite. One thread does the work. Others wait for it only to read old entries, and at the end until all is saved.
 //! A damaged file is put aside under another name, and a new log begins empty: what was saved before is only in that other file.
 //! What can't be written, because the disk is full for example, waits in memory and is tried again.
-use crate::{Block, Entry, EntryId, State, Store};
+use crate::find::{Filter, Hits, Search};
+use crate::store::{Held, named};
+use crate::{Block, Entry, EntryId, Source, State, Store};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
@@ -39,12 +42,33 @@ const LONGEST: Duration = Duration::from_secs(3600);
 /// When something couldn't be written, try again after this long. Not more than `WAITING` changes are kept until then.
 const AGAIN: Duration = Duration::from_secs(10);
 const WAITING: usize = 1000;
+/// One step of a search takes about this long. Then it is the turn of what is to be saved.
+const STEP: Duration = Duration::from_millis(8);
 
 pub struct Database {
     ops: Mutex<Option<Sender<Op>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
     /// The highest number that an entry has, in the file or saved since.
     last: AtomicI64,
+    /// What must not get to the thread that writes.
+    held: Mutex<Held>,
+    /// The names in the log, once somebody has asked for them: `Store::sources`.
+    known: Mutex<Option<Known>>,
+}
+
+#[derive(Default)]
+struct Known {
+    all: Vec<Source>,
+    /// The file was read to its end, so `all` has everything.
+    whole: bool,
+}
+
+impl Known {
+    fn add(&mut self, source: Option<Source>) {
+        if let Some(source) = source.filter(|s| !self.all.contains(s)) {
+            self.all.push(source);
+        }
+    }
 }
 
 enum Op {
@@ -55,6 +79,9 @@ enum Op {
     Remove(EntryId),
     Clear,
     Load(Option<EntryId>, usize, Sender<Vec<Entry>>),
+    Find(Filter, Option<EntryId>, usize, Sender<Hits>),
+    /// The sources of the entries before this one, as far as it gets in one step, and where to go on.
+    Sources(Option<EntryId>, Sender<(Vec<Source>, Option<EntryId>)>),
     History(usize, Sender<Vec<String>>),
     Flush(Sender<()>),
     OnProblem(Box<dyn Fn(String) + Send>),
@@ -73,7 +100,15 @@ impl Database {
         let (work, last, problem) = Work::new(folder, limits);
         let (ops, inbox) = channel();
         let thread = std::thread::Builder::new().name("log".into()).spawn(move || work.run(&inbox)).expect("a thread");
-        (Database { ops: Mutex::new(Some(ops)), thread: Mutex::new(Some(thread)), last: AtomicI64::new(last) }, problem)
+        let (thread, last) = (Mutex::new(Some(thread)), AtomicI64::new(last));
+        (Database { ops: Mutex::new(Some(ops)), thread, last, held: Mutex::default(), known: Mutex::default() }, problem)
+    }
+
+    /// Its name is known, if anybody wants to know names.
+    fn wrote(&self, entry: &Entry) {
+        if let Some(known) = &mut *self.known.lock().unwrap() {
+            known.add(named(&entry.source));
+        }
     }
 
     fn send(&self, op: Op) {
@@ -102,17 +137,54 @@ impl Store for Database {
     fn save(&self, entry: &Entry) {
         self.last.fetch_max(entry.id, Ordering::Relaxed);
         self.send(Op::Save(entry.clone()));
+        self.wrote(entry);
     }
     fn load(&self, before: Option<EntryId>, limit: usize) -> Vec<Entry> {
         self.ask(|answer| Op::Load(before, limit, answer), Duration::from_secs(5))
+    }
+    fn find(&self, filter: &Filter, before: Option<EntryId>, limit: usize) -> Hits {
+        let mut found: Hits = self.ask(|answer| Op::Find(filter.clone(), before, limit, answer), Duration::from_secs(5));
+        self.held.lock().unwrap().find(&mut found, filter, before);
+        found.cut(limit);
+        found
+    }
+    fn hold(&self, entry: &Entry) {
+        self.held.lock().unwrap().put(entry);
+        self.wrote(entry);
+    }
+    fn sources(&self) -> Vec<Source> {
+        let mut before = None;
+        loop {
+            let mut known = self.known.lock().unwrap();
+            // From now on `wrote` adds what is new, and here comes the rest.
+            let all = known.get_or_insert_with(|| {
+                let mut new = Known::default();
+                self.held.lock().unwrap().entries().for_each(|e| new.add(named(&e.source)));
+                new
+            });
+            if all.whole {
+                return all.all.clone();
+            }
+            drop(known);
+            let (some, next) = self.ask(|answer| Op::Sources(before, answer), Duration::from_secs(5));
+            // Not there any more: the log was emptied meanwhile. Then it begins again.
+            before = self.known.lock().unwrap().as_mut().and_then(|known| {
+                some.into_iter().for_each(|s| known.add(Some(s)));
+                known.whole = next.is_none();
+                next
+            });
+        }
     }
     fn last_id(&self) -> EntryId {
         self.last.load(Ordering::Relaxed)
     }
     fn remove(&self, id: EntryId) {
+        self.held.lock().unwrap().remove(id);
         self.send(Op::Remove(id));
     }
     fn clear(&self) {
+        self.held.lock().unwrap().clear();
+        self.known.lock().unwrap().take();
         self.send(Op::Clear);
     }
     fn typed(&self, line: &str) {
@@ -145,6 +217,8 @@ struct Work {
     tell: Option<Box<dyn Fn(String) + Send>>,
     /// When the user was last told that nothing can be saved.
     told: Option<Instant>,
+    /// The days of the last search, as times, with the first and the last entry in them.
+    days: Option<((i64, i64), (EntryId, EntryId))>,
 }
 
 #[derive(Debug)]
@@ -182,6 +256,7 @@ impl Work {
             tried: Instant::now(),
             tell: None,
             told: None,
+            days: None,
         };
         let mut last = 0;
         let problem = match lock(folder) {
@@ -300,6 +375,23 @@ impl Work {
                     let result = load(&self.db, before, limit + self.waiting.len());
                     let _ = answer.send(with_entries(self.found(result), &self.waiting, before, limit));
                 }
+                Op::Find(filter, before, limit, answer) => {
+                    let result = self.ends(&filter, before).and_then(|ends| find(&self.db, &filter, ends, limit));
+                    let (mut found, mut search) = (self.found(result), Search::new(&filter));
+                    for op in &self.waiting {
+                        match op {
+                            Op::Save(e) => found.put(&mut search, before, e),
+                            Op::Remove(id) => found.entries.retain(|e| e.id != *id),
+                            Op::Clear => found = Hits::default(),
+                            _ => {}
+                        }
+                    }
+                    let _ = answer.send(found);
+                }
+                Op::Sources(before, answer) => {
+                    let result = sources(&self.db, before);
+                    let _ = answer.send(self.found(result));
+                }
                 Op::History(limit, answer) => {
                     let result = history(&self.db, limit + self.waiting.len());
                     let _ = answer.send(with_lines(self.found(result), &self.waiting, limit));
@@ -315,6 +407,17 @@ impl Work {
             }
         }
         written
+    }
+
+    /// Between which entries a search has to look. That is counted at its beginning, because a day can have many.
+    fn ends(&mut self, filter: &Filter, before: Option<EntryId>) -> Result<(EntryId, EntryId), Problem> {
+        let last = before.map_or(EntryId::MAX, |b| b.saturating_sub(1));
+        let Some(span) = filter.span() else { return Ok((EntryId::MIN, last)) };
+        let (_, ends) = match self.days.filter(|days| before.is_some() && days.0 == span) {
+            Some(known) => known,
+            None => *self.days.insert((span, ends(&self.db, span)?)),
+        };
+        Ok((ends.0, ends.1.min(last)))
     }
 
     /// Of an entry that waits several times, only the newest version counts.
@@ -517,6 +620,10 @@ fn last_id(db: &Connection) -> Result<EntryId, Problem> {
     Ok(db.query_row("SELECT coalesce(max(id), 0) FROM entry", [], |r| r.get(0))?)
 }
 
+fn part<T: serde::de::DeserializeOwned>(r: &rusqlite::Row, i: usize) -> Option<T> {
+    serde_json::from_str(r.get_ref(i).ok()?.as_str().ok()?).ok()
+}
+
 fn load(db: &Connection, before: Option<EntryId>, limit: usize) -> Result<Vec<Entry>, Problem> {
     // No LIMIT: it would count entries that can't be read too, and whoever gets fewer than `limit` takes that for the end of the log.
     let mut find = db.prepare_cached("SELECT id, at, input, source, state, blocks FROM entry WHERE id < ?1 ORDER BY id DESC")?;
@@ -525,9 +632,6 @@ fn load(db: &Connection, before: Option<EntryId>, limit: usize) -> Result<Vec<En
     while out.len() < limit
         && let Some(r) = rows.next()?
     {
-        fn part<T: serde::de::DeserializeOwned>(r: &rusqlite::Row, i: usize) -> Option<T> {
-            serde_json::from_str(r.get_ref(i).ok()?.as_str().ok()?).ok()
-        }
         let entry = || {
             let (id, at, input) = (r.get(0).ok()?, r.get(1).ok()?, r.get(2).ok()?);
             Some(Entry { id, at, input, source: part(r, 3)?, state: part(r, 4)?, blocks: part(r, 5)? })
@@ -536,6 +640,73 @@ fn load(db: &Connection, before: Option<EntryId>, limit: usize) -> Result<Vec<En
         out.extend(entry());
     }
     Ok(out)
+}
+
+/// The first and the last entry of a time, or none in between. Nearly always the entries of a day follow each other. When the clock was set back,
+/// others are between them.
+fn ends(db: &Connection, span: (i64, i64)) -> Result<(EntryId, EntryId), Problem> {
+    let mut find = db.prepare_cached("SELECT min(id), max(id) FROM entry WHERE at >= ?1 AND at < ?2")?;
+    let ends: (Option<EntryId>, Option<EntryId>) = find.query_row(span, |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(ends.0.zip(ends.1).unwrap_or((1, 0)))
+}
+
+/// One step of a search, from `last` back to `first`. It looks into each entry: a log of 100 MB takes 0.8 seconds of processor time, and a usual one
+/// a few hundredths. The first hits are there much sooner. An index of words would find them at once, but then saving an entry takes five
+/// times as long, for everybody, and what is deleted would have to be deleted there as well.
+fn find(db: &Connection, filter: &Filter, (first, last): (EntryId, EntryId), limit: usize) -> Result<Hits, Problem> {
+    let (start, mut search, mut found) = (Instant::now(), Search::new(filter), Hits::default());
+    // Most of the file is blocks. They come later, and only of those entries that need a look, when the filter leaves out many without them.
+    let later = filter.picks_sources();
+    let what = if later { "NULL" } else { "blocks" };
+    let sql = format!("SELECT id, at, input, source, state, {what} FROM entry WHERE id <= ?1 AND id >= ?2 ORDER BY id DESC");
+    let (mut find, mut blocks) = (db.prepare_cached(&sql)?, db.prepare_cached("SELECT blocks FROM entry WHERE id = ?1")?);
+    let mut rows = find.query([last, first])?;
+    while let Some(r) = rows.next()? {
+        let id = r.get(0)?;
+        let mut entry = || {
+            let (at, input, source) = (r.get(1).ok()?, r.get_ref(2).ok()?.as_str().ok()?, part(r, 3)?);
+            if !search.day(at) || !search.by(&source, input) {
+                return None;
+            }
+            let own: String;
+            let json = if later {
+                own = blocks.query_row([id], |r| r.get(0)).ok()?;
+                &own
+            } else {
+                r.get_ref(5).ok()?.as_str().ok()?
+            };
+            if !search.maybe(&source, input, json) {
+                return None;
+            }
+            let (state, blocks): (State, Vec<Block>) = (part(r, 4)?, serde_json::from_str(json).ok()?);
+            search.text(&source, input, &blocks).then(|| Entry { id, at, input: input.into(), source, state, blocks })
+        };
+        // As in `load`, one that can't be read is left out.
+        found.entries.extend(entry());
+        if found.entries.len() >= limit || start.elapsed() > STEP {
+            found.next = Some(id);
+            break;
+        }
+    }
+    Ok(found)
+}
+
+fn sources(db: &Connection, before: Option<EntryId>) -> Result<(Vec<Source>, Option<EntryId>), Problem> {
+    let (start, mut seen, mut out) = (Instant::now(), HashSet::<String>::new(), vec![]);
+    let mut find = db.prepare_cached("SELECT id, source FROM entry WHERE id < ?1 ORDER BY id DESC")?;
+    let mut rows = find.query([before.unwrap_or(EntryId::MAX)])?;
+    while let Some(r) = rows.next()? {
+        if let Ok(source) = r.get_ref(1)?.as_str()
+            && !seen.contains(source)
+        {
+            seen.insert(source.into());
+            out.extend(serde_json::from_str(source).ok().as_ref().and_then(named));
+        }
+        if start.elapsed() > STEP {
+            return Ok((out, Some(r.get(0)?)));
+        }
+    }
+    Ok((out, None))
 }
 
 fn history(db: &Connection, limit: usize) -> Result<Vec<String>, Problem> {
@@ -847,6 +1018,7 @@ mod tests {
         };
         there(&db);
         db.flush();
+        assert_eq!((search(&db, "of 3", 9), search(&db, "run of", 1)), (vec![3], vec![3, 2]));
         there(&db);
         pages(1 << 30);
         db.save(&entry(4, State::Done, 1));
@@ -856,6 +1028,141 @@ mod tests {
         let db = good(&dir.0);
         db.remove(4);
         there(&db);
+    }
+
+    fn filter(words: &str) -> Filter {
+        let (engine, _) = crate::Engine::new(Default::default(), std::sync::Arc::new(crate::store::Memory::default()), vec![]);
+        for (id, why) in [("weather", ""), ("feeds", "")] {
+            engine.finish(&engine.entry("x", Source::Plugin { id: id.into(), why: why.into() }), Ok(()));
+        }
+        engine.filter(&format!("/{words}")).unwrap()
+    }
+    /// The whole search, step by step, `limit` at a time.
+    fn search(db: &Database, words: &str, limit: usize) -> Vec<EntryId> {
+        let (filter, mut out, mut before) = (filter(words), vec![], None);
+        loop {
+            let found = db.find(&filter, before, limit);
+            assert!(found.entries.len() <= limit);
+            out.extend(ids(&found.entries));
+            assert!(found.next.is_none_or(|n| before.is_none_or(|b| n < b)), "it goes on");
+            before = found.next;
+            if before.is_none() {
+                return out;
+            }
+        }
+    }
+
+    #[test]
+    fn searching() {
+        let dir = Folder::new();
+        let db = good(&dir.0);
+        let now = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+        let day = 24 * 3600 * 1000;
+        for i in 1..=100 {
+            let source = match i % 4 {
+                0 => Source::User,
+                1 => Source::Timer,
+                2 => Source::Plugin { id: "weather".into(), why: "every 30 min".into() },
+                _ => Source::App { id: "a.Mail".into(), name: "Mail".into() },
+            };
+            // The clock was wrong for a while.
+            let at = if (40..50).contains(&i) { now - 5 * day } else { now };
+            db.save(&Entry { at, source, ..entry(i, State::Done, 3) });
+        }
+        let every = |of: i64, rest: i64| (1..=100).rev().filter(|i| i % of == rest).collect::<Vec<_>>();
+        for limit in [1, 7, 1000] {
+            assert_eq!(search(&db, "", limit), every(1, 0));
+            assert_eq!(search(&db, "RUN line @weather", limit), every(4, 2));
+            assert_eq!(search(&db, "@timers @apps", limit), (1..=100).rev().filter(|i| i % 4 == 1 || i % 4 == 3).collect::<Vec<_>>());
+            // Words from different lines, and the number of the entry.
+            assert_eq!(search(&db, "0 1 of 2", limit).contains(&92), true);
+            let today = search(&db, "@today", limit).len();
+            // At midnight some of them may be from yesterday already.
+            assert!(today == 90 || search(&db, "@today @yesterday", limit).len() == 90);
+        }
+        // Damaged entries, in each of their parts.
+        db.flush();
+        let file = Connection::open(dir.0.join(FILE)).unwrap();
+        for (id, set) in [
+            (100, "blocks = '[{\"hologram\":1}]'"),
+            (99, "source = '{'"),
+            (98, "input = x'ff00'"),
+            (97, "blocks = x'5b5d'"),
+            (96, "state = 7"),
+            (95, "at = 'noon'"),
+        ] {
+            assert_eq!(file.execute(&format!("UPDATE entry SET {set} WHERE id = {id}"), []).unwrap(), 1);
+        }
+        assert_eq!(search(&db, "", 7), ids(&db.load(None, 200)));
+        assert_eq!(search(&db, "line", 9), (1..=94).rev().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn deleted_while_searching() {
+        let dir = Folder::new();
+        let db = good(&dir.0);
+        (1..=20).for_each(|i| db.save(&entry(i, State::Done, 1)));
+        let all = filter("line");
+        // A step may end before it has found so many.
+        let find = |before: Option<EntryId>, limit: usize| {
+            let mut found = db.find(&all, before, limit);
+            while found.entries.len() < limit && found.next.is_some() {
+                let more = db.find(&all, found.next, limit - found.entries.len());
+                found.entries.extend(more.entries);
+                found.next = more.next;
+            }
+            found
+        };
+        let first = find(None, 5);
+        assert_eq!((ids(&first.entries), first.next), (vec![20, 19, 18, 17, 16], Some(16)));
+        // The one where it goes on, and one that it would come to.
+        [16, 14].iter().for_each(|i| db.remove(*i));
+        let second = find(first.next, 3);
+        assert_eq!(ids(&second.entries), [15, 13, 12]);
+        db.save(&Entry { input: "changed".into(), blocks: vec![], ..entry(10, State::Done, 0) });
+        assert_eq!(ids(&find(second.next, 3).entries), [11, 9, 8]);
+        db.clear();
+        assert_eq!(find(second.next, 3), Hits::default());
+    }
+
+    #[test]
+    fn a_long_search_lets_others_through() {
+        let dir = Folder::new();
+        let db = good(&dir.0);
+        (1..=60).for_each(|i| db.save(&entry(i, State::Done, 5000)));
+        db.flush();
+        let (words, mut before, mut steps) = (filter("nothing like this"), None, 0);
+        loop {
+            // In the middle of it there is something new, which is saved at once.
+            db.save(&entry(1000 + steps, State::Done, 1));
+            assert_eq!(ids(&db.load(None, 1)), [1000 + steps]);
+            let found = db.find(&words, before, 60);
+            assert!(found.entries.is_empty());
+            (before, steps) = (found.next, steps + 1);
+            if before.is_none() {
+                break;
+            }
+        }
+        assert!(steps > 3, "only {steps} steps");
+    }
+
+    #[test]
+    fn who_has_written() {
+        let dir = Folder::new();
+        let db = good(&dir.0);
+        let by = |id: &str, why: &str| Source::Plugin { id: id.into(), why: why.into() };
+        let mail = Source::App { id: "a.Mail".into(), name: "Mail".into() };
+        db.save(&Entry { source: by("feeds", "every hour"), ..entry(1, State::Done, 0) });
+        db.save(&Entry { source: by("feeds", "every day"), ..entry(2, State::Done, 0) });
+        db.save(&entry(3, State::Done, 0));
+        drop(db);
+        let db = good(&dir.0);
+        assert_eq!(db.sources(), [by("feeds", "")]);
+        db.save(&Entry { source: by("weather", "x"), ..entry(4, State::Done, 0) });
+        db.hold(&Entry { source: mail.clone(), ..entry(5, State::Done, 0) });
+        assert_eq!(db.sources(), [by("feeds", ""), by("weather", ""), mail]);
+        db.clear();
+        assert_eq!(db.sources(), []);
     }
 
     /// Not a check, but numbers: `cargo test -p launcher-core -- --ignored --nocapture big_log`
@@ -887,6 +1194,23 @@ mod tests {
         time("50 entries", &mut || assert_eq!(db.load(None, 50).len(), 50));
         time("50 old entries", &mut || assert_eq!(db.load(Some(100), 50).len(), 50));
         time("500 typed lines", &mut || assert_eq!(db.history(500).len(), 500));
+        // A word that nothing has, so it looks at all of them.
+        let (words, mut before) = (filter("zebra"), None);
+        let (mut steps, mut most) = (0, Duration::ZERO);
+        time("a whole search", &mut || {
+            loop {
+                let start = Instant::now();
+                let found = db.find(&words, before, 60);
+                (before, steps, most) = (found.next, steps + 1, most.max(start.elapsed()));
+                if before.is_none() {
+                    break;
+                }
+            }
+        });
+        println!("{steps} steps, the longest {most:?}");
+        time("first hits", &mut || assert!(!db.find(&filter("line 3"), None, 60).entries.is_empty()));
+        time("a day", &mut || assert!(db.find(&filter("zebra @yesterday"), None, 60).entries.is_empty()));
+        time("names", &mut || assert!(db.sources().is_empty()));
         let file = open(&dir.0.join(FILE)).unwrap();
         time("tidying up", &mut || tidy(&file, LIMITS).unwrap());
     }

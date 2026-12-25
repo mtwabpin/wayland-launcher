@@ -1,15 +1,19 @@
 //! Lua: runs the plugin's file and calls its handlers, within limits for memory and time. What a script finds is made in prelude.lua.
 use super::{Fault, check_time, request};
+use crate::base::Values;
 use mlua::chunk::ChunkMode;
 use mlua::{Error, Function, HookTriggers, Lua, LuaOptions, LuaString, MultiValue, StdLib, Table, Value, VmState};
 use serde_json::Value as Json;
+
+/// As many values as a statement can take.
+const PLACES: i64 = 32766;
 
 pub struct Engine {
     lua: Lua,
     dispatch: Function,
 }
 
-fn fault(e: Error) -> Fault {
+pub fn fault(e: Error) -> Fault {
     match e {
         Error::MemoryError(_) => Fault::Memory,
         Error::CallbackError { cause, .. } => fault((*cause).clone()),
@@ -21,39 +25,50 @@ fn fault(e: Error) -> Fault {
     }
 }
 
+/// A Lua with all limits, and without what could reach out of it. The function compiles text: `load`, which is a global already.
+/// Whatever runs scripts starts from this, so there is one place for the limits.
+pub fn bare(mem: usize) -> mlua::Result<(Lua, Function)> {
+    // No io, os, package or debug.
+    let libs = StdLib::COROUTINE | StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH;
+    let lua = Lua::new_with(libs, LuaOptions::default())?;
+    lua.set_memory_limit(mem)?;
+    let g = lua.globals();
+    // The base library opens files with the first two, `warn` writes to standard error, and `load` accepts bytecode, which can
+    // corrupt memory.
+    for name in ["dofile", "loadfile", "warn"] {
+        g.set(name, Value::Nil)?;
+    }
+    let compile = |lua: &Lua, source: &LuaString, name: &str, env: Option<Table>| {
+        let source = source.as_bytes();
+        let mut chunk = lua.load(&*source).set_mode(ChunkMode::Text).set_name(name);
+        if let Some(env) = env {
+            chunk = chunk.set_environment(env);
+        }
+        match chunk.into_function() {
+            Ok(f) => Ok((Value::Function(f), Value::Nil)),
+            Err(Error::MemoryError(e)) => Err(Error::MemoryError(e)),
+            Err(e) => {
+                let Fault::Error(text) = fault(e) else { return Err(Error::MemoryError(String::new())) };
+                Ok((Value::Nil, Value::String(lua.create_string(text)?)))
+            }
+        }
+    };
+    let load = lua.create_function(move |lua, (s, name, _mode, env): (LuaString, Option<String>, Value, Option<Table>)| {
+        compile(lua, &s, name.as_deref().unwrap_or("=load"), env)
+    })?;
+    g.set("load", &load)?;
+    // The global hook also covers coroutines.
+    lua.set_global_hook(HookTriggers::new().every_nth_instruction(10_000), |_, _| {
+        check_time();
+        Ok(VmState::Continue)
+    })?;
+    Ok((lua, load))
+}
+
 impl Engine {
     pub fn new(mem: usize) -> mlua::Result<Engine> {
-        // No io, os, package or debug.
-        let libs = StdLib::COROUTINE | StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH;
-        let lua = Lua::new_with(libs, LuaOptions::default())?;
-        lua.set_memory_limit(mem)?;
-        let g = lua.globals();
-        // The base library opens files with the first two, `warn` writes to standard error, and `load` accepts bytecode, which can
-        // corrupt memory.
-        for name in ["dofile", "loadfile", "warn"] {
-            g.set(name, Value::Nil)?;
-        }
-        g.set("null", Value::NULL)?;
-        let compile = |lua: &Lua, source: &LuaString, name: &str, env: Option<Table>| {
-            let source = source.as_bytes();
-            let mut chunk = lua.load(&*source).set_mode(ChunkMode::Text).set_name(name);
-            if let Some(env) = env {
-                chunk = chunk.set_environment(env);
-            }
-            match chunk.into_function() {
-                Ok(f) => Ok((Value::Function(f), Value::Nil)),
-                Err(Error::MemoryError(e)) => Err(Error::MemoryError(e)),
-                Err(e) => {
-                    let Fault::Error(text) = fault(e) else { return Err(Error::MemoryError(String::new())) };
-                    Ok((Value::Nil, Value::String(lua.create_string(text)?)))
-                }
-            }
-        };
-        let load = lua.create_function(move |lua, (s, name, _mode, env): (LuaString, Option<String>, Value, Option<Table>)| {
-            compile(lua, &s, name.as_deref().unwrap_or("=load"), env)
-        })?;
-        g.set("load", &load)?;
-
+        let (lua, load) = bare(mem)?;
+        lua.globals().set("null", Value::NULL)?;
         let ask = lua.create_function(|lua, values: MultiValue| {
             let mut list = values.iter().map(|v| to_json(v, 0)).collect::<Result<Vec<_>, _>>();
             if let Ok(l) = &mut list {
@@ -73,13 +88,12 @@ impl Engine {
             reply(lua, value)
         })?;
         let feed = lua.create_function(|lua, s: LuaString| reply(lua, crate::feed::parse(&s.to_string_lossy())))?;
-        let prelude = lua.load(include_str!("prelude.lua")).set_name("=launcher").into_function()?;
-        let dispatch = prelude.call((ask, &load, encode, decode, feed, crate::names::ALL.to_vec()))?;
-        // The global hook also covers coroutines.
-        lua.set_global_hook(HookTriggers::new().every_nth_instruction(10_000), |_, _| {
-            check_time();
-            Ok(VmState::Continue)
+        let base = lua.create_function(|lua, (what, sql, lists): (String, Option<String>, Option<Table>)| {
+            let sql = sql.unwrap_or_default();
+            reply(lua, lists_of(lists).and_then(|l| crate::base::call(&what, &sql, &l, i64::MAX)))
         })?;
+        let prelude = lua.load(include_str!("prelude.lua")).set_name("=launcher").into_function()?;
+        let dispatch = prelude.call((ask, &load, encode, decode, feed, base, crate::names::ALL.to_vec()))?;
         Ok(Engine { lua, dispatch })
     }
 
@@ -115,6 +129,22 @@ fn reply(lua: &Lua, result: Result<Json, String>) -> mlua::Result<(bool, Value)>
         Ok(value) => (true, from_json(lua, &value, false)?),
         Err(text) => (false, Value::String(lua.create_string(text)?)),
     })
+}
+
+/// Lists of values for an SQL statement. `nil` leaves a hole in a table, and that is NULL.
+fn lists_of(lists: Option<Table>) -> Result<Vec<Values>, String> {
+    let one = |list: Value| {
+        let Value::Table(t) = list else { return Err(format!("the values must be in a table, not a {}", list.type_name())) };
+        let mut all = vec![];
+        for pair in t.pairs::<Value, Value>() {
+            let (k, v) = pair.map_err(|e| e.to_string())?;
+            let Value::Integer(i @ 1..=PLACES) = k else { return Err("the values must be a list, in the order of the “?”".into()) };
+            all.resize(all.len().max(i as usize), Json::Null);
+            all[i as usize - 1] = to_json(&v, 0)?;
+        }
+        Ok(Values { list: all, open: true })
+    };
+    lists.iter().flat_map(Table::sequence_values::<Value>).map(|l| l.map_err(|e| e.to_string()).and_then(one)).collect()
 }
 
 fn to_json(v: &Value, depth: usize) -> Result<Json, String> {

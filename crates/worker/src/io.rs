@@ -45,8 +45,8 @@ pub fn recv() -> (u8, Vec<u8>) {
 }
 
 /// Send a request and wait for its answer.
-pub fn ask(body: &[u8]) -> Result<Vec<u8>, String> {
-    send(CALL, &[body])?;
+pub fn ask(kind: u8, parts: &[&[u8]]) -> Result<Vec<u8>, String> {
+    send(kind, parts)?;
     match recv() {
         (REPLY, mut b) if b.first() == Some(&0) => Ok(b.split_off(1)),
         (REPLY, b) if !b.is_empty() => Err(String::from_utf8_lossy(&b[1..]).into_owned()),

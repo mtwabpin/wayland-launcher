@@ -1,4 +1,5 @@
 //! Runs inside the worker process: close the sandbox, start the language, run what the host sends.
+mod base;
 mod feed;
 mod io;
 mod js;
@@ -81,7 +82,7 @@ fn check_time() {
 }
 
 fn request(body: &[u8]) -> Result<Vec<u8>, String> {
-    let answer = io::ask(body);
+    let answer = io::ask(wire::CALL, &[body]);
     check_time();
     answer
 }
@@ -144,6 +145,7 @@ fn run(prepare: impl Fn(&Engine)) -> Result<(), String> {
             }
             _ => io::exit(NO_HOST),
         };
+        base::settle();
         match result {
             Ok(value) => io::done(wire::DONE_OK, value.to_string().as_bytes()),
             Err(Fault::Error(text)) => {

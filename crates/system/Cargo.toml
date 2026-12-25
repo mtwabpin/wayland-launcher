@@ -8,3 +8,4 @@ publish.workspace = true
 
 [dependencies]
 launcher-core.workspace = true
+launcher-apps.workspace = true

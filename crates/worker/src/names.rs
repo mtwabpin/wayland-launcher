@@ -5,5 +5,5 @@ pub const ALL: &[&str] = &[
     "time.from", "time.parse", "files.folders", "files.list", "files.read", "files.write", "page.open", "page.card", "page.close", "exec",
     "copy", "open", "notify", "status", "give", "run", "agenda.set", "agenda.remove", "schedule.at", "schedule.list", "schedule.cancel",
     "secrets.get", "lists.todos", "lists.notes", "lists.reminders", "lists.events", "lists.unread", "lists.add", "lists.done", "db.query",
-    "db.exec", "db.batch", "db.size", "db.transaction",
+    "db.exec", "db.batch", "db.size", "db.transaction", "device.battery", "device.network",
 ];

@@ -149,9 +149,14 @@ fn month(word: &str) -> Option<i8> {
     Some(i as i8 + 1)
 }
 
+/// Without the words that change nothing: "24th of december", "on friday".
+fn words(text: &str) -> Vec<&str> {
+    text.split([' ', ',']).filter(|w| !w.is_empty() && !matches!(*w, "the" | "of" | "on" | "at")).collect()
+}
+
 impl Reader<'_> {
     fn point(&self, text: &str) -> Option<Point> {
-        let words: Vec<&str> = text.split([' ', ',']).filter(|w| !w.is_empty() && !matches!(*w, "the" | "of" | "on" | "at")).collect();
+        let words = words(text);
         match words[..] {
             [] => return None,
             ["now"] => return Some(Point::Moment(self.now.clone())),
@@ -475,6 +480,17 @@ pub fn answer(line: &str, now: &ZonedDateTime, asked: bool) -> Option<Answer> {
     }
 }
 
+/// The day meant by "tomorrow", "fri", "next fri", "14 march", "2027-01-05": the coming one, when the week or the year isn't said. On a Friday
+/// "fri" is the one in a week. Only what says so itself is in the past: "yesterday", "last fri", "2020-01-05".
+pub fn day(text: &str, today: Date) -> Option<Date> {
+    if text.len() > LONGEST {
+        return None;
+    }
+    let now = today.to_zoned_datetime(jiff::tz::TimeZone::UTC).ok()?;
+    let text = text.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    Reader { now: &now, today, side: Side::Coming }.day(&words(&text))
+}
+
 /// The moment meant by "tomorrow 9:00", "in 2 hours", "1h30m", "24 dec". A day alone means nine in the morning.
 pub fn moment(text: &str, now: &ZonedDateTime) -> Option<ZonedDateTime> {
     if text.len() > LONGEST {
@@ -530,6 +546,21 @@ mod tests {
         assert_eq!((a.about.as_str(), a.more[0].1.as_str()), ("in 21 days, week 2", "2027-01-14"));
         assert_eq!(answer("days until 2020-01-01", &test_now(), false).unwrap().about, "Wednesday 1 January 2020");
         assert_eq!(answer("tomorrow", &test_now(), true).unwrap().shown, "Friday 25 December 2026");
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn days() {
+        let today = test_now().date();
+        for (text, want) in [
+            ("today", "2026-12-24"), ("Tomorrow", "2026-12-25"), ("fri", "2026-12-25"), ("on  friday", "2026-12-25"), ("thu", "2026-12-31"), ("next fri", "2027-01-01"),
+            ("14 march", "2027-03-14"), ("14th of March", "2027-03-14"), ("24 dec", "2026-12-24"), ("23 dec", "2027-12-23"), ("2027-01-05", "2027-01-05"), ("2020-01-05", "2020-01-05"),
+            ("yesterday", "2026-12-23"), ("", "-"), ("on", "-"), ("15:00", "-"), ("tomorrow 15:00", "-"), ("31 feb", "-"), ("nothing", "-"), ("é", "-"),
+        ] {
+            assert_eq!(day(text, today).map_or("-".into(), |d| d.to_string()), want, "{text}");
+        }
+        assert_eq!(day(&"1".repeat(1000), today), None);
+        assert_eq!((day("tomorrow", Date::MAX), day("fri", Date::MAX), day("last fri", Date::MIN)), (None, None, None));
     }
 
     #[test]

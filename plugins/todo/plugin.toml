@@ -1,14 +1,14 @@
 id = "todo"
 name = "Todo"
-version = "1.0.0"
+version = "1.1.0"
 api = 1
 main = "main.js"
-about = "A list of things to do, with due days"
+about = "A list of things to do, with days, times and tags"
 
 [[command]]
 name = "todo"
-usage = "[<what>] [tomorrow | later | 2026-12-31]"
-about = "Your list, or add something to it"
+usage = "[<what>] [tomorrow | by fri 18:30 | later] [#tag]"
+about = "Your list, or add something to it. “todo list” shows it here, with numbers"
 
 [[timer]]
 name = "remind"
@@ -19,4 +19,4 @@ why = "Finds your todos while you type"
 min = 3
 
 [permissions]
-notify = { why = "Reminds you in the morning of what is due" }
+notify = { why = "Reminds you in the morning of what is due, and of a todo with a time when it comes" }

@@ -345,6 +345,7 @@ impl Render for Panel {
                     .flex_col()
                     .w(most.width)
                     .max_h(most.height)
+                    .when(self.page_fills(), |d| d.h(most.height))
                     .child(
                         canvas(
                             move |panel, _, _| {

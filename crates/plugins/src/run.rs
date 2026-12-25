@@ -1,9 +1,9 @@
 //! One run of a plugin: its worker, the clock, the limits, and the answers to what it asks.
-use crate::api;
 use crate::host::{Host, Plugin};
 use crate::places::Place;
 use crate::process::{End, GONE, MEMORY, Wake, Worker};
 use crate::screen::{Screen, Target};
+use crate::{api, base};
 use launcher_core::Activation;
 use launcher_core::entry::clean;
 use launcher_wire::{self as wire, Event, Start};
@@ -146,12 +146,20 @@ pub struct Run {
     _place: Place,
     /// The user started this, so it may open a page.
     pub asked: bool,
+    /// The user has done something in this moment: a command, a result, or something on a page. Not a tick of a page that is open.
+    pub user: bool,
     /// What the user typed for this must not reach the disk. What the plugin stores itself is its own business.
     pub private: bool,
     /// A search. What is typed and not sent yet may be half a password, so the launcher itself writes nothing about it to the disk.
     pub typing: bool,
     /// Counts for the event at hand.
     pub used: Used,
+    /// Keys that it has asked for, see keys.rs.
+    pub keys: Vec<crate::keys::Held>,
+    /// From the web, for its page.
+    pub pictures: crate::pictures::Pictures,
+    /// And what it does with the plugin's own database.
+    pub base: crate::base::Part,
     end: Instant,
     total: Duration,
 }
@@ -163,6 +171,12 @@ pub struct Used {
     pub notes: usize,
     pub links: usize,
     pub programs: usize,
+    /// Of the line above the log, of numbers, dates and planned runs.
+    pub changes: usize,
+    /// Of the launcher.
+    pub commands: usize,
+    /// In the user's lists.
+    pub entries: usize,
     /// The web didn't answer: the reason why this run failed may not be the plugin's fault.
     pub offline: bool,
 }
@@ -216,14 +230,22 @@ impl Run {
             worker,
             _place: place,
             asked: false,
+            user: false,
             private,
             typing: false,
             used: Used::default(),
+            keys: vec![],
+            pictures: Default::default(),
+            base: Default::default(),
             end: Instant::now(),
             total: Duration::ZERO,
         };
-        let start = Start { file: main.into(), source, settings: host.settings(plugin), ms: limits.work.as_millis() as u64 };
+        let may = |id| plugin.manifest.as_ref().is_some_and(|m| m.permissions.check(&plugin.choice(), id).is_ok());
+        let header = plugin.manifest.as_ref().and_then(|m| m.kolahal.as_ref());
+        let kolahal = header.map_or(Value::Null, |h| h.start(&plugin.id, may));
+        let start = Start { file: main.into(), source, settings: host.settings(plugin), kolahal, ms: limits.work.as_millis() as u64 };
         run.send(wire::START, &serde_json::to_vec(&start).expect("JSON"), limits)?;
+        run.base = Default::default();
         Ok(run)
     }
 
@@ -233,6 +255,8 @@ impl Run {
         self.used = Used::default();
         let result = self.send(wire::EVENT, &serde_json::to_vec(&event).expect("JSON"), limits);
         self.screen.flush();
+        self.base = Default::default(); // Others may change the database again, however this ended.
+        self.keys.iter_mut().for_each(crate::keys::Held::lose);
         result
     }
 
@@ -271,16 +295,17 @@ impl Run {
                 }
                 Err(e) => return Err(Stop::Worker(e)),
             };
-            bytes += body.len();
+            // A database counts its own.
+            bytes += if kind == wire::PAGES { 0 } else { body.len() };
             calls += 1;
             if bytes > limits.bytes || calls > limits.calls {
                 return Err(Stop::Flood);
             }
             match kind {
-                wire::CALL => {
+                wire::CALL | wire::PAGES => {
                     self.may()?;
                     looked = Instant::now();
-                    let answer = api::answer(self, &body)?;
+                    let answer = if kind == wire::CALL { api::answer(self, &body)? } else { base::answer(self, &body)? };
                     // A worker that doesn't read its answers is stopped by the same clock.
                     let until = self.end.min(Instant::now() + limits.work * PATIENCE);
                     let sent = match &answer {

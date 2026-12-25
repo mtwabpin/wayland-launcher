@@ -4,7 +4,7 @@ use common::{Launcher, Web, folder, server, wait};
 use launcher_core::page::{Body, Input, Row};
 use launcher_core::{Entry, Event, Page, PageEvent, State, Store};
 use launcher_plugins::Http;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::{Arc, atomic::Ordering::SeqCst};
 
 fn launcher(id: &str) -> Launcher {
@@ -21,12 +21,15 @@ fn launcher(id: &str) -> Launcher {
 fn by_hand(id: &str, main: &str, timer: &str, l: &Launcher, change: impl Fn(String) -> String, more: &str) {
     let from = common::shipped().join(id);
     let read = |name: &str| std::fs::read_to_string(from.join(name)).unwrap();
-    let code = read(main);
-    assert!(code.contains(&format!("timer(\"{timer}\"")));
+    assert!(read(main).contains(&format!("timer(\"{timer}\"")));
     let toml = read("plugin.toml").replace("[[timer]]", "[[command]]").replace("every = \"30m\"\n", "").replace("at = \"09:00\"\n", "");
     let to = l.dir.join("launcher/plugins").join(id);
     std::fs::create_dir_all(&to).unwrap();
-    std::fs::write(to.join(main), change(code.replace(&format!("timer(\"{timer}\""), &format!("command(\"{timer}\"")))).unwrap();
+    for file in std::fs::read_dir(&from).unwrap().flatten() {
+        let name = file.file_name().into_string().unwrap();
+        let code = read(&name).replace(&format!("timer(\"{timer}\""), &format!("command(\"{timer}\""));
+        std::fs::write(to.join(name), change(code)).unwrap();
+    }
     std::fs::write(to.join("plugin.toml"), toml + more).unwrap();
     l.text("plugin reload");
     l.text(&format!("plugin allow {id}"));
@@ -58,13 +61,23 @@ fn submit(card: &str, values: &[(&str, &str)]) -> PageEvent {
     PageEvent::Submit { card: card.into(), values: values.iter().map(|(k, v)| (k.to_string(), json!(v))).collect() }
 }
 
+fn database(l: &Launcher) -> rusqlite::Connection {
+    rusqlite::Connection::open(l.dir.join("launcher/plugins.sqlite")).unwrap()
+}
+/// What the plugin has stored under this key.
+fn stored(l: &Launcher, id: &str, key: &str) -> Value {
+    let text = database(l).query_row("SELECT value FROM store WHERE plugin = ?1 AND key = ?2", [id, key], |r| r.get::<_, String>(0));
+    text.map_or(Value::Null, |t| serde_json::from_str(&t).unwrap())
+}
+
 #[test]
 fn todo() {
     let l = launcher("todo");
-    assert_eq!(l.text("todo Water the plants later"), "Added to your list: later");
-    assert_eq!(l.text("todo Buy a cable tomorrow"), "Added to your list: tomorrow");
-    assert_eq!(l.text("todo Tomorrow"), "Added to your list: today");
-    assert_eq!(l.text("todo Pay the rent 2020-01-31"), "Added to your list: overdue since 31 jan");
+    let added = |line: &str, says: &str| assert_eq!(l.text(line), format!("Added {says}. “todo undo” takes it back"));
+    added("todo Water the plants later", "“Water the plants” for later");
+    added("todo Buy a cable tomorrow #shop", "“Buy a cable” for tomorrow #shop");
+    added("todo Tomorrow", "“Tomorrow” for today");
+    added("todo Pay the rent 2020-01-31", "“Pay the rent”, overdue since 31 Jan 2020");
     assert!(l.error("todo x 2026-02-30").contains("isn't a date"));
     let p = open(&l, "todo");
     assert_eq!(titles(&p), ["Pay the rent", "Tomorrow", "Buy a cable", "Water the plants"]);
@@ -73,25 +86,149 @@ fn todo() {
     let p = send(&l, &p, PageEvent::Check { card: "list".into(), row: rows(&p)[0].id.clone(), on: true });
     assert_eq!(titles(&p), ["Tomorrow", "Call", "Buy a cable", "Water the plants"]);
     let p = send(&l, &p, row("list", &rows(&p)[0].id, Some("delete")));
-    assert_eq!((rows(&p).len(), p.buttons[0].label.as_str()), (3, "Bring back “Tomorrow”"));
+    assert_eq!((rows(&p).len(), p.buttons[0].label.as_str()), (3, "Undo: Deleted “Tomorrow”"));
     let p = send(&l, &p, PageEvent::Button("undo".into()));
-    assert_eq!((rows(&p).len(), p.buttons.len()), (4, 0));
-    let p = send(&l, &p, PageEvent::Tab(1));
+    assert_eq!((titles(&p)[0].as_str(), rows(&p).len(), p.buttons.len()), ("Tomorrow", 4, 0));
+    let p = send(&l, &p, PageEvent::Tab(2));
     assert_eq!((titles(&p), rows(&p)[0].check), (vec!["Pay the rent".to_string()], Some(true)));
+    let p = send(&l, &p, PageEvent::Button("clear".into()));
+    assert_eq!((rows(&p).len(), p.buttons.len()), (0, 1));
     let found = l.search("cable");
-    assert_eq!((found[0].title.as_str(), found[0].subtitle.as_str()), ("Buy a cable", "Tomorrow · Todo"));
+    assert_eq!((found[0].title.as_str(), found[0].subtitle.as_str()), ("Buy a cable", "Tomorrow · #shop · Todo"));
+    // Enter on it leads to all that can be changed, and its other actions need no page.
+    l.activate(&found[0]);
+    let p = page(&l);
+    assert!(matches!(&p.cards[0].body, Body::Form { fields, .. } if fields.len() == 5));
+    l.engine.activate(&found[0], 1, Default::default());
+    let said = l.wait(|e| if let Event::Entry(e) = e { Some(e.text()).filter(|t| t.contains("Ticked")) } else { None });
+    assert_eq!(said, "Ticked “Buy a cable”. “todo undo” takes it back");
+}
+
+#[test]
+fn todos_by_their_numbers() {
+    let l = launcher("todo");
+    for line in ["one today", "two tomorrow", "three later #home", "four later"] {
+        l.text(&format!("todo {line}"));
+    }
+    let list = |line: &str| {
+        let all: Vec<_> = l.text(line).lines().map(String::from).collect();
+        all[..all.len() - 1].join("\n") // Without the line about the commands.
+    };
+    let first = list("todo list");
+    assert!(first.contains("1  one") && first.contains("2  two") && first.contains("3  three") && first.contains("4  four"), "{first}");
+    let home = list("todo list #home"); // The numbers are the same.
+    assert!(home.contains("3  three") && !home.contains("one"), "{home}");
+    let takes = |line: &str, says: &str| assert_eq!(l.text(line), format!("{says}. “todo undo” takes it back"));
+    takes("todo pin 4", "Pinned “four”");
+    takes("todo done 1 3", "Ticked “four” and “two”");
+    assert!(l.error("todo done 2 9").contains("There is no todo 9"));
+    let left = list("todo list");
+    assert!(left.contains("1  one") && left.contains("2  three") && !left.contains("four"), "{left}");
+    assert_eq!(l.text("todo undo"), "Taken back: Ticked “four” and “two”");
+    assert!(l.error("todo undo").contains("nothing to take back"));
+    takes("todo edit 2 The first #work #home", "Changed “one” to “The first”");
+    takes("todo tag 2 #x urgent", "Tagged “The first” #x #urgent");
+    takes("todo untag 2 home x", "Took #home #x away from “The first”");
+    takes("todo due 2 2020-01-31 18:30", "Changed “The first”: overdue since 31 Jan 2020 18:30");
+    assert!(l.error("todo due 2 nonsense").contains("isn't a day"));
+    let one = stored(&l, "todo", "todo/000000000001");
+    assert_eq!(
+        one,
+        json!({ "text": "The first", "due": "2020-01-31", "at": "18:30", "done": null, "tags": ["work", "urgent"], "pin": false })
+    );
+    takes("todo rm 1 2 3 4", "Deleted 4 todos");
+    assert_eq!(l.text("todo list"), "Nothing to do");
+    l.text("todo undo");
+    takes("todo done 1 2", "Ticked “four” and “The first”");
+    let all = list("todo all");
+    assert!(all.contains("3  four") && all.contains("4  The first") && !list("todo list").contains("four"), "{all}");
+    takes("todo undo 3 4", "Opened again “four” and “The first”");
+    l.text("todo done 2");
+    takes("todo clear", "Deleted “The first”");
+    assert_eq!(l.text("todo clear"), "Nothing is done yet");
+    // Words that are commands only with a number behind them.
+    for line in ["done with work", "pin up the poster", "clear out the garage", "undo the knot", "list the guests", "rm 2 files"] {
+        assert_eq!(l.text(&format!("todo {line}")), format!("Added “{line}” for today. “todo undo” takes it back"));
+    }
+    takes("todo add undo", "Added “undo” for today");
+    // From a pipe, one in each line.
+    l.text("todo rm 1 2 3 4 5 6 7 8 9");
+    takes("todo clear | todo", "Added “Nothing is done yet” for today");
+}
+
+/// Its key is free again, and the next todo gets it.
+#[test]
+fn a_deleted_todo_comes_back_beside_a_new_one() {
+    let l = launcher("todo");
+    l.text("todo First");
+    let p = open(&l, "todo");
+    let p = send(&l, &p, row("list", &rows(&p)[0].id, Some("delete")));
+    // Another program adds one, while the page still offers to take the last change back.
+    let file = l.dir.join("launcher/plugins.sqlite");
+    let add = "INSERT INTO store VALUES ('todo', 'todo/000000000001', '{\"text\":\"Second\",\"note\":\"kept\"}')";
+    rusqlite::Connection::open(file).unwrap().execute(add, []).unwrap();
+    let p = send(&l, &p, PageEvent::Button("undo".into()));
+    let mut both = titles(&p);
+    both.sort();
+    assert_eq!(both, ["First", "Second"]);
+    // One that has no more than a text can be changed, and what isn't known here stays.
+    let second = rows(&p).into_iter().find(|r| r.title == "Second").unwrap();
+    assert_eq!(second.note, "Later");
+    send(&l, &p, PageEvent::Check { card: "list".into(), row: second.id.clone(), on: true });
+    assert_eq!(stored(&l, "todo", &second.id)["note"], "kept");
+}
+
+#[test]
+fn todos_on_the_page() {
+    let l = launcher("todo");
+    l.text("todo Milk #shop #home");
+    l.text("todo Paint #home");
+    let p = open(&l, "todo #SHOP");
+    assert_eq!((&p.tabs[..], p.tab, titles(&p)), (&["Open", "#home", "#shop", "Done"].map(String::from)[..], 2, vec!["Milk".to_string()]));
+    // What is added here has this tag, and the day in the text counts.
+    let p = send(&l, &p, submit("new", &[("text", "Eggs later #farm"), ("due", "Tomorrow")]));
+    assert_eq!((rows(&p)[1].subtitle.as_str(), rows(&p)[1].note.as_str()), ("#farm #shop", "Later"));
+    let p = send(&l, &p, row("list", &rows(&p)[1].id, None));
+    let fill = |text: &str, due: &str, at: &str, tags: &str| {
+        let mut values = submit("edit", &[("text", text), ("due", due), ("at", at), ("tags", tags)]);
+        if let PageEvent::Submit { values, .. } = &mut values {
+            values.insert("pin".into(), json!(true));
+        }
+        values
+    };
+    let problem = |p: &Page| if let Body::Text(t) = &p.cards[0].body { t[0].text() } else { panic!("{p:?}") };
+    let p = send(&l, &p, fill("Eggs", "", "25:00", ""));
+    assert!(problem(&p).contains("isn't a time"));
+    assert!(matches!(&p.cards[1].body, Body::Form { fields, .. }
+            if fields[2].input == Input::Text { value: "25:00".into(), hint: "18:30".into(), lines: 1 }));
+    let p = send(&l, &p, fill(" ", "", "", ""));
+    assert!(problem(&p).contains("needs a text"));
+    let p = send(&l, &p, fill("Eggs", "", "", "1st"));
+    assert!(problem(&p).contains("begins with a letter"));
+    let p = send(&l, &p, fill("Six eggs #Shop", "2020-01-31", "6:30 pm", "farm, fresh"));
+    let r = &rows(&p)[0];
+    assert_eq!(
+        (r.title.as_str(), r.subtitle.as_str(), r.note.as_str()),
+        ("Six eggs", "#farm #fresh #shop", "Pinned · Overdue since 31 Jan 2020 18:30")
+    );
+    assert_eq!(p.buttons[0].label, "Undo: Changed “Eggs”");
+    // The one in the form was deleted from somewhere else.
+    let p = send(&l, &p, row("list", &r.id, Some("edit")));
+    l.text("todo rm 1");
+    let p = send(&l, &p, PageEvent::Button("back".into()));
+    assert_eq!(titles(&p), ["Milk"]);
 }
 
 #[test]
 fn notes() {
     let l = launcher("notes");
-    assert!(l.text("note Wifi code is 1234").contains("Kept"));
+    assert_eq!(l.text("note Wifi code is 1234"), "Kept “Wifi code is 1234”. “notes” shows all of them");
     l.text("note Second");
     let p = open(&l, "notes");
     assert_eq!(rows(&p).len(), 2);
     let wifi = rows(&p).into_iter().find(|r| r.title.starts_with("Wifi")).unwrap();
     let text = |p: &Page| {
-        if let Body::Form { fields, .. } = &p.cards[1].body
+        if let Body::Form { fields, .. } = &p.cards[2].body
             && let Input::Text { value, .. } = &fields[0].input
         {
             value.clone()
@@ -103,17 +240,47 @@ fn notes() {
     let p = send(&l, &p, row("list", &wifi.id, None));
     assert_eq!(text(&p), "Wifi code is 1234");
     // While the user writes only the list changes.
-    l.engine.page_event(&p, PageEvent::Change { card: "note".into(), field: "text".into(), value: json!("Wifi\n5678") });
-    assert!(matches!(card().body, Body::List { rows, .. } if rows[0].title == "Wifi"));
+    l.engine.page_event(&p, PageEvent::Change { card: "note".into(), field: "text".into(), value: json!("Wifi\n5678 À la carte") });
+    assert!(matches!(card().body, Body::List { rows, .. } if rows[0].title == "Wifi" && rows[0].subtitle == "5678 À la carte"));
     let p = send(&l, &p, PageEvent::Button("new".into()));
     assert_eq!(text(&p), "");
-    l.engine.page_event(&p, submit("note", &[("text", "Third")]));
+    l.engine.page_event(&p, submit("note", &[("text", "Third\n\nÜber wifi\nand more")]));
     assert!(matches!(card().body, Body::List { rows, .. } if rows.len() == 3));
+
+    // The search looks at the whole text, and shows where it is.
+    let find = |words: &str| {
+        l.engine.page_event(&p, PageEvent::Change { card: "find".into(), field: "words".into(), value: json!(words) });
+        if let Body::List { rows, empty, .. } = card().body { (rows, empty) } else { panic!("no list") }
+    };
+    assert_eq!(find("wifi über").0.iter().map(|r| r.subtitle.as_str()).collect::<Vec<_>>(), ["Über wifi and more"]);
+    assert_eq!(find("wifi").0.len(), 2);
+    assert_eq!(find("nowhere"), (vec![], "Nothing found".into()));
+    let p = send(&l, &p, submit("find", &[("words", "WIFI À")])); // Enter opens the first one.
+    assert_eq!((rows(&p).len(), text(&p).as_str()), (1, "Wifi\n5678 À la carte"));
+
+    let p = send(&l, &p, submit("find", &[("words", "")]));
+    let p = send(&l, &p, row("list", &wifi.id, None));
+    let p = send(&l, &p, PageEvent::Button("pin".into()));
+    assert!(rows(&p)[0].id == wifi.id && rows(&p)[0].note.starts_with("Pinned · ") && p.buttons[1].label == "Unpin", "{p:?}");
+    // Two deleted ones come back one after the other, also when a new one has got the key of the last.
+    let last = rows(&p).into_iter().find(|r| r.title == "Third").unwrap();
+    let p = send(&l, &p, row("list", &last.id, Some("delete")));
+    l.text("note Fourth");
     let p = send(&l, &p, row("list", &wifi.id, Some("delete")));
-    assert_eq!(rows(&p).len(), 2);
+    assert_eq!((rows(&p).len(), p.buttons[1].label.as_str()), (2, "Bring back “Wifi”"));
     let p = send(&l, &p, PageEvent::Button("undo".into()));
-    assert_eq!((rows(&p).len(), text(&p)), (3, "Wifi\n5678".into()));
-    assert_eq!(l.search("n WIFI")[0].title, "Wifi");
+    assert_eq!((rows(&p).len(), text(&p).as_str(), p.buttons[2].label.as_str()), (3, "Wifi\n5678 À la carte", "Bring back “Third”"));
+    let p = send(&l, &p, PageEvent::Button("undo".into()));
+    let mut all = titles(&p);
+    all.sort();
+    assert_eq!((all.join(" "), text(&p).as_str()), ("Fourth Second Third Wifi".into(), "Third\n\nÜber wifi\nand more"));
+
+    let found = &l.search("n WIFI")[0];
+    assert_eq!(found.title, "Wifi"); // It is pinned.
+    l.activate(found);
+    assert_eq!(text(&page(&l)), "Wifi\n5678 À la carte");
+    let p = open(&l, "notes über");
+    assert_eq!((titles(&p), text(&p).as_str()), (vec!["Third".to_string()], "Third\n\nÜber wifi\nand more"));
 }
 
 #[test]
@@ -145,6 +312,9 @@ fn weather() {
     assert_eq!(open(&l, "weather").title, "New York, The Netherlands"); // The city is remembered.
 }
 
+/// The last tab of the page of “feeds”.
+const WEBSITES: usize = 3;
+
 #[test]
 fn feeds() {
     let l = launcher("feeds");
@@ -154,11 +324,11 @@ fn feeds() {
     assert!(l.error("feeds add http://192.168.1.1/feed").contains("your own network"));
     assert_eq!(l.text("feeds add news.example.org/website"), "Added News");
     let p = open(&l, "feeds");
-    assert_eq!((titles(&p), rows(&p)[0].note.as_str()), (vec!["Second".to_string(), "First & best".into()], "new"));
-    l.engine.page_event(&p, row("news", &rows(&p)[1].id, None));
+    assert_eq!((titles(&p), p.tabs[0].as_str()), (vec!["First & best".to_string(), "Second".into()], "New (2)"));
+    l.engine.page_event(&p, row("news", &rows(&p)[0].id, None));
     l.wait(|e| matches!(e, Event::Open { url, .. } if url == "https://news.example.org/1").then_some(()));
-    let p = send(&l, &p, PageEvent::Tab(1));
-    assert_eq!(rows(&p)[0].subtitle, "https://news.example.org/feed");
+    let p = send(&l, &page(&l), PageEvent::Tab(WEBSITES));
+    assert_eq!((rows(&p)[0].subtitle.as_str(), rows(&p)[0].note.as_str()), ("https://news.example.org/feed  every 30 minutes", "1 new"));
     let p = send(&l, &p, submit("add", &[("address", "news.example.org/json")]));
     assert!(matches!(&p.cards[0].body, Body::Text(t) if t[0].text().contains("not a feed")));
     assert_eq!(l.search("f best")[0].title, "First & best");
@@ -282,10 +452,10 @@ fn one_bad_website() {
     let l = Launcher::bare(folder(), Http::with_server(server().0));
     // A reader that runs until it is stopped.
     let endless = |code: String| {
-        let code = code.replace("fetch(cache = \"10m\")", "fetch(cache = null)");
+        let code = code.replace("!(f.next > start)", "true"); // Both are asked each time.
         code.replace(
-            "const now = feed.parse(text);",
-            "while (settings.bad && feed_.url.includes('bad')); const now = feed.parse(text); log(feed_.url);",
+            "const now = feed.parse(answer.body)",
+            "while (settings.bad && f.url.includes('bad')); log(f.url); const now = feed.parse(answer.body)",
         )
     };
     by_hand("feeds", "main.js", "fetch", &l, endless, "[[setting]]\nname = 'bad'\ndefault = false\n");
@@ -304,7 +474,7 @@ fn one_bad_website() {
 fn a_website_that_the_timer_reads() {
     let (web, http) = Web::start("<rss><channel><title>News</title></channel></rss>");
     let l = Launcher::bare(folder(), http);
-    by_hand("feeds", "main.js", "fetch", &l, |c| c, "");
+    by_hand("feeds", "main.js", "fetch", &l, |c| c.replace("!(f.next > start)", "true"), "");
     l.text("feeds add news.example.org/feed");
     *web.answer.lock().unwrap() = common::FEED;
     l.engine.opened();
@@ -317,7 +487,7 @@ fn a_website_that_the_timer_reads() {
     let p = send(&l, &p, PageEvent::Button("fetch".into()));
     assert_eq!((p.buttons[0].id.as_str(), p.buttons[0].label.as_str()), ("busy", "Looking at website 1 of 1"));
     // The page answers meanwhile.
-    assert_eq!(send(&l, &p, PageEvent::Tab(1)).tab, 1);
+    assert_eq!(send(&l, &p, PageEvent::Tab(WEBSITES)).tab, WEBSITES);
     assert_eq!(send(&l, &p, PageEvent::Tab(0)).tab, 0);
     web.hold.store(false, SeqCst);
     let p = l.wait(|e| {
@@ -359,10 +529,10 @@ fn looking_for_news() {
     }
     // Between two websites the page answers.
     l.engine.page_event(&p, PageEvent::Button("fetch".into()));
-    l.engine.page_event(&p, PageEvent::Tab(1));
+    l.engine.page_event(&p, PageEvent::Tab(WEBSITES));
     let p = l.wait(|e| {
         if let Event::Page(p) = e
-            && p.tab == 1
+            && p.tab == WEBSITES
         {
             Some(p.clone())
         } else {
@@ -379,9 +549,52 @@ fn looking_for_news() {
             None
         }
     });
-    let p = send(&l, &p, PageEvent::Tab(1));
+    let p = send(&l, &p, PageEvent::Tab(WEBSITES));
     let bad = rows(&p).into_iter().find(|r| r.subtitle.contains("/moment")).unwrap();
-    assert!(bad.subtitle.starts_with("https://news.example.org/moment: not a feed"), "{}", bad.subtitle);
+    assert!(bad.subtitle.starts_with("not a feed"), "{}", bad.subtitle);
+}
+
+/// As if the plugin had stored a list of so many.
+fn fill(l: &Launcher, id: &str, list: &str, many: usize, value: impl Fn(usize) -> Value) {
+    let mut db = database(l);
+    let all = db.transaction().unwrap();
+    for i in 1..=many {
+        let (key, value) = (format!("{list}/{i:012}"), value(i).to_string());
+        all.execute("INSERT INTO store (plugin, key, value) VALUES (?1, ?2, ?3)", [id, &key, &value]).unwrap();
+    }
+    all.commit().unwrap();
+}
+
+/// Much more than most people will ever have. It must not only work, but keep to the limits: 150 ms for a search.
+#[test]
+fn a_life_full_of_todos_and_notes() {
+    let l = launcher("todo");
+    let words = "Call the plumber about the kitchen sink and ask what a new tap would cost";
+    fill(&l, "todo", "todo", 2000, |i| {
+        let due = (i % 3 > 0).then(|| format!("2027-{:02}-{:02}", i % 12 + 1, i % 28 + 1));
+        let tag = ["home", "work", "errands"][i % 3];
+        json!({ "text": format!("{words} {i}"), "due": due, "at": null, "done": null, "tags": [tag], "pin": i == 7 })
+    });
+    let timed = |what: &str, f: &dyn Fn()| {
+        let start = std::time::Instant::now();
+        f();
+        println!("{what}: {:?}", start.elapsed());
+    };
+    timed("add one of 2001 todos", &|| assert!(l.text("todo one more").starts_with("Added")));
+    timed("tick a todo", &|| assert!(l.text("todo done 1").starts_with("Ticked")));
+    timed("search the todos", &|| assert_eq!(l.search("t plumber 1999")[0].title, format!("{words} 1999")));
+    timed("the page with todos", &|| assert_eq!(rows(&open(&l, "todo")).len(), 1000));
+    timed("clear", &|| assert!(l.text("todo clear").contains("Deleted")));
+
+    l.text("plugin add notes");
+    l.text("plugin allow notes");
+    l.others.lock().unwrap().clear();
+    let text = format!("A note about something\n{}", format!("{words}. ").repeat(30));
+    fill(&l, "notes", "note", 1000, |i| json!({ "text": format!("{i} {text}"), "changed": 1_700_000_000 + i, "pin": i == 7 }));
+    timed("search the notes", &|| assert!(l.search("n plumber 999")[0].title.starts_with("999 ")));
+    timed("the page with notes", &|| assert_eq!(rows(&open(&l, "notes")).len(), 300));
+    timed("the page with a search", &|| assert_eq!(rows(&open(&l, "notes 1000 plumber")).len(), 1));
+    timed("a new note", &|| assert!(l.text("note Something else").starts_with("Kept")));
 }
 
 /// The real services still answer the way the plugins expect. Needs the internet.

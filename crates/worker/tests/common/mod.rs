@@ -1,7 +1,8 @@
 //! A launcher without a window, with plugins in a folder of its own, and a small web server that stands in for the internet.
 #![allow(dead_code)]
 use launcher_core::config::Config;
-use launcher_core::{Activation, Engine, Entry, Event, Item, State, store::Memory};
+use launcher_core::secrets::InMemory;
+use launcher_core::{Activation, Engine, Entry, Event, Item, Provider, Secrets, State, store::Memory};
 use launcher_plugins::{Http, Options, Plugins, User};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
@@ -18,6 +19,7 @@ pub struct Launcher {
     /// Events that were not about the entry somebody waited for.
     pub others: Mutex<Vec<Event>>,
     pub log: Arc<Memory>,
+    pub keyring: Arc<dyn Secrets>,
 }
 
 pub fn worker() -> PathBuf {
@@ -57,18 +59,40 @@ impl Launcher {
         Launcher::of(user, shipped, dir, http, worker, work)
     }
     pub fn of(user: User, shipped: Option<PathBuf>, dir: PathBuf, http: Http, worker: PathBuf, work: Duration) -> Launcher {
-        Launcher::start(user, shipped, dir, http, worker, work, Arc::default())
+        Launcher::start(user, shipped, dir, http, worker, work, Arc::default(), Arc::new(InMemory::default()), vec![])
+    }
+    pub fn with_keyring(keyring: Arc<dyn Secrets>, dir: PathBuf, http: Http) -> Launcher {
+        let home = dir.join("home");
+        let user = User::new(|name| (name == "HOME").then(|| home.clone().into()), dir.join("etc"));
+        Launcher::start(user, None, dir, http, worker(), Duration::from_secs(5), Arc::default(), keyring, vec![])
+    }
+    /// With the official plugins, and with other parts of the launcher after them.
+    pub fn among(more: Vec<Arc<dyn Provider>>, dir: PathBuf, http: Http) -> Launcher {
+        let home = dir.join("home");
+        let user = User::new(|name| (name == "HOME").then(|| home.clone().into()), dir.join("etc"));
+        Launcher::start(
+            user,
+            Some(shipped()),
+            dir,
+            http,
+            worker(),
+            Duration::from_secs(5),
+            Arc::default(),
+            Arc::new(InMemory::default()),
+            more,
+        )
     }
     /// End it and start a new one with the same files and log. The plugins in the folder “shipped” come with it.
     pub fn again(mut self, between: impl FnOnce(&Path)) -> Launcher {
-        let (dir, log) = (std::mem::take(&mut self.dir), self.log.clone());
+        let (dir, log, keyring) = (std::mem::take(&mut self.dir), self.log.clone(), self.keyring.clone());
         drop(self);
         between(&dir);
         let home = dir.join("home");
         let user = User::new(|name| (name == "HOME").then(|| home.clone().into()), dir.join("etc"));
         let shipped = Some(dir.join("shipped")).filter(|s| s.is_dir());
-        Launcher::start(user, shipped, dir, Http::default(), worker(), Duration::from_secs(5), log)
+        Launcher::start(user, shipped, dir, Http::default(), worker(), Duration::from_secs(5), log, keyring, vec![])
     }
+    #[allow(clippy::too_many_arguments)]
     fn start(
         user: User,
         shipped: Option<PathBuf>,
@@ -77,6 +101,8 @@ impl Launcher {
         worker: PathBuf,
         work: Duration,
         log: Arc<Memory>,
+        keyring: Arc<dyn Secrets>,
+        more: Vec<Arc<dyn Provider>>,
     ) -> Launcher {
         let home = dir.join("launcher");
         let options = Options {
@@ -85,13 +111,14 @@ impl Launcher {
             database: Some(home.join("plugins.sqlite")),
             own: vec![home],
             worker,
-            secrets: Arc::new(launcher_core::secrets::InMemory::default()),
+            secrets: keyring.clone(),
             http,
             work,
         };
         let plugins = Arc::new(Plugins::of(user, options).unwrap());
-        let (engine, events) = Engine::new(Config::default(), log.clone(), vec![plugins.clone()]);
-        Launcher { engine, plugins, events, dir, others: Default::default(), log }
+        let all = [vec![plugins.clone() as Arc<dyn Provider>], more].concat();
+        let (engine, events) = Engine::new(Config::default(), log.clone(), all);
+        Launcher { engine, plugins, events, dir, others: Default::default(), log, keyring }
     }
 
     /// Put a plugin into the folder and let the launcher see it.

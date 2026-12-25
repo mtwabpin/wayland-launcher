@@ -1,6 +1,6 @@
 // What a plugin finds when it starts. prelude.lua does the same for Lua: change both together.
 // ask(json) sends a request to the launcher. It returns the answer as JSON, or throws.
-(ask, evaluate, readFeed, names) => {
+(ask, evaluate, readFeed, base, names) => {
   const g = globalThis, handlers = { command: {}, timer: {}, event: {}, page: {} };
   const call = (name, args) => {
     const answer = ask(JSON.stringify([name, ...args], (k, v) => v === undefined ? null : v));
@@ -35,10 +35,38 @@
   g.console = { log: g.print, info: g.print, warn: g.print, error: g.print };
   g.json = { encode: value => JSON.stringify(value) ?? "null", decode: text => JSON.parse(text) };
 
+  // The plugin's database. It is in this process, and only its pages go to the launcher.
+  const inBase = (what, sql, lists) => {
+    try {
+      return JSON.parse(base(what, sql, JSON.stringify(lists)));
+    } catch (e) {
+      throw new Error(`db.${{ begin: "transaction", commit: "transaction" }[what] ?? what}: ${e.message}`);
+    }
+  };
+  for (const what of ["query", "exec", "batch"]) {
+    db[what] = (sql, values) => {
+      if (typeof sql !== "string") throw new TypeError(`db.${what}: the SQL must be text`);
+      if (values == null && what !== "batch") return inBase(what, sql, []);
+      if (!Array.isArray(values)) throw new TypeError(`db.${what}: the values must be a list`);
+      return inBase(what, sql, what === "batch" ? values : [values]);
+    };
+  }
+  db.size = () => inBase("size", "", []);
   // Keeps all that f changes, or nothing of it after an error.
   db.transaction = f => {
     if (typeof f !== "function") throw new TypeError("db.transaction: this needs a function");
-    return call("db.transaction", []);
+    inBase("begin", "", []);
+    let value;
+    try {
+      value = f();
+      // What comes after an “await” would run when the transaction is over.
+      if (value instanceof Promise) throw new TypeError("db.transaction: the function can't be async");
+    } catch (e) {
+      base("rollback", "", "[]");
+      throw e;
+    }
+    inBase("commit", "", []);
+    return value;
   };
 
   g.feed = { parse: text => {

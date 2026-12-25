@@ -27,6 +27,8 @@ pub struct Config {
     /// More searches of the web, each a command: yt = "https://www.youtube.com/results?search_query=%s". Those that come with the launcher are
     /// in there from the start, and an empty address takes one away.
     pub searches: BTreeMap<String, String>,
+    /// Commands that nobody runs, by name, but for `ALWAYS_ON`.
+    pub commands_off: Vec<String>,
     pub calendar: Calendar,
     pub backup: Backup,
     /// Where `plugin get` finds plugins, besides the launcher's own list.
@@ -141,6 +143,16 @@ pub enum OnBattery {
     Full,
 }
 
+/// Commands that can't be switched off: without them nobody finds the way back.
+pub const ALWAYS_ON: [&str; 4] = ["help", "config", "settings", "plugin"];
+
+/// Those that come with the launcher.
+pub const SEARCHES: [(&str, &str); 3] = [
+    ("maps", "https://www.openstreetmap.org/search?query=%s"),
+    ("wiki", "https://en.wikipedia.org/wiki/Special:Search?search=%s"),
+    ("yt", "https://www.youtube.com/results?search_query=%s"),
+];
+
 impl Default for Power {
     fn default() -> Power {
         Power { max_fps: 60, battery: OnBattery::Still, idle: 300 }
@@ -161,7 +173,8 @@ impl Default for Config {
             wallpaper: Power::default(),
             files: Files::default(),
             font: Font { mono: String::new(), sans: String::new(), size: 1.0 },
-            searches: BTreeMap::new(),
+            searches: SEARCHES.map(|(name, address)| (name.into(), address.into())).into(),
+            commands_off: vec![],
             calendar: Calendar { sources: vec![], days: 3 },
             backup: Backup { folder: String::new(), every: Every::Off, keep: 5, log: true },
             catalogues: vec![],
