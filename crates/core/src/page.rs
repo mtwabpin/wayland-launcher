@@ -104,7 +104,10 @@ pub struct Row {
     pub subtitle: String,
     /// At the right side.
     pub note: String,
+    /// Something to tick off, such as a todo: ticked, it is done and struck through.
     pub check: Option<bool>,
+    /// A switch, for something that is on or off. It sends the same `Check` as a tick.
+    pub on: Option<bool>,
     pub buttons: Vec<Button>,
     /// Large and in the font for code, at the right side: a 2FA code. The search of the list doesn't look at it.
     pub value: String,

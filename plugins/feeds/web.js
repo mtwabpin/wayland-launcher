@@ -10,7 +10,8 @@ const every = f => f.every ?? HALF_HOUR;
 function ask(url, timeout, headers = {}) {
   const answer = http.get(url, { timeout, headers });
   if (answer.ok || answer.status === 304) return answer;
-  throw Object.assign(new Error(`the website answered with ${answer.status}`), { answered: true, wait: +answer.headers["retry-after"] || 0 });
+  const wait = +answer.headers["retry-after"] || 0;
+  throw Object.assign(new Error(`the website answered with ${answer.status}`), { answered: true, wait });
 }
 
 // The address of a feed and what is in it. `address` may be a website that only names its feed.

@@ -55,7 +55,7 @@ impl Default for Theme {
 }
 
 /// The dark version of a theme has the plain name.
-const LIGHT: &str = "-light";
+pub const LIGHT: &str = "-light";
 /// The one of the two that fits the desktop.
 const AUTO: &str = "-auto";
 /// The theme with the colours of the wallpaper.

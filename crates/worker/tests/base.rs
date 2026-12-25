@@ -3,7 +3,8 @@ mod common;
 use common::{Launcher, folder, wait, worker};
 use launcher_core::{Event, State};
 use launcher_plugins::Http;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// Lua, JavaScript, and what comes out. What fails has a “!” before its words. Each has the table `t (n INTEGER PRIMARY KEY, a, b)`, empty.
 #[rustfmt::skip]
@@ -177,6 +178,64 @@ fn beside(l: &Launcher) -> Launcher {
     let mut two = Launcher::beside(None, l.dir.clone(), Http::default(), worker(), Duration::from_secs(5));
     two.dir = Default::default(); // The other one removes it.
     two
+}
+
+/// Somebody changes the version all the time, and rests only while a launcher has asked for its turn, as one in a third session would. Both of these
+/// get all of their changes in.
+#[test]
+fn both_get_their_turn() {
+    let l = Launcher::bare(folder(), Http::default());
+    counter(&l);
+    l.text("add 1");
+    let (two, over) = (beside(&l), AtomicBool::new(false));
+    let file = rusqlite::Connection::open(l.dir.join("launcher/plugins.sqlite")).unwrap();
+    file.busy_timeout(Duration::from_secs(5)).unwrap();
+    let (start, over) = (Instant::now(), &over);
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            while !over.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(60) {
+                file.execute("UPDATE base SET version = version + 1 WHERE NOT EXISTS (SELECT 1 FROM turn)", []).unwrap();
+                std::thread::sleep(Duration::from_micros(50));
+            }
+        });
+        let runs = [&l, &two].map(|l| (l, l.engine.submit("add 5").unwrap()));
+        let ends = runs.map(|(l, id)| l.finished(id));
+        over.store(true, Ordering::Relaxed);
+        ends.iter().for_each(|e| assert_eq!(e.state, State::Done, "{}", e.text()));
+    });
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    assert_eq!((l.text("count"), two.text("count")), ("11 ok".into(), "11 ok".into()));
+}
+
+/// A launcher in another session asked for its turn and was killed. Nobody waits for it for ever, and whoever has waited too long reads why.
+#[test]
+fn a_turn_that_nobody_ends() {
+    let l = Launcher::bare(folder(), Http::default());
+    counter(&l);
+    let file = rusqlite::Connection::open(l.dir.join("launcher/plugins.sqlite")).unwrap();
+    file.busy_timeout(Duration::from_secs(5)).unwrap();
+    let asked = |plugin: &str, ms: i64| {
+        let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+        file.execute("INSERT OR REPLACE INTO turn VALUES (?1, 1, ?2)", rusqlite::params![plugin, now + ms]).unwrap();
+    };
+    let start = Instant::now();
+    asked("counter", 1900);
+    l.text("add 1");
+    assert!((Duration::from_millis(1800)..Duration::from_secs(5)).contains(&start.elapsed()), "{:?}", start.elapsed());
+    // The clock was set back since.
+    asked("counter", 3_600_000);
+    l.text("add 1");
+    assert_eq!(l.text("count"), "2 ok");
+    // Others ask again and again. The reason isn't that the plugin is slow.
+    asked("counter", 1900);
+    let run = l.engine.submit("add 1").unwrap();
+    let start = Instant::now();
+    while l.engine.log(Some(run + 1), 1).iter().any(|e| e.id == run && e.state == State::Running) {
+        asked("counter", 1900);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let State::Failed(e) = l.finished(run).state else { panic!("it didn't wait") };
+    assert!(e.contains("this plugin is changing the database in another session") && start.elapsed() < Duration::from_secs(10), "{e}");
 }
 
 /// Forgotten in one session while a run in the other one has it open: nothing of it comes back.

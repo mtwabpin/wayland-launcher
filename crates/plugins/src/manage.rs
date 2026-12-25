@@ -457,10 +457,15 @@ fn forget(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
             ),
         );
     }
-    host.forget(id)?;
+    let left = host.forget(id)?;
     host.reload();
     refresh(host);
-    out.text(&format!("Nothing is left of what “{}” stored", clean(id)));
+    match left {
+        None => out.text(&format!("Nothing is left of what “{}” stored", clean(id))),
+        Some(keys) => {
+            out.block(Block::Text(vec![Line::toned(&format!("All that “{}” stored is gone, but {keys}", clean(id)), Tone::Warn)]));
+        }
+    }
     Ok(())
 }
 
@@ -474,7 +479,7 @@ fn remove(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), St
         return ask_first(out, &format!("{what} Type “plugin remove {} yes” if you want that", p.id));
     }
     // First what it stored. As long as that is there, the plugin is too, and the user can try again.
-    host.forget(&p.id)?;
+    let left = host.forget(&p.id)?;
     let gone = if !p.place.as_os_str().is_empty() {
         host.db.unlink(&p.place)
     } else {
@@ -486,6 +491,11 @@ fn remove(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), St
     host.reload();
     refresh(host);
     gone?;
-    out.text(&format!("{} is gone", p.name()));
+    match left {
+        None => out.text(&format!("{} is gone", p.name())),
+        Some(keys) => {
+            out.block(Block::Text(vec![Line::toned(&format!("{} is gone, but {keys}", p.name()), Tone::Warn)]));
+        }
+    }
     Ok(())
 }

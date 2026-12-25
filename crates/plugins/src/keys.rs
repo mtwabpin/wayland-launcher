@@ -52,6 +52,16 @@ fn unlocked<T>(host: &Host, id: &str, press: u64, work: impl FnOnce() -> Result<
     }
     (result, press.unwrap_or(0))
 }
+/// The same for all that ends in `clear`. Some keyrings ask before they delete something, also when they are open.
+fn removed<T>(host: &Host, id: &str, press: u64, work: impl FnOnce() -> Result<T, String>) -> (Result<T, String>, u64) {
+    let Some(engine) = host.engine().upgrade() else { return (Err("the launcher is ending".into()), press) };
+    let (result, press) = engine.out_of_keyring(&*host.secrets, &owner(id), press, work);
+    if press.is_none() {
+        let text = format!("The keys of “{}” are still in your keyring", clean(id));
+        host.send(Event::Notify { title: "No key was removed".into(), text, buttons: vec![] });
+    }
+    (result, press.unwrap_or(0))
+}
 
 // ---------- for a run ----------
 
@@ -341,7 +351,7 @@ pub fn command(host: &Arc<Host>, p: &Arc<Plugin>, args: &[&str], press: u64, out
             Ok(())
         }
         [name, "remove"] => {
-            unlocked(host, &p.id, press, || remove(host, p, name)).0?;
+            removed(host, &p.id, press, || remove(host, p, name)).0?;
             out.text(&format!("The key “{name}” is gone"));
             Ok(())
         }
@@ -417,16 +427,18 @@ fn answer(host: &Arc<Host>, id: &str, shown: &(String, Vec<Key>), page: u64, eve
     let Some(p) = now else { return page::close(host, page) }; // Another plugin, or another website: nobody has agreed to that here.
     let (done, press) = match event {
         PageEvent::Button(b) if b.starts_with(REMOVE) => {
-            unlocked(host, id, activation.press, || remove(host, &p, &b[REMOVE.len()..]).map(|()| None))
+            removed(host, id, activation.press, || remove(host, &p, &b[REMOVE.len()..]).map(|()| None))
         }
         // First all of them are looked at, so that nothing is saved when one is wrong.
         PageEvent::Submit { card, values } if card == FORM => match typed_in(&p, &values) {
             Err(e) => (Err(e), activation.press),
             Ok(new) if new.is_empty() => (Ok(Some(vec![])), activation.press),
-            Ok(new) => unlocked(host, id, activation.press, || {
-                new.iter().try_for_each(|(name, site, key)| set(host, &p, name, site, key))?;
-                Ok(Some(new.iter().map(|(name, ..)| name.clone()).collect()))
-            }),
+            Ok(new) => {
+                let names: Vec<String> = new.iter().map(|(name, ..)| name.clone()).collect();
+                let (done, press) =
+                    unlocked(host, id, activation.press, || new.iter().try_for_each(|(name, site, key)| set(host, &p, name, site, key)));
+                (done.map(|()| Some(names.clone())), sweep(host, id, &names, press))
+            }
         },
         _ => return,
     };
@@ -489,16 +501,29 @@ fn set(host: &Arc<Host>, p: &Arc<Plugin>, name: &str, site: &str, key: &Secret) 
             c.keys.insert(name.into(), site.into());
         }
     });
-    if let Err(e) = kept.and_then(|()| if agreed { Ok(()) } else { p.ready().map(drop).and(Err("the plugin was switched off".into())) }) {
-        clear(host, &p.id, |e| *e == entry)?;
-        return Err(e);
-    }
+    kept.and_then(|()| if agreed { Ok(()) } else { p.ready().map(drop).and(Err("the plugin was switched off".into())) })?;
     host.db.empty_cache(&p.id);
-    // The new one counts, also when the keyring can't delete the one for another website now.
-    let _ = clear_or_tell(host, &p.id, "The next change of this key tries again", |e| {
-        *e != entry && e.rsplit_once('@').is_some_and(|(n, _)| n == name)
-    });
     Ok(())
+}
+
+/// After `set`: the keys with these names that don't count, such as the one for the website from before, or a new one whose plugin was switched off in
+/// that moment. The one that counts does so also when the keyring doesn't want to delete them.
+fn sweep(host: &Host, id: &str, names: &[String], press: u64) -> u64 {
+    let Ok(Choice { keys: counts, .. }) = host.db.saved_choice(id) else { return press }; // Or the new one would seem to be old.
+    let old =
+        |e: &String| e.rsplit_once('@').is_some_and(|(n, site)| names.iter().any(|m| m == n) && counts.get(n).is_none_or(|s| s != site));
+    if !host.db.in_keyring(id).is_ok_and(|all| all.iter().any(old)) {
+        return press;
+    }
+    let (done, press) = removed(host, id, press, || clear(host, id, old));
+    if let (Err(e), Some(engine)) = (done, host.engine().upgrade()) {
+        let text = format!(
+            "A key of “{}” that isn't used any more is still in your keyring: {e}. The next change of this key tries again",
+            clean(id)
+        );
+        engine.notice(&format!("{} secret {}", manage::COMMAND, clean(id)), vec![Line::toned(&text, Tone::Warn)]);
+    }
+    press
 }
 
 fn remove(host: &Host, p: &Plugin, name: &str) -> Result<(), String> {
@@ -513,28 +538,20 @@ fn clear(host: &Host, id: &str, which: impl Fn(&String) -> bool) -> Result<(), S
     let owner = owner(id);
     for entry in host.db.in_keyring(id)?.iter().filter(|e| which(e)) {
         host.secrets.remove(&owner, entry)?;
-        host.db.from_keyring(id, entry)?;
+        host.db.gone_from_keyring(id, entry)?;
     }
     Ok(())
 }
 
-/// Nothing is left of the plugin, and so no key either. If the keyring doesn't want to, the user reads it, and the next “plugin forget” tries again.
-pub fn forget(host: &Host, id: &str) {
+/// Nothing is left of the plugin, and so no key either. If the keyring doesn't want to, or the user says no there, this is the end of a sentence about
+/// it. Which keys these are stays in the database, and the next “plugin forget” tries again.
+pub fn forget(host: &Host, id: &str) -> Option<String> {
     if host.db.in_keyring(id).is_ok_and(|all| all.is_empty()) {
-        return;
+        return None;
     }
-    let again = format!("“plugin forget {} yes” tries again", clean(id));
-    let _ = unlocked(host, id, 0, || clear_or_tell(host, id, &again, |_| true));
-}
-
-/// `again`: what the user can do if the keyring doesn't want to.
-fn clear_or_tell(host: &Host, id: &str, again: &str, which: impl Fn(&String) -> bool) -> Result<(), String> {
-    let done = clear(host, id, which);
-    if let (Err(e), Some(engine)) = (&done, host.engine().upgrade()) {
-        let text = format!("A key of “{}” is still in your keyring: {e}. Nothing can use it. {again}", clean(id));
-        engine.notice(&format!("{} forget {}", manage::COMMAND, clean(id)), vec![Line::toned(&text, Tone::Warn)]);
-    }
-    done
+    let e = removed(host, id, 0, || clear(host, id, |_| true)).0.err()?;
+    let which = host.db.in_keyring(id).unwrap_or_default().join(", ");
+    Some(format!("its keys are still in your keyring ({which}): {e}. Nothing can use them. “plugin forget {} yes” tries again", clean(id)))
 }
 
 /// For “plugin info”: what is planned, which keys there are, and how much it stores.

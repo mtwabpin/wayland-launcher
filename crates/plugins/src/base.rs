@@ -1,19 +1,36 @@
 //! The plugins' own databases, as the launcher sees them: numbered pages. What is in them, and all SQL, is only ever read in the sandbox.
+use crate::db::Step;
 use crate::host::Host;
 use crate::run::{Run, Stop};
 use launcher_wire::pages::{self, News};
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{BuildHasher, Hasher};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// So long a run waits until another one of the same plugin has stored what it changes.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// After so many changes that came too late, because a launcher in another session was quicker each time, the other one has to wait for us.
+const LOST: u32 = 3;
+/// For so long at most, if we were killed meanwhile. Less than PATIENCE, so that the other one gets its change in and no error.
+const ASKED: Duration = Duration::from_secs(2);
 /// Bytes that one event may write.
 const WRITTEN: usize = 64 << 20;
 
-/// The plugins of which a run is changing the database. Only in this launcher: the one in another session is noticed by the version.
-#[derive(Default)]
-pub struct Turns(Mutex<BTreeSet<String>>, Condvar);
+/// The plugins of which a run is changing the database. Only in this launcher. One in another session is noticed by the version, which costs nothing
+/// as long as there is none. Only if it is always quicker, we ask for a turn in the database, see `Part::asked`.
+pub struct Turns(Mutex<BTreeSet<String>>, Condvar, u32);
+impl Default for Turns {
+    fn default() -> Turns {
+        Turns(Mutex::default(), Condvar::new(), std::hash::RandomState::new().build_hasher().finish() as u32)
+    }
+}
+impl Turns {
+    /// Which launcher this is, among those of all sessions.
+    fn me(&self) -> u32 {
+        self.2
+    }
+}
 
 struct Turn(Arc<Host>, String);
 impl Drop for Turn {
@@ -30,6 +47,17 @@ pub struct Part {
     /// Parts of a change that isn't complete yet.
     pages: BTreeMap<u32, Box<[u8]>>,
     written: usize,
+    /// Changes that came too late, one after the other.
+    lost: u32,
+    /// The launchers in other sessions wait for our next change.
+    asked: Option<Asked>,
+}
+
+struct Asked(Arc<Host>, String);
+impl Drop for Asked {
+    fn drop(&mut self) {
+        let _ = self.0.db.step(true, |db| db.end_turn(&self.1, self.0.turns.me())); // If this fails, they go on after some seconds.
+    }
 }
 
 type Answer = Result<Vec<u8>, String>;
@@ -45,8 +73,8 @@ pub fn answer(run: &mut Run, body: &[u8]) -> Result<Answer, Stop> {
             let (version, after) = (version().ok_or_else(short)?, number(8).ok_or_else(short)?);
             if *what == pages::TURN && run.base.turn.is_none() {
                 match turn(run)? {
-                    Some(turn) => run.base.turn = Some(turn),
-                    None => return Ok(Err("another run of this plugin is changing the database. Try again".into())),
+                    Ok(turn) => run.base.turn = Some(turn),
+                    Err(e) => return Ok(Err(e)),
                 }
             }
             Ok(news(run, version, after))
@@ -62,20 +90,54 @@ pub fn answer(run: &mut Run, body: &[u8]) -> Result<Answer, Stop> {
                 return Err(short());
             }
             let kept = run.host.keep(&run.plugin, true, |db| db.keep_pages(&run.plugin.id, version, count, &pages));
+            match kept {
+                Ok(0) => run.base.lost += 1,
+                _ => (run.base.lost, run.base.asked) = (0, None),
+            }
             Ok(kept.map(|v| v.to_le_bytes().into()))
         }
         pages::LEAVE => {
             run.base.pages.clear();
-            run.base.turn = None;
+            // After a change that came too late there is no turn any more, and the worker tries again.
+            if run.base.turn.take().is_some() {
+                (run.base.lost, run.base.asked) = (0, None);
+            }
             Ok(Ok(vec![]))
         }
         _ => Err(short()),
     }
 }
 
-/// Wait until no other run changes this plugin's database.
-fn turn(run: &Run) -> Result<Option<Turn>, Stop> {
-    let (turns, id, end) = (&run.host.turns, &run.plugin.id, Instant::now() + PATIENCE.min(run.left()));
+/// Wait until no other run changes this plugin's database. The inner error goes to the plugin, and comes before the run is out of time: that would
+/// only say that the plugin is slow. (A search ends before that, without a word, as each one that is late.)
+fn turn(run: &mut Run) -> Result<Result<Turn, String>, Stop> {
+    let end = Instant::now() + PATIENCE.min(run.left().saturating_sub(Duration::from_millis(100)));
+    let Some(turn) = turn_here(run, end)? else {
+        return Ok(Err("another run of this plugin is changing the database. Try again".into()));
+    };
+    let (me, asks) = (run.host.turns.me(), run.base.lost >= LOST);
+    let ours = |db: &Step| {
+        let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as i64;
+        db.our_turn(&run.plugin.id, me, asks, now, ASKED.as_millis() as i64)
+    };
+    // An error comes again with the change itself.
+    while run.host.keep(&run.plugin, asks, ours) == Ok(false) {
+        if run.wake.stopped() {
+            return Err(Stop::Worker(crate::process::End::Stopped));
+        }
+        if Instant::now() >= end {
+            return Ok(Err("this plugin is changing the database in another session. Try again".into()));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if asks && run.base.asked.is_none() {
+        run.base.asked = Some(Asked(run.host.clone(), run.plugin.id.clone()));
+    }
+    Ok(Ok(turn))
+}
+/// The same among the runs of this launcher.
+fn turn_here(run: &Run, end: Instant) -> Result<Option<Turn>, Stop> {
+    let (turns, id) = (&run.host.turns, &run.plugin.id);
     let mut taken = launcher_core::lock(&turns.0);
     while taken.contains(id) {
         if run.wake.stopped() {

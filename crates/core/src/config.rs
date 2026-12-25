@@ -97,8 +97,6 @@ pub struct ScreenTime {
     pub on: bool,
     /// Minutes a day after which it says so. 0: never.
     pub limit: u32,
-    /// Put it into the backup too.
-    pub backup: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

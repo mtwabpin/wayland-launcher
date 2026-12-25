@@ -81,7 +81,8 @@ impl Gallery {
         out
     }
 
-    fn files(&self) -> Vec<PathBuf> {
+    /// The user's own, by folder. The later ones count.
+    pub(crate) fn files(&self) -> Vec<PathBuf> {
         let mut out = vec![];
         for folder in &self.folders {
             let mut files: Vec<PathBuf> =

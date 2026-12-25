@@ -1,7 +1,8 @@
 //! Tools: calculator, units, dates, timers, and shell commands with "$".
-use launcher_core::{Action, Call, CommandInfo, Icon, Item, Kind, Output, Provider, Query};
+use launcher_core::{Action, Call, CommandInfo, Due, Found, Icon, Item, Kind, Output, Provider, Query};
+use serde_json::Value;
 use shell::Shell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use timers::Timers;
 
@@ -101,6 +102,11 @@ fn unit_answer(c: units::Converted) -> Answer {
     }
 }
 
+/// The commands about something that waits for its time.
+fn timed(command: &str) -> bool {
+    matches!(command, "timer" | "remind" | "reminders" | "alarm" | "stopwatch")
+}
+
 fn shell_command(line: &str) -> Option<&str> {
     line.trim_start().strip_prefix('$').map(str::trim)
 }
@@ -135,15 +141,17 @@ impl Provider for Tools {
             info("convert", "<amount> to <unit>", "Convert units. Also without the word: 5 ft 3 in to cm, 20 c to f, 1 GB in MiB"),
             info("date", "[<date>]", "A date, or a sum with dates: next friday, today + 3 weeks, days until 24 dec"),
             info("time", "[<city>]", "The time here or in another place: time tokyo, 15:00 london in new york"),
+            info("timer", "[<length> [<name>] | stop [<name>]]", "Count down in the log: timer 10m tea. Alone, it lists all"),
+            info("remind", "<when> <what>", "At a time: remind 15:30 call. Again and again: remind every mon 18:00 bins"),
             info(
-                "timer",
-                "[<length> [<name>] | stop [<name>]]",
-                "Count down in the log: timer 10m tea. Alone, it lists all. A space in front keeps it out of the saved log",
+                "reminders",
+                "[past | change <name> <when> | remove <name> | undo]",
+                "All that will come, or with “past” those that went off. Also: snooze 20m, done, past clear",
             ),
             info(
-                "remind",
-                "<when> <what>",
-                "At a time: remind 15:30 call, remind tomorrow 9:00 rent. A space in front keeps it out of the saved log",
+                "alarm",
+                "[<when> [<name>] | stop]",
+                "Rings each minute until you stop it, at most 10 minutes: alarm 7:00. A sleeping computer isn't woken",
             ),
             info("stopwatch", "[<name>]", "Count up until you stop it"),
         ]
@@ -172,6 +180,10 @@ impl Provider for Tools {
         }
         let text = query.text.trim();
         let (word, rest) = text.split_once(' ').unwrap_or_default();
+        if let Some((title, about)) = timers::preview(word, rest) {
+            // The space in front goes with it, so that a private one stays private.
+            return vec![item("reminder", "history", Kind::Event, title, &about, Action::Run(query.text.trim_end().into()), vec![])];
+        }
         let (a, line) = match asked(word, rest) {
             Some(Ok(a)) => (a, text),
             _ => {
@@ -185,21 +197,53 @@ impl Provider for Tools {
         vec![item("answer", "sum", Kind::Answer, a.shown, &a.about, Action::Run(line.into()), more)]
     }
 
+    /// "remind done #17" is over when it has run.
+    fn keeps(&self, line: &str) -> bool {
+        let (word, rest) = line.trim().split_once(' ').unwrap_or((line, ""));
+        !(timed(word) && timers::by_number(word, rest))
+    }
+
     fn accepts(&self, line: &str) -> bool {
         shell_command(line).is_some() || answer(line, false).is_some()
     }
 
     fn private(&self, command: &str) -> bool {
         let (word, rest) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
-        matches!(word, "timer" | "remind" | "stopwatch") && self.timers.private(word, rest)
+        timed(word) && self.timers.private(word, rest)
+    }
+
+    fn due(&self, from: i64, to: i64) -> Vec<Due> {
+        self.timers.due(from, to)
+    }
+
+    fn save(&self, folder: &Path) -> Result<Option<String>, String> {
+        self.timers.back_up(folder)
+    }
+    fn look(&self, folder: &Path) -> Result<Vec<Found>, String> {
+        self.timers.look(folder)
+    }
+    fn restore(&self, folder: &Path) -> Result<Option<String>, String> {
+        self.timers.restore(folder, &|_| true)
+    }
+    fn restore_only(&self, folder: &Path, wanted: &[String]) -> Result<Option<String>, String> {
+        self.timers.restore(folder, &|id| wanted.iter().any(|w| w == id))
+    }
+
+    /// The reminders, without those of private lines. Who asks has to know whether it may.
+    fn answer(&self, what: &str, data: &Value) -> Option<Result<Value, String>> {
+        match what {
+            "reminders" => Some(Ok(self.timers.list_for_others())),
+            "reminders.add" => Some(self.timers.add_for_others(data)),
+            _ => None,
+        }
     }
 
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
         if let Some(command) = shell_command(&call.line) {
             return self.shell.run(command, call.input.as_deref(), out);
         }
-        if matches!(call.name.as_str(), "timer" | "remind" | "stopwatch") {
-            return self.timers.run(&call.name, &call.rest, &call.line, out);
+        if timed(&call.name) {
+            return self.timers.run(call, out);
         }
         let found = if call.name.is_empty() {
             answer(&call.line, false)

@@ -3,6 +3,7 @@ name = "Todo"
 version = "1.1.0"
 api = 1
 main = "main.js"
+events = ["changed"]
 about = "A list of things to do, with days, times and tags"
 
 [[command]]

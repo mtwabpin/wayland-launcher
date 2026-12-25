@@ -764,8 +764,8 @@ fn what_all_providers_share() {
     std::fs::remove_dir_all(&place).unwrap();
 }
 
-/// A keyring that is locked until somebody has asked the user, who says yes or no.
-struct Shut(Mutex<bool>, bool);
+/// A keyring that is locked until somebody has asked the user, who says yes or no. The last one: it asks before it removes something.
+struct Shut(Mutex<bool>, bool, bool);
 impl crate::Secrets for Shut {
     fn get(&self, _: &str, _: &str) -> Result<Option<crate::Secret>, String> {
         std::thread::sleep(Duration::from_millis(600)); // Somebody reads the question.
@@ -784,6 +784,9 @@ impl crate::Secrets for Shut {
     fn locked(&self, _: &str) -> Result<bool, String> {
         Ok(*self.0.lock().unwrap())
     }
+    fn confirms(&self) -> bool {
+        self.2
+    }
 }
 
 /// Is slow to hear that the window has gone.
@@ -801,15 +804,17 @@ impl Provider for Late {
 /// The window is away while the keyring asks, and comes back only if there is something to show.
 #[test]
 fn the_window_steps_aside_for_the_keyring() {
-    for (visible, shut, yes, want) in [
-        (true, true, true, (Some(7), "hide ask reveal")),
-        (true, true, false, (None, "hide ask")),
-        (true, false, true, (Some(3), "ask")),
-        (false, true, true, (Some(3), "ask")),
+    for (visible, shut, confirms, yes, want) in [
+        (true, true, false, true, (Some(7), "hide ask reveal")),
+        (true, true, false, false, (None, "hide ask")),
+        (true, false, false, true, (Some(3), "ask")),
+        (false, true, false, true, (Some(3), "ask")),
+        (true, false, true, true, (Some(7), "hide ask reveal")),
+        (true, false, true, false, (None, "hide ask")),
     ] {
         let heard = Arc::new(AtomicBool::new(false));
         let (engine, rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Late(heard.clone()))]);
-        let (secrets, told) = (Shut(Mutex::new(shut), yes), Arc::new(Mutex::new(vec![])));
+        let (secrets, told) = (Shut(Mutex::new(shut), yes, confirms), Arc::new(Mutex::new(vec![])));
         if visible {
             engine.opened();
         }
@@ -832,12 +837,14 @@ fn the_window_steps_aside_for_the_keyring() {
                 }
             }
         });
-        let (result, press) = engine.with_keyring(&secrets, "codes", 3, || {
-            assert!(!engine.visible() || !shut);
-            assert_eq!(heard.load(Ordering::SeqCst), visible && shut, "everybody has heard it before the keyring asks");
+        let work = || {
+            assert!(!engine.visible() || !(shut || confirms));
+            assert_eq!(heard.load(Ordering::SeqCst), visible && (shut || confirms), "everybody has heard it before the keyring asks");
             told.lock().unwrap().push("ask");
             crate::Secrets::get(&secrets, "codes", "mail")
-        });
+        };
+        let (result, press) =
+            if confirms { engine.out_of_keyring(&secrets, "codes", 3, work) } else { engine.with_keyring(&secrets, "codes", 3, work) };
         engine.send(Event::Quit);
         window.join().unwrap();
         assert_eq!((press, told.lock().unwrap().join(" ").as_str()), want);

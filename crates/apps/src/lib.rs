@@ -12,6 +12,7 @@ mod files;
 mod icons;
 mod kinds;
 mod memory;
+mod saved;
 mod scope;
 mod search;
 mod start;
@@ -414,6 +415,16 @@ impl Provider for Apps {
 
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
         self.0.command(call, out)
+    }
+
+    fn save(&self, folder: &Path) -> Result<Option<String>, String> {
+        self.save_in(folder).map(|()| None)
+    }
+    fn look(&self, folder: &Path) -> Result<Vec<launcher_core::Found>, String> {
+        self.look_in(folder)
+    }
+    fn restore(&self, folder: &Path) -> Result<Option<String>, String> {
+        self.restore_from(folder).map(Some)
     }
 
     /// The data only names an app and one of its actions, or the words of a web search. What to run always comes from the desktop file.

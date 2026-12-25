@@ -79,7 +79,7 @@ and `coroutine`, but no `os`, `io` or `debug`. Text or a number that a command r
 typed, `args` its words without quotes. Tones: normal, dim, accent, good, warn, error, info.
 
 A line that begins with a space is private: nothing of it reaches the disk, also not what the plugin shows, its errors, or answers from the web
-that it asked to keep. What you put into the store or a file yourself stays.
+that it asked to keep. What you put into the store, the database, a file, a date or a planned run yourself stays.
 
 The text of a search isn't sent yet, and may be half a password. So the launcher shows the error of a search only in its window, and keeps
 answers from the web only in memory. What you `log` or store in a search does reach the disk: leave out what was typed.
@@ -103,7 +103,7 @@ place, and so does `throw "There is no such city"` in JavaScript, where `e.messa
 | `copy(text)`, `open(url)`, `notify(title, text)` | |
 | `status(text, { tone, run })`, `status()` | The plugin's one line above the log, after its name, until `status()` takes it away, or the plugin or the launcher ends. `run = { "command", "argument" }` is the plugin's own command that Enter on it starts |
 | `give(name, value)`, `give(name)` | A number that a shader can follow, as `<plugin>.<name>`, 20 at most. Without a value it is taken back |
-| `run(line)` | Starts a command of the launcher with an entry of its own: `run("volume 30")`. Only right after the user did something: a command, a result, or something on a page. There are: volume, output, brightness, playing, play, pause, skip, previous, stopwatch, windows, focus, workspace, battery, apps, calc, convert, date, time and help. Not two at once, and not one that the user has as an alias |
+| `run(line)` | Starts a command of the launcher with an entry of its own: `run("volume 30")`. Only right after the user did something: a command, a result, or something on a page. There are: volume, output, brightness, playing, play, pause, skip, previous, stopwatch, windows, battery, apps, calc, convert, date, time and help. Not two at once, and not one that the user has as an alias |
 | `agenda.set(id, { title, day = "2026-12-24", at = "18:30", note })`, `agenda.remove(id)` | A date that `agenda` shows without starting the plugin, 4000 at most. Without `at` it is the whole day. `kind = "todo"` stays in the agenda until it is removed, also when it is overdue. `run` is as in `status`. `agenda.set` also takes a list of dates, each with its `id`. `remove` returns whether there was one |
 | `schedule.at(time, { name, data })`, `schedule.list()`, `schedule.cancel(name)` | One run at this second, as `on("schedule", function(run) end)` with `run.name`, `run.at` and `run.data` (4 KB). It survives a new start, and one that was missed comes then. `at` returns the name; the same name again replaces the run, and without one it gets a number. 50 at most, a year ahead at most, and a minute apart: more at the same time come one after the other |
 | `secrets.get(name)` | A text that stands for the key which the user typed for this plugin, or `nil` while there is none. See Keys |
@@ -120,7 +120,7 @@ place, and so does `throw "There is no such city"` in JavaScript, where `e.messa
 header, into `query` or into `auth`, as you would do with the key: `{ headers = { Authorization = "Bearer " .. key } }`. The launcher puts the key in
 its place when it sends the request to `host`. Such a request goes nowhere else, also not after a redirect, and a key in the path, the body or
 a request to another site is an error. If the site repeats the key in its answer, the launcher takes it out again. This helps against accidents
-and against a plugin that somebody tricks. It can't help against a site that gives the key away on purpose, or sends it back in a form that nobody expects. When `host` changes, the user has to
+and against a plugin that somebody tricks. It can't help against a site that gives the key away on purpose, or sends it back in a form that nobody expects, such as backwards, in capital letters or with line breaks. When `host` changes, the user has to
 agree again and type the key again. A plugin on a timer gets an error while the keyring is locked: nobody is asked for a password out of nowhere.
 
 **Rows** in `out.list` and search results: `title`, `subtitle`, and one of `run = { "command", "argument" }` (its own commands), `copy`, `open` or
