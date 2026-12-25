@@ -191,7 +191,11 @@ pub fn words(m: &manifest::Manifest) -> Vec<Line> {
     let command = |c: &manifest::Command| {
         Line(vec![span(format!("{} {}", c.name, c.usage), Tone::Accent), span(format!("  {}", c.about), Tone::Dim)])
     };
-    m.commands.iter().map(command).collect()
+    let mut all: Vec<Line> = m.commands.iter().map(command).collect();
+    if let Some(k) = &m.kolahal {
+        all.push(Line::toned(&k.origin(), Tone::Dim));
+    }
+    all
 }
 
 fn hint(p: &Plugin, m: &manifest::Manifest) -> String {
@@ -395,7 +399,7 @@ fn add(host: &Host, args: &[&str], press: u64, out: &Output) -> Result<(), Strin
             (folder.clone(), folder)
         }
     };
-    let m = manifest::parse(&files::Held::open(&folder)?.manifest()?)?;
+    let m = crate::kolahal::manifest(&files::Held::open(&folder)?, &folder.file_name().unwrap_or_default().to_string_lossy())?;
     // Whoever adds “weather” wants to see the weather.
     let after = m.commands.iter().find(|c| c.name == m.id && host.official(name).is_some()).map(|c| c.name.as_str());
     if let Some(p) = host.plugin(&m.id).filter(|p| p.folder == folder && matches!(p.status(), Status::Asks(_))) {
