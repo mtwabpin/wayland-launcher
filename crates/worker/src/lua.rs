@@ -62,23 +62,17 @@ impl Engine {
                 }
             }
             let answer = list.and_then(|l| request(Json::Array(l).to_string().as_bytes()));
-            match answer.and_then(|a| serde_json::from_slice::<Json>(&a).map_err(|e| e.to_string())) {
-                Ok(v) => Ok((true, from_json(lua, &v, false)?)),
-                Err(e) => Ok((false, Value::String(lua.create_string(e)?))),
-            }
+            reply(lua, answer.and_then(|a| serde_json::from_slice(&a).map_err(|e| e.to_string())))
         })?;
         let encode = lua.create_function(|lua, v: Value| match to_json(&v, 0) {
             Ok(v) => Ok((true, lua.create_string(v.to_string())?)),
             Err(e) => Ok((false, lua.create_string(e)?)),
         })?;
-        let decode = lua.create_function(|lua, s: LuaString| match serde_json::from_slice::<Json>(&s.as_bytes()) {
-            Ok(v) => Ok((true, from_json(lua, &v, false)?)),
-            Err(e) => Ok((false, Value::String(lua.create_string(format!("not JSON: {e}"))?))),
+        let decode = lua.create_function(|lua, s: LuaString| {
+            let value = serde_json::from_slice(&s.as_bytes()).map_err(|e| format!("not JSON: {e}"));
+            reply(lua, value)
         })?;
-        let feed = lua.create_function(|lua, s: LuaString| match crate::feed::parse(&s.to_string_lossy()) {
-            Ok(v) => Ok((true, from_json(lua, &v, false)?)),
-            Err(e) => Ok((false, Value::String(lua.create_string(e)?))),
-        })?;
+        let feed = lua.create_function(|lua, s: LuaString| reply(lua, crate::feed::parse(&s.to_string_lossy())))?;
         let prelude = lua.load(include_str!("prelude.lua")).set_name("=launcher").into_function()?;
         let dispatch = prelude.call((ask, &load, encode, decode, feed, crate::names::ALL.to_vec()))?;
         // The global hook also covers coroutines.
@@ -112,6 +106,15 @@ impl Engine {
         let f = self.lua.create_function(move |_, (n, a): (String, String)| Ok(f(&n, &a))).unwrap();
         self.lua.globals().set("attack", f).unwrap();
     }
+}
+
+/// What prelude.lua gets from the functions above: true and a value, or false and the error as text. It makes a Lua error of the second,
+/// with the place in the plugin's own file.
+fn reply(lua: &Lua, result: Result<Json, String>) -> mlua::Result<(bool, Value)> {
+    Ok(match result {
+        Ok(value) => (true, from_json(lua, &value, false)?),
+        Err(text) => (false, Value::String(lua.create_string(text)?)),
+    })
 }
 
 fn to_json(v: &Value, depth: usize) -> Result<Json, String> {
