@@ -139,13 +139,13 @@ impl Compositor {
     }
 
     /// An error says in a sentence why there is no list of windows. Right after the start it waits a moment.
-    pub fn has_windows(&self) -> Result<(), String> {
+    pub fn can_list_windows(&self) -> Result<(), String> {
         self.with(|link, _| match link {
             Link::Up { windows: true, .. } => Ok(()),
             _ => Err("This compositor doesn't tell other programs which windows are open".into()),
         })
     }
-    pub fn has_workspaces(&self) -> Result<(), String> {
+    pub fn can_list_workspaces(&self) -> Result<(), String> {
         self.with(|link, _| match link {
             Link::Up { workspaces: Some(_), .. } => Ok(()),
             _ => Err("This compositor doesn't tell other programs about its workspaces".into()),
@@ -198,7 +198,7 @@ impl Compositor {
 }
 
 impl State {
-    fn number(&mut self) -> u64 {
+    fn next_number(&mut self) -> u64 {
         self.last += 1;
         self.last
     }
@@ -226,7 +226,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Follower {
     fn event(me: &mut Self, _: &ZwlrForeignToplevelManagerV1, event: toplevels::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let toplevels::Event::Toplevel { toplevel } = event {
             me.change(|s| {
-                let is = Window { id: s.number(), ..Window::default() };
+                let is = Window { id: s.next_number(), ..Window::default() };
                 s.windows.push(Known { is, handle: toplevel, complete: false });
             });
         }
@@ -237,7 +237,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Follower {
 impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Follower {
     fn event(me: &mut Self, handle: &ZwlrForeignToplevelHandleV1, event: toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         me.change(|s| {
-            let now = s.number();
+            let now = s.next_number();
             let Some(at) = s.windows.iter().position(|w| w.handle == *handle) else { return };
             let window = &mut s.windows[at];
             match event {
@@ -266,7 +266,7 @@ impl Dispatch<ExtWorkspaceManagerV1, ()> for Follower {
     fn event(me: &mut Self, _: &ExtWorkspaceManagerV1, event: workspaces::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
             workspaces::Event::Workspace { workspace } => me.change(|s| {
-                let is = Workspace { id: s.number(), ..Workspace::default() };
+                let is = Workspace { id: s.next_number(), ..Workspace::default() };
                 s.workspaces.push(Known { is, handle: workspace, complete: false });
             }),
             workspaces::Event::Done => me.change(|s| s.workspaces.iter_mut().for_each(|w| w.complete = true)),

@@ -65,7 +65,7 @@ fn clocks_that_jump() {
         list
     };
     let after = |list: &mut List, wall: i64, steady: i64| {
-        list.due(Clock { wall: start.wall + wall * M, steady: start.steady + steady * M })
+        list.take_due(Clock { wall: start.wall + wall * M, steady: start.steady + steady * M })
             .0
             .iter()
             .map(|p| p.saved.what)

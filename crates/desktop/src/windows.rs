@@ -83,7 +83,7 @@ impl Windows {
     }
 
     fn workspace(&self, name: &str, out: &Output) -> Result<(), String> {
-        self.compositor.has_workspaces()?;
+        self.compositor.can_list_workspaces()?;
         let all = self.compositor.workspaces();
         if name.is_empty() {
             let item = |w: &Workspace| Item {
@@ -204,7 +204,7 @@ impl Provider for Windows {
         if call.name == "workspace" {
             return self.workspace(&text, out);
         }
-        self.compositor.has_windows()?;
+        self.compositor.can_list_windows()?;
         if call.name == "windows" {
             self.list(&text, "focus", out);
             return Ok(());

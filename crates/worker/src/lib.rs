@@ -58,7 +58,7 @@ impl Engine {
 pub type Native = fn(&str, &str) -> String;
 
 /// The processor time of this process, so that waiting and a busy computer don't count as the plugin's own time.
-fn now_ns() -> u64 {
+fn used_ns() -> u64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: the call writes one `timespec`, and `ts` is one.
     unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
@@ -68,13 +68,13 @@ fn now_ns() -> u64 {
 static DEADLINE: AtomicU64 = AtomicU64::new(u64::MAX);
 
 fn start_clock(ms: u64) {
-    DEADLINE.store(now_ns() + ms * 1_000_000, Ordering::Relaxed);
+    DEADLINE.store(used_ns() + ms * 1_000_000, Ordering::Relaxed);
 }
 
 /// Called by both languages every few thousand steps. It ends the process instead of raising an error, because a script can catch
 /// an error and carry on. The host has a clock of its own, for code that never gets here.
 fn check_time() {
-    if now_ns() > DEADLINE.load(Ordering::Relaxed) {
+    if used_ns() > DEADLINE.load(Ordering::Relaxed) {
         io::done(wire::DONE_TIMEOUT, b"");
         io::exit(0);
     }

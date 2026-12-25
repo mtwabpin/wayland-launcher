@@ -107,7 +107,7 @@ impl Shell {
         let mut heard = Instant::now();
         let mut stopping: Option<Instant> = None;
         loop {
-            let mut wait = view.wait();
+            let mut wait = view.until_next();
             if exited.is_some() || stopping.is_some() {
                 wait = Some(wait.unwrap_or(SILENCE).min(Duration::from_millis(20)));
             }
@@ -436,7 +436,7 @@ impl View<'_> {
     }
 
     /// How long until `show` has something to do.
-    fn wait(&self) -> Option<Duration> {
+    fn until_next(&self) -> Option<Duration> {
         self.waiting.then(|| self.next.saturating_duration_since(Instant::now()))
     }
 

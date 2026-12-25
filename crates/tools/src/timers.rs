@@ -98,7 +98,7 @@ impl List {
     }
 
     /// Take out what is due. Also moves the times of timers along when somebody has set the clock, and tells if there is something to save.
-    fn due(&mut self, clock: Clock) -> (Vec<Pending>, bool) {
+    fn take_due(&mut self, clock: Clock) -> (Vec<Pending>, bool) {
         let mut changed = false;
         for p in self.pending.iter_mut().filter(|p| p.saved.what != What::Reminder) {
             let due = clock.wall + p.steady - clock.steady;
@@ -274,7 +274,7 @@ impl Timers {
             let Some(engine) = self.engine() else { return };
             let clock = Clock::now();
             let mut list = self.list.lock().unwrap();
-            let (fired, changed) = list.due(clock);
+            let (fired, changed) = list.take_due(clock);
             if changed {
                 self.save(&list);
             }
