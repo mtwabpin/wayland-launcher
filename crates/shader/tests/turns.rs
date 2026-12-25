@@ -4,7 +4,7 @@
 //!   REAL_GPU=1 cargo test --release -p launcher-shader --test turns -- --ignored --nocapture      the tables, on the graphics card
 use launcher_core::theme::Theme;
 use launcher_shader::gallery::BUILTIN;
-use launcher_shader::guard::{ALL, BUDGET, guard_with};
+use launcher_shader::guard::{BUDGET, Trust, guard_with};
 use launcher_shader::{Canvas, Frame, Header, Look, Order, Part, Pointer, START, Source, Studio, date};
 use std::collections::BTreeMap;
 use std::sync::Once;
@@ -28,7 +28,7 @@ fn source(name: &str, builtin: bool) -> Source {
 
 /// The same shader, but it draws a number: how often its loops turn, or the steps they would pay for if all of them had to.
 fn counting(name: &str, steps: bool) -> Source {
-    let mut text = guard_with(&source(name, true).text, -1.0).unwrap().text;
+    let mut text = guard_with(&source(name, true).text, Trust::NoLoop).unwrap().text;
     let mut out = String::new();
     while let Some(at) = text.find("_go(") {
         let end = at + text[at..].find(')').unwrap();
@@ -111,7 +111,7 @@ fn tables() {
     for (name, text) in BUILTIN {
         let hours = [0.0, 3.0, 6.5, 9.0, 12.0, 18.5, 21.0];
         let (turns, steps) = (count(&s, name, false, (640, 400), &hours), count(&s, name, true, (640, 400), &hours));
-        let g = guard_with(text, ALL).unwrap();
+        let g = guard_with(text, Trust::NoLoop).unwrap();
         let asks = g.text.matches("_go(").count();
         println!("{name:<12} {:>8} {:>8.0} {:>9} {:>9.0} {:>9.0} {:>7.0} {asks:>5}", turns.0, turns.1, steps.0, steps.1, g.most, g.size);
     }
@@ -120,8 +120,8 @@ fn tables() {
     println!("{:<12} {:>9} {:>9} {:>9} {:>7} {:>7}", "", "without", "some ask", "all ask", "some", "all");
     let load = std::fs::read_to_string("/proc/loadavg").unwrap();
     for (name, _) in BUILTIN {
-        let shaders = [(true, f64::INFINITY), (false, 16384.0), (false, ALL)]
-            .map(|(ours, small)| s.renderer.compile_with(&source(name, ours), small).unwrap());
+        let shaders = [(true, Trust::Countable), (false, Trust::Short(16384.0)), (false, Trust::NoLoop)]
+            .map(|(ours, trust)| s.renderer.compile_with(&source(name, ours), trust).unwrap());
         let photo = shaders[0].header.needs_photo.then(|| s.renderer.photo(&[200; 64 * 64 * 4], (64, 64)).unwrap());
         let canvas = Canvas::new(&s.renderer, size.0, size.1).unwrap();
         let (look, none) = (Look::from(&Theme::default()), BTreeMap::new());

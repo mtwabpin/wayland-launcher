@@ -1,6 +1,6 @@
 //! Compiles shaders and draws them into whatever framebuffer is bound, or into a `Canvas`.
 use crate::complete::{Ready, in_the_file, readable, ready};
-use crate::guard::ALL;
+use crate::guard::Trust;
 use crate::header::NO_PAGE;
 use crate::{Header, Look, Source, careful, check};
 use glow::HasContext;
@@ -173,16 +173,16 @@ impl Renderer {
 
     /// The error names the file, line and column, and shows the line.
     pub fn compile(&self, source: &Source) -> Result<Shader, String> {
-        self.compile_with(source, ALL)
+        self.compile_with(source, Trust::NoLoop)
     }
 
-    /// See `guard_with`.
-    pub fn compile_with(&self, source: &Source, small: f64) -> Result<Shader, String> {
+    /// The same, but some loops may turn without asking. Only to measure.
+    pub fn compile_with(&self, source: &Source, trust: Trust) -> Result<Shader, String> {
         let header = source.header();
         if header.needs_page {
             return Err(format!("{}: {NO_PAGE}", source.name));
         }
-        let Ready { full, most, ours, renamed } = careful(|| ready(source, &header, small))?;
+        let Ready { full, most, ours, renamed } = careful(|| ready(source, &header, trust))?;
         // Both get this text, and nobody reads the file again: it can't be exchanged after it was tried.
         if check::ALWAYS.load(Relaxed) {
             check::check(ours.as_ref().unwrap_or(source)).map_err(|e| if ours.is_some() { in_the_file(source, &e) } else { e })?;

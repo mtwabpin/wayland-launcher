@@ -35,19 +35,39 @@ pub fn prelude() -> String {
     format!("highp int _left={BUDGET};bool _go(highp int n){{_left=max(_left-n,0);return _left>0;}}")
 }
 
-/// The source without macros and with the budget in its loops. Lines stay where they are.
-pub fn guard(source: &str) -> Result<Guarded, String> {
-    guard_with(source, ALL)
+/// Which loops may turn without asking. Whatever is chosen here: one whose turns can't be counted always asks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trust {
+    /// None, so every loop asks. Whatever the launcher draws gets this: to trust a loop that seems short would cost less, but then a
+    /// mistake in how this file reads a shader could freeze a desktop.
+    NoLoop,
+    /// Those that seem to end after so many steps, all their turns together. Only to measure what the budget costs.
+    Short(f64),
+    /// All whose turns can be counted, and no shader does too much. Only to compare with, for shaders that are tested.
+    Countable,
 }
 
-/// Every loop asks. To trust one that seems short would cost less, but then a mistake in how this file reads a shader could freeze a desktop.
-pub const ALL: f64 = -1.0;
+impl Trust {
+    /// Whether a loop needn't ask that takes so many steps, all its turns together.
+    fn covers(self, steps: f64) -> bool {
+        match self {
+            Trust::NoLoop => false,
+            Trust::Short(most) => steps <= most,
+            Trust::Countable => true,
+        }
+    }
+}
 
-/// With another limit for loops that needn't ask: so many steps, if they seem to have fixed bounds. Only to measure what the budget costs.
-pub fn guard_with(source: &str, small: f64) -> Result<Guarded, String> {
+/// The source without macros and with the budget in its loops. Lines stay where they are.
+pub fn guard(source: &str) -> Result<Guarded, String> {
+    guard_with(source, Trust::NoLoop)
+}
+
+/// The same, but some loops may turn without asking.
+pub fn guard_with(source: &str, trust: Trust) -> Result<Guarded, String> {
     let joined = Joined::new(source);
     let words = joined.words(&[])?;
-    let c = count(&words, small)?;
+    let c = count(&words, trust)?;
     Ok(Guarded { text: write(&words, &c.extra), size: c.size, most: c.most })
 }
 
@@ -59,21 +79,22 @@ pub struct Counted {
 }
 
 /// The same for words. They must be all that the driver gets, apart from `prelude`.
-pub fn count(words: &[Word], small: f64) -> Result<Counted, String> {
+pub fn count(words: &[Word], trust: Trust) -> Result<Counted, String> {
     if let Some(w) = words.iter().find(|w| matches!(w.text, "_left" | "_go")) {
         return Err(format!("line {}: the name {} is taken", w.line, w.text));
     }
     let code = Code::read(words)?;
-    let (mut extra, mut all) = code.check(small)?;
-    if all.steps > BUDGET as f64 && small.is_finite() {
-        (extra, all) = code.check(ALL)?;
+    let (mut extra, mut all) = code.check(trust)?;
+    let has_limit = trust != Trust::Countable;
+    if all.steps > BUDGET as f64 && has_limit {
+        (extra, all) = code.check(Trust::NoLoop)?;
     }
     // Numbers as large as 2^4096 come up here.
     let many = |n: f64| if n < 1e9 { format!("{n:.0}") } else { "over a billion".into() };
     if all.size > SIZE {
         return Err(format!("it is too large: {} words with every call written out, and {SIZE} are allowed", many(all.size)));
     }
-    if all.steps > BUDGET as f64 && small.is_finite() {
+    if all.steps > BUDGET as f64 && has_limit {
         return Err(format!("it does too much for one pixel: {} steps, and {BUDGET} are allowed", many(all.steps)));
     }
     let budget = if extra.is_empty() { 0.0 } else { BUDGET as f64 };
@@ -450,8 +471,8 @@ impl<'w> Code<'w> {
     }
 
     /// Where the budget has to be asked, and what one pixel does besides.
-    fn check(&self, small: f64) -> Result<(Vec<(usize, String)>, Work), String> {
-        let mut c = Check { code: self, small, done: vec![None; self.functions.len()], extra: vec![], deep: 0 };
+    fn check(&self, trust: Trust) -> Result<(Vec<(usize, String)>, Work), String> {
+        let mut c = Check { code: self, trust, done: vec![None; self.functions.len()], extra: vec![], deep: 0 };
         // What is outside of functions. The driver sees to it that nothing there calls one, and that constants are worked out before.
         let (mut all, mut i) = (Work::default(), 0);
         let none = Function { name: "", from: self.words.len(), end: 0 };
@@ -482,7 +503,7 @@ impl<'w> Code<'w> {
 
 struct Check<'c, 'w> {
     code: &'c Code<'w>,
-    small: f64,
+    trust: Trust,
     /// For each function what it does, or that it is being looked at.
     done: Vec<Option<Option<Work>>>,
     extra: Vec<(usize, String)>,
@@ -534,7 +555,7 @@ impl Check<'_, '_> {
                     turn += self.work(a + 1, close, by)?;
                     turn += self.work(close + 1, end, by)?;
                     let turns = code.turns(open, a, b, close, end);
-                    all.steps += match turns.map(|n| n * turn.steps.max(1.0)).filter(|n| *n <= self.small) {
+                    all.steps += match turns.map(|n| n * turn.steps.max(1.0)).filter(|n| self.trust.covers(*n)) {
                         Some(steps) => steps,
                         None => self.pay(a + 1, b, turn)?,
                     };
@@ -653,7 +674,7 @@ mod tests {
     use super::*;
 
     /// For what is known about loops with fixed bounds. It only decides how much the compiler would write out.
-    const SMALL: f64 = 16384.0;
+    const SMALL: Trust = Trust::Short(16384.0);
 
     fn guard(source: &str) -> Result<Guarded, String> {
         guard_with(source, SMALL)
@@ -684,18 +705,34 @@ mod tests {
     #[test]
     fn every_loop_asks() {
         for s in ["for (int i = 0; i < 9; i++) x();", "while (true) {}", "do x(); while (a);", "for (;;) for (int i = 0; i < 2; i++) {}"] {
-            let g = guard_with(&body(s), ALL).unwrap();
+            let g = guard_with(&body(s), Trust::NoLoop).unwrap();
             assert_eq!(g.text.matches("_go(").count(), s.matches("for").count() + s.matches("while").count(), "{s}");
             assert_eq!(verify(&(prelude() + &g.text)), Ok(()), "{s}");
             assert!(verify(&(prelude() + &body(s))).is_err(), "{s}");
         }
-        let g = guard_with(&body("while (true) {}"), ALL).unwrap().text;
+        let g = guard_with(&body("while (true) {}"), Trust::NoLoop).unwrap().text;
         assert!(verify(&(prelude() + &g + "void f() { _left = 9; }")).is_err());
         assert!(verify(&("#define X\n".to_string() + &prelude() + &g)).is_err());
         // A function that gives back a matrix counts like one.
-        let steps = |s: &str| guard_with(s, ALL).unwrap().most;
+        let steps = |s: &str| guard_with(s, Trust::NoLoop).unwrap().most;
         let twice = |t: &str| steps(&(format!("{t} f() {{ {t} a; return a; }}\n") + &body("f() * f();")));
         assert!(twice("mat4") > twice("float") + 100.0);
+    }
+
+    #[test]
+    fn a_loop_without_a_known_end_asks_whatever_is_trusted() {
+        let asks = |code: &str, trust| guard_with(&body(code), trust).unwrap().text.matches("_go(").count();
+        for trust in [Trust::NoLoop, Trust::Short(1e9), Trust::Countable] {
+            for s in [
+                "while (true) {}", "do {} while (true);", "for (;;) {}", "for (int i = 0; i < n; i++) {}", "for (int i = 0; i < 9; i--) {}",
+            ] {
+                assert_eq!(asks(s, trust), 1, "{s} {trust:?}");
+            }
+        }
+        // This one has a known end, after 10 turns.
+        let known = "for (int i = 0; i < 9; i++) {}";
+        let trusted = [Trust::Short(9.0), Trust::Short(1000.0), Trust::Countable];
+        assert_eq!((asks(known, Trust::NoLoop), trusted.map(|t| asks(known, t))), (1, [1, 0, 0]));
     }
 
     #[test]

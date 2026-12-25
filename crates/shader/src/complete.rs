@@ -1,7 +1,7 @@
 //! Completes the text of a shader before the driver compiles it: what the file leaves out, such as `uniform` lines and `main`, and the
 //! budget of `guard`. And it turns the driver's errors into places in the file. Compiling and drawing are in `renderer`, so nothing here
 //! needs a graphics card.
-use crate::guard::{count, prelude, verify};
+use crate::guard::{Trust, count, prelude, verify};
 use crate::preprocess::{Joined, Word, write};
 use crate::tokens::{declared, tokens};
 use crate::{Header, Source, agsl};
@@ -36,24 +36,24 @@ pub(crate) struct Ready {
     pub(crate) renamed: Vec<(String, String)>,
 }
 
-pub(crate) fn ready(source: &Source, header: &Header, small: f64) -> Result<Ready, String> {
+pub(crate) fn ready(source: &Source, header: &Header, trust: Trust) -> Result<Ready, String> {
     if source.builtin && source.text.starts_with("#version") {
         return Ok(Ready { full: offset(&source.text), most: 0.0, ours: None, renamed: vec![] });
     }
     if !source.is_agsl() {
-        let (full, most) = complete(source, header, small)?;
+        let (full, most) = complete(source, header, trust)?;
         return Ok(Ready { full, most, ours: None, renamed: vec![] });
     }
     let t = agsl::translate(&source.text).map_err(|e| format!("{}: {e}", source.name))?;
     let ours = Source { name: source.name.clone(), text: t.text, path: None, builtin: false };
     // The settings are in it as uniforms already.
-    let (full, most) = complete(&ours, &Header::default(), small)?;
+    let (full, most) = complete(&ours, &Header::default(), trust)?;
     Ok(Ready { full, most, ours: Some(ours), renamed: t.renamed })
 }
 
 /// The text for the driver: with all that a shader leaves out, and with the budget in its loops. The guard counts the same words that are
 /// written here, with those of the launcher among them, and nothing changes the text afterwards. The macros are gone by then.
-fn complete(source: &Source, header: &Header, small: f64) -> Result<(String, f64), String> {
+fn complete(source: &Source, header: &Header, trust: Trust) -> Result<(String, f64), String> {
     let name = &source.name;
     let said = |e: String| format!("{name}: {e}");
     let joined = Joined::new(&source.text);
@@ -95,7 +95,7 @@ fn complete(source: &Source, header: &Header, small: f64) -> Result<(String, f64
     let (from, to) = (all.len(), all.len() + words.len() - first);
     all.extend_from_slice(&words[first..]);
     all.extend(foot.words(&[]).map_err(said)?);
-    let counted = count(&all, small).map_err(said)?;
+    let counted = count(&all, trust).map_err(said)?;
     let part = |from: usize, to: usize| {
         let extra: Vec<_> = counted.extra.iter().filter(|e| (from..to).contains(&e.0)).map(|e| (e.0 - from, e.1.clone())).collect();
         write(&all[from..to], &extra)
@@ -110,7 +110,7 @@ fn complete(source: &Source, header: &Header, small: f64) -> Result<(String, f64
         part(from, to),
         part(to, all.len())
     );
-    if small < 0.0 {
+    if trust == Trust::NoLoop {
         verify(&text).map_err(said)?;
     }
     Ok((text, counted.most))
@@ -176,11 +176,11 @@ pub(crate) fn readable(source: &Source, log: &str) -> String {
 mod tests {
     use super::*;
     use crate::agsl::MISTAKE;
-    use crate::{careful, guard::ALL};
+    use crate::careful;
 
     fn text_of(name: &str, text: &str) -> Result<Ready, String> {
         let source = Source { name: name.into(), text: text.into(), path: Some(name.into()), builtin: false };
-        careful(|| ready(&source, &Header::default(), ALL))
+        careful(|| ready(&source, &Header::default(), Trust::NoLoop))
     }
 
     /// Without a graphics card: what it would get.
@@ -252,7 +252,7 @@ mod tests {
             format!("#version 300 es\n#extension GL_X : enable\nprecision highp float;\nout vec4 c;\nvec2 p;\n{code}void main() {body}");
         for (text, builtin) in [(&part, false), (&whole, false), (&part, true), (&whole, true)] {
             let source = Source { name: "a.frag".into(), text: text.clone(), path: None, builtin };
-            let full = ready(&source, &Header::default(), ALL).unwrap().full;
+            let full = ready(&source, &Header::default(), Trust::NoLoop).unwrap().full;
             let line = line_of(&full, "mistake");
             assert_eq!(line, line_of(text, "mistake"), "{full}");
             // So the message for people can show that line.
