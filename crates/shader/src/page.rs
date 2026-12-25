@@ -1,5 +1,6 @@
 //! The page “Wallpaper”: a gallery, a preview, settings and buttons. Only what is on it; `provider` does what the user asks for there.
 use crate::gallery::Entry;
+use crate::header::NO_PAGE;
 use crate::{Choice, Saved, photo, thumbs::Small};
 use launcher_core::page::{Body, Button, Card, Field, Input, Page, Picture, Tile};
 use launcher_core::{Line, Tone};
@@ -170,6 +171,7 @@ impl State {
         let e = self.entry().ok_or("There is no shader")?;
         match self.choice() {
             Choice { photo: None, .. } if e.header.needs_photo => Err("Choose a photo first, in the settings below.".into()),
+            _ if e.header.needs_page => Err(NO_PAGE.into()),
             // As the command `wallpaper` does it, so that both mean the same picture.
             Choice { photo: Some(p), params, .. } if e.id == PHOTO => Ok(Choice { shader: format!("photo:{}", p.display()), params, photo: None }),
             c => Ok(c),
@@ -245,12 +247,13 @@ impl State {
 
     pub fn gallery(&self) -> Card {
         let tiles = self.list.iter().zip(&self.pictures).map(|((e, _), picture)| {
-            Tile { id: e.id.clone(), title: e.title.clone(), picture: picture.clone(), note: self.note(&e.id) }
+            Tile { id: e.id.clone(), title: e.title.clone(), picture: picture.clone(), note: self.note(e) }
         });
         card("gallery", 0, "", Body::Gallery { tiles: tiles.collect(), selected: Some(self.sent) })
     }
 
-    fn note(&self, shader: &str) -> String {
+    fn note(&self, e: &Entry) -> String {
+        let shader = e.id.as_str();
         let on = |c: Option<&Choice>| c.is_some_and(|c| id(c) == shader);
         let names: Vec<&str> = self.monitors.iter().filter(|m| on(self.saved.wanted(m))).map(String::as_str).collect();
         let every = if self.monitors.is_empty() { on(self.saved.all.as_ref()) } else { names.len() == self.monitors.len() };
@@ -258,7 +261,11 @@ impl State {
             "In use".into()
         } else if names.is_empty() {
             // Without a picture its tile would look like one that failed to load.
-            if shader == PHOTO { "Your own".into() } else { String::new() }
+            match shader {
+                PHOTO => "Your own".into(),
+                _ if e.header.needs_page => "Needs text behind it".into(),
+                _ => String::new(),
+            }
         } else {
             format!("On {}", names.join(", "))
         }

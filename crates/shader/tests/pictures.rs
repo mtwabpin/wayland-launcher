@@ -72,7 +72,8 @@ fn inputs_reach_the_shader() {
     let text = "// @param a 0..10 = 3\n// @param b 0..10 = 4 B @follow rain * 2\n// @param pick x|y|z = y\n\
                 void mainImage(out vec4 c, in vec2 p) { c = vec4(a, b, pick * 10. + battery, 255.) / 255.; }";
     let first = |o: &Order| pixels(&s, text, o).map(|p| [p[0], p[1], p[2]]);
-    assert_eq!(first(&o), Ok([3, 4, 10]));
+    // Without a word about the battery it is full.
+    assert_eq!(first(&o), Ok([3, 4, 110]));
     o.values = [("rain".into(), 2.5), ("battery".into(), 7.0), ("unknown".into(), 1.0)].into();
     assert_eq!(first(&o), Ok([3, 5, 17]));
     // What the user picked wins over the live value, and stays inside the range.

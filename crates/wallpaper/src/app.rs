@@ -168,7 +168,7 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
         idle_notification: None,
         screens: vec![],
         look: Look::from(saved.theme.as_ref().unwrap_or(&Theme::default())),
-        values: [("battery".into(), 100.0)].into(),
+        values: [("battery".into(), 100.0), ("charging".into(), 1.0)].into(),
         paused: saved.still.then(|| USER.to_string()).into_iter().collect(),
         battery: battery::read(&options.power_supply),
         idle: false,
@@ -569,7 +569,8 @@ impl App {
 
     fn battery_changed(&mut self, battery: Battery) {
         self.battery = battery;
-        self.new_values([("battery".to_string(), battery.percent.unwrap_or(100.0))].into());
+        let charging = !battery.discharging as u8 as f32;
+        self.new_values([("battery".to_string(), battery.percent.unwrap_or(100.0)), ("charging".to_string(), charging)].into());
     }
 
     // ---------- files ----------

@@ -1,6 +1,6 @@
 //! The commands `wallpaper` and `shader`, wallpapers among the search results, and everything the wallpaper process has to be told.
 use crate::page::{self, Change};
-use crate::{Choice, Gallery, Look, Saved, client, gallery::Entry, settings, size, thumbs::{self, Small}, why};
+use crate::{Choice, Gallery, Look, Saved, client, gallery::{Entry, is_shader}, settings, size, thumbs::{self, Small}, why};
 use launcher_core::config::Config;
 use launcher_core::ipc::Wallpaper;
 use launcher_core::page::Card;
@@ -153,7 +153,7 @@ impl Provider for Shaders {
         if score == LISTED && "off".starts_with(wanted) {
             items.push(Item { score: score - items.len() as i32, ..off() });
         }
-        if found.iter().any(|(_, _, (e, small))| !e.header.needs_photo && !small.path.exists()) {
+        if found.iter().any(|(_, _, (e, small))| e.header.draws_alone() && !small.path.exists()) {
             shared.clone().picture();
         }
         items
@@ -233,8 +233,7 @@ fn spec(list: &[(Entry, Small)], words: &[&str]) -> Option<String> {
         let path = one.strip_prefix("photo:").unwrap_or(one);
         if path.contains('/') || path != *one {
             let file = full(path);
-            let shader = file.extension().is_some_and(|e| e == "frag" || e == "glsl");
-            return Some(if shader { file.to_string_lossy().into_owned() } else { format!("photo:{}", file.display()) });
+            return Some(if is_shader(&file) { file.to_string_lossy().into_owned() } else { format!("photo:{}", file.display()) });
         }
     }
     let same = |e: &&(Entry, Small)| e.0.id == text || e.0.id == text.replace(' ', "-") || e.0.title.eq_ignore_ascii_case(&text);
@@ -477,12 +476,12 @@ impl Shared {
             };
             let now = now.ok_or("There is no wallpaper yet. “wallpaper koi” shows one")?;
             let mut params = now.params.clone();
-            params.extend(settings(&crate::Header::parse(&self.gallery.find(&now.shader)?.text), &pairs)?);
+            params.extend(settings(&self.gallery.find(&now.shader)?.header(), &pairs)?);
             Wallpaper::Set { output, shader: now.shader.clone(), params, photo: photo.take().or(now.photo.clone()) }
         } else {
             let shader = spec(&self.list.lock().unwrap(), &words);
             let shader = shader.ok_or_else(|| format!("There is no wallpaper called “{}”. “wallpaper” alone shows them all", words.join(" ")))?;
-            let params = settings(&crate::Header::parse(&self.gallery.find(&shader)?.text), &pairs)?;
+            let params = settings(&self.gallery.find(&shader)?.header(), &pairs)?;
             Wallpaper::Set { output, shader, params, photo }
         };
         drop(engine);
@@ -518,7 +517,7 @@ impl Shared {
             if !list.iter().any(|e| e.0.id == c.shader)
                 && let (Ok(source), Some(small)) = (self.gallery.find(&c.shader), Small::find(&self.gallery, &c.shader, look))
             {
-                let entry = Entry { id: c.shader.clone(), title: name(&c.shader), header: crate::Header::parse(&source.text), path: source.path };
+                let entry = Entry { id: c.shader.clone(), title: name(&c.shader), header: source.header(), path: source.path };
                 list.insert(0, (entry, small));
             }
         }

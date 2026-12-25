@@ -108,7 +108,7 @@ pub fn pixels(shader: &Source, look: &Look, size: (u32, u32)) -> Option<Vec<u8>>
 /// All shaders of the gallery and `also` others, such as "photo:/path/to/picture.jpg", whose picture isn't part of the program.
 fn drawn(gallery: &Gallery, look: &Look, also: &[String]) -> Vec<(String, Small)> {
     let mut all: Vec<(String, Small)> = vec![];
-    let list = gallery.list().into_iter().filter(|e| !e.header.needs_photo).map(|e| e.id);
+    let list = gallery.list().into_iter().filter(|e| e.header.draws_alone()).map(|e| e.id);
     for spec in list.chain(also.iter().cloned()) {
         if let Some(small) = Small::find(gallery, &spec, look).filter(|s| !s.is_ready() && !all.iter().any(|a| a.1 == *s)) {
             all.push((spec, small));

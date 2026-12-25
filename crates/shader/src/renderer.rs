@@ -2,7 +2,8 @@
 use crate::guard::{ALL, count, prelude, verify};
 use crate::preprocess::{Joined, Word, write};
 use crate::tokens::{declared, tokens};
-use crate::{Header, Look, Source, check};
+use crate::header::NO_PAGE;
+use crate::{Header, Look, Source, agsl, check};
 use glow::HasContext;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -154,22 +155,32 @@ impl Renderer {
 
     /// See `guard_with`.
     pub fn compile_with(&self, source: &Source, small: f64) -> Result<Shader, String> {
-        let header = Header::parse(&source.text);
+        let (header, file) = (source.header(), source);
+        if header.needs_page {
+            return Err(format!("{}: {NO_PAGE}", source.name));
+        }
+        // From here on it is a shader like any other: what is tried, counted and compiled below is the translation.
+        let translated = if source.is_agsl() { Some(agsl::translate(&source.text).map_err(|e| format!("{}: {e}", source.name))?) } else { None };
+        let (ours, renamed) = translated.map_or((None, vec![]), |t| {
+            (Some(Source { text: t.text, name: source.name.clone(), path: None, builtin: false }), t.renamed)
+        });
+        let source = ours.as_ref().unwrap_or(source);
         let whole = source.builtin && source.text.starts_with("#version");
-        let (full, most) = if whole { (offset(&source.text), 0.0) } else { complete(source, &header, small)? };
+        let (full, most) = if whole { (offset(&source.text), 0.0) } else { complete(source, &source.header(), small)? };
         // Both get this text, and nobody reads the file again: it can't be exchanged after it was tried.
         if check::ALWAYS.load(Relaxed) {
             check::check(source)?;
         }
         let gl = &self.gl;
         unsafe {
-            let program = link(gl, self.vertex, &full).map_err(|log| readable(source, &log))?;
+            let program = link(gl, self.vertex, &full).map_err(|log| readable(file, &log))?;
             let mut uniforms = HashMap::new();
             for i in 0..gl.get_program_parameter_i32(program, glow::ACTIVE_UNIFORMS) as u32 {
                 if let Some(u) = gl.get_active_uniform(program, i)
                     && let Some(location) = gl.get_uniform_location(program, &u.name)
                 {
-                    uniforms.insert(u.name, (location, u.utype));
+                    let name = renamed.iter().find(|r| r.0 == u.name).map(|r| r.1.clone());
+                    uniforms.insert(name.unwrap_or(u.name), (location, u.utype));
                 }
             }
             gl.use_program(Some(program));
@@ -246,6 +257,9 @@ impl Renderer {
                 gl.active_texture(glow::TEXTURE0);
             }
             gl.viewport(0, 0, part.width as i32, part.height as i32);
+            // Mains and a full battery, for who doesn't say anything else, such as a preview.
+            set("battery", &[100.0]);
+            set("charging", &[1.0]);
             // First, so that anything else with the same name wins.
             for (name, v) in frame.values {
                 set(name, &[*v]);
@@ -255,7 +269,11 @@ impl Renderer {
             set("resolution", &[w, h]);
             let photo = frame.photo.map_or((1, 1), |p| p.size);
             set("photoSize", &[photo.0 as f32, photo.1 as f32]);
-            set("cell", &[h / 60.0, h / 30.0]);
+            // Kolahal's page of text: how large a letter is, how many there are, and where the first one begins.
+            let (cell, grid) = ([h / 60.0, h / 30.0], [(w / (h / 60.0)).floor(), 30.0]);
+            set("cell", &cell);
+            set("grid", &grid);
+            set("origin", &[(w - grid[0] * cell[0]) / 2.0, 0.0]);
             set("time", &[frame.time as f32]);
             set("scale", &[frame.scale]);
             set("dark", &[frame.look.dark]);

@@ -1,5 +1,5 @@
 //! Where shaders come from: the ones built in, and files the user puts into the `shaders` folders.
-use crate::{Header, rgba, why};
+use crate::{Header, agsl, rgba, why};
 use launcher_core::paths;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -14,6 +14,17 @@ pub struct Source {
     pub path: Option<PathBuf>,
     /// Comes with the launcher: tested, so its loops are left alone.
     pub builtin: bool,
+}
+
+impl Source {
+    /// In Android's language, which the renderer translates.
+    pub fn is_agsl(&self) -> bool {
+        self.path.as_deref().is_some_and(agsl::is_agsl)
+    }
+
+    pub fn header(&self) -> Header {
+        if self.is_agsl() { agsl::header(&self.text) } else { Header::parse(&self.text) }
+    }
 }
 
 /// A shader in the list.
@@ -56,12 +67,12 @@ impl Default for Gallery {
 impl Gallery {
     /// All shaders, by title.
     pub fn list(&self) -> Vec<Entry> {
-        let mut out: Vec<Entry> = BUILTIN.iter().map(|(id, text)| entry(id, text, None)).collect();
+        let mut out: Vec<Entry> = BUILTIN.iter().map(|b| entry(built_in(b))).collect();
         for file in self.files() {
             let Ok(text) = read(&file) else { continue };
-            let Some(id) = file.file_stem().and_then(|s| s.to_str()) else { continue };
-            out.retain(|e| e.id != id);
-            out.push(entry(id, &text, Some(file.clone())));
+            let Some(name) = file.file_stem().and_then(|s| s.to_str()).map(String::from) else { continue };
+            out.retain(|e| e.id != name);
+            out.push(entry(Source { name, text, path: Some(file), builtin: false }));
         }
         out.sort_by_key(|e| e.title.to_lowercase());
         out
@@ -95,7 +106,7 @@ impl Gallery {
             return Ok(Source { name: id.into(), text: read(&path)?, path: Some(path), builtin: false });
         }
         if let Some((name, text)) = BUILTIN.iter().find(|(n, _)| *n == id) {
-            return Ok(Source { name: (*name).into(), text: (*text).into(), path: None, builtin: true });
+            return Ok(built_in(&(name, text)));
         }
         Err(format!("There is no shader called “{spec}”"))
     }
@@ -106,17 +117,22 @@ impl Gallery {
     }
 }
 
-fn entry(id: &str, text: &str, path: Option<PathBuf>) -> Entry {
-    let header = Header::parse(text);
+fn built_in((name, text): &(&str, &str)) -> Source {
+    Source { name: (*name).into(), text: (*text).into(), path: None, builtin: true }
+}
+
+fn entry(source: Source) -> Entry {
+    let (id, header) = (source.name.as_str(), source.header());
     let title = header.name.clone().unwrap_or_else(|| {
         let words = id.replace(['-', '_'], " ");
         words.chars().take(1).flat_map(char::to_uppercase).chain(words.chars().skip(1)).collect()
     });
-    Entry { id: id.into(), title, header, path }
+    Entry { id: id.into(), title, header, path: source.path }
 }
 
-fn is_shader(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == "frag" || e == "glsl")
+/// The only place that says which files are shaders.
+pub fn is_shader(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "frag" || e == "glsl") || agsl::is_agsl(path)
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -158,12 +174,17 @@ mod tests {
         std::fs::write(dir.join("a/my_sky.glsl"), "one").unwrap();
         std::fs::write(dir.join("b/koi.frag"), "// @name Mine\n").unwrap();
         std::fs::write(dir.join("b/notes.txt"), "").unwrap();
+        std::fs::write(dir.join("b/pond.agsl"), "// @param big 0..10 = 5 Size @follow battery\n").unwrap();
         std::fs::write(dir.join("b/binary.frag"), [0xff, 0xfe]).unwrap();
         let list = g.list();
         assert_eq!(list.len(), BUILTIN.len() + 1);
         assert_eq!(list.iter().find(|e| e.id == "my_sky").unwrap().title, "My sky");
         assert_eq!(list.iter().find(|e| e.id == "koi").unwrap().title, "Mine");
-        assert!(!g.find("koi").unwrap().builtin && g.find("pond").unwrap().builtin);
+        assert!(!g.find("koi").unwrap().builtin && g.find("rain").unwrap().builtin);
+        // The settings of an Android shader say something else in the same words.
+        let pond = g.find("pond").unwrap();
+        assert!(pond.is_agsl() && !pond.builtin && pond.header() == list.iter().find(|e| e.id == "pond").unwrap().header);
+        assert_eq!(pond.header().params[0].follow, Some(("battery".into(), 0.1)));
         let before = g.stamp();
         std::fs::write(dir.join("a/new.frag"), "").unwrap();
         assert_ne!(before, g.stamp());

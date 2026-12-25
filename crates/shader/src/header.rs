@@ -1,6 +1,9 @@
 //! Settings in a shader's comments: `// @fps 20`, `// @param birds 0..7 = 5 Birds`, `// @param fit fill|edges|whole = edges Photo`.
 use crate::tokens::is_name;
 
+/// Why a shader with `needs_page` shows nothing.
+pub const NO_PAGE: &str = "It changes the text on the page behind it, and behind a wallpaper there is nothing.";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
     pub id: String,
@@ -31,12 +34,19 @@ pub struct Header {
     pub photo: Option<String>,
     /// Without the photo there is nothing to see.
     pub needs_photo: bool,
+    /// Changes the text of a page behind it, and nothing is behind a wallpaper. Only files of Kolahal have this.
+    pub needs_page: bool,
     pub params: Vec<Param>,
     /// Lines that look like a setting but can't be read, with their line number.
     pub problems: Vec<(usize, String)>,
 }
 
 impl Header {
+    /// Whether there is a picture without anything else.
+    pub fn draws_alone(&self) -> bool {
+        !self.needs_photo && !self.needs_page
+    }
+
     pub fn parse(source: &str) -> Header {
         let mut h = Header::default();
         for (i, line) in source.lines().enumerate() {
