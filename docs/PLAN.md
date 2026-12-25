@@ -268,6 +268,8 @@ As of 2026-12-25. Nothing here stops daily use.
 - A shader that is light at first and heavy later is stopped only after four slow pictures. One that takes more than a second should be enough.
 - A hard crash can write memory with typed text to the disk, if the system keeps such dumps. The fix is written, but never built or run.
 - `plugin` should say why it paused a plugin, also after a restart.
+- `find` also reads a folder of the same disk that is mounted below a chosen one. And a few kinds of programs (`.msix`, `.class`, `.pyc`) still open
+  with their usual app.
 
 **Small things**
 - The field "New" of the todo page should understand "tomorrow", as the command does.
