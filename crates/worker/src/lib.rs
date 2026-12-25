@@ -14,6 +14,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const MIB: u64 = 1 << 20;
 
+// How this process ends when it can't go on. Nothing depends on the numbers: the launcher only shows them, as in "exit code 71".
+/// It never got ready, because the sandbox could not be closed or the language didn't start. The reason was sent before.
+const NOT_READY: i32 = 70;
+/// Nobody to talk to: the launcher is gone, or what came from it is not a valid message.
+const NO_HOST: i32 = 71;
+
 pub enum Fault {
     /// One line for the user, with the place in the script.
     Error(String),
@@ -84,7 +90,7 @@ fn request(body: &[u8]) -> Result<Vec<u8>, String> {
 pub fn main() {
     if let Err(e) = run(|_| {}) {
         let _ = io::send(wire::REFUSED, &[e.as_bytes()]);
-        io::exit(70);
+        io::exit(NOT_READY);
     }
 }
 
@@ -96,7 +102,7 @@ pub fn main_with(native: Native) {
     };
     if let Err(e) = run(add) {
         let _ = io::send(wire::REFUSED, &[e.as_bytes()]);
-        io::exit(70);
+        io::exit(NOT_READY);
     }
 }
 
@@ -127,16 +133,16 @@ fn run(prepare: impl Fn(&Engine)) -> Result<(), String> {
         let (kind, body) = io::recv();
         let result = match kind {
             wire::START => {
-                let Ok(start) = serde_json::from_slice::<Start>(&body) else { io::exit(71) };
+                let Ok(start) = serde_json::from_slice::<Start>(&body) else { io::exit(NO_HOST) };
                 start_clock(start.ms);
                 engine.load(&start).map(|_| Value::Null)
             }
             wire::EVENT => {
-                let Ok(event) = serde_json::from_slice::<Event>(&body) else { io::exit(71) };
+                let Ok(event) = serde_json::from_slice::<Event>(&body) else { io::exit(NO_HOST) };
                 start_clock(event.ms);
                 engine.call(&event)
             }
-            _ => io::exit(71),
+            _ => io::exit(NO_HOST),
         };
         match result {
             Ok(value) => io::done(wire::DONE_OK, value.to_string().as_bytes()),

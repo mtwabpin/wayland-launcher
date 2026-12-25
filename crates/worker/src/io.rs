@@ -1,4 +1,5 @@
 //! The worker's end of the socket.
+use crate::NO_HOST;
 use launcher_wire::*;
 use std::io::Error;
 
@@ -11,7 +12,7 @@ fn write_all(mut data: &[u8]) {
         match unsafe { libc::write(FD, data.as_ptr().cast(), data.len()) } {
             n if n > 0 => data = &data[n as usize..],
             _ if Error::last_os_error().raw_os_error() == Some(libc::EINTR) => {}
-            _ => exit(71), // The host is gone.
+            _ => exit(NO_HOST), // The host is gone.
         }
     }
 }
@@ -21,7 +22,7 @@ fn read_exact(mut buf: &mut [u8]) {
         match unsafe { libc::read(FD, buf.as_mut_ptr().cast(), buf.len()) } {
             n if n > 0 => buf = &mut buf[n as usize..],
             n if n < 0 && Error::last_os_error().raw_os_error() == Some(libc::EINTR) => {}
-            _ => exit(71),
+            _ => exit(NO_HOST),
         }
     }
 }
@@ -36,7 +37,7 @@ pub fn recv() -> (u8, Vec<u8>) {
     read_exact(&mut head);
     let len = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
     if len == 0 || len > MAX_TO_WORKER {
-        exit(71);
+        exit(NO_HOST);
     }
     let mut body = vec![0; len - 1];
     read_exact(&mut body);
@@ -49,7 +50,7 @@ pub fn ask(body: &[u8]) -> Result<Vec<u8>, String> {
     match recv() {
         (REPLY, mut b) if b.first() == Some(&0) => Ok(b.split_off(1)),
         (REPLY, b) if !b.is_empty() => Err(String::from_utf8_lossy(&b[1..]).into_owned()),
-        _ => exit(71),
+        _ => exit(NO_HOST),
     }
 }
 
