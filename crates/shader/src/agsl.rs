@@ -1329,7 +1329,8 @@ mod tests {
             format!("{main}{functions}"), format!("{main}{}", many("for(", 60_000)), format!("{main}{}", many("struct a{", 60_000)),
             format!("{main}{}", many("float main;", 60_000)), format!("{main}uniform float {};", many("a,", 90_000)), many("half4 main(", 60_000),
             many("\n", 1_000_000), many("/*", 500_000), many("\u{1F600}", 250_000), many("x", 1_000_000), format!("{main}float x = {};", many("9", 1_000_000)),
-            format!("{main}float gl_{} = 1;", many("_", 1_000_000)), format!("{main}{}", many("if(1)", 60_000)), many("// @param a 0..1 = 1 @follow b\n", 30_000),
+            format!("{main}float gl_{} = 1;", many("_", 1_000_000)), format!("{main}{}", many("if(1)", 60_000)), format!("// @param {} 0..1 = 1 A", many("é", 500_000)),
+            format!("// @image {}\n{main}", many("語 ", 250_000)), format!("// {}", many("@param @follow ", 60_000)), many("// @param a 0..1 = 1 @follow b\n", 30_000),
         ];
         for text in &cases {
             let (start, end) = (Instant::now(), text.char_indices().nth(40).map_or(text.len(), |c| c.0));
@@ -1340,12 +1341,34 @@ mod tests {
             assert!(took < Duration::from_secs(4), "{took:?} for {about:?}");
             assert!(out < 16 << 20, "{out} bytes for {about:?}");
         }
+        // Words that make sense alone, in an order that doesn't. Always the same ones, so that a mistake can be found again.
+        let some: Vec<&str> = "half4 float2 float int main ( ) { } [ ] ; , . = + - * / ? : < && ! ++ 1 0 .5 1. 0x 1e9 .rgb1 .x .000r x p c for if while return \
+                               struct S uniform shader content .eval layout color const in out patch gl_x a__b saturate max // /* */ \\ # \n \r é 語 \u{1F600} \" \
+                               @param @follow @image @text 0..1 a|b = battery required * _left void bool2x2 half2x2"
+            .split(' ')
+            .collect();
+        let mut seed = 1u64;
+        for round in 0..20_000 {
+            let mut text = String::from(if round % 2 == 0 { "// " } else { "half4 main(float2 p) { " });
+            for _ in 0..round % 60 {
+                // The generator of Knuth's MMIX.
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                text += some[(seed >> 33) as usize % some.len()];
+                text += if seed >> 63 == 0 { " " } else { "" };
+            }
+            let start = Instant::now();
+            header(&text);
+            let out = translate(&text).map_or_else(|e| e.len(), |t| t.text.len());
+            assert!(out < 20_000 && start.elapsed() < Duration::from_secs(1), "{out} bytes, {:?} for {text:?}", start.elapsed());
+        }
         // Every file that is cut off somewhere, and with a word too many or too few.
         let good = "// @animated\nuniform shader content; uniform float time; struct S { float a[2], b; };\nfloat f(S s, float x) { return s.a[1] * 2 + x.xxx.y; }\n\
                     half4 main(float2 p) { S s; half4 c = content.eval(p); for (int i = 0; i < 3; i++) { c += c.rgb1 * f(s, 1) ? 1 : 2; } return c; } // é";
         for (i, _) in good.char_indices() {
-            let _ = translate(&good[..i]);
-            let _ = translate(&good[i..]);
+            for part in [&good[..i], &good[i..]] {
+                header(part);
+                let _ = translate(part);
+            }
             for with in ["(", ")", "{", "}", ";", ".", "[", "]", ",", "=", "1", "?", "struct ", "uniform ", "float ", "for", "\u{e9}", "\\\n", "/*"] {
                 let _ = translate(&format!("{}{with}{}", &good[..i], &good[i..]));
             }
