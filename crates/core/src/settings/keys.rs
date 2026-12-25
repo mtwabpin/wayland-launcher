@@ -168,8 +168,6 @@ pub static KEYS: &[Key] = &[
     key("screen_time.on", Private, "Screen time", "How long each app is in front, kept only on this computer", Switch, Off, |c| &mut c.screen_time.on),
     key("screen_time.limit", Private, "Limit for the screen", "Minutes a day, after which it says so. 0: never",
         whole(0., 1440.).slider(0., 720., 15.), Free, |c| &mut c.screen_time.limit),
-    key("screen_time.backup", Private, "Screen time in the backup", "So that another computer, or whoever gets the file, has it too",
-        Switch, Off, |c| &mut c.screen_time.backup),
     key("codes", Private, "2FA codes", "A page with them. Their keys are only in the keyring", Switch, Off, |c| &mut c.codes),
 
     key("backup.folder", More, "Folder for backups", "Empty: nowhere", Folder(rule("a folder such as \"~/Backups\", or \"\" for none", |t| t.is_empty() || folder(t))),

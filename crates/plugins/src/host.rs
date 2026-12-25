@@ -3,16 +3,17 @@ use crate::ask::{self, Question};
 use crate::base::Turns;
 use crate::db::{Choice, Db, Step};
 use crate::files::{self, Held, User};
-use crate::kolahal;
-use crate::manage;
 use crate::manifest::{self, Manifest};
+use crate::outside::Shown;
 use crate::page::Message;
 use crate::places::{For, Place, Places};
 use crate::process::{Spawner, Wake};
 use crate::run::{Limits, Run, Stop};
-use launcher_core::{Activation, Engine, Entry, Event, Line, PageEvent, Source, Tone};
+use crate::{keys, kolahal, manage};
+use launcher_core::secrets::NoSecrets;
+use launcher_core::{Activation, Engine, Entry, Event, Line, PageEvent, Secrets, Source, Tone};
 use launcher_http::Http;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -140,6 +141,12 @@ fn belongs(choice: Choice, place: &Path, stamp: &str) -> Choice {
     Choice { on: unknown && choice.on, place: unknown.then(|| place.into()), ..Choice::default() }
 }
 
+/// Does the user allow this now, by what is saved?
+fn may(db: &Step, plugin: &Plugin, permission: &'static str) -> Result<(), String> {
+    let choice = belongs(db.choice(&plugin.id)?, &plugin.place, &plugin.stamp);
+    plugin.manifest.as_ref().ok_or("not allowed")?.permissions.check(&choice, permission)
+}
+
 pub struct Host {
     /// Where installed plugins live, one folder each.
     pub folder: PathBuf,
@@ -150,9 +157,13 @@ pub struct Host {
     pub user: User,
     pub db: Db,
     pub http: Http,
+    pub secrets: Arc<dyn Secrets>,
     pub spawner: Spawner,
     places: Arc<Places>,
     pub turns: Turns,
+    pub shown: Shown,
+    /// Plugins whose lists another plugin has changed. They hear of it.
+    pub changed: Mutex<BTreeSet<String>>,
     /// The setting `plugins` is off: nothing is read and no worker starts. So it is until the settings say something else.
     off: AtomicBool,
     work: Duration,
@@ -192,10 +203,13 @@ impl Host {
             user,
             db,
             http,
+            secrets: Arc::new(NoSecrets),
             work,
             spawner: Spawner::new(worker),
             places: Arc::default(),
             turns: Turns::default(),
+            shown: Shown::default(),
+            changed: Mutex::default(),
             off: AtomicBool::new(true),
             engine: OnceLock::new(),
             plugins: RwLock::default(),
@@ -427,6 +441,7 @@ impl Host {
     fn retire(&self, plugin: &Plugin) {
         *plugin.choice.lock().unwrap() = Choice::default();
         self.stop(&plugin.id);
+        self.take_back(&plugin.id);
     }
     /// Is it the one in the list? Whoever works for it asks this after `watch`: it leaves the list first and is stopped then, so one of the two
     /// always notices. Not superfluous beside `retire`, see there.
@@ -451,10 +466,14 @@ impl Host {
 
     /// Delete everything about a plugin. `reload` finds it again, as a new one, if it is still there.
     pub fn forget(&self, id: &str) -> Result<(), String> {
-        let _changing = self.changing.lock().unwrap();
+        let changing = self.changing.lock().unwrap();
         let old = self.plugins.write().unwrap().remove(id);
         old.iter().for_each(|p| self.retire(p));
-        self.db.forget(id).inspect_err(|_| self.read_all()) // Then all of it is still there.
+        self.db.forget(id).inspect_err(|_| self.read_all())?; // Then all of it is still there.
+        drop(changing);
+        // Last, and without a lock: the user may have to open the keyring. Nobody can use its keys any more, or save another one.
+        keys::forget(self, id);
+        Ok(())
     }
 
     /// Exchange everything about these plugins, for a backup that comes back. While `work` does that, none of them runs or stores anything.
@@ -596,6 +615,7 @@ impl Host {
         *plugin.choice.lock().unwrap() = new;
         if plugin.status() != Status::On {
             self.stop(&plugin.id);
+            self.take_back(&plugin.id);
         }
         self.drop_waiting(Some(&plugin.id));
         self.bell.ring();
@@ -625,6 +645,32 @@ impl Host {
             Some(_) => work(db),
             None => gone(),
         })
+    }
+    /// Something with what another plugin has stored, the `owner`, for one that has the `permission` for that. Both are asked in one step with it.
+    pub fn keep_for<T>(
+        &self,
+        plugin: &Plugin,
+        permission: &'static str,
+        owner: &Plugin,
+        writes: bool,
+        work: impl FnOnce(&Step) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let all = self.plugins.read().unwrap();
+        for p in [plugin, owner] {
+            if all.get(&p.id).is_none_or(|o| !std::ptr::eq(Arc::as_ptr(o), p)) {
+                return Err(format!("{} isn't there any more", p.name()));
+            }
+        }
+        self.db.step(writes, |db| {
+            may(db, plugin, permission)?;
+            let theirs = belongs(db.choice(&owner.id)?, &owner.place, &owner.stamp);
+            if theirs.active() { work(db) } else { Err(format!("{} is switched off", owner.name())) }
+        })
+    }
+    /// Asked right before something in another part of the launcher that needs a `permission`. Not in one step with it: that part has locks of its
+    /// own, and nothing of what it does is found by the next plugin with this id.
+    pub fn permitted(&self, plugin: &Plugin, permission: &'static str) -> Result<(), String> {
+        self.keep(plugin, false, |db| may(db, plugin, permission))
     }
     /// A line for “plugin log”.
     pub fn note(&self, plugin: &Plugin, line: &str) {

@@ -101,7 +101,11 @@ impl Store for Memory {
         let mut all = self.0.lock().unwrap();
         match all.iter_mut().rev().find(|e| e.id == entry.id) {
             Some(old) => *old = entry.clone(),
-            None => all.push(entry.clone()),
+            None => {
+                // Two threads can begin an entry at the same moment, and the later one comes first.
+                let at = all.partition_point(|e| e.id < entry.id);
+                all.insert(at, entry.clone());
+            }
         }
     }
     fn load(&self, before: Option<EntryId>, limit: usize) -> Vec<Entry> {
