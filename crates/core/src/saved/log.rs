@@ -3,6 +3,7 @@
 //!
 //! This uses a connection of its own. The launcher that writes the log goes on meanwhile, also when it is another one than this.
 use crate::entry::{Block, Entry, Line, Source, Span, State, clean};
+use crate::secrets::holds_key;
 use crate::{Action, Icon, Item};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use std::fs::{File, OpenOptions};
@@ -47,7 +48,8 @@ fn lines(path: &Path) -> Result<impl FnMut(&str) -> Result<(), String> + use<>, 
 }
 
 /// Everything as it is in one moment. What still runs isn't in it, and neither are notifications of other apps: those are the words of others,
-/// and the user agreed to keep them here, not to take them along.
+/// and the user agreed to keep them here, not to take them along. What has a key for 2FA codes in it is only here because an older launcher
+/// kept it.
 pub fn save(state: &Path, folder: &Path) -> Result<(), String> {
     let Some(mut db) = open(state, OpenFlags::SQLITE_OPEN_READ_ONLY)? else { return Ok(()) };
     let db = db.transaction().map_err(text)?;
@@ -67,7 +69,10 @@ pub fn save(state: &Path, folder: &Path) -> Result<(), String> {
             })
         };
         if let Some(e) = entry().filter(|e| e.state != State::Running && !matches!(e.source, Source::App { .. })) {
-            put(&serde_json::to_string(&e).map_err(|e| e.to_string())?)?;
+            let line = serde_json::to_string(&e).map_err(|e| e.to_string())?;
+            if !holds_key(&line) && !holds_key(&e.text()) {
+                put(&line)?;
+            }
         }
     }
     put("")?;
@@ -76,7 +81,9 @@ pub fn save(state: &Path, folder: &Path) -> Result<(), String> {
     let mut put = lines(&folder.join(LINES))?;
     while let Some(r) = rows.next().map_err(text)? {
         let line: String = r.get(0).map_err(text)?;
-        put(&serde_json::to_string(&line).map_err(|e| e.to_string())?)?;
+        if !holds_key(&line) {
+            put(&serde_json::to_string(&line).map_err(|e| e.to_string())?)?;
+        }
     }
     put("")
 }
@@ -141,7 +148,7 @@ pub fn count(state: &Path, folder: &Path) -> Result<[(Option<usize>, usize); 2],
 }
 
 /// Take the place of what is there, in one step. What runs stays. `also` is done just before it counts, and if that fails nothing has changed.
-/// Returns how many came, and how many couldn't be read.
+/// Returns how many came, and how many couldn't be read or must not be kept.
 pub fn restore(
     state: &Path,
     folder: &Path,
@@ -153,7 +160,7 @@ pub fn restore(
     let mut db = open(state, OpenFlags::SQLITE_OPEN_READ_WRITE)?.ok_or_else(nowhere)?;
     db.execute_batch("PRAGMA secure_delete = ON; PRAGMA synchronous = FULL").map_err(text)?;
     let step = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(text)?;
-    let (mut came, mut bad) = ([0; 2], 0);
+    let (mut came, mut bad, mut keys) = ([0; 2], 0, 0);
     let json = |value: serde_json::Result<String>| value.map_err(|e| e.to_string());
     if entries {
         // Below every number that was ever given here, or a launcher that is running would use one of them again, and the new entry would take
@@ -177,6 +184,10 @@ pub fn restore(
             let e = tame(e, now);
             let blocks = json(serde_json::to_string(&e.blocks))?;
             let (source, state) = (json(serde_json::to_string(&e.source))?, json(serde_json::to_string(&e.state))?);
+            if [&e.input, &e.text(), &blocks, &source, &state].into_iter().any(|t| holds_key(t)) {
+                keys += 1;
+                return Ok(());
+            }
             let size = (blocks.len() + e.input.len()) as i64;
             put.execute(params![id, e.at, e.input, source, state, blocks, size]).map_err(text)?;
             id += 1;
@@ -189,7 +200,9 @@ pub fn restore(
         let mut put = step.prepare("INSERT OR REPLACE INTO typed (line) VALUES (?1)").map_err(text)?;
         bad += read::<String>(&folder.join(LINES), MOST_LINES, |line| {
             let line = plain(&line);
-            if !line.trim().is_empty() && line.len() <= LONGEST_LINE {
+            if holds_key(&line) {
+                keys += 1;
+            } else if !line.trim().is_empty() && line.len() <= LONGEST_LINE {
                 put.execute([&line]).map_err(text)?;
                 came[1] += 1;
             }
@@ -200,7 +213,7 @@ pub fn restore(
     step.commit().map_err(text)?;
     // What was deleted would stay readable in the file beside it. If the other connection is just reading, it does this later.
     let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-    Ok((came, bad))
+    Ok((came, bad + keys))
 }
 
 /// A typed line as the prompt gives it: it can have several lines, but nothing that nobody sees.

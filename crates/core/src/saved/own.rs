@@ -3,7 +3,8 @@
 //!
 //! In the folder: `settings.json` with every setting and alias as it counts now, `themes/`, the two files of `log.rs`, and `config.toml` for the
 //! user to read. That one never comes back by itself, because the launcher never writes there.
-use super::{SHOWN, Swap, amount, log, read, write};
+use super::{SHOWN, Swap, amount, has_key, log, read, write};
+use crate::secrets::holds_key;
 use crate::settings::{self, Choice, Settings, keys};
 use crate::theme::Theme;
 use crate::{Engine, Event, Found, paths};
@@ -47,12 +48,8 @@ fn addresses(text: &str) -> Vec<std::ops::Range<usize>> {
 
 /// An address that may have a key in it: a name and password, a word for it, or a long run of letters and digits as no name has.
 fn keyish(address: &str) -> bool {
-    let rest = address.split_once("://").map_or(address, |a| a.1).to_ascii_lowercase();
-    let host = rest.split('/').next().unwrap_or_default();
-    let named = rest.split(['?', '&', '#', ';']).skip(1).filter_map(|p| p.split_once('='));
-    let words = ["key", "token", "secret", "auth", "pass", "pwd", "sig", "session"];
-    host.contains('@')
-        || named.into_iter().any(|(name, value)| !value.contains("%s") && !value.is_empty() && words.iter().any(|w| name.contains(w)))
+    let rest = address.split_once("://").map_or(address, |a| a.1);
+    has_key(address)
         || rest
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
             .any(|run| run.len() >= 20 && run.contains(|c: char| c.is_ascii_digit()) && run.contains(|c: char| c.is_ascii_alphabetic()))
@@ -128,6 +125,11 @@ pub fn save(settings: &Settings, engine: &Engine, folder: &Path) -> Result<Optio
         Err(e) => return Err(format!("{}: {e}", settings::FILE)),
     }
     kept.aliases = config.aliases;
+    let before = kept.aliases.len();
+    kept.aliases.retain(|_, line| !holds_key(line));
+    if kept.aliases.len() < before {
+        out.push(format!("{} with a key for 2FA codes", amount(before - kept.aliases.len(), "alias", "aliases")));
+    }
     write(&folder.join(SETTINGS), &text(&kept)?)?;
     let themes = theme_files(&own.join(THEMES))?;
     if !themes.is_empty() {
@@ -246,7 +248,8 @@ fn plan(settings: &Settings, folder: &Path, with_themes: bool) -> Result<Plan, S
     }
     let mut aliases = kept.aliases;
     aliases.retain(|name, line| {
-        let fine = crate::parse::alias(name, line).is_ok() && line.len() <= 10_000 && crate::entry::clean(line) == *line;
+        let fine =
+            crate::parse::alias(name, line).is_ok() && line.len() <= 10_000 && crate::entry::clean(line) == *line && !holds_key(line);
         if !fine {
             plan.bad.push(format!("the alias “{}”", crate::entry::clean(name).chars().take(60).collect::<String>()));
         }
@@ -395,7 +398,7 @@ pub fn restore(settings: &Settings, engine: &Engine, folder: &Path, wanted: &[St
     if let Some(([n, lines], bad)) = counts {
         done.extend(entries.then(|| amount(n, "entry of the log", "entries of the log")));
         done.extend(typed.then(|| amount(lines, "typed line", "typed lines")));
-        done.extend((bad > 0).then(|| format!("without {bad} that can't be read")));
+        done.extend((bad > 0).then(|| format!("without {bad} that can't be used")));
     }
     if entries {
         show_again(engine);

@@ -300,6 +300,101 @@ fn the_log_comes_back_in_one_step() {
 }
 
 #[test]
+fn keys_in_web_addresses() {
+    for text in [
+        "https://name:password@example.org/feed",
+        "https://name@example.org",
+        "see https://example.org/a.xml?token=abc now",
+        "https://example.org/a?b=1&apiKey=abc",
+        "https://example.org/a?b=1&ACCESSTOKEN=abc",
+        "https://example.org/#access_token=abc",
+        "https://first.example/ https://example.org/?X-Amz-Signature=1",
+    ] {
+        assert!(has_key(text), "{text}");
+    }
+    for text in [
+        "",
+        "://",
+        "name:password@example.org",
+        "https://www.youtube.example/feeds/videos.xml?channel_id=UCa1b2c3d4e5f6g7h8i9j0k1",
+        "https://social.example/@name",
+        "https://example.org/?mail=a@b.example&author=x&keyboard=y",
+        "https://example.org/?token=",
+        "https://example.org/search?key=%s",
+    ] {
+        assert!(!has_key(text), "{text}");
+    }
+    // Not more work than the text is long.
+    assert!(!has_key(&"://".repeat(1 << 20)));
+}
+
+/// An older launcher may have kept one, and a stranger's file can have one.
+#[test]
+fn keys_for_codes_stay_out_of_the_log_both_ways() {
+    const KEY: &str = "otpauth://totp/example?secret=ABCDEFGH";
+    let w = World::new("");
+    w.run("config one");
+    let out = w.engine.entry("note", Source::User);
+    out.text(KEY);
+    w.engine.finish(&out, Ok(()));
+    w.engine.log(None, 1); // Until it is written.
+    let db = rusqlite::Connection::open(w.dir.0.join("state/log.db")).unwrap();
+    db.execute("INSERT INTO typed (line) VALUES (?1)", [format!("copy {KEY}")]).unwrap();
+    w.commands.save(&w.folder()).unwrap();
+    let saved = [w.saved("log.jsonl"), w.saved("history.jsonl")].concat();
+    assert!(saved.contains("config one") && !saved.contains("ABCDEFGH"), "{saved}");
+
+    let entry = |input: &str, text: &str| {
+        let blocks = vec![Block::Text(vec![Line::plain(text)])];
+        let e = Entry { id: 1, at: 1, input: input.into(), source: Source::User, state: State::Done, blocks };
+        format!("{}\n", serde_json::to_string(&e).unwrap())
+    };
+    w.foreign("log.jsonl", &[entry("fine", "fine"), entry(KEY, ""), entry("x", "OTPauth-migration://offline?data=x")].concat());
+    w.foreign("history.jsonl", &format!("\"fine\"\n\"{}\"\n", KEY.replace('o', "\\u006f")));
+    let said = w.restore(&["log", "history"]).unwrap();
+    assert!(said.contains("1 entry of the log, 1 typed line, without 3 that can't be used"), "{said}");
+    assert_eq!((lines(&w), w.engine.history(9)), (vec!["fine".to_string()], vec!["fine".to_string()]));
+}
+
+/// Entries that came back have numbers below zero.
+#[test]
+fn an_entry_that_came_back_is_found() {
+    let w = World::new("");
+    w.run("config one");
+    let day = 86_400_000;
+    let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+    let entry = |i: i64| {
+        let input = if i % 2 == 0 { format!("parcel {i}") } else { format!("other {i}") };
+        let e = Entry { id: 1, at: now - (9 - i) * day, input, source: Source::User, state: State::Done, blocks: vec![] };
+        format!("{}\n", serde_json::to_string(&e).unwrap())
+    };
+    w.foreign("log.jsonl", &(0..10).map(entry).collect::<String>());
+    w.restore(&["log"]).unwrap();
+    w.run("alias parcel = calc 1");
+    let find = |text: &str, limit| {
+        let (filter, mut before, mut all) = (w.engine.filter(text).unwrap(), None, vec![]);
+        for _ in 0..1000 {
+            let some = w.engine.find(&filter, before, limit);
+            all.extend(some.entries.into_iter().map(|e| e.input));
+            before = some.next;
+            if before.is_none() {
+                return all;
+            }
+        }
+        panic!("{text}: no end");
+    };
+    for limit in [1, 3, 99] {
+        assert_eq!(
+            find("/parcel", limit),
+            ["alias parcel = calc 1", "parcel 8", "parcel 6", "parcel 4", "parcel 2", "parcel 0"],
+            "{limit}"
+        );
+        assert_eq!(find("/@yesterday", limit), ["parcel 8"], "{limit}");
+        assert_eq!(find("/parcel 2", limit), ["parcel 2"], "{limit}");
+    }
+}
+
+#[test]
 fn a_log_of_a_stranger_only_shows_something() {
     let w = World::new("");
     w.run("config mine");
@@ -314,7 +409,7 @@ fn a_log_of_a_stranger_only_shows_something() {
     let e = Entry { id: 9, at: i64::MAX, input: "echo\u{1b}[2J".into(), source: Source::User, state: State::Running, blocks };
     w.foreign("log.jsonl", &format!("{}\nnot json\n\n{{\"id\":1}}\n", serde_json::to_string(&e).unwrap()));
     let said = w.restore(&["log"]).unwrap();
-    assert!(said.contains("1 entry of the log") && said.contains("without 2 that can't be read"), "{said}");
+    assert!(said.contains("1 entry of the log") && said.contains("without 2 that can't be used"), "{said}");
     let e = w.engine.log(None, 10).into_iter().find(|e| e.input.starts_with("echo")).unwrap();
     assert!(e.at < i64::MAX && e.state == State::Stopped && !e.input.contains('\u{1b}'));
     let text = format!("{:?}", e.blocks);

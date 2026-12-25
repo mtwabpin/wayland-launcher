@@ -23,6 +23,39 @@ pub fn amount(n: usize, one: &str, more: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { more })
 }
 
+/// Does this name say that it is a secret? "apiKey", "access_token", but not "keyboard" or "author".
+pub fn is_secret(name: &str) -> bool {
+    let (mut words, mut small) = (vec![String::new()], false);
+    for c in name.chars() {
+        if !c.is_alphanumeric() || (small && c.is_uppercase()) {
+            words.push(String::new());
+        }
+        small = c.is_lowercase();
+        if c.is_alphanumeric() {
+            words.last_mut().expect("never empty").extend(c.to_lowercase());
+        }
+    }
+    let secrets = [
+        "key", "apikey", "authkey", "privatekey", "secretkey", "token", "secret", "password", "passwd", "pass", "passphrase", "pwd", "pin",
+        "auth", "bearer", "cookie", "session", "sessionid", "sig", "signature", "jwt",
+    ];
+    // "accesstoken", all in small letters.
+    let inside = |w: &str| ["token", "secret", "password"].iter().any(|end| w.ends_with(end));
+    words.iter().flat_map(|w| [w.as_str(), w.strip_suffix('s').unwrap_or(w)]).any(|w| secrets.contains(&w) || inside(w))
+}
+
+/// Is there a web address in this text that surely has a key in it: a name in front of the site, as in "https://name:password@example.org", or a
+/// word such as "token" with a value?
+pub fn has_key(text: &str) -> bool {
+    text.split("://").skip(1).any(|rest| {
+        let address = rest.split(|c: char| c.is_whitespace() || c.is_control() || "\"<>".contains(c)).next().unwrap_or_default();
+        let site = address.split(['/', '?', '#']).next().unwrap_or_default();
+        let mut words = address.split(['?', '&', '#', ';']).skip(1).filter_map(|word| word.split_once('='));
+        // Where the words of a search go, there is no key.
+        site.contains('@') || words.any(|(name, value)| !value.is_empty() && !value.contains("%s") && is_secret(name))
+    })
+}
+
 /// A plain file and not more than `most` of it. For what comes out of a backup.
 pub fn read(path: &Path, most: u64) -> Result<Vec<u8>, String> {
     let name = || crate::entry::clean(&path.file_name().unwrap_or_default().to_string_lossy());
