@@ -6,6 +6,7 @@
 //! What happens to a typed line, from `submit` to its last command, is in `engine/lines.rs`.
 mod lines;
 
+use crate::config::ALWAYS_ON;
 use crate::entry::{Block, Entry, EntryId, Line, Source, State};
 use crate::page::{Card, Page, PageEvent};
 use crate::provider::{Activation, After, CommandInfo, Output, Provider, Query};
@@ -92,12 +93,14 @@ pub struct Engine {
     page_events: Vec<Arc<Mutex<PageEvents>>>,
     turn: Mutex<Turn>,
     on_reload: Mutex<Option<Arc<Reload>>>,
+    on_setting: Mutex<Option<Arc<Setting>>>,
     at_end: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     status: Mutex<Vec<Status>>,
     values: Mutex<BTreeMap<String, f32>>,
 }
 
 type Reload = dyn Fn() -> Result<(), String> + Send + Sync;
+type Setting = dyn Fn(&str, serde_json::Value) -> Result<(), String> + Send + Sync;
 
 /// All commands, and who runs them. (`crate::Commands` is a provider: the launcher's own ones.)
 #[derive(Default)]
@@ -220,6 +223,7 @@ impl Engine {
             page_events: providers.iter().map(|_| Arc::default()).collect(),
             turn: Mutex::default(),
             on_reload: Mutex::default(),
+            on_setting: Mutex::default(),
             at_end: Mutex::default(),
             status: Mutex::default(),
             values: Mutex::default(),
@@ -248,9 +252,12 @@ impl Engine {
     pub fn refresh_commands(&self) {
         let _one = self.refreshing.lock().unwrap();
         let mut commands = CommandTable::default();
+        // By name, whoever has it: no plugin can take the name of a command that was switched off.
+        let config = self.config();
+        let off = |name: &str| !ALWAYS_ON.contains(&name) && config.commands_off.iter().any(|n| n == name);
         for (i, p) in self.providers.iter().enumerate() {
             for c in guard(|| Ok(p.commands())).unwrap_or_default() {
-                if !commands.by_name.contains_key(&c.name) {
+                if !commands.by_name.contains_key(&c.name) && !off(&c.name) {
                     commands.by_name.insert(c.name.clone(), i);
                     commands.all.push(c);
                 }
@@ -448,14 +455,31 @@ impl Engine {
     pub fn set_config(&self, config: crate::config::Config) {
         let _one = self.configuring.lock().unwrap();
         let config = Arc::new(config);
-        *self.shared.config.lock().unwrap() = config.clone();
+        let old = std::mem::replace(&mut *self.shared.config.lock().unwrap(), config.clone());
         self.providers.iter().for_each(|p| configure(&**p, &config));
+        if (&old.commands_off, &old.searches) != (&config.commands_off, &config.searches) {
+            self.refresh_commands();
+        }
         self.shared.send(Event::Config(config));
     }
     /// Read the settings again. The text says what is wrong with them; everything else applies.
     pub fn reload(&self) -> Result<(), String> {
         let reload = self.on_reload.lock().unwrap().clone().ok_or("there are no settings to read")?;
         reload()
+    }
+    /// Change a setting as `config` does. `key` as in config.toml: "clipboard", "backup.folder". `value` is what the file would have: true, 5, "text",
+    /// ["a", "b"]. `Value::Null` takes the change back. It is saved and applied when this returns, and the error is a sentence for the user. Never call it
+    /// in `configure`.
+    ///
+    /// `out`: of the command that does it, or None when the user did it on a page of the launcher. Only the user changes settings: it is refused when a
+    /// plugin or a timer runs the line. The plugin host never calls this for a plugin.
+    pub fn set_setting(&self, key: &str, value: impl Into<serde_json::Value>, out: Option<&Output>) -> Result<(), String> {
+        out.map_or(Ok(()), only_the_user)?;
+        let set = self.on_setting.lock().unwrap().clone().ok_or("there are no settings to change")?;
+        set(key, value.into())
+    }
+    pub(crate) fn on_setting(&self, action: impl Fn(&str, serde_json::Value) -> Result<(), String> + Send + Sync + 'static) {
+        *self.on_setting.lock().unwrap() = Some(Arc::new(action));
     }
     pub fn on_reload(&self, action: impl Fn() -> Result<(), String> + Send + Sync + 'static) {
         *self.on_reload.lock().unwrap() = Some(Arc::new(action));
@@ -642,6 +666,14 @@ impl Engine {
         let actions = std::mem::take(&mut *self.at_end.lock().unwrap());
         actions.into_iter().for_each(|a| a());
         self.shared.store.flush();
+    }
+}
+
+/// For commands that change settings.
+pub(crate) fn only_the_user(out: &Output) -> Result<(), String> {
+    match out.source() {
+        Source::User if &*out.1 != crate::PLUGINS => Ok(()),
+        _ => Err("only you can change settings, not a plugin or a timer".into()),
     }
 }
 
