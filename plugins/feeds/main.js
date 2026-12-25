@@ -1,5 +1,5 @@
 // The page, the commands and the timer. What is kept is in kept.js, how websites are asked in web.js.
-const { feeds, name, news, change, put, trim, remove, restore, upgrade } = require("kept");
+const { feeds, name, news, change, put, trim, remove, restore, visit, upgrade } = require("kept");
 const { ask, find, renew, reading, waiting, plain, HALF_HOUR } = require("web");
 const opml = require("opml");
 
@@ -133,7 +133,8 @@ function newsCard(found, all, read) {
     const old = !!read[n.feed]?.[n.id], state = tab === ALL && !old ? "new  " : tab === NEW && old ? "read  " : "";
     const buttons = tab === SAVED ? [{ id: "forget", label: "Remove" }]
       : [{ id: "mark", label: old ? "Unread" : "Read" }, { id: "save", label: saved.has(n.id) ? "Saved" : "Save" }];
-    return { id: n.saved ?? place(n), title: n.title, subtitle: `${n.from}  ${n.text}`.slice(0, 160), note: state + short(n.date), buttons };
+    const subtitle = `${n.from}  ${n.text}`.slice(0, 160);
+    return { id: n.saved ?? place(n), title: n.title, subtitle, note: state + short(n.date), buttons };
   };
   const empty = split(wanted).length ? "Nothing found" : !all.length ? "Add a website first, on the tab “Websites”"
     : ["You have read everything", "Nothing yet", "“Save” keeps an article here, also when its website drops it"][tab];
@@ -154,12 +155,13 @@ function findCard(all) {
   if (all.length > 1 && tab !== SAVED) {
     fields.push({ id: "from", label: "From", choice: [...some.keys()].find(k => some.get(k) === from), options: [...some.keys()] });
   }
-  return { id: "find", form: fields, submit: "Find" };
+  return { id: "find", form: fields, submit: false };
 }
 
 function feedRow(f, read) {
   const times = f.failed > 1 ? `, ${f.failed} times` : "", next = f.next > time.now() ? `. Next try ${short(f.next)}` : "";
-  const about = [!reading(f) && f.error && f.error + times + next, f.url, often(f).toLowerCase(), hashes(f.tags), f.notify && "notifies", f.quiet && "doesn't count"];
+  const problem = !reading(f) && f.error && f.error + times + next;
+  const about = [problem, f.url, often(f).toLowerCase(), hashes(f.tags), f.notify && "notifies", f.quiet && "doesn't count"];
   const n = counts(f) ? unread(f, read).length : 0;
   return {
     id: f.key, title: name(f), subtitle: about.filter(Boolean).join("  "), note: n ? `${n} new` : "",
@@ -179,10 +181,10 @@ function settingsCard(f) {
 }
 
 const OPML = {
-  id: "import", submit: "Add these", form: [{
-    id: "opml", label: "The list of another feed reader (OPML)", text: "", lines: 8, hint: "<opml …",
-    help: "Paste the text of the file, or an address where it is. “feeds export” writes your own list",
-  }],
+  id: "import", submit: "Add these", form: [
+    { id: "file", label: "The list of another feed reader (OPML)", file: true, help: "“feeds export | $ cat > feeds.opml” writes your own" },
+    { id: "opml", label: "Or its text, or an address where it is", text: "", lines: 4, hint: "<opml …" },
+  ],
 };
 
 function websiteCards(all, read) {
@@ -242,8 +244,9 @@ function submit(values, card) {
       settle(store.get(form), values);
       form = null;
     } else if (card === "import") {
-      if (!values.opml.trim()) return;
-      note = { text: take(values.opml), tone: "good" };
+      const text = values.file?.text ?? values.opml;
+      if (!text.trim()) return;
+      note = { text: take(text), tone: "good" };
       form = null;
       look();
     } else if (values.address.trim()) {
@@ -285,7 +288,7 @@ function row(id, press) {
       store.remove(id);
       back = { label: "Bring it back", run: () => store.add("saved", n) };
     } else if (n) {
-      visit(n);
+      follow(n);
     }
   } else {
     article(id, press);
@@ -295,7 +298,7 @@ function row(id, press) {
 
 // Feeds hold all sorts of links.
 const LINK = /^https?:\/\/./i;
-const visit = n => LINK.test(n.link) && open(n.link);
+const follow = n => LINK.test(n.link) && open(n.link);
 
 function article(id, press) {
   const all = feeds(), f = all.find(f => id.startsWith(f.key + " ")), n = f && articles(f).find(n => place(n) === id);
@@ -310,7 +313,7 @@ function article(id, press) {
   const on = press ? !marks()[n.feed]?.[n.id] : true;
   stay.add(id);
   mark([n], on);
-  if (!press) visit(n);
+  if (!press) follow(n);
 }
 
 function button(id) {
@@ -443,6 +446,7 @@ command("feeds", (args, call) => {
     if (wanted) tab = ALL;
   }
   show();
+  visit();
 });
 
 search(text => {

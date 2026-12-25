@@ -528,7 +528,11 @@ fn opml() {
     let p = send(&l, &p, PageEvent::Button("import".into()));
     let p = send(&l, &p, submit("import", &[("opml", json!("Hello"))]));
     assert!(matches!(&p.cards[0].body, Body::Text(t) if t[0].text().contains("no websites in it")), "{p:?}");
-    l.engine.page_event(&p, submit("import", &[("opml", json!(list.replace("  </body>", more)))]));
+    // From a file: the plugin gets what is in it, and nothing about where it is.
+    let Body::Form { fields, .. } = &p.cards[1].body else { panic!("{p:?}") };
+    let file = l.dir.join("feeds.opml");
+    std::fs::write(&file, list.replace("  </body>", more)).unwrap();
+    l.engine.page_event(&p, submit("import", &[(&fields[0].id, json!(file)), ("opml", json!(""))]));
     let p = l.wait(|e| match e {
         Event::Page(p) if p.buttons[0].id == "fetch" && p.cards.iter().any(|c| c.id == "feeds") => Some(p.clone()),
         _ => None,
