@@ -250,14 +250,18 @@ impl Timers {
         };
         for saved in again {
             let (me, Some(engine)) = (self.clone(), self.engine()) else { return };
-            std::thread::spawn(move || {
+            let count = move || {
                 let out = saved.entry(&engine);
                 let engine = Arc::downgrade(&engine);
                 me.watch(saved.id, &out);
                 if let Some(engine) = engine.upgrade() {
                     engine.finish(&out, Ok(()));
                 }
-            });
+            };
+            // Without room for another thread it still rings, only nobody sees it count.
+            if let Err(e) = std::thread::Builder::new().spawn(count) {
+                complain(format!("There is no room for another thread, so a timer isn't in the log. The command “timer” lists it: {e}"));
+            }
         }
         loop {
             let Some(engine) = self.engine() else { return };
@@ -542,6 +546,8 @@ fn reminder(text: &str, now: &ZonedDateTime) -> Option<(ZonedDateTime, String)> 
 mod tests {
     use super::*;
     use launcher_core::{Activation, Database, Entry, State, store::Memory};
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    use std::process::Command;
     use std::time::{Duration, Instant};
 
     fn saved(what: What, start: i64, due: i64) -> Saved {
@@ -834,6 +840,43 @@ mod tests {
         engine.end();
         assert_eq!(found(), [true, false]);
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    /// Runs itself again as a process of its own, because it changes a limit.
+    #[test]
+    fn a_restart_without_room_for_threads() {
+        if std::env::var_os("ALONE").is_none() {
+            let (mut me, name) = (Command::new(std::env::current_exe().unwrap()), "timers::tests::a_restart_without_room_for_threads");
+            let out = me.args([name, "--exact", "--nocapture"]).env("ALONE", "1").output().unwrap();
+            let said = [out.stdout, out.stderr].map(|s| String::from_utf8_lossy(&s).into_owned()).concat();
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let path = file("shortage");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let now = Clock::now().wall;
+        let mut all = vec![saved(What::Timer, now, now + 1500), saved(What::Timer, now, now + 3_600_000)];
+        all[1].name = "roast".into();
+        std::fs::write(&path, serde_json::to_vec(&all).unwrap()).unwrap();
+        let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
+        let timers = Timers::new(path.clone());
+        // What `start` does, only that there is no room any more when its thread gets its turn.
+        assert!(timers.engine.set(Arc::downgrade(&engine)).is_ok());
+        let (again, me, (go, start)) = (timers.load(), timers.clone(), channel());
+        std::thread::spawn(move || {
+            start.recv().unwrap();
+            me.work(again);
+        });
+        let t = Test { engine, events, timers, file: path };
+        let before = getrlimit(Resource::Nproc);
+        setrlimit(Resource::Nproc, Rlimit { current: Some(1), ..before }).unwrap();
+        assert!(std::thread::Builder::new().spawn(|| ()).is_err(), "the test itself doesn't work here");
+        go.send(()).unwrap();
+        wait(|| t.notes() == ["Tea"]);
+        setrlimit(Resource::Nproc, before).unwrap();
+        assert!(t.newest().text().starts_with("Tea: time is up"), "{}", t.newest().text());
+        assert_eq!(t.saved(), ["roast"]);
+        assert_eq!(t.run("timer stop roast").unwrap(), "Stopped: Roast");
     }
 
     #[test]
