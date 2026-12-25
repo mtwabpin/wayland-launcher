@@ -21,6 +21,7 @@ Everything here is in `crates/core` and `crates/http`. Only the lead changes it:
 | `Engine::secret`, `secrets::holds_key` | `core/engine/lines.rs` | A line that no plugin may see while it is typed, and that never reaches the disk |
 | `Activation::outside` | `core/provider.rs` | The line came from another program. What costs money or can't be undone asks once more |
 | `Event::CopySecret`, `Event::Fonts`, `Row::value`, `Row::left` | `core/engine.rs`, `core/page.rs` | Codes that leave the clipboard again, the names of the fonts, a large code with the time that is left |
+| `Engine::set_setting`, `By` | `core/engine.rs` | Change a setting for the user, as `config` does. Refused when a plugin or a timer runs the line |
 | The settings of all tracks, with their defaults | `core/config.rs` | The settings track reads them from the file and shows them on a page. The others only use them |
 | `launcher_http::Http` | `crates/http` | The web, https only, never a computer in the home network. Nobody connects in any other way |
 

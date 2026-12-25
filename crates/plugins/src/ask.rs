@@ -1,10 +1,10 @@
 //! The question whether a plugin may have what it asks for, as a page of the launcher itself. Nothing on it comes from the plugin's
 //! code; its name and its reasons come from plugin.toml.
 use crate::db::Choice;
-use crate::files;
 use crate::host::{Host, Plugin};
 use crate::manage;
 use crate::manifest::{Manifest, Permissions};
+use crate::{files, keys};
 use launcher_core::entry::clean;
 use launcher_core::page::{Body, Button, Card, Field, Input, Page};
 use launcher_core::{Activation, Line, Output, PageEvent, Source, Tone};
@@ -143,6 +143,9 @@ pub fn event(host: &Host, id: u64, question: &Question, event: PageEvent, activa
                         let source = Source::Plugin { id: p.id.clone(), why: "you agreed".into() };
                         let out = if question.private { engine.private_entry(p.name(), source) } else { engine.entry(p.name(), source) };
                         out.text(&manage::may(&p));
+                        if !keys::missing(&p).is_empty() {
+                            out.text(&format!("It needs a key that only you have. Type “plugin secret {}”", p.id));
+                        }
                         engine.finish(&out, Ok(()));
                     }
                     if let Some(line) = &question.line {

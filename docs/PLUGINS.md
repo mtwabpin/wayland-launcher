@@ -20,7 +20,7 @@ version = "1.0.0"
 api = 1
 main = "main.lua"             # or main.js
 about = "Rain in the next hours"
-events = ["opened"]           # start, opened, closed
+events = ["opened"]           # start, opened, closed, changed (another plugin changed its lists)
 
 [[command]]
 name = "rain"
@@ -39,6 +39,11 @@ min = 2                       # letters
 name = "city"
 default = "Amsterdam"         # text, a number, or true and false. Also: label, about, choices = ["a", "b"]
 
+[[secret]]                    # a key that only the user types, with “plugin secret rain”. See secrets.get
+name = "api-key"
+about = "From api.example.org/account"
+host = "api.example.org"      # gets it, and nobody else. One of the hosts below, or "*" if the user names the site
+
 [permissions]                 # ask only for what you need. The user reads the reason
 internet = { hosts = ["api.example.org", "*.example.net"], why = "Gets the forecast" }   # "*" is every website
 notify = { why = "Tells you when it starts to rain" }
@@ -46,6 +51,8 @@ copy = { why = "..." }        # put text on the clipboard. Nothing can read it
 open = { why = "..." }        # open web pages in the browser
 files = { write = true, why = "..." }              # only in folders the user chooses
 exec = { programs = ["ffmpeg"], why = "..." }      # see below
+commands = { why = "..." }    # start harmless commands of the launcher
+lists = { why = "..." }       # read the user's todos, notes and so on, and add to them
 ```
 
 ## Code
@@ -89,24 +96,32 @@ place, and so does `throw "There is no such city"` in JavaScript, where `e.messa
 | `store.add(list, value)`, `store.all(list)` | A list in the store. `add` returns the key; `all` returns `{ key, value }` in order |
 | `json.encode(value)`, `json.decode(text)` | In Lua, `null` stands for an empty place in a list |
 | `time.now()`, `time.format(at, "%H:%M", zone)`, `time.parts(at, zone)`, `time.from(parts, zone)`, `time.parse(text, zone)` | Seconds since 1970. Without a zone such as "Europe/Amsterdam" it is the user's time. Formats as in `date`: %Y %m %d %-d %H %M %a %A %b %B. `parse` reads "2026-12-24", "2026-12-24 18:30", "2026-12-24T17:30:00Z" and dates of mails and feeds |
-| `http.get(url, options)`, `http.json(url, options)`, `http.post(url, body, options)`, `http.request(options)` | Only https, only the hosts in the manifest. Options: `query = { city = "New York" }`, `headers`, `cache = "30m"`, `timeout` in seconds; `request` also `url`, `method`, `body`. Returns `{ status, ok, headers, body }`, `http.json` only the content. All of them raise an error when nobody answers; `http.json` also when the status isn't 200 to 299 or the content isn't JSON |
+| `http.get(url, options)`, `http.json(url, options)`, `http.post(url, body, options)`, `http.request(options)` | Only https, only the hosts in the manifest. Options: `query = { city = "New York" }`, `headers`, `auth = { user, password }`, `cache = "30m"`, `timeout` in seconds; `request` also `url`, `method`, `body`. Returns `{ status, ok, headers, body }`, `http.json` only the content. All of them raise an error when nobody answers; `http.json` also when the status isn't 200 to 299 or the content isn't JSON |
 | `feed.parse(text)` | RSS and Atom: `{ title, link, items }`, each item with `id`, `title`, `link`, `date` and `text` without HTML. `time.parse` reads the dates |
 | `files.folders()`, `files.list(path)`, `files.read(path)`, `files.write(path, text)` | Paths are inside the first chosen folder, or whole ones inside any of them. Each write looks at all the rules below, so write once with everything and not hundreds of small files |
 | `exec(program, args, { input, folder, timeout })` | Returns `{ ok, code, out, err }` |
 | `copy(text)`, `open(url)`, `notify(title, text)` | |
-| `status(text, { tone, run })`, `status()` | The plugin's one line above the log, until `status()` takes it away or the launcher ends. `run = { "command", "argument" }` is what Enter on it does |
-| `give(name, value)`, `give(name)` | A number that a shader can follow, as `<plugin>.<name>`. Without a value it is taken back |
-| `run(line)` | A line of the launcher, as if the user had typed it, such as `run("theme mono")`. Only right after the user started the plugin, and only harmless commands |
-| `agenda.set(id, { title, day = "2026-12-24", at = "18:30", note })`, `agenda.remove(id)` | A date that `agenda` shows. Without `at` it is the whole day. `remove` returns whether there was one |
-| `schedule.at(time, { name, data })`, `schedule.list()`, `schedule.cancel(name)` | One run at this second, as `on("schedule", function(run) end)` with `run.name`, `run.at` and `run.data`. `at` returns the name; the same name again replaces the run, and without one it gets a number. `list` returns `{ name, at, data }`, the next one first, and `cancel` whether there was one |
-| `secrets.get(name)` | A text that stands for the key which the user typed for this plugin, or `nil` while there is none. The plugin never sees the key |
+| `status(text, { tone, run })`, `status()` | The plugin's one line above the log, after its name, until `status()` takes it away, or the plugin or the launcher ends. `run = { "command", "argument" }` is the plugin's own command that Enter on it starts |
+| `give(name, value)`, `give(name)` | A number that a shader can follow, as `<plugin>.<name>`, 20 at most. Without a value it is taken back |
+| `run(line)` | Starts a command of the launcher with an entry of its own: `run("volume 30")`. Only right after the user did something: a command, a result, or something on a page. There are: volume, output, brightness, playing, play, pause, skip, previous, stopwatch, windows, focus, workspace, battery, apps, calc, convert, date, time and help. Not two at once, and not one that the user has as an alias |
+| `agenda.set(id, { title, day = "2026-12-24", at = "18:30", note })`, `agenda.remove(id)` | A date that `agenda` shows without starting the plugin, 4000 at most. Without `at` it is the whole day. `kind = "todo"` stays in the agenda until it is removed, also when it is overdue. `run` is as in `status`. `agenda.set` also takes a list of dates, each with its `id`. `remove` returns whether there was one |
+| `schedule.at(time, { name, data })`, `schedule.list()`, `schedule.cancel(name)` | One run at this second, as `on("schedule", function(run) end)` with `run.name`, `run.at` and `run.data` (4 KB). It survives a new start, and one that was missed comes then. `at` returns the name; the same name again replaces the run, and without one it gets a number. 50 at most, a year ahead at most, and a minute apart: more at the same time come one after the other |
+| `secrets.get(name)` | A text that stands for the key which the user typed for this plugin, or `nil` while there is none. See Keys |
 | `lists.todos()`, `lists.notes(most)`, `lists.unread(most)` | The user's todos `{ id, text, due, at, done, tags, pin }`, notes `{ id, text, changed, pin }` and unread articles `{ id, feed, title, link, date, text }` |
 | `lists.reminders()`, `lists.events(days)` | Reminders `{ id, text, at, repeats }`, and what is in the calendars `{ id, title, from, to, whole_day, note, source }`. Times are seconds |
-| `lists.add(kind, what)`, `lists.done(id, done)` | Adds a “todo” `{ text, due, at, tags, pin }`, a “note” `{ text, pin }` or a “reminder” `{ text, at, repeats }` and returns its id; ticks a todo, and returns whether that changed something |
+| `lists.add(kind, what)`, `lists.done(id, done)` | Adds a “todo” `{ text, due, at, tags, pin }`, a “note” `{ text, pin }` or a “reminder” `{ text, at, repeats }`, which will show the plugin's name, and returns its id; ticks a todo, and returns whether that changed something. 50 in one run. Todos, notes and articles are those of the plugins `todo`, `notes` and `feeds` that come with the launcher: without them the lists are empty |
 | `db.query(sql, values)` | The rows of a `SELECT` in the plugin's own SQLite database: `{ { day = "2026-12-24", km = 12.5 } }`. `values` is a list, one for each `?` |
 | `db.exec(sql, values)`, `db.batch(sql, rows)`, `db.size()` | One statement that changes something: `{ changes, id }`. The same statement for each list of values in `rows`: how many rows changed. The size in bytes |
 | `db.transaction(f)` | Returns what `f` returns, and keeps all that it changed. After an error in `f` it keeps nothing of it |
+| `device.battery()`, `device.network()` | `{ level, charging }`, or `nil` without a battery, and `{ online, metered }`. What nobody knows is `nil` |
 | `require("name")` | `name.lua` or `name.js` beside the main file. JavaScript modules set `exports` |
+
+**Keys.** `secrets.get("api-key")` never returns the key itself but a text that stands for it, another one in each run. Put it into the value of a
+header, into `query` or into `auth`, as you would do with the key: `{ headers = { Authorization = "Bearer " .. key } }`. The launcher puts the key in
+its place when it sends the request to `host`. Such a request goes nowhere else, also not after a redirect, and a key in the path, the body or
+a request to another site is an error. If the site repeats the key in its answer, the launcher takes it out again. This helps against accidents
+and against a plugin that somebody tricks. It can't help against a site that gives the key away on purpose, or sends it back in a form that nobody expects. When `host` changes, the user has to
+agree again and type the key again. A plugin on a timer gets an error while the keyring is locked: nobody is asked for a password out of nowhere.
 
 **Rows** in `out.list` and search results: `title`, `subtitle`, and one of `run = { "command", "argument" }` (its own commands), `copy`, `open` or
 `data`, which goes to `on("activate", f)` (nothing to list in `events`). `copy` and `open` need their permissions. `more` is a list of further
@@ -135,7 +150,8 @@ command("todo", show)
 The plugin keeps running while its page is open, so variables stay. `page.open` again replaces the page, `page.card(id, card)` changes one card,
 `page.close()` closes it. A page opens only from a command, a result or another page. It has `title`, `tabs`, `tab`, `columns` (1 or 2), `cards`,
 `buttons = { { id = "add", label = "Add", tone = "accent" } }`, `keys = { { key = "space", label = "Pause" } }` and `every`, the seconds between ticks. New settings
-reach it when it is opened again.
+reach it when it is opened again. With `screen = true` a page with a `grid` gets every key as `key(name)`: "a", "A", "space", "enter", "up", "ctrl-c".
+Escape stays with the launcher. A grid of 80 × 25 fits well as the only card, and a click on it is `select(index)`, counted row by row.
 
 A page that comes more than a second after Enter, or after the user typed on, is shown without the keyboard until the user takes it. The window
 shows about 1000 lines and 100,000 letters of text, code and grids together, 2000 letters in a line, 300 in a title or cell, and 40,000 values
@@ -148,10 +164,10 @@ in all charts together, and says how much it left out. Values of fields and opti
 | `list = rows` | `search`, `empty`. A row is text, or has `title` and any of `id`, `subtitle`, `note`, `check = false`, `buttons` |
 | `table = rows` | `head`, `sort` |
 | `chart = "line"`, `"bars"` or `"dots"` | `series = { 1, 2 }` or `{ { name = "Rain", values = { 1, 2 } } }`, `labels`, `unit`, `selected` |
-| `form = fields` | `submit`. A field has `id`, `label`, `help` and its value: `text = ""` (`hint`, `lines`), `choice = "a"` (`options = { "a", "b" }`), `switch = true`, `date = "2026-12-24"` or `slider = 5` (`min`, `max`, `step`) |
+| `form = fields` | `submit`, the text of the button, or `false` for none: Enter in a field sends the form all the same. A field has `id`, `label`, `help`, `warn` and its value: `text = ""` (`hint`, `lines`), `choice = "a"` (`options = { "a", "b" }`), `switch = true`, `date = "2026-12-24"` or `slider = 5` (`min`, `max`, `step`). `file = true` lets the user choose a file: `submit` brings `{ name, text }` (4 MB, only text) or `nil`, and never where it is |
 | `code = ...` | `language` |
 | `grid = ...` | Text in fixed squares, for games and clocks |
-| `image = "a.png"` | A file beside the main one, 4 MB at most |
+| `image = "a.png"` | A file beside the main one, or `https://…` from one of the plugin's hosts: png, jpg, webp or gif, 4 MB at most. The page opens when they are there; one that can't be had leaves a line with the reason |
 | `shader = "a.frag"` | A file beside the main one, in GLSL with `void mainImage(out vec4 color, in vec2 p)`. It takes `params = { rain = 0.5 }`. Only for plugins that come with the launcher; this may change |
 
 What the user typed in a form stays when the page changes. A field takes your value when it differs from the last one you sent, and after
@@ -168,8 +184,12 @@ Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `r
   timer and one event at a time; the others wait.
 - 50 requests and 20 MB from the web and files, 5 notifications, 3 links and 100 programs in one run. An answer or file has 4 MB at most,
   the shaders of a page 256 KB together.
+- 200 changes with `status`, `give` and `schedule`, 10 commands with `run`, and 50 changes of the user's lists in one run.
 - 5000 lines or rows in one block, 20,000 in one run, 100 columns, 50,000 tables or objects in one call. What the launcher does for a plugin,
   such as reading its store, counts as the plugin's processor time.
+- A database has 16 MB at most, one transaction 8 MB of changes, one run 64 MB. A query brings 10,000 rows or 8 MB. SQLite runs inside the
+  sandbox and holds the whole database in memory, so what it needs counts as the plugin's own time and memory. There is no `BEGIN` and no
+  `ATTACH`, and of the `PRAGMA`s there are only those that describe the tables, the checks, `foreign_keys` and `user_version`.
 - After 5 failures in a row on its own (timers, events, searches) a plugin is paused. No internet doesn't count.
 
 ## Permissions
@@ -201,6 +221,9 @@ What the launcher doesn't notice or hide:
 - one folder that is mounted at two places. If a plugin may write to the one, don't keep the code of another plugin in the other
 - a folder that was deleted and made again, on a disk that keeps no creation times. It can get the number of the old one, and with it what the
   user allowed the old one
+
+**`lists`** is private data: everything that the user wrote down, and what is in their calendars. The user reads next to it what else the plugin asks
+for that could send it away.
 
 **`exec` leaves the sandbox.** The program has all of the user's rights, so agree only if you trust the plugin; it is off until you switch it on
 yourself. Programs that it starts end with it. Those that make a session of their own can go on, and others when the launcher is killed by force.

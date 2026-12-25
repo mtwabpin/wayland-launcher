@@ -1,6 +1,6 @@
 //! The command `plugin`: see what is installed, agree to permissions, switch on and off, make a new one.
 use crate::host::{Host, Plugin, Status};
-use crate::{ask, files, manifest, templates};
+use crate::{ask, files, keys, manifest, templates};
 use launcher_core::entry::clean;
 use launcher_core::{Block, Call, CommandInfo, Line, Output, Span, Tone};
 use serde_json::Value;
@@ -12,7 +12,8 @@ pub const COMMAND: &str = "plugin";
 pub fn info() -> CommandInfo {
     CommandInfo {
         name: COMMAND.into(),
-        usage: "[list | info | allow | deny | enable | disable | set | log | new | add | remove | forget | reload] [<plugin>]".into(),
+        usage: "[list | info | allow | deny | enable | disable | set | secret | log | new | add | remove | forget | reload] [<plugin>]"
+            .into(),
         about: "Installed plugins and what they may do".into(),
     }
 }
@@ -43,6 +44,7 @@ pub fn run(host: &Arc<Host>, call: &Call, out: &Output) -> Result<(), String> {
             out.text(&format!("{} is switched {}", p.name(), if on { "on" } else { "off" }));
             Ok(())
         }
+        "secret" => keys::command(host, &find()?, more, call.activation.press, out),
         "set" => set(host, &*find()?, more, out),
         "log" => {
             let p = find()?;
@@ -170,6 +172,7 @@ fn show(host: &Host, p: &Plugin, out: &Output) -> Result<(), String> {
             span(format!("  {}{choices} {}", s.label, s.about), Tone::Dim),
         ]));
     }
+    l.extend(keys::state(host, p));
     l.push(Line::toned(&p.folder.display().to_string(), Tone::Dim));
     match p.status() {
         Status::Asks(_) if host.plugin(&p.id).is_none() => {
@@ -191,7 +194,11 @@ pub fn words(m: &manifest::Manifest) -> Vec<Line> {
     let command = |c: &manifest::Command| {
         Line(vec![span(format!("{} {}", c.name, c.usage), Tone::Accent), span(format!("  {}", c.about), Tone::Dim)])
     };
-    m.commands.iter().map(command).collect()
+    let mut all: Vec<Line> = m.commands.iter().map(command).collect();
+    if let Some(k) = &m.kolahal {
+        all.push(Line::toned(&k.origin(), Tone::Dim));
+    }
+    all
 }
 
 fn hint(p: &Plugin, m: &manifest::Manifest) -> String {
@@ -395,7 +402,7 @@ fn add(host: &Host, args: &[&str], press: u64, out: &Output) -> Result<(), Strin
             (folder.clone(), folder)
         }
     };
-    let m = manifest::parse(&files::Held::open(&folder)?.manifest()?)?;
+    let m = crate::kolahal::manifest(&files::Held::open(&folder)?, &folder.file_name().unwrap_or_default().to_string_lossy())?;
     // Whoever adds “weather” wants to see the weather.
     let after = m.commands.iter().find(|c| c.name == m.id && host.official(name).is_some()).map(|c| c.name.as_str());
     if let Some(p) = host.plugin(&m.id).filter(|p| p.folder == folder && matches!(p.status(), Status::Asks(_))) {
