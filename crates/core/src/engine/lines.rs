@@ -18,6 +18,11 @@ impl Engine {
         line.starts_with(' ') || self.any_private(line, &self.config().aliases, &mut MAX_COMMANDS.clone())
     }
 
+    /// Whether one of the commands of this line is private, such as `codes add …`. While it is typed, no plugin and no search in the web may get it.
+    pub fn secret(&self, line: &str) -> bool {
+        self.any_private(line.trim(), &self.config().aliases, &mut MAX_COMMANDS.clone())
+    }
+
     /// Whether nobody runs one of the commands of a line, by the rules of `run_text`. Such a line may be a password that was meant for another
     /// window, so it never reaches the disk. The same goes for one that can't be read to its end. `keeps` doesn't count it: until the program
     /// ends the window has it, so that a typo can be corrected.
@@ -50,6 +55,9 @@ impl Engine {
 
     /// Goes through the commands as `run_text` does. A line that is broken, or that runs too many of them, only fails, but it would be saved too.
     fn any_private(&self, text: &str, aliases: &Aliases, left: &mut usize) -> bool {
+        if crate::secrets::holds_key(text) {
+            return true;
+        }
         let commands: Vec<&str> = match parse::pipes(text) {
             _ if is_raw(text) => vec![text],
             Ok(all) => all.into_iter().flatten().collect(),

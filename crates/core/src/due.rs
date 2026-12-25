@@ -16,6 +16,8 @@ pub struct Due {
     pub note: String,
     /// Which calendar, or which plugin: "Work", "todo".
     pub source: String,
+    /// Whose it is, for `Action::Activate`. `Engine::due` fills it in.
+    pub provider: String,
     /// What Enter does. None: nothing.
     pub action: Option<Action>,
 }

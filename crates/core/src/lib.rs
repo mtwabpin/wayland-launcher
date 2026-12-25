@@ -34,7 +34,7 @@ pub use engine::{Engine, Event, Status};
 pub use entry::{Block, Entry, EntryId, Line, Source, Span, State, Tone};
 pub use item::{Action, Choice, Icon, Item, Kind};
 pub use page::{Page, PageEvent};
-pub use provider::{Activation, After, Call, CommandInfo, Output, Provider, Query};
+pub use provider::{Activation, After, Call, CommandInfo, Found, Output, Provider, Query};
 pub use secrets::{Secret, Secrets};
 pub use settings::Settings;
 pub use store::Store;

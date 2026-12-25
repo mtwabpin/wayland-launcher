@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 use ureq_proto::http::{self, Uri, header};
 use url::Url;
 
-/// The longest answer.
+/// The longest answer, unless the request allows more.
 pub const LIMIT: usize = 4 << 20;
+/// No request can allow more than this.
+pub const MOST: usize = 16 << 20;
 const REDIRECTS: usize = 5;
 
 #[derive(Clone, Debug, Default)]
@@ -22,6 +24,8 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
     pub timeout: Duration,
+    /// The longest answer in bytes. 0: `LIMIT`. Never more than `MOST`.
+    pub limit: usize,
 }
 
 #[derive(Debug)]
@@ -146,15 +150,15 @@ impl Http {
             Some(host @ (url::Host::Ipv4(_) | url::Host::Ipv6(_))) => {
                 Err(format!("not allowed: {host} is a number and not a name. Computers in your own network can't be reached"))
             }
-            Some(host) => Err(format!("not allowed: {host} isn't among the hosts in plugin.toml ({})", rules.join(", "))),
+            Some(host) => Err(format!("not allowed: {host} isn't among the hosts that may be asked ({})", rules.join(", "))),
             None => Err("the address has no host".into()),
         }
     }
 
-    /// Ask one question. Blocks for `timeout` at most, redirects included.
+    /// Ask one question. Blocks for `timeout` at most, redirects included. An error names the host and never the address: there may be a key in it.
     pub fn fetch(&self, rules: &[String], r: &Request) -> Result<Answer, String> {
         let end = Instant::now() + r.timeout;
-        let mut url = Url::parse(&r.url).map_err(|e| format!("{}: {e}", r.url))?;
+        let mut url = Url::parse(&r.url).map_err(|e| format!("this isn't an address: {e}"))?;
         let mut method = r.method.to_ascii_uppercase();
         if !["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].contains(&method.as_str()) {
             return Err(format!("there is no method {method}"));
@@ -167,10 +171,12 @@ impl Http {
         for _ in 0..=REDIRECTS {
             self.check(&url, rules)?;
             url.set_fragment(None);
-            let answer = self.one(&r.plugin, &url, &method, &headers, body.as_deref(), end)?;
+            let answer = self.one(r, &url, &method, &headers, body.as_deref(), end)?;
             let next = answer.headers.get("location").filter(|_| [301, 302, 303, 307, 308].contains(&answer.status));
             let Some(next) = next else { return Ok(answer) };
-            let next = url.join(next).map_err(|e| format!("{next}: {e}"))?;
+            let next = url
+                .join(next)
+                .map_err(|e| format!("{} sends to something that isn't an address: {e}", url.host_str().unwrap_or_default()))?;
             if next.host() != url.host() {
                 headers.clear(); // A key for one host is not for another.
             }
@@ -180,12 +186,12 @@ impl Http {
             }
             url = next;
         }
-        Err(format!("{}: too many redirects", r.url))
+        Err(format!("{}: too many redirects", url.host_str().unwrap_or_default()))
     }
 
     fn one(
         &self,
-        plugin: &str,
+        r: &Request,
         url: &Url,
         method: &str,
         headers: &[(String, String)],
@@ -193,10 +199,10 @@ impl Http {
         end: Instant,
     ) -> Result<Answer, String> {
         let host = url.host_str().unwrap_or_default();
-        let uri: Uri = url.as_str().parse().map_err(|e| format!("{url}: {e}"))?;
+        let uri: Uri = url.as_str().parse().map_err(|e| format!("{host}: {e}"))?;
         // Two readers of addresses have to agree on the host, or the check would be worth nothing.
         if uri.host() != Some(host) {
-            return Err(format!("not allowed: {url}"));
+            return Err(format!("not allowed: the host of this address isn't clear ({host})"));
         }
         let body = body.unwrap_or_default();
         if !body.is_empty() && matches!(method, "GET" | "HEAD") {
@@ -218,21 +224,22 @@ impl Http {
             request = request.header(name, value);
         }
         let request = request.body(()).map_err(|e| format!("{host}: {e}"))?;
-        let addresses = self.look_up(host, plugin, end)?;
+        let addresses = self.look_up(host, &r.plugin, end)?;
         #[cfg(feature = "testing")]
         let plain = self.server.is_some();
         #[cfg(not(feature = "testing"))]
         let plain = false;
         let secure = (url.scheme() == "https" && !plain).then_some(host);
-        let answer = web::ask(&addresses, secure, request, body, LIMIT, end).map_err(|e| match e.kind() {
+        let limit = if r.limit == 0 { LIMIT } else { r.limit.min(MOST) };
+        let answer = web::ask(&addresses, secure, request, body, limit, end).map_err(|e| match e.kind() {
             ErrorKind::TimedOut | ErrorKind::WouldBlock => format!("{host} didn't answer in time"),
             ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable | ErrorKind::NetworkDown => {
                 format!("{host} can't be reached. Is there an internet connection?")
             }
             _ => format!("{host}: {e}"),
         })?;
-        if answer.body.len() > LIMIT {
-            return Err(format!("{host} sent more than {} MB", LIMIT >> 20));
+        if answer.body.len() > limit {
+            return Err(format!("{host} sent more than {} MB", limit >> 20));
         }
         let mut names = BTreeMap::<String, String>::new();
         for (name, value) in &answer.headers {

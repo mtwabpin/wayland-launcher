@@ -62,6 +62,8 @@ pub enum Kind {
     /// whatever its `choice` says.
     Web,
     Wallpaper,
+    /// Something with a time of its own: what is in a calendar, a reminder.
+    Event,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

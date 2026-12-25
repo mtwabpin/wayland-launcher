@@ -270,7 +270,7 @@ fn answer(engine: &Arc<Engine>, request: Request, client: &mut Client) -> Respon
             }
             // Without `show` it can be a status bar, which knows nothing of the user, so nobody has pressed anything.
             let press = if show { reveal(engine) } else { 0 };
-            let Some(out) = engine.launch(&line, Source::User, Activation { token, press }) else {
+            let Some(out) = engine.launch(&line, Source::User, Activation { token, press, outside: true }) else {
                 return error("there is nothing to run");
             };
             if show {
@@ -318,10 +318,14 @@ mod tests {
             "echo"
         }
         fn commands(&self) -> Vec<CommandInfo> {
-            ["echo", "wait", "press"].map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() }).into()
+            ["echo", "wait", "press", "outside"].map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() }).into()
         }
         fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
-            out.text(&if call.name == "press" { call.activation.press.to_string() } else { call.rest.clone() });
+            out.text(&match call.name.as_str() {
+                "press" => call.activation.press.to_string(),
+                "outside" => call.activation.outside.to_string(),
+                _ => call.rest.clone(),
+            });
             while call.name == "wait" && !out.stopped() {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -436,6 +440,7 @@ mod tests {
             client.join().unwrap()
         });
         assert_eq!(press, "7");
+        assert_eq!(dir.ask(&Request::Run { line: "outside".into(), wait: true, token: None }).text, "true");
     }
 
     #[test]

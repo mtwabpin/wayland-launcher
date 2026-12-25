@@ -66,6 +66,8 @@ pub struct Backup {
     pub every: Every,
     /// How many files stay.
     pub keep: u32,
+    /// Whether the log and the history go into it.
+    pub log: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +95,8 @@ pub struct ScreenTime {
     pub on: bool,
     /// Minutes a day after which it says so. 0: never.
     pub limit: u32,
+    /// Put it into the backup too.
+    pub backup: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -159,7 +163,7 @@ impl Default for Config {
             font: Font { mono: String::new(), sans: String::new(), size: 1.0 },
             searches: BTreeMap::new(),
             calendar: Calendar { sources: vec![], days: 3 },
-            backup: Backup { folder: String::new(), every: Every::Off, keep: 5 },
+            backup: Backup { folder: String::new(), every: Every::Off, keep: 5, log: true },
             catalogues: vec![],
             notifications: Notifications::default(),
             screen_time: ScreenTime::default(),
