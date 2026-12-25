@@ -113,6 +113,22 @@ pub struct Trying {
     after_reset: bool,
 }
 
+/// What is on a monitor.
+#[derive(Clone, Copy, Debug)]
+pub struct Shown<'a> {
+    /// The shader that is wanted there.
+    pub chosen: &'a str,
+    /// The one that is there in its place, because it isn't ready or doesn't work.
+    pub stand_in: Option<&'a str>,
+}
+
+impl<'a> Shown<'a> {
+    /// The shader whose pictures are drawn there.
+    pub fn drawn(&self) -> &'a str {
+        self.stand_in.unwrap_or(self.chosen)
+    }
+}
+
 /// So long everything has to run before a first bad end is forgotten. Most of what a driver doesn't like shows at once.
 const GOOD: Duration = Duration::from_secs(2);
 /// After two bad ends or more, a shader needs so much time in which pictures of it are drawn. 2 seconds would prove nothing: one that
@@ -192,12 +208,35 @@ impl Trying {
         (self.good.len() < self.tried.len()).then_some(GOOD)
     }
 
-    /// The graphics card was reset while these were on. Together with `count` one reset is enough in the first two seconds, and two later:
-    /// each of them stops the whole screen for a moment.
-    pub fn reset(&mut self, shaders: BTreeSet<&str>) {
-        for shader in shaders.into_iter().filter(|s| self.tried.contains(*s)).collect::<Vec<_>>() {
-            self.add(shader);
+    /// The graphics card was reset while `compiling` was in the compiler and `shown` on the monitors. Those that are most likely to blame
+    /// count once more. Together with `count` one reset is enough in the first two seconds, and two later: each of them stops the whole
+    /// screen for a moment. False: nobody is to blame, so nothing would ever put an end to it.
+    pub fn reset(&mut self, compiling: Option<&str>, shown: &[Shown]) -> bool {
+        let blamed = self.to_blame(compiling, shown);
+        // For the others this is no bad end, so what this process has counted for them doesn't stay.
+        let others: Vec<String> = self.tried.difference(&self.good).filter(|s| !blamed.contains(*s)).cloned().collect();
+        others.iter().for_each(|s| self.take_back(s));
+        blamed.iter().for_each(|s| self.add(s));
+        !blamed.is_empty()
+    }
+
+    /// A shader draws its first picture while it is still in the compiler, so that one comes first. Then come those on the monitors that
+    /// haven't run well yet, and only then the others there. A plain colour is no shader that anybody counts.
+    fn to_blame(&self, compiling: Option<&str>, shown: &[Shown]) -> BTreeSet<String> {
+        if let Some(shader) = compiling {
+            return [shader.to_string()].into();
         }
+        let on: BTreeSet<String> = shown.iter().map(Shown::drawn).filter(|s| self.tried.contains(*s)).map(String::from).collect();
+        let new: BTreeSet<String> = on.difference(&self.good).cloned().collect();
+        if new.is_empty() { on } else { new }
+    }
+
+    /// The opposite of `add`.
+    fn take_back(&mut self, shader: &str) {
+        if let Some(n) = self.starts.get_mut(shader) {
+            *n = n.saturating_sub(1);
+        }
+        self.starts.retain(|_, n| *n > 0);
     }
 
     /// The compositor is gone, as after every logout. So that is a clean end for what has run well. If it was gone sooner, nobody knows
@@ -239,6 +278,10 @@ mod tests {
 
     fn starts(t: &Trying) -> u32 {
         t.starts.get("a").copied().unwrap_or(0)
+    }
+
+    fn on(chosen: &str) -> Shown<'_> {
+        Shown { chosen, stand_in: None }
     }
 
     /// Everything runs so long, and is drawn all the time.
@@ -389,7 +432,7 @@ mod tests {
                     t.count("a");
                     run(&mut t, 3.min(after));
                     run(&mut t, after);
-                    t.reset(["a"].into());
+                    assert!(t.reset(None, &[on("a"), on("a")]));
                     t = Trying::after_reset(&t.hand_over()).unwrap();
                     resets += 1;
                     assert!(resets <= most, "a reset {after} seconds after each start, {bad_ends} bad ends before");
@@ -397,6 +440,40 @@ mod tests {
             }
         }
         assert!(Trying::after_reset("{").is_err());
+    }
+
+    #[test]
+    fn a_reset_is_blamed_on_the_most_likely_one() {
+        let of = |before: &str, old: &[&str], new: &[&str]| {
+            let mut t = numbers(before);
+            for s in old {
+                t.count(s);
+            }
+            run(&mut t, 3);
+            for s in new {
+                t.count(s);
+            }
+            t
+        };
+        let reset = |mut t: Trying, compiling: Option<&str>, shown: &[Shown]| (t.reset(compiling, shown), t.hand_over());
+        let blamed = |after: &str| (true, after.to_string());
+        // "koi" is on, and the first picture of "mine" hangs. That is drawn before it is on any monitor.
+        assert_eq!(reset(of("{}", &["koi"], &["mine"]), Some("mine"), &[on("koi")]), blamed(r#"{"mine":2}"#));
+        // The same at the start: "koi" has been on for a moment, and "next" waits for the compiler. They have done nothing.
+        assert_eq!(reset(of("{}", &[], &["koi", "mine", "next"]), Some("mine"), &[on("koi")]), blamed(r#"{"mine":2}"#));
+        // That doesn't make up for what was before.
+        assert_eq!(reset(of(r#"{"koi":1}"#, &[], &["koi", "mine"]), Some("mine"), &[on("koi")]), blamed(r#"{"koi":1,"mine":2}"#));
+        // Nothing is in the compiler. The one that was on for a moment, or both.
+        assert_eq!(reset(of("{}", &["koi"], &["mine"]), None, &[on("koi"), on("mine")]), blamed(r#"{"mine":2}"#));
+        assert_eq!(reset(of("{}", &["koi", "mine"], &[]), None, &[on("koi"), on("mine")]), blamed(r#"{"koi":1,"mine":1}"#));
+        // One that isn't on any more can't have done it.
+        assert_eq!(reset(of("{}", &["koi", "mine"], &[]), None, &[on("koi")]), blamed(r#"{"koi":1}"#));
+        // What stands in did it, and not the one that it is there for.
+        let mut t = of("{}", &["koi"], &[]);
+        t.count_stand_in("ours");
+        let instead = |stand_in| Shown { chosen: "mine", stand_in: Some(stand_in) };
+        assert_eq!(reset(t.clone(), None, &[on("koi"), instead("ours")]), blamed(r#"{"ours":1}"#));
+        assert_eq!(reset(t, None, &[instead("a plain colour")]), (false, "{}".into()));
     }
 
     #[test]
@@ -410,7 +487,7 @@ mod tests {
             assert!(!t.refuses("a"), "after {resets}");
             t.count_stand_in("a");
             run(&mut t, 700);
-            t.reset(["a", "a plain colour, which nobody counts"].into());
+            assert!(t.reset(None, &[Shown { chosen: "b", stand_in: Some("a") }]));
             t = Trying::after_reset(&t.hand_over()).unwrap();
         }
         assert!(t.refuses("a"));
@@ -432,6 +509,8 @@ mod tests {
             CleanEnd,
             LoggedOut,
             Crash,
+            /// The first picture hangs the graphics card, and that is drawn in the compiler.
+            ResetByFirstPicture,
             Reset,
             /// The compositor doesn't survive it, so nobody hands anything over.
             ResetOfAll,
@@ -472,12 +551,12 @@ mod tests {
                 continue;
             }
             for now in [
-                Compiled, Mistake, Chosen, TwoSeconds, TenMinutes, TenMinutesPaused, CleanEnd, LoggedOut, Crash, Reset, ResetOfAll,
-                DiskFull,
+                Compiled, Mistake, Chosen, TwoSeconds, TenMinutes, TenMinutesPaused, CleanEnd, LoggedOut, Crash, ResetByFirstPicture,
+                Reset, ResetOfAll, DiskFull,
             ] {
                 let (mut t, mut file, mut r) = (t.clone(), file.clone(), rule.clone());
                 let changed = match now {
-                    Compiled | Mistake if t.refuses("a") => continue,
+                    Compiled | Mistake | ResetByFirstPicture if t.refuses("a") => continue,
                     // The wallpaper says so only if the shader isn't at work already.
                     Mistake if r.compiled => continue,
                     Compiled => {
@@ -516,11 +595,19 @@ mod tests {
                         }
                         t.lost()
                     }
+                    ResetByFirstPicture => {
+                        (r.compiled, r.proven) = (true, false);
+                        r.bad_ends = r.if_it_ends_badly() + 1;
+                        r.compiled = false;
+                        t.count("a");
+                        t.reset(Some("a"), &[])
+                    }
                     Reset | ResetOfAll => {
                         r.bad_ends = r.if_it_ends_badly() + r.compiled as u32;
+                        // Another one is there in its place then, and is to blame.
+                        let stand_in = (!r.compiled).then_some("ours");
                         r.compiled = false;
-                        t.reset(["a"].into());
-                        true
+                        t.reset(None, &[Shown { chosen: "a", stand_in }])
                     }
                     Crash => false,
                     DiskFull => {
@@ -539,7 +626,7 @@ mod tests {
                         t = numbers(&file);
                         r = Rule { bad_ends: r.in_file, in_file: r.in_file, disk_full: r.disk_full, ..Rule::default() };
                     }
-                    Reset => {
+                    Reset | ResetByFirstPicture => {
                         t = Trying::after_reset(&t.hand_over()).unwrap();
                         r = Rule { after_reset: true, compiled: false, good: false, proven: false, ..r };
                     }

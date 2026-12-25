@@ -3,8 +3,8 @@ use launcher_core::ipc::{Connection, Failure, Response, Wallpaper};
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// The code with which the wallpaper ends after a reset of the graphics card, if it can't start itself again. Nobody wanted that, so the
-/// launcher takes it for a crash.
+/// The code with which the wallpaper ends after a reset of the graphics card, if it can't start itself again, or if there is no shader to
+/// blame, because then it would start again for ever. Nobody wanted that, so the launcher takes it for a crash.
 pub const NOT_BACK: i32 = 102;
 
 /// The program that draws everything: next to the running one, else in PATH.

@@ -12,7 +12,7 @@ use launcher_core::ipc::{Response, Wallpaper};
 use launcher_core::theme::Theme;
 use launcher_shader::egl::{Egl, Target};
 use launcher_shader::gallery::INSTEAD;
-use launcher_shader::{Choice, Gallery, Look, Renderer, Saved, Source, Trying, client};
+use launcher_shader::{Choice, Gallery, Look, Renderer, Saved, Shown, Source, Trying, client};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::inotify;
 use serde_json::json;
@@ -127,10 +127,11 @@ pub struct App {
     quit: bool,
 }
 
-/// The shader that is drawn on a monitor. One that stands in has the key of the one that it is there for.
-fn on_it<'a>(view: &'a View, stand_in: &'a Rc<Compiled>) -> Option<&'a str> {
+/// What is on a monitor. The scene of one that stands in has the key of the one that it is there for.
+fn shown<'a>(view: &'a View, stand_in: &'a Rc<Compiled>) -> Option<Shown<'a>> {
     let scene = view.scene.as_ref()?;
-    Some(if Rc::ptr_eq(&scene.compiled, stand_in) { &stand_in.source.name } else { &scene.key.shader })
+    let instead = Rc::ptr_eq(&scene.compiled, stand_in);
+    Some(Shown { chosen: &scene.key.shader, stand_in: instead.then_some(&stand_in.source.name) })
 }
 
 pub fn run(options: Options) -> Result<(), String> {
@@ -250,6 +251,8 @@ fn work(
     while !Wake::quitting() {
         queue.dispatch_pending(app).map_err(|e| e.to_string())?;
         while let Ok(done) = app.compiler.done.try_recv() {
+            // After a reset neither a shader nor an error of it means anything.
+            app.check(Ok(()))?;
             app.compiled(done);
         }
         while let Ok(battery) = battery.try_recv() {
@@ -773,7 +776,7 @@ impl App {
             let since = *self.good_since.get_or_insert_with(now);
             let views = || self.screens.iter().filter_map(|s| s.view.as_ref());
             let drawn = |shader: &str| {
-                let times = views().filter(|v| on_it(v, &self.stand_in) == Some(shader)).map(|v| v.drawn);
+                let times = views().filter(|v| shown(v, &self.stand_in).is_some_and(|s| s.drawn() == shader)).map(|v| v.drawn);
                 Duration::from_nanos(times.max().unwrap_or(0) as u64)
             };
             let forgotten = self.saved.trying.ran(Duration::from_nanos((now() - since) as u64), drawn);
@@ -822,8 +825,11 @@ impl App {
         if !self.egl.lost() {
             return result;
         }
+        if !self.count_reset() {
+            say!("The graphics card was reset without any shader, so the wallpaper ends");
+            std::process::exit(client::NOT_BACK)
+        }
         say!("The graphics card was reset, starting again");
-        self.count_reset();
         std::thread::sleep(Duration::from_secs(1));
         use std::os::unix::process::CommandExt;
         let program = std::env::current_exe().unwrap_or_else(|_| client::program());
@@ -833,10 +839,16 @@ impl App {
         std::process::exit(client::NOT_BACK)
     }
 
-    fn count_reset(&mut self) {
-        let shaders = self.screens.iter().filter_map(|s| on_it(s.view.as_ref()?, &self.stand_in)).collect();
-        self.saved.trying.reset(shaders);
-        self.save();
+    /// False: there is only the plain colour, so no shader can have done it.
+    fn count_reset(&mut self) -> bool {
+        // The others wait until the compiler has finished this one.
+        let compiling = self.pending.first().map(|p| p.key.shader.as_str());
+        let on: Vec<Shown> = self.screens.iter().filter_map(|s| shown(s.view.as_ref()?, &self.stand_in)).collect();
+        let counted = self.saved.trying.reset(compiling, &on);
+        if counted {
+            self.save();
+        }
+        counted
     }
 
     // ---------- the rest ----------
@@ -856,7 +868,8 @@ impl App {
     /// be that it didn't survive a reset of the graphics card.
     fn end(&mut self, clean: bool) {
         if !clean && self.egl.lost() {
-            return self.count_reset();
+            self.count_reset();
+            return;
         }
         let forgotten = if clean { self.saved.trying.end() } else { self.saved.trying.lost() };
         if forgotten {
@@ -871,14 +884,15 @@ impl App {
             let mut out = json!({ "output": s.name, "width": s.mode.0, "height": s.mode.1, "refresh": s.mode.2 as f64 / 1000.0 });
             if let Some(v) = &s.view {
                 let scene = v.scene.as_ref();
+                let on = shown(v, &self.stand_in);
                 let mut gpu = v.stats.gpu_ms.clone();
                 gpu.sort_by(f64::total_cmp);
                 let mut gaps: Vec<f64> = v.stats.presents.windows(2).map(|w| (w[1] - w[0]) as f64 / 1e6).collect();
                 gaps.sort_by(f64::total_cmp);
                 let at = |all: &[f64], p: usize| all.get(all.len().saturating_sub(1) * p / 100).copied();
                 let more = json!({
-                    "shader": scene.map(|s| &s.key.shader), "params": scene.map(|s| &s.params), "animated": scene.is_some_and(|s| s.compiled.shader.animated),
-                    "instead": scene.is_some_and(|s| Rc::ptr_eq(&s.compiled, &self.stand_in)), "logical": [v.logical.0, v.logical.1],
+                    "shader": on.map(|s| s.chosen), "params": scene.map(|s| &s.params), "animated": scene.is_some_and(|s| s.compiled.shader.animated),
+                    "instead": on.is_some_and(|s| s.stand_in.is_some()), "logical": [v.logical.0, v.logical.1],
                     "scale": v.scale.unwrap_or(0) as f64 / 120.0, "buffer": [v.buffer.0, v.buffer.1], "fps": v.governor.fps(v.asked(rules.max_fps)),
                     "size": v.governor.scale(), "stopped": v.governor.stopped(), "time": v.clock, "frames": v.stats.draws, "presented": v.stats.presents.len(),
                     "discarded": v.stats.discarded, "seconds": (now() - v.stats.since) as f64 / 1e9, "gpu_ms": at(&gpu, 50), "gpu_ms_95": at(&gpu, 95),
