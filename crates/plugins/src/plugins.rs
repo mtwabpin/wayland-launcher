@@ -7,7 +7,7 @@ use crate::places::For;
 use crate::process::{End, Wake};
 use crate::run::{Limits, Run, Stop};
 use crate::screen::Target;
-use crate::{api, ask, files, hint, kolahal, manage, page, values};
+use crate::{api, ask, files, hint, keys, kolahal, manage, outside, page, values};
 use launcher_core::config::Config;
 use launcher_core::{
     Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, PageEvent, Provider, Query, Source, paths,
@@ -85,7 +85,9 @@ impl Plugins {
         // With the launcher in ~/.local/bin this would be the user's own folder, and whatever lies there would count as official.
         let shipped = options.shipped.filter(|s| files::apart(s, &own).is_ok());
         let db = Db::open(options.database.as_deref())?;
-        let host = Arc::new(Host::new(options.folder, shipped, own, user, db, options.http, &options.worker, options.work)?);
+        let mut host = Host::new(options.folder, shipped, own, user, db, options.http, &options.worker, options.work)?;
+        host.secrets = options.secrets;
+        let host = Arc::new(host);
         Ok(Plugins { background: Background::new(host.clone()), host })
     }
 
@@ -98,7 +100,7 @@ impl Plugins {
             .place(For::User)
             .and_then(|place| Run::new(&self.host, plugin, Target::Entry(out.clone()), wake, place, self.host.limits()));
         let result = run.and_then(|mut run| {
-            (run.activation, run.asked) = (activation.clone(), true);
+            (run.activation, run.asked, run.user) = (activation.clone(), true, true);
             let value = run.event("command", name, args, self.host.limits()).inspect_err(|_| leave(&run))?;
             // A command can simply return its text.
             match value {
@@ -293,6 +295,10 @@ impl Provider for Plugins {
         true
     }
 
+    fn private(&self, command: &str) -> bool {
+        keys::typed(&self.host, command)
+    }
+
     fn search(&self, query: &Query) -> Vec<Item> {
         let engine = self.host.engine().upgrade();
         if engine.as_ref().is_some_and(|e| e.secret(&query.text)) {
@@ -364,6 +370,10 @@ impl Provider for Plugins {
 
     fn page_event(&self, page: u64, event: PageEvent, activation: &Activation) {
         self.host.page_event(page, event, activation);
+    }
+
+    fn due(&self, from: i64, to: i64) -> Vec<launcher_core::Due> {
+        outside::due(&self.host, from, to)
     }
 
     fn opened(&self) {
@@ -467,7 +477,7 @@ impl Plugins {
         let result =
             self.host.place(For::User).and_then(|place| Run::new(&self.host, &plugin, target, wake, place, self.host.limits())).and_then(
                 |mut run| {
-                    (run.activation, run.asked) = (activation.clone(), true);
+                    (run.activation, run.asked, run.user) = (activation.clone(), true, true);
                     let result = run.event("event", "activate", vec![todo["data"].clone()], self.host.limits());
                     run.screen.finish(None);
                     match &result {

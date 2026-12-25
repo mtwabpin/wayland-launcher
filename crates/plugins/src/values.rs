@@ -194,6 +194,22 @@ struct Row {
     more: Option<Value>,
 }
 
+/// { "todo", "done", "3" }: one of the plugin's own commands.
+pub fn words(v: &Value) -> Result<Vec<String>, String> {
+    cells(v).filter(|w| !w.is_empty()).ok_or_else(|| "run is a list: { \"todo\", \"done\", \"3\" }".into())
+}
+fn todo(plugin: &str, one: Value, private: bool) -> Value {
+    let mut action = json!({ "plugin": plugin, "do": one });
+    if private {
+        action["private"] = true.into();
+    }
+    action
+}
+/// Enter starts this command, on something that isn't a list.
+pub fn start(plugin: &Plugin, words: &[String], private: bool) -> Action {
+    Action::Activate(todo(&plugin.id, json!({ "run": words }), private))
+}
+
 /// The results of a search or the rows of a list. A result never runs a line in the prompt: its title could say one thing and the
 /// line do another. It can only start the plugin's own commands, copy, or open a link, and the last two need permission.
 /// `private`: what a row does later must not reach the disk either.
@@ -209,10 +225,7 @@ fn items(v: &Value, plugin: &str, name: &str, may: &Permissions, private: bool) 
     let all = list(v).ok_or("the results must be a list")?;
     let action = |r: &Row| -> Result<Option<Value>, String> {
         let one = match (&r.run, &r.copy, &r.open, &r.data) {
-            (Some(run), None, None, None) => {
-                let words = cells(run).filter(|w| !w.is_empty()).ok_or("run is a list: { \"todo\", \"done\", \"3\" }")?;
-                json!({ "run": words })
-            }
+            (Some(run), None, None, None) => json!({ "run": words(run)? }),
             // Said now, and not only when somebody presses Enter.
             (None, Some(text), None, None) => may.asked("copy").map(|()| json!({ "copy": text }))?,
             (None, None, Some(link), None) => may.asked("open").map(|()| json!({ "open": link }))?,
@@ -220,11 +233,7 @@ fn items(v: &Value, plugin: &str, name: &str, may: &Permissions, private: bool) 
             (None, None, None, None) => return Ok(None),
             _ => return Err("a result does one thing: run, copy, open or data".into()),
         };
-        let mut action = json!({ "plugin": plugin, "do": one });
-        if private {
-            action["private"] = true.into();
-        }
-        Ok(Some(action))
+        Ok(Some(todo(plugin, one, private)))
     };
     let make = |v: &Value| {
         let r: Row = match plain(v) {

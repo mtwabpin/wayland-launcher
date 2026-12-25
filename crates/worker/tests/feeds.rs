@@ -4,6 +4,7 @@ use common::{Launcher, folder};
 use launcher_core::page::{Body, Row};
 use launcher_core::{Event, Page, PageEvent, State};
 use launcher_plugins::Http;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
@@ -17,12 +18,14 @@ enum Answer {
     Drip(String),
     /// Nothing at all.
     Silent,
+    /// What stands behind the version of HTTP, the headers, and the text.
+    Full(&'static str, &'static str, String),
 }
-use Answer::{Drip, Silent, Text};
+use Answer::{Drip, Full, Silent, Text};
 
-/// What each website answers, by its name, and how often it was asked.
+/// What each website answers, by its name, and what it was asked, in small letters.
 #[derive(Default)]
-struct Websites(Mutex<HashMap<String, (Answer, usize)>>);
+struct Websites(Mutex<HashMap<String, (Answer, Vec<String>)>>);
 
 impl Websites {
     fn open() -> (Arc<Websites>, SocketAddr) {
@@ -34,34 +37,42 @@ impl Websites {
                 let websites = websites.clone();
                 std::thread::spawn(move || {
                     let head = BufReader::new(&stream).lines().map_while(Result::ok).take_while(|l| !l.is_empty());
-                    let host = head.filter_map(|l| l.to_lowercase().strip_prefix("host: ").map(str::to_string)).last().unwrap_or_default();
-                    let Some(answer) = websites.0.lock().unwrap().get_mut(&host).map(|(answer, asked)| {
-                        *asked += 1;
+                    let head: Vec<String> = head.map(|l| l.to_lowercase()).collect();
+                    let host = head.iter().find_map(|l| l.strip_prefix("host: ")).unwrap_or_default();
+                    let Some(answer) = websites.0.lock().unwrap().get_mut(host).map(|(answer, asked)| {
+                        asked.push(head.join("\n"));
                         answer.clone()
                     }) else {
                         return;
                     };
-                    let _ = send(&stream, answer); // The plugin may have gone.
+                    let _ = reply(&stream, answer); // The plugin may have gone.
                 });
             }
         });
         (all, at)
     }
     fn set(&self, host: &str, answer: Answer) {
-        self.0.lock().unwrap().insert(host.into(), (answer, 0));
+        self.0.lock().unwrap().insert(host.into(), (answer, vec![]));
     }
     fn asked(&self, host: &str) -> usize {
-        self.0.lock().unwrap()[host].1
+        self.0.lock().unwrap()[host].1.len()
+    }
+    /// The last question, with its headers.
+    fn head(&self, host: &str) -> String {
+        self.0.lock().unwrap()[host].1.last().cloned().unwrap_or_default()
     }
 }
 
-fn send(mut out: impl Write, answer: Answer) -> std::io::Result<()> {
+fn reply(mut out: impl Write, answer: Answer) -> std::io::Result<()> {
     let (text, now) = match &answer {
         Text(text) => (text, text.len()),
         Drip(text) => (text, text.len() / 2),
         Silent => {
             std::thread::sleep(Duration::from_secs(60));
             return Ok(());
+        }
+        Full(status, headers, text) => {
+            return write!(out, "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n{text}", text.len());
         }
     };
     write!(out, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", text.len())?;
@@ -73,6 +84,8 @@ fn send(mut out: impl Write, answer: Answer) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The last tab of the page.
+const WEBSITES: usize = 3;
 /// How long the page waits for one website, in the code of the plugin.
 const PATIENCE: (&str, &str) = ("const EACH = 5;", "const EACH = ");
 
@@ -91,7 +104,8 @@ fn good(title: &str, n: usize) -> Answer {
 fn launcher(patience: u32) -> (Launcher, Arc<Websites>) {
     let (websites, at) = Websites::open();
     let l = Launcher::bare(folder(), Http::with_server(at));
-    let read = |name: &str| std::fs::read_to_string(common::shipped().join("feeds").join(name)).unwrap();
+    let from = common::shipped().join("feeds");
+    let read = |name: &str| std::fs::read_to_string(from.join(name)).unwrap();
     let change = |text: String, from: &str, to: &str| {
         assert!(text.contains(from), "there is no {from} in the plugin any more");
         text.replace(from, to)
@@ -101,6 +115,9 @@ fn launcher(patience: u32) -> (Launcher, Arc<Websites>) {
     let toml = change(change(read("plugin.toml"), "[[timer]]", "[[command]]"), "every = \"30m\"\n", "");
     let to = l.dir.join("launcher/plugins/feeds");
     std::fs::create_dir_all(&to).unwrap();
+    for file in std::fs::read_dir(&from).unwrap().flatten() {
+        std::fs::copy(file.path(), to.join(file.file_name())).unwrap();
+    }
     std::fs::write(to.join("main.js"), code).unwrap();
     std::fs::write(to.join("plugin.toml"), toml).unwrap();
     l.text("plugin reload");
@@ -143,9 +160,9 @@ fn open(l: &Launcher) -> Arc<Page> {
 }
 /// What the page says about a website, below its name.
 fn about(l: &Launcher, p: &Page, host: &str) -> String {
-    l.engine.page_event(p, PageEvent::Tab(1));
+    l.engine.page_event(p, PageEvent::Tab(WEBSITES));
     l.wait(|e| match e {
-        Event::Page(p) if p.tab == 1 => rows(p).into_iter().find(|r| r.subtitle.contains(host)).map(|r| r.subtitle),
+        Event::Page(p) if p.tab == WEBSITES => rows(p).into_iter().find(|r| r.subtitle.contains(host)).map(|r| r.subtitle),
         _ => None,
     })
 }
@@ -183,8 +200,8 @@ fn hostile_files() {
         assert_eq!(websites.asked(&host), 1, "{name}: nobody read the hostile file");
         let says = about(&l, &p, &host);
         println!("{name}: {:?}, {says}", start.elapsed());
-        let error = says.strip_prefix(&format!("https://{host}")).unwrap_or_else(|| panic!("{says}"));
-        assert!(problem.map_or(error.is_empty(), |p| error.starts_with(": ") && error.contains(p)), "{name}: {says}");
+        let (error, _) = says.split_once(&format!("https://{host}")).unwrap_or_else(|| panic!("{says}"));
+        assert!(problem.map_or(error.is_empty(), |p| !error.is_empty() && error.contains(p)), "{name}: {says}");
         assert_eq!(l.text("plugin log feeds"), "Nothing yet from Feeds", "{name}");
     }
 }
@@ -217,10 +234,10 @@ fn a_page_that_answers() {
     let p = page(&l);
     assert_eq!((p.buttons[0].id.as_str(), p.buttons[0].label.as_str(), rows(&p).len()), ("busy", "Looking at website 1 of 3", 3));
     l.engine.page_event(&p, PageEvent::Button("busy".into())); // Does nothing.
-    l.engine.page_event(&p, PageEvent::Tab(1));
+    l.engine.page_event(&p, PageEvent::Tab(WEBSITES));
     let p = l.wait(|e| {
         if let Event::Page(p) = e
-            && p.tab == 1
+            && p.tab == WEBSITES
         {
             Some(p.clone())
         } else {
@@ -264,7 +281,7 @@ fn links_that_lead_nowhere() {
             .collect::<Vec<_>>()
     };
     // Enter on every row, and at last on the good one: what a page is told, it does in this order.
-    for r in all.iter().filter(|r| r.title != "Fine").chain(all.iter().filter(|r| r.title == "Fine")) {
+    for r in all.iter().filter(|r| r.title.starts_with("Bad")).chain(all.iter().filter(|r| r.title == "Fine")) {
         l.engine.page_event(&p, PageEvent::Row { card: "news".into(), row: r.id.clone(), button: None });
     }
     l.wait(|e| matches!(e, Event::Open { url, .. } if url == fine).then_some(()));
@@ -284,4 +301,341 @@ fn links_that_lead_nowhere() {
     l.activate(&l.search("f fine")[0]);
     l.wait(|e| matches!(e, Event::Open { url, .. } if url == fine).then_some(()));
     assert_eq!(opened(&l), [""; 0], "opened before the good one");
+}
+
+fn database(l: &Launcher) -> rusqlite::Connection {
+    rusqlite::Connection::open(l.dir.join("launcher/plugins.sqlite")).unwrap()
+}
+fn stored(l: &Launcher, key: &str) -> Value {
+    let text = database(l).query_row("SELECT value FROM store WHERE plugin = 'feeds' AND key = ?1", [key], |r| r.get::<_, String>(0));
+    text.map_or(Value::Null, |t| serde_json::from_str(&t).unwrap())
+}
+/// As if the plugin had stored it.
+fn store(l: &Launcher, key: &str, value: &Value) {
+    let sql = "INSERT INTO store (plugin, key, value) VALUES ('feeds', ?1, ?2) ON CONFLICT DO UPDATE SET value = ?2";
+    database(l).execute(sql, [key, &value.to_string()]).unwrap();
+}
+/// Let the timer ask this feed now, whatever it was told before. Returns what is stored about it afterwards.
+fn fetch(l: &Launcher, key: &str) -> Value {
+    let mut feed = stored(l, key);
+    feed["next"] = json!(0);
+    store(l, key, &feed);
+    l.text("fetch");
+    stored(l, key)
+}
+const FIRST: &str = "feed/000000000001";
+
+/// How long until the next question, in minutes.
+fn pause(feed: &Value) -> i64 {
+    ((feed["next"].as_f64().unwrap() - feed["checked"].as_f64().unwrap()) / 60.).round() as i64
+}
+fn send(l: &Launcher, p: &Page, event: PageEvent) -> Arc<Page> {
+    l.engine.page_event(p, event);
+    page(l)
+}
+fn press(l: &Launcher, p: &Page, card: &str, title: &str, button: &str) -> Arc<Page> {
+    let row = rows(p).into_iter().find(|r| r.title == title).unwrap_or_else(|| panic!("no {title} in {p:?}"));
+    send(l, p, PageEvent::Row { card: card.into(), row: row.id, button: Some(button.into()) })
+}
+fn titles(p: &Page) -> Vec<String> {
+    rows(p).into_iter().map(|r| r.title).collect()
+}
+fn submit(card: &str, values: &[(&str, Value)]) -> PageEvent {
+    PageEvent::Submit { card: card.into(), values: values.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
+}
+fn told(l: &Launcher) -> Vec<(String, String)> {
+    let others = std::mem::take(&mut *l.others.lock().unwrap());
+    others.into_iter().filter_map(|e| if let Event::Notify { title, text, .. } = e { Some((title, text)) } else { None }).collect()
+}
+
+#[test]
+fn a_website_is_asked_only_for_what_is_new() {
+    let (l, websites) = launcher(5);
+    let host = "a.example.org";
+    let marks = "ETag: \"v1\"\r\nLast-Modified: Thu, 24 Dec 2026 18:30:00 GMT\r\n";
+    let Text(text) = good("A", 1) else { unreachable!() };
+    follow(&l, &websites, vec![(host, Full("200 OK", marks, text))]);
+    assert_eq!(l.text("fetch"), "", "it was added a moment ago");
+    assert_eq!(websites.asked(host), 0);
+    fetch(&l, FIRST);
+    assert!(!websites.head(host).contains("if-"), "{}", websites.head(host));
+    websites.set(host, Full("304 Not Modified", "", String::new()));
+    let feed = fetch(&l, FIRST);
+    let head = websites.head(host);
+    assert!(head.contains("if-none-match: \"v1\"") && head.contains("if-modified-since: thu, 24 dec 2026 18:30:00 gmt"), "{head}");
+    assert_eq!((&feed["error"], &feed["reading"], pause(&feed)), (&Value::Null, &json!(false), 27));
+    assert_eq!(titles(&open(&l)).len(), 2);
+}
+
+#[test]
+fn a_website_that_fails_is_asked_less_and_less_often() {
+    let (l, websites) = launcher(5);
+    let host = "a.example.org";
+    follow(&l, &websites, vec![(host, Full("500 Oops", "", String::new()))]);
+    let pauses: Vec<i64> = (0..7).map(|_| pause(&fetch(&l, FIRST))).collect();
+    assert_eq!(pauses, [54, 108, 216, 432, 864, 1296, 1296]); // A day at most, and a little sooner as always.
+    let says = about(&l, &open(&l), host);
+    assert!(says.starts_with("the website answered with 500, 7 times. Next try "), "{says}");
+    websites.set(host, good("A", 2));
+    let feed = fetch(&l, FIRST);
+    assert_eq!((&feed["error"], pause(&feed)), (&Value::Null, 27));
+    websites.set(host, Full("429 Too Many", "Retry-After: 7200\r\n", String::new()));
+    assert_eq!(pause(&fetch(&l, FIRST)), 108);
+}
+
+/// “Every day”, or not at all.
+#[test]
+fn each_feed_has_its_own_settings() {
+    let (l, websites) = launcher(5);
+    websites.set("a.example.org", good("A", 1));
+    websites.set("b.example.org", good("B", 1));
+    assert_eq!(l.text("feeds add a.example.org #Tech 6h"), "Added A");
+    assert_eq!(l.text("feeds add b.example.org"), "Added B");
+    assert_eq!(l.text("feeds add https://b.example.org"), "You follow B already");
+    let feed = stored(&l, FIRST);
+    assert_eq!((&feed["tags"], &feed["every"], pause(&feed)), (&json!(["tech"]), &json!(21600), 324));
+    let p = open(&l);
+    let p = send(&l, &p, PageEvent::Tab(WEBSITES));
+    let p = press(&l, &p, "feeds", "A", "settings");
+    let values = |url: &str, every: &str| {
+        let on = json!(true);
+        let fields = [("name", json!("Mine")), ("url", json!(url)), ("tags", json!("news, #Web")), ("every", json!(every))];
+        submit("settings", &[&fields[..], &[("notify", on.clone()), ("loud", on)]].concat())
+    };
+    websites.set("c.example.org", Text("nothing".into()));
+    let p = send(&l, &p, values("c.example.org", "Every day"));
+    assert!(matches!(&p.cards[0].body, Body::Text(t) if t[0].text().starts_with("not a feed")), "{p:?}");
+    let p = send(&l, &p, values("https://a.example.org", "Every day"));
+    assert_eq!(titles(&p), ["Mine", "B"]);
+    let feed = stored(&l, FIRST);
+    assert_eq!((&feed["tags"], &feed["every"], &feed["notify"]), (&json!(["news", "web"]), &json!(86400), &json!(true)));
+    let p = press(&l, &p, "feeds", "Mine", "settings");
+    let p = send(&l, &p, values("https://a.example.org", "Never"));
+    assert_eq!(p.tabs[0], "New (1)"); // Only B counts.
+    let asked = websites.asked("a.example.org");
+    fetch(&l, FIRST);
+    assert_eq!(websites.asked("a.example.org"), asked);
+}
+
+#[test]
+fn what_is_unread() {
+    let (l, websites) = launcher(5);
+    for (host, n) in [("a.example.org", 3), ("b.example.org", 2)] {
+        let items: String = (0..n).map(|i| article(&format!("{} {i}", &host[..1]), &format!("https://{host}/{i}"))).collect();
+        websites.set(host, Text(channel(host, &items)));
+        l.text(&format!("feeds add {host} #{}", if n == 3 { "tech" } else { "fun" }));
+    }
+    let p = open(&l);
+    assert_eq!((p.tabs[0].as_str(), rows(&p).len()), ("New (5)", 5));
+    // What was read stays where it is until the user looks at something else.
+    let p = press(&l, &p, "news", "a 1", "mark");
+    assert_eq!((p.tabs[0].as_str(), rows(&p).len()), ("New (4)", 5));
+    let p = send(&l, &p, PageEvent::Tab(1));
+    assert_eq!(rows(&p).len(), 5);
+    let p = send(&l, &p, PageEvent::Tab(0));
+    assert_eq!(rows(&p).len(), 4);
+    let p = send(&l, &p, PageEvent::Row { card: "news".into(), row: rows(&p)[0].id.clone(), button: None });
+    assert_eq!(p.tabs[0], "New (3)");
+    // Reading the website again changes nothing of that.
+    fetch(&l, FIRST);
+    let p = open(&l);
+    assert_eq!((p.tabs[0].as_str(), rows(&p).len()), ("New (3)", 3));
+
+    // Only the ones with this tag, and back again.
+    let p = send(&l, &p, PageEvent::Change { card: "find".into(), field: "from".into(), value: json!("#fun") });
+    let fun = rows(&p).len();
+    let p = send(&l, &p, PageEvent::Button("all".into()));
+    assert_eq!((p.tabs[0].clone(), rows(&p).len()), (format!("New ({})", 3 - fun), 0));
+    let p = send(&l, &p, PageEvent::Button("undo".into()));
+    assert_eq!((p.tabs[0].as_str(), rows(&p).len()), ("New (3)", fun));
+    assert_eq!(l.text("feeds read"), "Marked 3 articles as read");
+    assert_eq!(l.text("feeds read"), "You have read everything");
+    assert_eq!(open(&l).tabs[0], "New");
+    // The key of an article is what others read, too.
+    assert_eq!(stored(&l, &format!("read:{FIRST}")).as_object().unwrap().len(), 3);
+
+    // A few in the browser.
+    let mut feed = stored(&l, &format!("read:{FIRST}"));
+    feed.as_object_mut().unwrap().remove("https://a.example.org/0");
+    store(&l, &format!("read:{FIRST}"), &feed);
+    assert_eq!(l.text("feeds open"), "Opened 1 article");
+    assert_eq!(l.text("feeds open"), "You have read everything");
+    assert!(l.others.lock().unwrap().iter().any(|e| matches!(e, Event::Open { url, .. } if url == "https://a.example.org/0")));
+
+    l.engine.submit("feeds #fun b 1");
+    assert_eq!(titles(&page(&l)), ["b 1"]);
+    assert!(l.error("feeds #nothing").contains("No website has this tag"));
+    // Opened from the search is read as well.
+    websites.set("a.example.org", Text(channel("a", &article("Fresh", "https://a.example.org/9"))));
+    fetch(&l, FIRST);
+    assert_eq!(open(&l).tabs[0], "New (1)");
+    l.activate(&l.search("f fresh")[0]);
+    l.wait(|e| matches!(e, Event::Open { url, .. } if url == "https://a.example.org/9").then_some(()));
+    common::wait("still unread", || stored(&l, &format!("read:{FIRST}"))["https://a.example.org/9"] == json!(1));
+}
+
+#[test]
+fn saved_and_removed() {
+    let (l, websites) = launcher(5);
+    follow(&l, &websites, vec![("a.example.org", good("A", 1)), ("b.example.org", good("B", 1))]);
+    let p = open(&l);
+    let p = press(&l, &p, "news", "b.example.org 0", "save");
+    let p = send(&l, &p, PageEvent::Tab(WEBSITES));
+    let p = press(&l, &p, "feeds", "b.example.org", "delete");
+    assert_eq!(titles(&p), ["a.example.org"]);
+    assert_eq!(stored(&l, "news:feed/000000000002"), Value::Null);
+    let p = send(&l, &p, PageEvent::Tab(2));
+    assert_eq!(titles(&p), ["b.example.org 0"]);
+    // Another one has taken its key meanwhile.
+    websites.set("c.example.org", good("C", 1));
+    l.text("feeds add c.example.org");
+    let p = send(&l, &p, PageEvent::Button("undo".into()));
+    let p = send(&l, &p, PageEvent::Tab(WEBSITES));
+    assert_eq!(titles(&p), ["a.example.org", "C", "b.example.org"]);
+    assert_eq!(p.tabs[0], "New (3)");
+}
+
+#[test]
+fn new_articles_are_announced_only_where_the_user_wants_it() {
+    let (l, websites) = launcher(5);
+    follow(&l, &websites, vec![("a.example.org", good("A", 1)), ("b.example.org", good("B", 1))]);
+    let mut feed = stored(&l, FIRST);
+    feed["notify"] = json!(true);
+    store(&l, FIRST, &feed);
+    fetch(&l, FIRST);
+    fetch(&l, "feed/000000000002");
+    assert_eq!(told(&l), [("Feeds: 1 new article".to_string(), "a.example.org: A 1".to_string())]);
+    fetch(&l, FIRST);
+    assert_eq!(told(&l), []); // Once is enough.
+}
+
+/// The list goes to another reader and comes back.
+#[test]
+fn opml() {
+    let (l, websites) = launcher(5);
+    for host in ["a.example.org", "b.example.org"] {
+        websites.set(host, good(&host[..1], 1));
+    }
+    let once = l.run("feeds show a.example.org").text();
+    assert!(once.starts_with("a\n") && once.contains("a 1") && stored(&l, FIRST).is_null(), "{once}");
+    l.text("feeds add a.example.org #tech #fun");
+    let list = l.text("feeds export");
+    assert!(list.contains(r#"xmlUrl="https://a.example.org" category="tech,fun"/>"#), "{list}");
+    let more = r#"<outline text="Tech &amp; More"><outline text="B" xmlUrl="http://b.example.org"/></outline>
+        <outline text="Bad" xmlUrl="file:///etc/passwd"/><outline xmlUrl="javascript:x"/><outline text="No feed"/>"#;
+    let p = open(&l);
+    let p = send(&l, &p, PageEvent::Tab(WEBSITES));
+    let p = send(&l, &p, PageEvent::Button("import".into()));
+    let p = send(&l, &p, submit("import", &[("opml", json!("Hello"))]));
+    assert!(matches!(&p.cards[0].body, Body::Text(t) if t[0].text().contains("no websites in it")), "{p:?}");
+    l.engine.page_event(&p, submit("import", &[("opml", json!(list.replace("  </body>", more)))]));
+    let p = l.wait(|e| match e {
+        Event::Page(p) if p.buttons[0].id == "fetch" && p.cards.iter().any(|c| c.id == "feeds") => Some(p.clone()),
+        _ => None,
+    });
+    // It looks for their news at once.
+    assert_eq!((titles(&p), p.tabs[0].as_str()), (vec!["a".to_string(), "b".into()], "New (2)"));
+    let feed = stored(&l, "feed/000000000002");
+    assert_eq!((&feed["url"], &feed["tags"]), (&json!("https://b.example.org"), &json!(["tech-more"])));
+}
+
+/// What version 1.0 has stored. It knew only when the user looked the last time.
+#[test]
+fn the_feeds_of_the_first_version() {
+    let (l, websites) = launcher(5);
+    websites.set("old.example.org", good("Old", 3));
+    let news = |n: i64, seen: i64| {
+        let link = format!("https://x.example.org/Old/{n}");
+        json!({ "id": link, "title": format!("Old {n}"), "link": link, "text": "", "date": 1_000 + n, "seen": seen })
+    };
+    store(&l, "visited", &json!(2_000.5));
+    store(&l, FIRST, &json!({ "url": "https://old.example.org", "title": "Old", "checked": 2_100, "error": null, "reading": false }));
+    store(&l, &format!("news:{FIRST}"), &json!([news(2, 2_050), news(1, 1_500)]));
+    let p = open(&l);
+    assert_eq!((titles(&p), p.tabs[0].as_str()), (vec!["Old 2".to_string()], "New (1)"));
+    assert_eq!(l.search("f old 1")[0].title, "Old 1");
+    let p = send(&l, &p, PageEvent::Tab(WEBSITES));
+    assert!(rows(&p)[0].subtitle.contains("every 30 minutes"), "{p:?}");
+    l.text("fetch");
+    assert_eq!(titles(&open(&l)), ["Old 3", "Old 2"]);
+}
+
+/// 50 websites with 100 articles each: what the timer, the page and the search have to manage. All of it must stay below 5 MB.
+#[test]
+fn many_feeds() {
+    let (l, websites) = launcher(5);
+    let words = "Something has happened in a place that is far away, and somebody has written about it";
+    let news = |host: &str, from: usize| {
+        let items = (from..from + 100).map(|i| {
+            let link = format!("https://{host}/2026/12/a-long-name-for-an-article-that-is-new-{i}");
+            let date = format!("Thu, {:02} Dec 2026 {:02}:{:02}:00 +0100", i % 24 + 1, i % 23, i % 60);
+            let text = format!("{words}. ").repeat(5);
+            format!("<item><title>{words} {i}</title><link>{link}</link><description>{text}</description><pubDate>{date}</pubDate></item>")
+        });
+        Text(channel(host, &items.collect::<String>()))
+    };
+    let hosts: Vec<String> = (0..50).map(|i| format!("site{i}.example.org")).collect();
+    for host in &hosts {
+        websites.set(host, news(host, 0));
+    }
+    let timed = |what: &str, f: &dyn Fn()| {
+        let start = Instant::now();
+        f();
+        println!("{what}: {:?}", start.elapsed());
+    };
+    let list: String = hosts.iter().map(|h| format!(r#"<outline text="{h}" xmlUrl="https://{h}" category="tag{}"/>"#, h.len())).collect();
+    websites.set("list.example.org", Text(format!("<opml><body>{list}</body></opml>")));
+    timed("the list", &|| assert!(l.text("feeds import https://list.example.org").starts_with("Added 50 websites")));
+    timed("the first 45", &|| assert_eq!(l.text("fetch"), ""));
+    timed("the last 5", &|| assert_eq!(l.text("fetch"), ""));
+    timed("nothing to do", &|| assert_eq!(l.text("fetch"), ""));
+    let size = || {
+        let sql = "SELECT sum(length(CAST(value AS BLOB)) + length(CAST(key AS BLOB)) + 64) FROM store WHERE plugin = 'feeds'";
+        database(&l).query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap() as f64 / (1 << 20) as f64
+    };
+    println!("{:.2} MB", size());
+    timed("the page", &|| assert_eq!(open(&l).tabs[0], "New (5000)"));
+    timed("the page with a search", &|| {
+        l.engine.submit("feeds happened 77 site31");
+        assert_eq!(rows(&page(&l)).len(), 1);
+    });
+    timed("the search", &|| assert_eq!(l.search("f happened 95").len(), 8));
+    timed("all is read", &|| assert_eq!(l.text("feeds read"), "Marked 5000 articles as read"));
+    println!("{:.2} MB", size());
+    // Other articles at all of them, 100 new ones each.
+    for (i, host) in hosts.iter().enumerate() {
+        websites.set(host, news(host, 1000));
+        let mut feed = stored(&l, &format!("feed/{:012}", i + 1));
+        feed["next"] = json!(0);
+        store(&l, &format!("feed/{:012}", i + 1), &feed);
+    }
+    timed("new ones from 45", &|| assert_eq!(l.text("fetch"), ""));
+    assert!(size() < 5., "{} MB", size());
+}
+
+/// This version may notify, the first one didn't ask for that. So it asks again, and has lost nothing when the user agrees.
+#[test]
+fn an_update_that_asks_for_more() {
+    let (websites, at) = Websites::open();
+    websites.set("a.example.org", good("A", 1));
+    let (dir, from) = (folder(), common::shipped().join("feeds"));
+    let to = dir.join("shipped/feeds");
+    std::fs::create_dir_all(&to).unwrap();
+    for file in std::fs::read_dir(&from).unwrap().flatten() {
+        std::fs::copy(file.path(), to.join(file.file_name())).unwrap();
+    }
+    let toml = std::fs::read_to_string(from.join("plugin.toml")).unwrap();
+    let old: Vec<&str> = toml.lines().filter(|l| !l.starts_with("notify = ")).collect();
+    assert_eq!(old.len() + 1, toml.lines().count());
+    std::fs::write(to.join("plugin.toml"), old.join("\n").replace("version = \"1.1.0\"", "version = \"1.0.0\"")).unwrap();
+    let patience = Duration::from_secs(5);
+    let l = Launcher::beside(Some(dir.join("shipped")), dir, Http::with_server(at), common::worker(), patience);
+    l.text("plugin add feeds");
+    l.text("plugin allow feeds");
+    assert_eq!(l.text("feeds add a.example.org"), "Added A");
+    let l = l.again(|dir| std::fs::write(dir.join("shipped/feeds/plugin.toml"), &toml).unwrap());
+    assert!(l.asks("feeds"));
+    l.text("plugin allow feeds");
+    l.others.lock().unwrap().clear(); // The page with the question.
+    assert_eq!(titles(&open(&l)), ["A 1"]);
 }
