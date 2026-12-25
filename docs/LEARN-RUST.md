@@ -245,9 +245,10 @@ fn says_hello() {
     assert_eq!(engine.log(None, 1)[0].text(), "Hello Ada");
 }
 ```
-`nix develop -c tools/build test -p launcher-core --test hello` first gives E0046: `id` is missing. With `id` it compiles, but the test fails with
-"index out of bounds": nobody knows the command, and such a line isn't saved, because it could be a password meant for another window. So the log is empty. Copy the first lines of `commands` and `run` from `provider.rs`. `commands` returns a `vec![…]` with one `CommandInfo`. `run` calls
-`out.text(&format!("Hello {}", call.rest))` and ends with `Ok(())`. Then it says `1 passed`.
+`nix develop -c tools/build test -p launcher-core --test hello` first gives E0046: `id` is missing. With `id` it compiles, but the test fails with "index
+out of bounds": nobody knows the command, and such a line isn't saved, because it could be a password meant for another window. So the log is empty. Copy
+the first lines of `commands` and `run` from `provider.rs`. `commands` returns a `vec![…]` with one `CommandInfo`. `run` calls `out.text(&format!("Hello
+{}", call.rest))` and ends with `Ok(())`. Then it says `1 passed`.
 
 **Book:** "Defining Shared Behavior with Traits", "Using Trait Objects to Abstract over Shared Behavior", "Generic Data Types"
 
@@ -269,10 +270,10 @@ std::thread::spawn(move || {
 was ended and its pipes are closed, the thread finds the end and ends too. It then sends into a channel that nobody reads, which is only an ignored
 error.
 
-**Exercise (20 min):** First delete the word `move`, and read E0373. It comes three times: for `out`, `err` and `send`. Put it back, and write tests at the end of the file, as in stop 1:
-`["echo", "hi"]` gives `Ok` with "hi" and a line break, a program that doesn't exist gives `Failed::Missing`, and `["false"]` gives `Failed::Said`
-with "it gives no reason". `nix develop -c tools/build test -p launcher-desktop --lib program::` runs only yours. Use `assert!(matches!(…))`. With
-`assert_eq!` the compiler tells you what `Failed` doesn't have: a way to compare it and to print it.
+**Exercise (20 min):** First delete the word `move`, and read E0373. It comes three times: for `out`, `err` and `send`. Put it back, and write tests at the
+end of the file, as in stop 1: `["echo", "hi"]` gives `Ok` with "hi" and a line break, a program that doesn't exist gives `Failed::Missing`, and
+`["false"]` gives `Failed::Said` with "it gives no reason". `nix develop -c tools/build test -p launcher-desktop --lib program::` runs only yours. Use
+`assert!(matches!(…))`. With `assert_eq!` the compiler tells you what `Failed` doesn't have: a way to compare it and to print it.
 
 **Book:** "Using Threads to Run Code Simultaneously", "Transfer Data Between Threads with Message Passing"
 
