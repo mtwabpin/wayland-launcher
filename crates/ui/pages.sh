@@ -123,7 +123,7 @@ tabs() {
   # Nine of them don't fit beside the title.
   start tabs; page tabs; shot tabs; wtype -M ctrl -M shift -k Tab -m shift -m ctrl; sleep 0.4; shot tabs-last
   wtype -M ctrl -k Tab -m ctrl; sleep 0.4; shot tabs-first; say "back at the first one, it is where it was" tabbar tabs tabs-first
-  click 820 191; sleep 0.4; shot tabs-second; say "a click on the second one" told 'Tab(1)'
+  click 921 191; sleep 0.4; shot tabs-second; say "a click on the second one" told 'Tab(1)'
   wtype -k Down -k Down -k space; sleep 0.3; shot tabs-switch; say "space switches a row" told 'Check { card: "commands", row: "bluetooth", on: true }'
   wtype -k Down -k space; sleep 0.2; say "one that is a tick too is a switch" told 'Check { card: "commands", row: "both", on: false }'
 }
