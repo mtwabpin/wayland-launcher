@@ -35,6 +35,12 @@
   g.console = { log: g.print, info: g.print, warn: g.print, error: g.print };
   g.json = { encode: value => JSON.stringify(value) ?? "null", decode: text => JSON.parse(text) };
 
+  // Keeps all that f changes, or nothing of it after an error.
+  db.transaction = f => {
+    if (typeof f !== "function") throw new TypeError("db.transaction: this needs a function");
+    return call("db.transaction", []);
+  };
+
   g.feed = { parse: text => {
     try { return JSON.parse(readFeed(String(text))); } catch (e) { throw new Error("feed.parse: " + e.message); }
   } };
