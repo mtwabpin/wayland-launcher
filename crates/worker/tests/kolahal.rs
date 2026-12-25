@@ -436,6 +436,16 @@ fn a_run_can_not_go_on_or_grow_for_ever() {
     }
 }
 
+/// Its own name for the browser is left out, however it asks. Such a request isn't refused.
+#[test]
+fn a_user_agent_is_left_out() {
+    let source = "// @title Asks\n// @uses internet\nconst own = { 'User-Agent': 'one', Accept: 'text/plain' }, url = 'https://example.org/';\n\
+        log(http.get(url, own).body + http.request({ url, headers: { 'user-agent': 'two' }, method: 'POST', body: 'x' }).body)";
+    let (web, http) = Web::start("hello ");
+    assert_eq!(allowed("asks.js", source, http).text("asks").trim(), "hello hello");
+    assert_eq!(web.count("/"), 2);
+}
+
 /// On some computers asking for the time is a system call. See `the_time` in hostile.rs.
 #[test]
 fn dates_in_javascript() {

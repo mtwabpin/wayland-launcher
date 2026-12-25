@@ -336,21 +336,20 @@ impl State {
                         other => return Err(format!("http.request: no field '{}'", plain(other))),
                     }
                 }
-                // Every request of this launcher has the same one, which a plugin can't change.
-                if let Some(headers) = ask.get_mut("headers").and_then(Value::as_object_mut) {
-                    headers.retain(|h, _| !h.eq_ignore_ascii_case("user-agent"));
-                }
                 ask.insert("url".into(), url(&o["url"])?.into());
                 let has = |h: &Value| h.as_object().is_some_and(|h| h.keys().any(|k| k.eq_ignore_ascii_case("content-type")));
                 let kind = some(&o["contentType"]).map(text).or_else(|| o["body"].is_string().then(|| "text/plain; charset=utf-8".into()));
                 if let Some(kind) = kind.filter(|_| !has(&o["headers"])) {
                     let mut headers = o["headers"].as_object().cloned().unwrap_or_default();
-                    headers.retain(|h, _| !h.eq_ignore_ascii_case("user-agent"));
                     headers.insert("Content-Type".into(), kind.into());
                     ask.insert("headers".into(), headers.into());
                 }
             }
             _ => return Err(format!("{name} doesn't work here: this launcher has no files that last for one run")),
+        }
+        // Every request of this launcher has the same one, which a plugin can't change.
+        if let Some(headers) = ask.get_mut("headers").and_then(Value::as_object_mut) {
+            headers.retain(|h, _| !h.eq_ignore_ascii_case("user-agent"));
         }
         ask.retain(|_, v| !v.is_null());
         let mut answer = host("http.request", vec![ask.into()])?;
