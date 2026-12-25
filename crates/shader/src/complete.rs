@@ -199,6 +199,68 @@ mod tests {
         assert!(e.starts_with("a.agsl: ") && e.contains("written out"), "{e}");
     }
 
+    /// What the driver would get for this file, without spaces.
+    fn dense(text: &str) -> String {
+        text_of("a.frag", text).unwrap().full.split_whitespace().collect()
+    }
+
+    #[test]
+    fn only_what_a_shader_uses_and_does_not_declare_is_declared() {
+        // A name that is offered, but the file has one of its own, with another type. A second line for it would be an error.
+        let full = dense("uniform vec3 bg;\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(bg, time); }");
+        assert_eq!((full.matches("uniformvec3bg;").count(), full.matches("uniformvec4bg;").count()), (1, 0), "{full}");
+        assert_eq!((full.matches("uniformfloattime;").count(), full.matches("uniformfloatdark;").count()), (1, 0), "{full}");
+        // The same for a constant. Inside a function a variable hides the uniform, so there the name doesn't matter.
+        let full = dense("const float time = 1.;\nvoid mainImage(out vec4 c, in vec2 p) { float dark = 0.; c = vec4(time + dark); }");
+        assert!(!full.contains("uniformfloattime;") && full.contains("uniformfloatdark;"), "{full}");
+    }
+
+    #[test]
+    fn a_shader_from_shadertoy_works_as_it_is() {
+        let full = dense("void mainImage(out vec4 c, in vec2 p) { c = vec4(p / iResolution.xy, iTime, 0.); }");
+        assert!(full.contains("c=vec4(p/vec3(resolution,1.).xy,time,0.);"), "{full}");
+        assert!(full.contains("uniformvec2resolution;") && full.contains("uniformfloattime;") && !full.contains("iTime"), "{full}");
+        // The alpha is often 0 there and means nothing. In a shader without such names it counts.
+        assert!(full.contains("_o=vec4(c.rgb,1.);"), "{full}");
+        assert!(dense("void mainImage(out vec4 c, in vec2 p) { c = vec4(time); }").contains("_o=c;"));
+        // A name that the file declares itself stays what it is.
+        let own = dense("const float iTime = 1.;\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(iTime); }");
+        assert!(own.contains("floatiTime=1.;") && own.contains("c=vec4(iTime);") && !own.contains("uniformfloattime;"), "{own}");
+    }
+
+    #[test]
+    fn the_driver_counts_the_lines_of_the_file() {
+        // The number the driver gives to the line with this word. After `#line 7` comes line 7.
+        let line_of = |full: &str, word: &str| {
+            let mut number = 0;
+            for line in full.lines() {
+                match line.strip_prefix("#line ") {
+                    Some(next) => number = next.trim().parse::<usize>().unwrap() - 1,
+                    None => number += 1,
+                }
+                if line.contains(word) {
+                    return number;
+                }
+            }
+            panic!("{word} is not in {full}")
+        };
+        // Comments, a macro in two lines and a loop come before the mistake.
+        let code = "/* one\n two */\n#define TWO(x) \\\n (x * 2.)\n";
+        let body = "{\n for (int i = 0; i < 9; i++) { c.x += TWO(p.x); }\n c = mistake;\n}\n";
+        let part = format!("{code}void mainImage(out vec4 c, in vec2 p) {body}");
+        let whole =
+            format!("#version 300 es\n#extension GL_X : enable\nprecision highp float;\nout vec4 c;\nvec2 p;\n{code}void main() {body}");
+        for (text, builtin) in [(&part, false), (&whole, false), (&part, true), (&whole, true)] {
+            let source = Source { name: "a.frag".into(), text: text.clone(), path: None, builtin };
+            let full = ready(&source, &Header::default(), ALL).unwrap().full;
+            let line = line_of(&full, "mistake");
+            assert_eq!(line, line_of(text, "mistake"), "{full}");
+            // So the message for people can show that line.
+            let error = readable(&source, &format!("0:{line}(6): error: `mistake' undeclared"));
+            assert_eq!(error, format!("a.frag did not compile\n  a.frag:{line}:6: `mistake' undeclared\n    c = mistake;"));
+        }
+    }
+
     #[test]
     fn errors_of_the_trial_show_the_file() {
         let ours = Source { name: "a:b".into(), text: "\nvec4  x;".into(), path: None, builtin: false };
