@@ -46,7 +46,7 @@ pub struct Plugin {
 enum Page {
     /// Leads to the worker that shows it.
     Plugin(String, Sender<Message>),
-    Question(Question),
+    Question(Box<Question>),
     Own(Handler),
 }
 
@@ -474,16 +474,16 @@ impl Host {
         new && on
     }
 
-    /// Delete everything about a plugin. `reload` finds it again, as a new one, if it is still there.
-    pub fn forget(&self, id: &str) -> Result<(), String> {
+    /// Delete everything about a plugin. `reload` finds it again, as a new one, if it is still there. Returns what the user should read when its keys
+    /// couldn't be deleted.
+    pub fn forget(&self, id: &str) -> Result<Option<String>, String> {
         let changing = self.changing.lock().unwrap();
         let old = self.plugins.write().unwrap().remove(id);
         old.iter().for_each(|p| self.retire(p));
         self.db.forget(id).inspect_err(|_| self.read_all())?; // Then all of it is still there.
         drop(changing);
         // Last, and without a lock: the user may have to open the keyring. Nobody can use its keys any more, or save another one.
-        keys::forget(self, id);
-        Ok(())
+        Ok(keys::forget(self, id))
     }
 
     /// Whoever deletes a plugin's folder is done with it, or has exchanged it. If there is one again, it has to ask.
@@ -766,7 +766,7 @@ impl Host {
         (self.add_page(Page::Plugin(plugin.into(), tx)), rx)
     }
     pub fn ask(&self, question: Question) -> u64 {
-        self.add_page(Page::Question(question))
+        self.add_page(Page::Question(Box::new(question)))
     }
     /// A page of the launcher itself that is about plugins. It is forgotten when the user closes it, or by `page::close`.
     pub fn own_page(&self, handler: Handler) -> u64 {

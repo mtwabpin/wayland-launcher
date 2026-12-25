@@ -7,7 +7,9 @@ use launcher_plugins::Http;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const KEY: &str = "s3cr&t/K+y";
 /// KEY as each of these writes it.
@@ -318,14 +320,8 @@ fn a_locked_keyring() {
     assert!(l.others.lock().unwrap().iter().any(|e| matches!(e, Event::Hide)));
     l.engine.closed();
     // It can't be deleted now. The plugin goes, the user reads what is left, and the next time it is gone.
-    l.text("plugin forget web yes");
-    assert!(
-        l.others
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| matches!(e, Event::Entry(e) if e.text().contains("is still in your keyring: you closed the question")))
-    );
+    let said = l.text("plugin forget web yes");
+    assert!(said.contains("its keys are still in your keyring (api@api.example.org): you closed the question"), "{said}");
     *keyring.1.lock().unwrap() = false;
     l.text("plugin allow web");
     assert_eq!(l.text("go"), "sent");
@@ -333,4 +329,66 @@ fn a_locked_keyring() {
     l.text("plugin forget web yes");
     assert_eq!(keyring.0.names("plugin:web").unwrap().len(), 0);
     let _: Option<Arc<dyn Provider>> = None;
+}
+
+/// KeePassXC asks before it deletes something, also when it is open. The window steps aside for that, and no is an answer.
+#[test]
+fn a_keyring_that_asks_before_it_removes() {
+    #[derive(Default)]
+    struct Asks(launcher_core::secrets::InMemory, AtomicBool);
+    impl Secrets for Asks {
+        fn get(&self, owner: &str, name: &str) -> Result<Option<launcher_core::Secret>, String> {
+            self.0.get(owner, name)
+        }
+        fn set(&self, owner: &str, name: &str, secret: &launcher_core::Secret) -> Result<(), String> {
+            self.0.set(owner, name, secret)
+        }
+        fn remove(&self, owner: &str, name: &str) -> Result<(), String> {
+            if self.1.load(Ordering::Relaxed) {
+                return self.0.remove(owner, name);
+            }
+            std::thread::sleep(Duration::from_millis(520)); // They read the question.
+            Err("you said no".into())
+        }
+        fn names(&self, owner: &str) -> Result<Vec<String>, String> {
+            self.0.names(owner)
+        }
+        fn confirms(&self) -> bool {
+            true
+        }
+    }
+    let (_, http) = echo();
+    let keyring = Arc::new(Asks::default());
+    let l = Launcher::with_keyring(keyring.clone(), folder(), http);
+    let code = "command('go', function() local key = secrets.get('api') if not key then return 'none' end http.get('http://a.example.org/plain', { headers = { key = key } }) return 'sent' end)";
+    let there = || keyring.names("plugin:web").unwrap();
+    let hidden = || l.others.lock().unwrap().iter().filter(|e| matches!(e, Event::Hide)).count();
+    l.install("web", &(commands(&["go"]) + ANY), &[("main.lua", code)]);
+    l.text("plugin allow web");
+    l.engine.opened();
+    give(&l, "web", &[("site api", json!("a.example.org")), ("api", json!(KEY))]);
+    assert_eq!((l.text("go"), hidden()), ("sent".into(), 0));
+    // Nothing is locked, and still the window goes first. The plugin can't use the key any more, whatever they answer.
+    assert!(l.error("plugin secret web api remove").contains("but it is still in your keyring: you said no"));
+    let told = |e: &Event| matches!(e, Event::Notify { title, .. } if title == "No key was removed");
+    assert_eq!((hidden(), l.others.lock().unwrap().iter().filter(|e| told(e)).count()), (1, 1));
+    assert_eq!((l.text("go"), there()), ("none".into(), vec!["api@a.example.org".to_string()]));
+    l.engine.closed();
+    // Another website: the new key counts, and the user reads that the old one is still there.
+    give(&l, "web", &[("site api", json!("b.example.org")), ("api", json!(KEY))]);
+    wait("the old one", || {
+        l.engine.log(None, 9).iter().any(|e| e.text().contains("isn't used any more is still in your keyring: you said no"))
+    });
+    assert_eq!(there(), ["api@a.example.org", "api@b.example.org"]);
+    // The plugin goes, and which keys are left stays known until they are gone.
+    let said = l.text("plugin remove web yes");
+    assert!(
+        said.contains("Web is gone, but its keys are still in your keyring (api@a.example.org, api@b.example.org): you said no"),
+        "{said}"
+    );
+    assert!(l.text("plugin forget web yes").contains("All that “web” stored is gone, but its keys are still"));
+    assert_eq!(there().len(), 2);
+    keyring.1.store(true, Ordering::Relaxed);
+    assert_eq!(l.text("plugin forget web yes"), "Nothing is left of what “web” stored");
+    assert!(there().is_empty());
 }

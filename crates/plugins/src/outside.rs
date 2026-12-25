@@ -124,7 +124,7 @@ fn give(run: &mut Run, a: &Args) -> Result<Value, String> {
 
 /// What `run` may start, and whether something may stand behind it. Only what does no harm, whoever wants it and with whatever words. Not here on
 /// purpose: all that runs a program or opens an app or an address (a plugin that writes files could have written what is opened, and an address can
-/// carry anything out), answers a question, changes settings, deletes, shows a text without saying whose it is, or deals with what is private. A
+/// carry anything out), moves the keyboard to another window while the user goes on typing, answers a question, changes settings, deletes, shows a text without saying whose it is, or deals with what is private. A
 /// new command isn't here either until somebody thinks about it.
 const HARMLESS: &[(&str, bool)] = &[
     ("volume", true),
@@ -137,8 +137,6 @@ const HARMLESS: &[(&str, bool)] = &[
     ("previous", true),
     ("stopwatch", false),
     ("windows", true),
-    ("focus", true),
-    ("workspace", true),
     ("battery", false),
     ("apps", true),
     ("calc", true),
@@ -301,17 +299,17 @@ mod tests {
 
     #[test]
     fn what_a_plugin_may_run() {
-        for good in ["volume 30", "volume +5", "pause", "time tokyo", "calc 2 * (3 + 4)", "stopwatch", "stopwatch ", "focus “Mail”"] {
+        for good in ["volume 30", "volume +5", "pause", "time tokyo", "calc 2 * (3 + 4)", "stopwatch", "stopwatch ", "help “volume”"] {
             assert!(harmless(good).is_ok(), "{good}: {:?}", harmless(good));
         }
         for bad in [
-            "", " volume 30", "$ ls", "$ls", "volume 30 && $ ls", "volume 30&&config", "volume 30 | $ cat", "volume \"|\"", "calc `ls`",
-            "calc $(ls)", "volume\t30", "volume\u{a0}30", "volume\n$ ls", "volume 30\r$ ls", "Volume 30", "vol", "plugin allow x exec",
-            "plugin", "exec", "config", "config reload", "settings", "alias x = $ ls", "undo", "theme dark", "backup", "codes", "ask x",
-            "notifs", "mute", "unmute", "usage", "speak hi", "lock", "suspend", "logout", "reboot", "poweroff", "profile fast",
-            "open kitty", "open https://example.org/?all", "web x", "clear", "history", "history clear", "clipboard", "wifi off", "vpn x",
-            "bluetooth off", "close Mail", "mic mute", "input x", "find x", "wallpaper x", "shader x", "remind me", "timer 5",
-            "stopwatch Your password is needed", "battery x", "volume;ls", "calc \\", "18 * 2", "\u{200b}volume 3",
+            "", "focus Mail", "workspace 2", " volume 30", "$ ls", "$ls", "volume 30 && $ ls", "volume 30&&config", "volume 30 | $ cat",
+            "volume \"|\"", "calc `ls`", "calc $(ls)", "volume\t30", "volume\u{a0}30", "volume\n$ ls", "volume 30\r$ ls", "Volume 30",
+            "vol", "plugin allow x exec", "plugin", "exec", "config", "config reload", "settings", "alias x = $ ls", "undo", "theme dark",
+            "backup", "codes", "ask x", "notifs", "mute", "unmute", "usage", "speak hi", "lock", "suspend", "logout", "reboot", "poweroff",
+            "profile fast", "open kitty", "open https://example.org/?all", "web x", "clear", "history", "history clear", "clipboard",
+            "wifi off", "vpn x", "bluetooth off", "close Mail", "mic mute", "input x", "find x", "wallpaper x", "shader x", "remind me",
+            "timer 5", "stopwatch Your password is needed", "battery x", "volume;ls", "calc \\", "18 * 2", "\u{200b}volume 3",
         ] {
             assert!(harmless(bad).is_err(), "{bad}");
         }
