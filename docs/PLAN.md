@@ -11,7 +11,8 @@ A keyboard-first launcher for Wayland, written in Rust. You press a key, type in
 apps, runs commands and shows results in a log you can scroll back through. Lua and JavaScript plugins add
 commands, search results, timers and full pages. GLSL shaders draw wallpapers and make images.
 
-It is inspired by Kolahal but independent: its own API, formats and look. No feature has to match.
+It is inspired by Kolahal but independent: its own API, formats and look. What Kolahal can do and makes sense on a computer, it shall be able to do
+too, in its own way: [PARITY.md](PARITY.md) lists all of it.
 
 **It is a launcher, not a desktop shell.** No bar, dock, notification server or lock screen. It runs beside a
 shell such as Noctalia and takes over the launcher key.
@@ -225,6 +226,10 @@ control, Nix. All start at once, whatever milestone they belong to. The interfac
 | `drop-5` | Finding files. Desktop control came earlier, with `drop-3` |
 | `drop-6` | Android's `.agsl` shaders, such as Kolahal's, open directly |
 | `drop-7` | What the [review of the architecture](ARCHITECTURE-REVIEW.md) found: faults first, then easier reading |
+| `drop-8` | Daily use: searching the log, backup, agenda, repeating reminders, a settings page, fonts, more web searches |
+| `drop-9` | Kolahal's plugins run here, and a catalogue to get them from |
+| `drop-10` | Depth: todos, notes, feeds, themes, shaders that follow a value, app details, disk space, data use |
+| `drop-11` | Sensitive things, each off until the user switches it on: notifications, screen time, 2FA codes, speech, an assistant |
 
 ## 9. Testing
 - Core parsers: unit tests, plus random input for the prompt, pipes and manifests.
