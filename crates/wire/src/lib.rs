@@ -111,6 +111,9 @@ pub struct Start {
     pub file: String,
     pub source: String,
     pub settings: Value,
+    /// For a shared plugin of Kolahal what its header says, and otherwise nothing: it runs in another way.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub kolahal: Value,
     /// How much processor time it may use.
     pub ms: u64,
 }

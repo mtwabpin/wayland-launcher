@@ -16,13 +16,13 @@ pub struct Engine {
     _runtime: Runtime,
 }
 
-fn eval<'js, T: rquickjs::FromJs<'js>>(ctx: &Ctx<'js>, source: &str, file: &str) -> rquickjs::Result<T> {
+pub fn eval<'js, T: rquickjs::FromJs<'js>>(ctx: &Ctx<'js>, source: &str, file: &str) -> rquickjs::Result<T> {
     let mut options = EvalOptions::default();
     options.filename = Some(file.into());
     ctx.eval_with_options(source, options)
 }
 
-fn fault(e: CaughtError) -> Fault {
+pub fn fault(e: CaughtError) -> Fault {
     match e {
         CaughtError::Exception(e) => {
             let (text, stack) = (e.message().unwrap_or_default(), e.stack().unwrap_or_default());
@@ -47,16 +47,22 @@ fn fault(e: CaughtError) -> Fault {
     }
 }
 
+/// A JavaScript with all limits. Whatever runs scripts starts from this, so there is one place for them.
+pub fn bare(mem: usize) -> rquickjs::Result<(Runtime, Context)> {
+    let runtime = Runtime::new()?;
+    runtime.set_memory_limit(mem);
+    runtime.set_max_stack_size(512 * 1024);
+    runtime.set_interrupt_handler(Some(Box::new(|| {
+        check_time();
+        false
+    })));
+    let context = Context::full(&runtime)?;
+    Ok((runtime, context))
+}
+
 impl Engine {
     pub fn new(mem: usize) -> rquickjs::Result<Engine> {
-        let runtime = Runtime::new()?;
-        runtime.set_memory_limit(mem);
-        runtime.set_max_stack_size(512 * 1024);
-        runtime.set_interrupt_handler(Some(Box::new(|| {
-            check_time();
-            false
-        })));
-        let context = Context::full(&runtime)?;
+        let (runtime, context) = bare(mem)?;
         let dispatch = context.with(|ctx| {
             let ask = Function::new(ctx.clone(), |ctx: Ctx, body: String| {
                 let answer = request(body.as_bytes()).map_err(|e| Exception::throw_message(&ctx, &e))?;

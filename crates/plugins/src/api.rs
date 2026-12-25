@@ -84,6 +84,12 @@ fn simple(run: &mut Run, a: &Args) -> Answer {
         }
         "source" => {
             let name = a.text(0, "name")?;
+            if let Some(m) = &run.plugin.manifest
+                && let Some(header) = &m.kolahal
+            {
+                let file = header.module(&name, &m.main).ok_or("its @modules line doesn't name this one")?;
+                return run.plugin.held()?.code(&file).map(Value::from);
+            }
             if !manifest::is_word(&name) {
                 return Err(format!("require: “{}” isn't the name of a file beside the main one, without its ending", clean(&name)));
             }

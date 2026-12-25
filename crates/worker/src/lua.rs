@@ -13,7 +13,7 @@ pub struct Engine {
     dispatch: Function,
 }
 
-fn fault(e: Error) -> Fault {
+pub fn fault(e: Error) -> Fault {
     match e {
         Error::MemoryError(_) => Fault::Memory,
         Error::CallbackError { cause, .. } => fault((*cause).clone()),
@@ -25,39 +25,50 @@ fn fault(e: Error) -> Fault {
     }
 }
 
+/// A Lua with all limits, and without what could reach out of it. The function compiles text: `load`, which is a global already.
+/// Whatever runs scripts starts from this, so there is one place for the limits.
+pub fn bare(mem: usize) -> mlua::Result<(Lua, Function)> {
+    // No io, os, package or debug.
+    let libs = StdLib::COROUTINE | StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH;
+    let lua = Lua::new_with(libs, LuaOptions::default())?;
+    lua.set_memory_limit(mem)?;
+    let g = lua.globals();
+    // The base library opens files with the first two, `warn` writes to standard error, and `load` accepts bytecode, which can
+    // corrupt memory.
+    for name in ["dofile", "loadfile", "warn"] {
+        g.set(name, Value::Nil)?;
+    }
+    let compile = |lua: &Lua, source: &LuaString, name: &str, env: Option<Table>| {
+        let source = source.as_bytes();
+        let mut chunk = lua.load(&*source).set_mode(ChunkMode::Text).set_name(name);
+        if let Some(env) = env {
+            chunk = chunk.set_environment(env);
+        }
+        match chunk.into_function() {
+            Ok(f) => Ok((Value::Function(f), Value::Nil)),
+            Err(Error::MemoryError(e)) => Err(Error::MemoryError(e)),
+            Err(e) => {
+                let Fault::Error(text) = fault(e) else { return Err(Error::MemoryError(String::new())) };
+                Ok((Value::Nil, Value::String(lua.create_string(text)?)))
+            }
+        }
+    };
+    let load = lua.create_function(move |lua, (s, name, _mode, env): (LuaString, Option<String>, Value, Option<Table>)| {
+        compile(lua, &s, name.as_deref().unwrap_or("=load"), env)
+    })?;
+    g.set("load", &load)?;
+    // The global hook also covers coroutines.
+    lua.set_global_hook(HookTriggers::new().every_nth_instruction(10_000), |_, _| {
+        check_time();
+        Ok(VmState::Continue)
+    })?;
+    Ok((lua, load))
+}
+
 impl Engine {
     pub fn new(mem: usize) -> mlua::Result<Engine> {
-        // No io, os, package or debug.
-        let libs = StdLib::COROUTINE | StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH;
-        let lua = Lua::new_with(libs, LuaOptions::default())?;
-        lua.set_memory_limit(mem)?;
-        let g = lua.globals();
-        // The base library opens files with the first two, `warn` writes to standard error, and `load` accepts bytecode, which can
-        // corrupt memory.
-        for name in ["dofile", "loadfile", "warn"] {
-            g.set(name, Value::Nil)?;
-        }
-        g.set("null", Value::NULL)?;
-        let compile = |lua: &Lua, source: &LuaString, name: &str, env: Option<Table>| {
-            let source = source.as_bytes();
-            let mut chunk = lua.load(&*source).set_mode(ChunkMode::Text).set_name(name);
-            if let Some(env) = env {
-                chunk = chunk.set_environment(env);
-            }
-            match chunk.into_function() {
-                Ok(f) => Ok((Value::Function(f), Value::Nil)),
-                Err(Error::MemoryError(e)) => Err(Error::MemoryError(e)),
-                Err(e) => {
-                    let Fault::Error(text) = fault(e) else { return Err(Error::MemoryError(String::new())) };
-                    Ok((Value::Nil, Value::String(lua.create_string(text)?)))
-                }
-            }
-        };
-        let load = lua.create_function(move |lua, (s, name, _mode, env): (LuaString, Option<String>, Value, Option<Table>)| {
-            compile(lua, &s, name.as_deref().unwrap_or("=load"), env)
-        })?;
-        g.set("load", &load)?;
-
+        let (lua, load) = bare(mem)?;
+        lua.globals().set("null", Value::NULL)?;
         let ask = lua.create_function(|lua, values: MultiValue| {
             let mut list = values.iter().map(|v| to_json(v, 0)).collect::<Result<Vec<_>, _>>();
             if let Ok(l) = &mut list {
@@ -83,11 +94,6 @@ impl Engine {
         })?;
         let prelude = lua.load(include_str!("prelude.lua")).set_name("=launcher").into_function()?;
         let dispatch = prelude.call((ask, &load, encode, decode, feed, base, crate::names::ALL.to_vec()))?;
-        // The global hook also covers coroutines.
-        lua.set_global_hook(HookTriggers::new().every_nth_instruction(10_000), |_, _| {
-            check_time();
-            Ok(VmState::Continue)
-        })?;
         Ok(Engine { lua, dispatch })
     }
 
