@@ -436,6 +436,18 @@ fn a_run_can_not_go_on_or_grow_for_ever() {
     }
 }
 
+/// An error of the plugin alone would be a riddle when the reason is that this isn't a phone.
+#[test]
+fn an_error_says_what_is_not_here() {
+    let source = "-- @title Days\nlocal days = device.unlocks(7)\nlog(days[7] .. ' ' .. days[6])";
+    let error = allowed("days.lua", source, Http::default()).error("days");
+    assert!(
+        error.starts_with("days.lua:3: ")
+            && error.ends_with(". device.unlocks doesn't work here: a computer doesn't count how often it is unlocked"),
+        "{error}"
+    );
+}
+
 /// Its own name for the browser is left out, however it asks. Such a request isn't refused.
 #[test]
 fn a_user_agent_is_left_out() {

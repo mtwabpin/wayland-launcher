@@ -269,7 +269,7 @@ impl Engine {
             // What it wrote before an error helps to find it, and what isn't here is often the reason.
             drop(s.log.flush());
             match e {
-                Fault::Error(e) if !lacks.is_empty() => Fault::Error(format!("{e}\n{lacks}")),
+                Fault::Error(e) if !lacks.is_empty() => Fault::Error(format!("{e}. {}", lacks.replace('\n', ". "))),
                 e => e,
             }
         })?;
