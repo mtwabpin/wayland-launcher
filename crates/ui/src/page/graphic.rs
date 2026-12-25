@@ -1,14 +1,12 @@
-//! Pictures, galleries, charts and grids of a page.
+//! Pictures, galleries and charts of a page. Grids are in grid.rs.
 use super::Open;
 use super::chart::{self, chart};
 use super::picture::{self, Picture};
 use super::state::{Did, State, Stop, range};
 use super::view::{name, reveal, ring, soft};
-use crate::home::text;
 use crate::look::{Look, MONO};
 use crate::panel::Panel;
 use gpui_kit::{prelude::*, *};
-use launcher_core::Line;
 use launcher_core::page::{Body, ChartKind, Series, Tile};
 
 /// The least width of a picture in a gallery, and the space between two.
@@ -25,7 +23,15 @@ pub fn shader_height(width: f32) -> f32 {
 }
 
 impl Panel {
-    pub(super) fn page_graphic(&self, open: &Open, c: usize, width: f32, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn page_graphic(
+        &self,
+        open: &Open,
+        c: usize,
+        width: f32,
+        look: &Look,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let card = &open.state.page.cards[c];
         let dim = |t: &'static str| div().text_color(look.dim).child(t).into_any_element();
         match &card.body {
@@ -43,7 +49,7 @@ impl Panel {
             Body::Chart { kind, series, labels, unit, selected } => {
                 self.page_chart(open, c, (*kind, series, labels, unit, *selected), look, cx).into_any_element()
             }
-            Body::Grid(lines) => self.page_grid(lines, width, look).into_any_element(),
+            Body::Grid(lines) => self.page_grid(lines, width, look, window).into_any_element(),
             Body::Shader { .. } => {
                 let shader = open.shaders.get(&card.id);
                 let problem = shader
@@ -110,16 +116,6 @@ impl Panel {
         let all: Vec<_> = all.collect();
         let ring = ring(open, stop, 10., look).filter(|_| selected.is_none());
         div().relative().flex().flex_wrap().gap(px(GAP)).children(all).children(ring)
-    }
-
-    /// Characters that all fit, as large as there is room for.
-    fn page_grid(&self, lines: &[Line], width: f32, look: &Look) -> impl IntoElement + use<> {
-        let columns = lines.iter().map(|l| l.0.iter().map(|s| s.text.chars().count()).sum::<usize>()).max().unwrap_or(0).max(1) as f32;
-        let height = f32::from(self.room().height) - 190.;
-        // A letter of the font is 0.6 wide and a line 1.2 high, so that frames made of characters close.
-        let size = (width / columns / 0.602).min(height / lines.len().max(1) as f32 / 1.2).clamp(5., 32.);
-        let lines = lines.iter().map(|l| div().whitespace_nowrap().child(text(l, look)));
-        div().flex().justify_center().child(div().font_family(MONO).text_size(px(size)).line_height(relative(1.2)).children(lines))
     }
 
     #[allow(clippy::type_complexity)]
