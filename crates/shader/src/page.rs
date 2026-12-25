@@ -263,7 +263,7 @@ impl State {
             // Without a picture its tile would look like one that failed to load.
             match shader {
                 PHOTO => "Your own".into(),
-                _ if e.header.needs_page => "Needs text behind it".into(),
+                _ if e.header.needs_page => "Needs text".into(),
                 _ => String::new(),
             }
         } else {
@@ -328,7 +328,8 @@ impl State {
                 field("animate", "Animate", help, Input::Switch(!self.saved.still));
             }
         }
-        card("settings", 1, "Settings", Body::Form { fields, submit: String::new() })
+        let title = if fields.is_empty() { "" } else { "Settings" };
+        card("settings", 1, title, Body::Form { fields, submit: String::new() })
     }
 }
 
@@ -360,7 +361,9 @@ mod tests {
         let small = Small::find(&gallery, "koi", &look).unwrap();
         let e = Entry { id: "old-tube".into(), title: "Old tube".into(), header: crate::agsl::header("// @text"), path: None };
         let s = State::new(vec![(e, small)], vec!["DP-1".into()], Saved::default(), BTreeMap::new());
-        assert_eq!((notes(&s), s.wish()), (vec![("old-tube".into(), "Needs text behind it".into())], Err(NO_PAGE.into())));
+        assert_eq!((notes(&s), s.wish()), (vec![("old-tube".into(), "Needs text".into())], Err(NO_PAGE.into())));
+        // No heading over nothing.
+        assert_eq!(s.settings().title, "");
     }
 
     fn choice(shader: &str, params: &[(&str, f32)]) -> Choice {

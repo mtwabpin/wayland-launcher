@@ -134,8 +134,13 @@ fn nothing_comes_of_the_shader_before() {
         let level = if i % 2 == 0 { 0.0 } else { 1.0 };
         while shots.try_recv().is_ok() {}
         assert!(p.show(&plain(level)));
-        let Shot::Frame(n) = wait(&shots) else { panic!("a frame") };
-        assert!(p.right());
+        // One of the shader before may have come just before `show`.
+        let n = loop {
+            let Shot::Frame(n) = wait(&shots) else { panic!("a frame") };
+            if p.right() {
+                break n;
+            }
+        };
         assert_eq!(buffers[n].read(40).unwrap()[0], (level * 255.0) as u8, "after {i} changes");
         assert!(!p.show(&plain(level)), "the same shader again");
     }
