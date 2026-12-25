@@ -94,7 +94,9 @@ pub struct App {
     next_id: u64,
     pending: Vec<Pending>,
     ready: HashMap<Key, Rc<Compiled>>,
-    /// Didn't compile, or was too slow. Not tried again before the user asks or the file changes.
+    /// Didn't compile, was too slow, or took the wallpaper down twice. Not tried again before the user chooses it or the process starts
+    /// again, also when the file changes: `files_changed` only looks at those that run. One of these keeps its old picture when it breaks,
+    /// and isn't in here.
     broken: BTreeMap<Key, String>,
     /// For a monitor whose wallpaper doesn't work or isn't ready yet. Only a colour, until `instead` is needed.
     stand_in: Rc<Compiled>,
