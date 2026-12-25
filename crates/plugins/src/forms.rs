@@ -1,11 +1,12 @@
 //! Finds a key in a text, in the forms in which websites write one there: each letter of it as itself, as in JSON, in an address or in HTML, in
-//! every mixture, and also one form in another one, such as JSON in HTML. And the whole key in hex or base64, also as a part of something longer.
+//! every mixture, and also one form in another one, such as JSON in HTML. And the whole key in hex or base64, also as a part of something longer and
+//! in several lines.
 //!
 //! From the end of the text to its start, it keeps for each place how much of the key fits from there on. So each place is looked at once, and the
 //! time says nothing about how much of the key a text has: a plugin that sends guesses to a website which repeats them could measure that.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 /// So often one form can be in another one.
 const DEPTH: usize = 3;
@@ -60,10 +61,22 @@ pub fn base64(data: &[u8]) -> String {
     out
 }
 
-/// What to look for, and what comes in its place.
+/// What can stand between two signs: the end of a line in mails and certificates, and what some write between two bytes.
+const LINES: &str = "\r\n";
+const SPACE: &str = "\r\n\t ";
+const BYTES: &str = "\r\n\t :-,";
+
+struct Form {
+    signs: Vec<Sign>,
+    between: &'static str,
+    /// What comes in its place.
+    stand: String,
+}
+
+/// What to look for.
 #[derive(Default)]
 pub struct Forms {
-    all: Vec<(Vec<Sign>, String)>,
+    all: Vec<Form>,
     table: OnceLock<Table>,
 }
 
@@ -75,19 +88,21 @@ struct Table {
     /// For each letter, which signs it fits.
     ascii: Vec<u64>,
     others: BTreeMap<char, Vec<u64>>,
+    /// Which signs a letter can stand before.
+    between: BTreeMap<char, Vec<u64>>,
 }
 
 impl Forms {
     pub fn is_empty(&self) -> bool {
         self.all.is_empty()
     }
-    fn add(&mut self, form: impl Iterator<Item = Sign>, stand: &str) {
-        self.all.push((form.collect(), stand.into()));
+    fn add(&mut self, signs: impl Iterator<Item = Sign>, between: &'static str, stand: &str) {
+        self.all.push(Form { signs: signs.collect(), between, stand: stand.into() });
         self.table.take();
     }
     pub fn add_key(&mut self, key: &str, stand: &str) {
-        self.add(key.chars().map(Sign::Letter), stand);
-        self.add(key.bytes().flat_map(|b| format!("{b:02x}").into_bytes()).map(|b| Sign::Letter(b as char)), stand);
+        self.add(key.chars().map(Sign::Letter), LINES, stand);
+        self.add(key.bytes().flat_map(|b| format!("{b:02x}").into_bytes()).map(|b| Sign::Letter(b as char)), BYTES, stand);
         // Three bytes are four signs. So many bytes stand before the key in the first three.
         for before in 0..3 {
             let (start, end) = (before * 8, (before + key.len()) * 8);
@@ -100,12 +115,12 @@ impl Forms {
                 }
                 Sign::Bits { value, known }
             };
-            self.add((start / 6..end.div_ceil(6)).map(sign), stand);
+            self.add((start / 6..end.div_ceil(6)).map(sign), SPACE, stand);
         }
     }
     /// This base64 and nothing around it.
     pub fn add_base64(&mut self, text: &str, stand: &str) {
-        self.add(text.chars().map(|c| bits(c).map_or(Sign::Letter(c), |value| Sign::Bits { value, known: 63 })), stand);
+        self.add(text.chars().map(|c| bits(c).map_or(Sign::Letter(c), |value| Sign::Bits { value, known: 63 })), SPACE, stand);
     }
 
     /// The text without them.
@@ -121,7 +136,7 @@ impl Forms {
         for (range, number) in &found {
             out.push_str(&text[last..range.start]);
             // A short key a million times must not become a long text a million times.
-            out.push_str(if found.len() > 1000 { "…" } else { &self.all[*number].1 });
+            out.push_str(if found.len() > 1000 { "…" } else { &self.all[*number].stand });
             last = range.end;
         }
         out + &text[last..]
@@ -137,7 +152,7 @@ impl Forms {
         for (i, group) in places.iter().enumerate().filter(|(_, g)| **g != 0) {
             for at in (i * 64..i * 64 + 64).filter(|at| group >> (at % 64) & 1 == 1) {
                 let mut longest = None;
-                for (number, (form, _)) in self.all.iter().enumerate() {
+                for (number, form) in self.all.iter().enumerate() {
                     if let Some(end) = reader.fits(at, form, &mut steps)?.filter(|end| longest.is_none_or(|(e, _)| *end > e)) {
                         longest = Some((end, number));
                     }
@@ -153,12 +168,17 @@ impl Forms {
     }
 
     fn table(&self) -> Table {
-        let heads: Vec<&[Sign]> = self.all.iter().map(|(f, _)| &f[..f.len().min(HEAD)]).collect();
+        let heads: Vec<&[Sign]> = self.all.iter().map(|f| &f.signs[..f.signs.len().min(HEAD)]).collect();
         let words = heads.iter().map(|h| h.len() + 1).sum::<usize>().div_ceil(64);
         let (mut signs, mut starts, mut ends) = (vec![], vec![0u64; words], vec![0u64; words]);
         let set = |bits: &mut [u64], at: usize| bits[at / 64] |= 1 << (at % 64);
-        for h in heads {
+        let mut between = BTreeMap::<char, Vec<u64>>::new();
+        for (h, form) in heads.into_iter().zip(&self.all) {
             set(&mut starts, signs.len());
+            for c in form.between.chars() {
+                let before = between.entry(c).or_insert_with(|| vec![0; words]);
+                (1..h.len()).for_each(|i| set(before, signs.len() + i));
+            }
             signs.extend(h.iter().copied().map(Some));
             set(&mut ends, signs.len());
             signs.push(None);
@@ -171,12 +191,12 @@ impl Forms {
         let letters = signs.iter().filter_map(|s| if let Some(Sign::Letter(c)) = s { Some(*c) } else { None });
         let others = letters.filter(|c| !c.is_ascii()).flat_map(|c| c.to_lowercase().chain(c.to_uppercase()).chain([c]));
         let others = others.chain(['\u{fffd}', '\u{a0}']).map(|c| (c, fits(c))).collect();
-        Table { words, ascii: (0..128u8).flat_map(|c| fits(c as char)).collect(), others, starts, ends }
+        Table { words, ascii: (0..128u8).flat_map(|c| fits(c as char)).collect(), others, between, starts, ends }
     }
 
     /// One bit for each byte of the text: does something that is looked for start here?
     fn places(&self, text: &str, reader: &mut Reader) -> Vec<u64> {
-        let Table { words, starts, ends, ascii, others } = self.table.get_or_init(|| self.table());
+        let Table { words, starts, ends, ascii, others, between } = self.table.get_or_init(|| self.table());
         let words = *words;
         let none = vec![0u64; words];
         let mut places = vec![0u64; text.len() / 64 + 1];
@@ -192,6 +212,9 @@ impl Forms {
                 for i in 0..words {
                     let above = if i + 1 < words { next[i + 1] << 63 } else { 0 };
                     now[i] |= (next[i] >> 1 | above) & mask[i];
+                }
+                if let Some(before) = between.get(&c) {
+                    (0..words).for_each(|i| now[i] |= next[i] & before[i]);
                 }
             };
             if opens(c) {
@@ -276,7 +299,7 @@ impl<'a> Reader<'a> {
                     self.slash(end, depth - 1, &mut |c, end| all.add(at, c, end));
                 }
                 '%' => self.percent(end, depth - 1, &mut |c, end| all.add(at, c, end)),
-                '&' => self.entity(end, depth - 1).into_iter().for_each(|(c, end)| all.add(at, c, end)),
+                '&' => self.entity(end, depth - 1, &mut |c, end| all.add(at, c, end)),
                 _ => {}
             }
         }
@@ -304,10 +327,13 @@ impl<'a> Reader<'a> {
         Some((number, at))
     }
 
-    /// Behind `\`: `u0026`, `u{26}`, `U00000026` and `x26`.
+    /// Behind `\`: `u0026`, `u{26}`, `U00000026`, `x26`, and `n` for a new line.
     fn slash(&mut self, at: usize, depth: usize, add: &mut dyn FnMut(char, usize)) {
-        let Some((kind, at)) = self.next(at, depth, |c| matches!(c, 'u' | 'U' | 'x')) else { return };
+        let Some((kind, at)) = self.next(at, depth, |c| matches!(c, 'u' | 'U' | 'x' | 'n' | 'r' | 't')) else { return };
         match kind {
+            'n' => add('\n', at),
+            'r' => add('\r', at),
+            't' => add('\t', at),
             'x' => self.bytes(at, depth, '\\', add),
             'U' => {
                 if let Some((n, end)) = self.number(at, depth, 16, 8, true) {
@@ -376,38 +402,53 @@ impl<'a> Reader<'a> {
             add(c, end);
         }
     }
-    /// Behind `&`: `#38;`, `#x26;` and `amp;`.
-    fn entity(&mut self, at: usize, depth: usize) -> Option<(char, usize)> {
-        let (c, end) = if let Some((_, at)) = self.next(at, depth, |c| c == '#') {
-            let (number, end) = match self.next(at, depth, |c| c == 'x' || c == 'X') {
-                Some((_, at)) => self.number(at, depth, 16, 7, false)?,
-                None => self.number(at, depth, 10, 8, false)?,
+    /// Behind `&`: `#38;`, `#x26;` and `amp;`. Browsers read them without the `;` too. Then nobody knows where a number or name ends, so it can end
+    /// anywhere.
+    fn entity(&mut self, at: usize, depth: usize, add: &mut dyn FnMut(char, usize)) {
+        let mut read = vec![];
+        if let Some((_, at)) = self.next(at, depth, |c| c == '#') {
+            let (base, most, mut at) = match self.next(at, depth, |c| c == 'x' || c == 'X') {
+                Some((_, at)) => (16, 7, at),
+                None => (10, 8, at),
             };
-            (char::from_u32(number)?, end)
+            let mut number = 0;
+            while read.len() < most
+                && let Some((c, end)) = self.next(at, depth, |c| c.is_digit(base))
+            {
+                number = number * base + c.to_digit(base).unwrap_or(0);
+                read.push((char::from_u32(number), end));
+                at = end;
+            }
         } else {
             let (mut name, mut at) = (String::new(), at);
             while name.len() < 24
                 && let Some((c, end)) = self.next(at, depth, |c| c.is_ascii_alphanumeric())
             {
                 name.push(c);
+                read.push((NAMED.get(&name).copied(), end));
                 at = end;
             }
-            let (_, end) = self.next(at, depth, |c| c == ';')?;
-            return Some((named(&name)?, end));
-        };
-        self.next(end, depth, |c| c == ';').map(|(_, end)| (c, end))
+        }
+        let Some((whole, last)) = read.last().copied() else { return };
+        if let (Some((_, end)), Some(c)) = (self.next(last, depth, |c| c == ';'), whole) {
+            return add(c, end);
+        }
+        read.into_iter().filter_map(|(c, end)| Some((c.filter(|c| *c >= ' ')?, end))).for_each(|(c, end)| add(c, end));
     }
 
     /// Where this form ends that starts here, if all of it is here. The outer None: nobody wants to know it that exactly.
-    fn fits(&mut self, at: usize, form: &[Sign], steps: &mut usize) -> Option<Option<usize>> {
-        let mut places = vec![at];
-        for sign in form {
-            let mut next = vec![];
-            for at in places {
+    fn fits(&mut self, at: usize, form: &Form, steps: &mut usize) -> Option<Option<usize>> {
+        let mut places = BTreeSet::from([at]);
+        for (i, sign) in form.signs.iter().enumerate() {
+            let mut next = BTreeSet::new();
+            while let Some(at) = places.pop_first() {
                 *steps = steps.checked_sub(1)?;
-                for (_, end) in self.ways(at, DEPTH).iter().filter(|(c, _)| sign.fits(*c)) {
-                    if !next.contains(&end) {
-                        next.push(end);
+                for (c, end) in self.ways(at, DEPTH).iter() {
+                    if sign.fits(c) {
+                        next.insert(end);
+                    }
+                    if i > 0 && form.between.contains(c) {
+                        places.insert(end);
                     }
                 }
             }
@@ -416,18 +457,18 @@ impl<'a> Reader<'a> {
             }
             places = next;
         }
-        Some(places.into_iter().max())
+        Some(places.pop_last())
     }
 }
 
 /// The signs of a keyboard that have a name in HTML, and the letters of western Europe, from U+00A0 on.
 #[rustfmt::skip]
-const NAMES: [(char, &str); 31] = [
+const NAMES: [(char, &str); 33] = [
     ('!', "excl"), ('"', "quot"), ('#', "num"), ('$', "dollar"), ('%', "percnt"), ('&', "amp"), ('\'', "apos"), ('(', "lpar"), (')', "rpar"),
     ('*', "ast midast"), ('+', "plus"), (',', "comma"), ('.', "period"), ('/', "sol"), (':', "colon"), (';', "semi"), ('<', "lt"),
     ('=', "equals"), ('>', "gt"), ('?', "quest"), ('@', "commat"), ('[', "lsqb lbrack"), ('\\', "bsol"), (']', "rsqb rbrack"), ('^', "hat"),
     ('_', "lowbar underbar"), ('`', "grave diacriticalgrave"), ('{', "lcub lbrace"), ('|', "verbar vert verticalline"), ('}', "rcub rbrace"),
-    ('€', "euro"),
+    ('€', "euro"), ('\n', "newline NewLine"), ('\t', "tab Tab"),
 ];
 const LATIN: &str = "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot \
     cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute \
@@ -435,10 +476,11 @@ const LATIN: &str = "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf 
     aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute \
     ucirc uuml yacute thorn yuml";
 
-fn named(name: &str) -> Option<char> {
-    let small = NAMES.iter().find(|(_, names)| names.split(' ').any(|n| n.eq_ignore_ascii_case(name))).map(|(c, _)| *c);
-    small.or_else(|| LATIN.split_whitespace().position(|n| n == name).and_then(|i| char::from_u32(0xa0 + i as u32)))
-}
+static NAMED: LazyLock<HashMap<String, char>> = LazyLock::new(|| {
+    let latin = LATIN.split_whitespace().zip(0xa0..).filter_map(|(name, c)| Some((name.into(), char::from_u32(c)?)));
+    let signs = NAMES.iter().flat_map(|(c, names)| names.split(' ').flat_map(|n| [(n.to_string(), *c), (n.to_uppercase(), *c)]));
+    latin.chain(signs).collect()
+});
 
 #[cfg(test)]
 mod tests {
@@ -494,6 +536,13 @@ mod tests {
                     assert_eq!(hidden(key, &cut), cut, "without the first letter");
                 }
             }
+        }
+        for (key, text) in [
+            ("aB+c/dE'9&z<q=", "aB&#43c/dE&#399&ampz&ltq="),
+            ("aB+c/dE'9&z<q=", "aB&#x2B;c/dE&#x279&amp;z&lt;q&#x3d"),
+            ("aB+c/dE'z&z<q=", "aB&#43c/dE&#39z&AMPz&LTq&#61"),
+        ] {
+            assert_eq!(hidden(key, text), "KEY", "{key} without the last sign of an entity");
         }
         assert_eq!(hidden("abcdefgh", "ABCDEFGH abcdefg h"), "KEY abcdefg h", "small letters in the name of a header");
         assert_eq!(hidden("ab cd ef", "ab+cd%20ef ab&nbsp;cd ef"), "KEY KEY");
@@ -552,6 +601,26 @@ mod tests {
                 }
             }
         }
+        // In lines, as in mails and certificates, also in JSON, and bytes with something between them.
+        let long = "aB+c/dE'9&z<q=".repeat(9);
+        for key in KEYS.into_iter().chain([long.as_str()]) {
+            for (length, end) in [(76, "\r\n"), (64, "\n"), (4, "\n"), (76, "\n  ")] {
+                let lines = |text: &str| text.as_bytes().chunks(length).map(|l| str::from_utf8(l).unwrap()).collect::<Vec<_>>().join(end);
+                for before in ["", "x", "Bearer "] {
+                    let text = lines(&base64(format!("{before}{key}").as_bytes()));
+                    let json = serde_json::to_string(&text).unwrap();
+                    for text in [json.replace("\\n", "\\u000a"), json.replace('"', "\\\"").replace("\\n", "\\\\n"), json, text] {
+                        let got = hidden(key, &text);
+                        assert!(got.contains("KEY") && got.len() < before.len() * 5 + 14, "{before}{key} as {text}: {got}");
+                    }
+                }
+            }
+            for between in [" ", ":", "-", ", ", "\n"] {
+                let hex = key.bytes().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(between);
+                assert_eq!(hidden(key, &format!("({hex})")), "(KEY)", "{key} as {hex}");
+            }
+        }
+        assert_eq!(hidden("abcdefgh", "abcd\r\nefgh abcd\\nefgh abcd efgh"), "KEY KEY abcd efgh");
         assert_eq!(["", "f", "fo", "foo", "foob"].map(|t| base64(t.as_bytes())), ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg=="]);
     }
 
@@ -589,6 +658,10 @@ mod tests {
             ("%5C", "%5C"),
             ("a", "a"),
             ("\\&%", "\\&%"),
+            ("new lines", "\n"),
+            ("\\n", "\\n"),
+            ("names", "&amplifier"),
+            ("numbers", "&#1234567"),
             ("letters", "wörter für 東京"),
         ];
         for (name, part) in texts {
