@@ -6,7 +6,7 @@ use launcher_core::{Entry, Event, Source, State};
 use launcher_plugins::Http;
 use launcher_plugins::testing::{Limit, alone};
 use std::sync::atomic::Ordering::SeqCst;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The next finished entry that a plugin made by itself.
 fn by_itself(l: &Launcher) -> (String, Entry) {
@@ -201,4 +201,44 @@ fn a_timer_on_a_full_disk() {
     quiet(&l);
     let error = l.error("plugin disable clock");
     assert!(error.starts_with("The plugin database: "), "the test itself doesn't work here: {error}");
+}
+
+/// Without room for another thread nothing can run. What was to run waits until there is some again.
+#[test]
+fn no_room_for_another_thread() {
+    if !alone("no_room_for_another_thread") {
+        return;
+    }
+    let l = Launcher::new(folder(), Http::default());
+    let good = "on('opened', function() log('hello') end)";
+    l.install("some", "events = ['opened']\n", &[("main.lua", good)]);
+    l.text("plugin allow some");
+    quiet(&l); // Its folder is followed from now on.
+    let main = l.dir.join("launcher/plugins/some/main.lua");
+    let none = Limit::no_threads();
+    std::fs::write(&main, format!("{good}\nx.y = 1")).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    // It doesn't try without a pause meanwhile.
+    let before = busy();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(busy() - before < Duration::from_millis(200), "{:?}", busy() - before);
+    quiet(&l);
+    drop(none);
+    let start = Instant::now();
+    let (why, e) = by_itself(&l);
+    assert!(why == "it was saved" && matches!(&e.state, State::Failed(t) if t.starts_with("Some: main.lua:2:")), "{e:?}");
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    // And everything goes on as before.
+    std::fs::write(&main, good).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    l.engine.opened();
+    assert_eq!(by_itself(&l).1.text(), "hello");
+}
+
+/// The processor time that this process has used.
+fn busy() -> Duration {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: it only writes to the struct that it is given.
+    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) };
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
 }

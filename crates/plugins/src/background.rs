@@ -17,6 +17,8 @@ use std::time::Duration;
 
 /// When there was no internet, a timer tries again after this many seconds.
 const RETRY: i64 = 300;
+/// When there was no room for another thread, what waits for one tries again after this many seconds.
+const SHORTAGE: i64 = 5;
 /// The clock of a wait stands still while the computer sleeps, so no wait is longer than this many seconds.
 const NAP: i64 = 60;
 
@@ -79,8 +81,12 @@ impl Background {
     fn work(self: Arc<Self>, mut watch: Watch) {
         loop {
             watch.follow(&self.host);
-            let next = self.timers(time::now() as i64);
-            self.run_jobs();
+            let now = time::now() as i64;
+            let mut next = self.timers(now);
+            if !self.run_jobs() {
+                // Perhaps nothing else wakes this thread for them.
+                next = Some(next.map_or(now + SHORTAGE, |n| n.min(now + SHORTAGE)));
+            }
             let wait = next.map_or(-1, |s| (s - time::now() as i64).clamp(0, NAP) as c_int * 1000);
             let changed = watch.wait(&self.wake, wait);
             if self.wake.stopped() {
@@ -126,20 +132,28 @@ impl Background {
         next
     }
 
-    fn run_jobs(self: &Arc<Self>) {
+    /// False: some still wait, because the system has no room for another thread.
+    fn run_jobs(self: &Arc<Self>) -> bool {
         let mut jobs = self.jobs.lock().unwrap();
         while jobs.running.len() < For::Later.places() {
             // One timer and one event of a plugin at a time. Those that wait for a slow server hold up their own plugin, not the others.
             let free = |j: &Job| !jobs.running.iter().any(|r| (&r.plugin, r.kind) == (&j.plugin, j.kind));
-            let Some(job) = jobs.waiting.iter().position(free).and_then(|i| jobs.waiting.remove(i)) else { return };
-            jobs.running.push(job.clone());
-            let me = self.clone();
-            std::thread::spawn(move || {
+            let Some(i) = jobs.waiting.iter().position(free) else { return true };
+            let (me, job) = (self.clone(), jobs.waiting[i].clone());
+            let work = move || {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.run(&job)));
                 me.jobs.lock().unwrap().running.retain(|j| *j != job);
                 me.wake.ring();
-            });
+            };
+            // `std::thread::spawn` would panic without room for it, and with it this thread, which all plugins need.
+            if std::thread::Builder::new().spawn(work).is_err() {
+                return false;
+            }
+            // Only now, and still in time: at its end it needs the lock that is held here.
+            let job = jobs.waiting.remove(i);
+            jobs.running.extend(job);
         }
+        true
     }
 
     fn run(&self, job: &Job) {
