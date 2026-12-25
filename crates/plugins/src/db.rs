@@ -209,18 +209,21 @@ impl Db {
     }
     /// Add to a list: the value gets a new key, "todo/000000000042", higher than all before it.
     pub fn add(&self, plugin: &str, list: &str, value: &Value) -> Result<String, String> {
-        let db = self.lock();
+        let mut db = self.lock();
+        // In one step, or a launcher in another session could take the same number, and one of the two entries would be lost.
+        let step = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(text)?;
         let (from, to) = (format!("{list}/"), format!("{list}0")); // "0" comes right after "/".
         // Only keys like ours: after one that the plugin wrote itself the next could be there already.
         let digits = "[0-9]".repeat(12);
         let sql = "SELECT SUBSTR(key, LENGTH(?2) + 1) FROM store WHERE plugin = ?1 AND key > ?2 AND key < ?3 AND SUBSTR(key, LENGTH(?2) + 1) GLOB ?4 ORDER BY key DESC LIMIT 1";
-        let last = db.query_row(sql, [plugin, &from, &to, &digits], |r| r.get::<_, String>(0)).optional().map_err(text)?;
+        let last = step.query_row(sql, [plugin, &from, &to, &digits], |r| r.get::<_, String>(0)).optional().map_err(text)?;
         let next = last.and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) + 1;
         if next >= 1_000_000_000_000 {
             return Err(format!("the list “{}” has no number left", launcher_core::entry::clean(list)));
         }
         let key = format!("{from}{next:012}");
-        Self::put(&db, plugin, &key, value)?;
+        Self::put(&step, plugin, &key, value)?;
+        step.commit().map_err(text)?;
         Ok(key)
     }
     pub fn remove(&self, plugin: &str, key: &str) -> Result<bool, String> {
@@ -342,6 +345,21 @@ mod tests {
         db.set("b", "more", &json!("y".repeat(5000))).unwrap();
         db.forget("a").unwrap();
         assert!(db.all("a", "").unwrap().is_empty() && db.all("b", "").unwrap().len() == 1);
+    }
+
+    /// Two sessions add to the same list at the same time. No entry takes the place of another one.
+    #[test]
+    fn a_list_of_two_sessions() {
+        let dir = std::env::temp_dir().join(format!("one-list-{}", std::process::id()));
+        let open = || Db::open(Some(&dir.join("plugins.sqlite"))).unwrap();
+        let (one, two) = (open(), open());
+        let add = |db: &Db| (0..200).for_each(|i| drop(db.add("a", "todo", &json!(i)).unwrap()));
+        std::thread::scope(|s| {
+            s.spawn(|| add(&one));
+            s.spawn(|| add(&two));
+        });
+        assert_eq!(one.all("a", "todo/").unwrap().len(), 400);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
