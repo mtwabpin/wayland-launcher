@@ -81,6 +81,7 @@ impl Panel {
             Kind::Plugin => "Plugin",
             Kind::Web => "Web",
             Kind::Wallpaper => "Wallpaper",
+            Kind::Event => "Event",
         };
         let title = div()
             .min_w_0()
@@ -183,6 +184,7 @@ impl Panel {
                 Kind::Plugin => "plugin",
                 Kind::Web => "search",
                 Kind::Wallpaper => "app",
+                Kind::Event => "history",
             },
         };
         let line = if side > 36. { 24. } else { 20. };

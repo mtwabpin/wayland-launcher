@@ -38,6 +38,11 @@ pub enum Event {
     /// Put this text into the prompt.
     Fill(String),
     Copy(String),
+    /// `Copy` for a code or a password: marked as a secret for clipboard managers, never in our own history, and gone after 30 seconds if it is still
+    /// there. The window hands it to `launcher_assembly::outside`.
+    CopySecret(crate::Secret),
+    /// The window answers with the names of all fonts that it can draw. Whoever asks waits only for a moment: there may be no window.
+    Fonts(std::sync::mpsc::SyncSender<Vec<String>>),
     Show { token: Option<String>, text: Option<String> },
     Hide,
     Toggle { token: Option<String> },
@@ -343,6 +348,19 @@ impl Engine {
         out.0.finish(result);
     }
 
+    /// An entry that is complete from the start, such as a notification. With `instead` it takes the place of that one, which must be complete too.
+    /// A private one never reaches the disk.
+    pub fn post(&self, instead: Option<EntryId>, input: &str, source: Source, blocks: Vec<Block>, private: bool) -> EntryId {
+        let at = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as i64;
+        let id = instead.unwrap_or_else(|| self.shared.last_id.fetch_add(1, Ordering::Relaxed) + 1);
+        let entry = Entry { id, at, input: input.into(), source, state: State::Done, blocks };
+        if !private {
+            self.shared.store.save(&entry);
+        }
+        self.shared.send(Event::Entry(Arc::new(entry)));
+        id
+    }
+
     /// Something the launcher itself has to say, such as a mistake in the settings.
     pub fn notice(&self, about: &str, lines: Vec<Line>) -> EntryId {
         let out = self.entry(about, Source::Plugin { id: crate::NAME.into(), why: String::new() });
@@ -487,6 +505,12 @@ impl Engine {
         self.send(Event::Status(Arc::new(all.clone())));
     }
 
+    /// Ask the other parts for something that only one of them has, see `Provider::answer`.
+    pub fn request(&self, what: &str, data: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let one = |p: &Arc<dyn Provider>| guard(|| Ok(p.answer(what, data))).unwrap_or_else(|why| Some(Err(why)));
+        self.providers.iter().find_map(one).unwrap_or_else(|| Err(format!("nobody here has {what}")))
+    }
+
     /// Give a number away under this name, or take it back. All providers hear of it.
     pub fn give(&self, name: &str, value: Option<f32>) {
         let mut all = self.values.lock().unwrap();
@@ -507,7 +531,11 @@ impl Engine {
 
     /// What all providers have between these two times, the earliest first. It may take a moment, so not on the window's thread.
     pub fn due(&self, from: i64, to: i64) -> Vec<crate::Due> {
-        let mut all: Vec<_> = self.providers.iter().flat_map(|p| guard(|| Ok(p.due(from, to))).unwrap_or_default()).collect();
+        let of = |p: &Arc<dyn Provider>| {
+            let all = guard(|| Ok(p.due(from, to))).unwrap_or_default().into_iter();
+            all.map(|due| crate::Due { provider: p.id().into(), ..due }).collect::<Vec<_>>()
+        };
+        let mut all: Vec<_> = self.providers.iter().flat_map(of).collect();
         all.sort_by(|a, b| (a.from, !a.whole_day, a.kind, &a.title).cmp(&(b.from, !b.whole_day, b.kind, &b.title)));
         all
     }
@@ -517,9 +545,17 @@ impl Engine {
         let one = |p: &Arc<dyn Provider>| (p.id().to_string(), folder(p.id()).and_then(|f| guard(|| p.save(&f))));
         self.providers.iter().map(one).collect()
     }
-    /// The way back, for those that `folder` has something of.
-    pub fn restore(&self, folder: impl Fn(&str) -> Option<std::path::PathBuf>) -> Vec<(String, Result<Option<String>, String>)> {
-        let one = |p: &Arc<dyn Provider>| Some((p.id().to_string(), folder(p.id()).map(|f| guard(|| p.restore(&f)))?));
+    /// What one provider would find in its part of a backup. Changes nothing.
+    pub fn look(&self, provider: &str, folder: &std::path::Path) -> Result<Vec<crate::Found>, String> {
+        let provider = self.providers.iter().find(|p| p.id() == provider).ok_or("nobody here knows this part")?;
+        guard(|| provider.look(folder))
+    }
+    /// The way back, for those that `folder` has something of, with the ids of the pieces that the user wants.
+    pub fn restore(
+        &self,
+        folder: impl Fn(&str) -> Option<(std::path::PathBuf, Vec<String>)>,
+    ) -> Vec<(String, Result<Option<String>, String>)> {
+        let one = |p: &Arc<dyn Provider>| Some((p.id().to_string(), folder(p.id()).map(|(f, ids)| guard(|| p.restore_only(&f, &ids)))?));
         self.providers.iter().filter_map(one).collect()
     }
 
