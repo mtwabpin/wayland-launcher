@@ -7,7 +7,7 @@ float sk_saturate(float x){return clamp(x,0.,1.);}
 vec2 sk_saturate(vec2 x){return clamp(x,0.,1.);}
 vec3 sk_saturate(vec3 x){return clamp(x,0.,1.);}
 vec4 sk_saturate(vec4 x){return clamp(x,0.,1.);}
-// @name Rain over a valley
+// @name Valley rain
 // @description Curtains of rain drift through a wooded valley, hiding its ridges and showing them again, over a small house with one lit window. It follows the hour
 // @author Kolahal
 // @version 1.1

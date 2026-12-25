@@ -13,6 +13,11 @@ Choices made while building, one line each with the reason. The big ones (langua
   app it comes from. A value saved under that name is ignored.
 - **The small pictures of the wallpapers are drawn once and come with the launcher**, with the settings each wallpaper starts with, in the
   standard dark theme. Other settings or colours only show in the large preview: so the page is complete at once.
+- **A shader of the user's may have 100,000 words with every call written out:** five times our second largest, and a changed copy of `earth`
+  still fits. The compiler of the graphics driver needs up to about 440 MB for that.
+- **The limit for memory is on a trial process and not on the wallpaper,** because a limit there could end the wallpaper of people who did
+  nothing wrong. What is compiled afterwards is the text that was tried, not the file read again.
+- **A shader that took too much in the trial is tried again after a day,** because the driver may be a new one by then.
 - **Pinned apps are the most used ones** until the user pins some. In the mockup they are fixed.
 - **Descriptions count in the search only from four letters on**, and after names: otherwise "the" finds nearly every command.
 - **Keys are safe from about 20 ms after the launcher key.** Before that the compositor is still starting `launcher toggle`, and no program can catch them.

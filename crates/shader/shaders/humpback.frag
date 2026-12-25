@@ -7,7 +7,7 @@ float sk_saturate(float x){return clamp(x,0.,1.);}
 vec2 sk_saturate(vec2 x){return clamp(x,0.,1.);}
 vec3 sk_saturate(vec3 x){return clamp(x,0.,1.);}
 vec4 sk_saturate(vec4 x){return clamp(x,0.,1.);}
-// @name Humpback and calf
+// @name Humpbacks
 // @description A humpback whale and her calf pass overhead in blue haze, under shafts of light from the surface
 // @author Kolahal
 // @version 1.0

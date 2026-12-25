@@ -21,7 +21,7 @@ pub struct Source {
 pub struct Entry {
     /// What the user types: "rain-valley".
     pub id: String,
-    /// "Rain over a valley"
+    /// "Valley rain"
     pub title: String,
     pub header: Header,
     /// None for the ones built in.

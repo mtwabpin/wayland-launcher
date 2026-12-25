@@ -156,6 +156,7 @@ impl Renderer {
         let header = Header::parse(&source.text);
         let whole = source.builtin && source.text.starts_with("#version");
         let (full, most) = if whole { (offset(&source.text), 0.0) } else { complete(source, &header, small)? };
+        // Both get this text, and nobody reads the file again: it can't be exchanged after it was tried.
         if check::ALWAYS.load(Relaxed) {
             check::check(source)?;
         }
