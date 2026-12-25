@@ -7,11 +7,15 @@ use crate::words::{self, Days};
 use crate::{ID, Inner, Refresh, lock, now_ms, still_locked};
 use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
-use launcher_core::{Block, By, Call, CommandInfo, Engine, Line, Output, Source as From, Tone, paths};
+use launcher_core::{
+    Action, After, Block, By, Call, Choice, CommandInfo, Engine, Icon, Item, Kind, Line, Output, Source as From, Tone, paths,
+};
+use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
+use url::Url;
 
 pub fn infos() -> Vec<CommandInfo> {
     let info = |name: &str, usage: &str, about: &str| CommandInfo { name: name.into(), usage: usage.into(), about: about.into() };
@@ -209,6 +213,9 @@ impl Inner {
             if source.settings && source.host().is_some() {
                 about.push(format!("from {}", launcher_core::settings::FILE));
             }
+            if source.open {
+                about.push("its address is in a file, not in a keyring".into());
+            }
             if source.host().is_some() {
                 let copy = self.copy(&mut lock(&self.state), &source.id);
                 about.push(if copy.fresh > 0 { format!("asked {}", ago(copy.fresh, now_ms())) } else { "never reached".into() });
@@ -246,14 +253,29 @@ impl Inner {
             Given::Web(url) => url,
         };
         // The line with the key goes off the screen, and what follows stands under a line that only has the host.
-        let host = url.domain().unwrap_or_default().to_string();
         out.forget();
-        let out = engine.private_entry(&format!("agenda add {host}"), From::User);
-        let (added, shown) = engine.with_keyring(&*self.sources.secrets, sources::OWNER, press, || self.sources.add(&url));
+        self.add_web(engine, url, press, false);
+        Ok(())
+    }
+
+    /// Enter on "Keep it in this file".
+    pub fn keep(self: &Arc<Self>, number: i64, press: u64) -> Result<After, String> {
+        let engine = self.engine().ok_or("the launcher is about to end")?;
+        let waits = lock(&self.state).pending.take_if(|p| p.0 == number);
+        let (_, url) = waits.ok_or("this address isn't here any more. Give it again with “agenda add”")?;
+        self.add_web(&engine, url, press, true);
+        Ok(After::Stay)
+    }
+
+    /// `in_file`: the user has read that there is no keyring, and wants the address in a file.
+    fn add_web(self: &Arc<Self>, engine: &Arc<Engine>, url: Url, press: u64, in_file: bool) {
+        let out = engine.private_entry(&format!("agenda add {}", url.domain().unwrap_or_default()), From::User);
+        let (added, shown) = engine.with_keyring(&*self.sources.secrets, sources::OWNER, press, || self.sources.add(&url, in_file));
         if shown.is_none() {
             still_locked(engine);
         }
         let result = added.map(|source| {
+            let Some(source) = source else { return self.ask_for_file(url, &out) };
             lock(&self.state).copies.remove(&source.id);
             // If somebody else is asking just now, this one is left for a second round.
             for _ in 0..2 {
@@ -266,7 +288,29 @@ impl Inner {
             out.block(Block::Text(self.added(&source)));
         });
         engine.finish(&out, result);
-        Ok(())
+    }
+
+    /// Nothing is kept yet. The address waits in memory, and neither the log nor the row knows it.
+    fn ask_for_file(&self, url: Url, out: &Output) {
+        let file = paths::short(&self.sources.file());
+        let text = "There is no keyring here, so nothing is saved yet. Whoever has this address can read the calendar. In a file only you can read \
+                    it, but so can every program that you start, and it is in each copy of your home folder";
+        out.block(Block::Text(vec![Line::toned(text, Tone::Warn)]));
+        let number = now_ms();
+        lock(&self.state).pending = Some((number, url));
+        out.block(Block::List(vec![Item {
+            id: "keep".into(),
+            title: "Keep the address in a file".into(),
+            subtitle: file,
+            icon: Icon::Builtin("file".into()),
+            kind: Kind::Command,
+            matched: vec![],
+            score: 0,
+            action: Action::Activate(json!({ "keep": number })),
+            more: vec![],
+            choice: Choice::Careful,
+            provider: ID.into(),
+        }]));
     }
 
     /// A file or a folder goes into the settings, when there is something in it.
@@ -304,11 +348,8 @@ impl Inner {
         let problems = own.iter().flat_map(|c| &c.problems).chain(Some(&copy.problem).filter(|p| !p.is_empty()));
         out.extend(problems.map(|p| Line::toned(&launcher_core::sentence(p), Tone::Warn)));
         if source.open {
-            let file = paths::short(&self.sources.folder.join("sources.json"));
-            out.push(Line::toned(
-                &format!("There is no keyring here, so its address is in {file}. Only you can read that file"),
-                Tone::Warn,
-            ));
+            let file = paths::short(&self.sources.file());
+            out.push(Line::toned(&format!("Its address is in {file}. Only you can read that file"), Tone::Warn));
         }
         out
     }

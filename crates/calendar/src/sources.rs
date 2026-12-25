@@ -175,7 +175,7 @@ impl Sources {
         old.chain(add).map(text).collect()
     }
 
-    fn file(&self) -> PathBuf {
+    pub fn file(&self) -> PathBuf {
         self.folder.join("sources.json")
     }
 
@@ -264,8 +264,9 @@ impl Sources {
         Ok(())
     }
 
-    /// Remember a calendar on the web. With `Source::open`, its address is in our file and not in the keyring.
-    pub fn add(&self, url: &Url) -> Result<Source, String> {
+    /// Remember a calendar on the web, with its address in the keyring. Without a keyring it goes into our file, but only with `in_file`, when the
+    /// user has read that and wants it. None: nothing is kept, and they have to be asked.
+    pub fn add(&self, url: &Url, in_file: bool) -> Result<Option<Source>, String> {
         let mut saved = self.ours()?;
         let (all, _) = self.all();
         if all.len() >= MOST {
@@ -285,7 +286,8 @@ impl Sources {
         let open = match self.secrets.set(OWNER, &id, &address) {
             Ok(()) => None,
             // Only then. Whoever says no to the keyring doesn't want the address in a file instead.
-            Err(why) if no_keyring(&why) => Some(url.as_str().to_string()),
+            Err(why) if no_keyring(&why) && in_file => Some(url.as_str().to_string()),
+            Err(why) if no_keyring(&why) => return Ok(None),
             Err(why) => return Err(why),
         };
         let source = Source { id: id.clone(), place: Place::Web(host.clone()), settings: false, open: open.is_some() };
@@ -294,7 +296,7 @@ impl Sources {
         web::forget(&self.folder, &id);
         saved.push(Saved { id, host, address: open });
         self.write(&saved)?;
-        Ok(source)
+        Ok(Some(source))
     }
 
     /// Forget one that `add` has brought.

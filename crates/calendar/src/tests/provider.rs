@@ -425,9 +425,32 @@ fn a_server_with_problems() {
     let served = reply.clone();
     let (web, _asked) = server(move |_| lock(&served).clone());
     let t = Test::with("problems", Arc::new(NoSecrets), Http::with_server(web), "");
-    let entry = t.run(&format!("agenda add {ADDRESS}"));
-    assert!(entry.text().contains("There is no keyring here"), "{}", entry.text());
+    // The user reads that there is no keyring, before anything is saved.
+    let ask = || {
+        let entry = t.run(&format!("agenda add {ADDRESS}"));
+        assert!(entry.text().contains("There is no keyring here, so nothing is saved yet"), "{}", entry.text());
+        assert!(t.agenda.0.sources.all().0.is_empty() && !t.folder.0.join("state").exists());
+        let Some(Block::List(rows)) = entry.blocks.last() else { panic!("{entry:?}") };
+        rows[0].clone()
+    };
+    let gone = |row: &Item| {
+        t.engine.activate(row, 0, Activation::default());
+        assert!(all(&t.ended().state).contains("isn't here any more"));
+    };
+    // The address isn't kept for longer than the window is open, and a row counts once and only for its own address.
+    let first = ask();
+    t.agenda.closed();
+    gone(&first);
+    let second = ask();
+    gone(&first);
+    assert!(!t.folder.0.join("state").exists());
+    t.engine.activate(&second, 0, Activation::default());
+    let entry = t.ended();
+    assert!(entry.text().starts_with("Added calendar.example with 1 event.") && entry.text().contains("Only you can read"), "{entry:?}");
+    assert!(t.run("agenda calendars").text().contains("its address is in a file"));
     no_secret(&t, true);
+    gone(&second);
+    assert_eq!(t.agenda.0.sources.all().0.len(), 1);
     let whole = calendar(&at("New", 1, 10, ""));
     for (new, said) in [
         (answer("404 Not Found", "", "SECRET"), "calendar.example has no calendar at this address any more"),
@@ -452,6 +475,32 @@ fn a_server_with_problems() {
     *lock(&reply) = answer("200 OK", "", &whole);
     let entry = t.run("agenda update");
     assert!(entry.text().contains("New") && !entry.text().contains("Old news") && !entry.text().contains("example"), "{}", entry.text());
+}
+
+/// Nanoseconds that all threads of this process have worked.
+fn worked() -> u64 {
+    let threads = std::fs::read_dir("/proc/self/task").unwrap().flatten();
+    let of = |t: std::fs::DirEntry| std::fs::read_to_string(t.path().join("schedstat")).ok()?.split(' ').next()?.parse::<u64>().ok();
+    threads.filter_map(of).sum()
+}
+
+/// With one calendar from the web, after its page was open: alone, with --ignored --nocapture.
+#[test]
+#[ignore = "takes ten seconds and only prints a number"]
+fn what_it_costs_while_hidden() {
+    let (web, asked) = server(|_| answer("200 OK", "", &calendar(&at("Soon", 0, 23, "RRULE:FREQ=HOURLY"))));
+    let t = Test::with("hidden", Arc::new(InMemory::default()), Http::with_server(web), "");
+    t.run(&format!("agenda add {ADDRESS}"));
+    asked.recv().unwrap();
+    t.engine.opened();
+    t.engine.submit("agenda page");
+    t.page();
+    t.engine.closed();
+    std::thread::sleep(Duration::from_secs(2));
+    let before = worked();
+    std::thread::sleep(Duration::from_secs(10));
+    println!("{:.3} ms in 10 s, with this test itself", (worked() - before) as f64 / 1e6);
+    assert!(asked.try_recv().is_err() && lock(&t.agenda.0.shelf).is_none());
 }
 
 /// A keyring that is locked, and a user who opens it when asked, or doesn't.

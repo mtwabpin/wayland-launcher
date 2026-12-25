@@ -20,7 +20,6 @@ mod zone;
 
 use jiff::tz::TimeZone;
 use launcher_core::config::Config;
-use launcher_core::secrets::NoSecrets;
 use launcher_core::{
     Action, Activation, After, Alarm, Call, CommandInfo, Due, DueKind, Engine, Event, Item, Output, PageEvent, Provider, Query, Secrets,
     complain, lock, paths,
@@ -70,6 +69,8 @@ struct State {
     page: Option<page::Open>,
     /// Of the event that has a page of its own.
     links: Vec<String>,
+    /// An address that waits for the user, because there is no keyring, and the number of the question. Gone when the window closes.
+    pending: Option<(i64, url::Url)>,
 }
 
 /// Which calendars from the web are asked for.
@@ -83,14 +84,8 @@ enum Refresh {
     One(String),
 }
 
-impl Default for Agenda {
-    /// Without a keyring.
-    fn default() -> Agenda {
-        Agenda::new(Arc::new(NoSecrets))
-    }
-}
-
 impl Agenda {
+    /// There is no `Default`: whoever forgets the keyring would send the addresses into a file.
     pub fn new(secrets: Arc<dyn Secrets>) -> Agenda {
         Agenda::with(paths::state().join("calendar"), secrets, Http::default())
     }
@@ -340,6 +335,9 @@ impl Provider for Agenda {
 
     fn activate(&self, data: &Value, activation: &Activation) -> Result<After, String> {
         let _hold = self.0.hold();
+        if let Some(number) = data["keep"].as_i64() {
+            return self.0.keep(number, activation.press);
+        }
         self.0.open_event(data, activation)
     }
 
@@ -350,6 +348,7 @@ impl Provider for Agenda {
     fn closed(&self) {
         // The next time they are read again. Only what comes next stays.
         self.0.tidy();
+        lock(&self.0.state).pending = None;
         if let Some(alarm) = self.0.alarm.get() {
             sources::told(alarm.set(None));
         }

@@ -6,7 +6,7 @@ use crate::rule::{Fuel, Rule};
 use jiff::ZonedDateTime;
 use jiff::civil::DateTime;
 use launcher_core::page::{Body, Card};
-use launcher_core::secrets::InMemory;
+use launcher_core::secrets::{InMemory, NoSecrets};
 use launcher_core::store::{Memory, Store};
 use launcher_core::{Block, Commands, Entry, Page, Settings, State as Phase};
 use std::io::{BufRead, BufReader, Read, Write};
