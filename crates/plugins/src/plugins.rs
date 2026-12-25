@@ -32,6 +32,8 @@ pub struct Options {
     /// The program that runs plugins.
     pub worker: PathBuf,
     pub http: Http,
+    /// For the keys that a plugin needs. It gets only its own.
+    pub secrets: Arc<dyn launcher_core::Secrets>,
     /// How long a command may work.
     pub work: Duration,
 }
@@ -50,6 +52,7 @@ impl Default for Options {
             shipped: here.parent().and_then(Path::parent).map(|p| p.join("share").join(NAME).join("plugins")).filter(|p| p.is_dir()),
             worker: here.with_file_name(format!("{NAME}-worker")),
             http: Http::default(),
+            secrets: Arc::new(launcher_core::secrets::NoSecrets),
             work: Duration::from_secs(5),
         }
     }

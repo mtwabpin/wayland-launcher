@@ -96,6 +96,7 @@ pub fn value(input: &Input) -> Value {
             (Some(rest), Ok(home)) => format!("{home}/{rest}").into(),
             _ => path.trim().into(),
         },
+        Input::Secret { .. } => Value::Null,
     }
 }
 

@@ -339,7 +339,6 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn plugins_are_apart_and_limited() {

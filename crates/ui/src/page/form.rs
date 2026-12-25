@@ -39,6 +39,8 @@ impl Panel {
                 return row.on_click(click(|s, c, f| s.activate(Stop::Field(c, f)), cx)).into_any_element();
             }
             Input::Text { .. } => self.page_text(open, stop, &look),
+            // Until the window has a field that shows dots, nothing can be typed here.
+            Input::Secret { .. } => div().text_color(look.dim).child("This can't be typed here yet").into_any_element(),
             Input::Folder(_) | Input::File(_) => {
                 let choose =
                     div().id(SharedString::from(format!("{stop:?} choose"))).flex().flex_none().items_center().h(px(44.)).px(px(16.));

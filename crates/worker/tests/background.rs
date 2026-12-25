@@ -287,7 +287,16 @@ fn a_timer_that_crashes_the_launchers_part() {
     let lua = "timer('fetch', function() log('x') end)";
     write(&home.join("plugins/clock"), "clock", "[[timer]]\nname = 'fetch'\nevery = '30m'\n", &[("main.lua", lua)]);
     let (http, work) = (Http::default(), Duration::from_secs(5));
-    let options = Options { folder: home.join("plugins"), shipped: None, database: None, own: vec![], worker: worker(), http, work };
+    let options = Options {
+        folder: home.join("plugins"),
+        shipped: None,
+        database: None,
+        own: vec![],
+        worker: worker(),
+        http,
+        work,
+        ..Options::default()
+    };
     let plugins = Arc::new(Plugins::of(User::new(|_| None, dir.join("etc")), options).unwrap());
     let log = Arc::new(Cracked::default());
     let (engine, _events) = Engine::new(Config::default(), log.clone(), vec![plugins]);

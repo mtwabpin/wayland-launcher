@@ -68,6 +68,23 @@ pub trait Provider: Send + Sync + 'static {
     /// The window has hidden itself. Runs beside `opened`, so ask `Engine::visible` what is true now.
     fn closed(&self) {}
 
+    /// What it has between these two times, in milliseconds since 1970, for `agenda`. On a thread that may wait, but not for the internet.
+    fn due(&self, _from: i64, _to: i64) -> Vec<crate::Due> {
+        vec![]
+    }
+    /// Put what the user would miss into this empty folder, which becomes a part of the backup. The text says what is left out and why, for
+    /// the user to read: "The keys for your codes stay in the keyring". Never write a secret there. A database is copied with `VACUUM INTO`.
+    fn save(&self, _folder: &std::path::Path) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    /// Bring back what `save` wrote, perhaps by an older version, or changed by somebody: believe nothing in it. Either all of it or nothing. The
+    /// text says what came back: "12 reminders". What isn't restored: permissions of plugins, and anything that switches on by itself.
+    fn restore(&self, _folder: &std::path::Path) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    /// The numbers that others give away, by name, after each change: "weather.rain" = 0.4. A shader can follow them. Must be quick.
+    fn values(&self, _values: &std::collections::BTreeMap<String, f32>) {}
+
     /// The user did something on a page of this provider. Whoever opens another page as the answer needs the `Activation` for it.
     fn page_event(&self, _page: u64, _event: crate::PageEvent, _activation: &Activation) {}
 }

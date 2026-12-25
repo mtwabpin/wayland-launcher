@@ -670,3 +670,74 @@ fn text_is_cleaned() {
     }
     assert_eq!(Line::plain("👨\u{200d}\u{200d}👩\u{200c}👧 می\u{200c}").text(), "👨\u{200d}👩👧 می", "one joiner is enough");
 }
+
+/// Two that know about times, and one of them crashes when it is asked for a backup.
+struct Dated(&'static str, Mutex<Vec<BTreeMap<String, f32>>>);
+impl Provider for Dated {
+    fn id(&self) -> &str {
+        self.0
+    }
+    fn due(&self, from: i64, _to: i64) -> Vec<crate::Due> {
+        let one = |title: &str, at, whole_day| crate::Due {
+            id: title.into(),
+            title: title.into(),
+            kind: crate::DueKind::Event,
+            from: from + at,
+            to: None,
+            whole_day,
+            note: String::new(),
+            source: self.0.into(),
+            action: None,
+        };
+        if self.0 == "a" { vec![one("late", 9, false), one("early", 0, false)] } else { vec![one("all day", 0, true)] }
+    }
+    fn save(&self, folder: &std::path::Path) -> Result<Option<String>, String> {
+        assert!(self.0 == "a", "on purpose");
+        std::fs::write(folder.join("data"), "1").map_err(|e| e.to_string())?;
+        Ok(Some("the keys stay here".into()))
+    }
+    fn restore(&self, folder: &std::path::Path) -> Result<Option<String>, String> {
+        std::fs::read_to_string(folder.join("data")).map(Some).map_err(|e| e.to_string())
+    }
+    fn values(&self, values: &BTreeMap<String, f32>) {
+        self.1.lock().unwrap().push(values.clone());
+    }
+}
+
+#[test]
+fn what_all_providers_share() {
+    let (a, b) = (Arc::new(Dated("a", Mutex::default())), Arc::new(Dated("b", Mutex::default())));
+    let (engine, rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![a.clone(), b]);
+    let titles: Vec<_> = engine.due(100, 200).into_iter().map(|d| d.title).collect();
+    assert_eq!(titles, ["all day", "early", "late"]);
+
+    // Lines above the log: only a change is told.
+    let line = |text: &str| Some((Line::plain(text), None));
+    let told = |rx: &async_channel::Receiver<Event>| match rx.try_recv() {
+        Ok(Event::Status(all)) => Some(all.iter().map(|s| format!("{}: {}", s.id, s.line.text())).collect::<Vec<_>>().join(", ")),
+        _ => None,
+    };
+    engine.status("plugins", "rain", line("dry"));
+    engine.status("plugins", "todo", line("2 open"));
+    engine.status("plugins", "rain", line("wet"));
+    engine.status("plugins", "rain", line("wet"));
+    engine.status("plugins", "rain", None);
+    engine.status("plugins", "rain", None);
+    let all: Vec<_> = std::iter::from_fn(|| told(&rx)).collect();
+    assert_eq!(all, ["rain: dry", "rain: dry, todo: 2 open", "rain: wet, todo: 2 open", "todo: 2 open"]);
+
+    // Numbers for shaders.
+    [Some(0.5), Some(0.5), Some(0.7), None, None].into_iter().for_each(|v| engine.give("rain", v));
+    let heard: Vec<_> = a.1.lock().unwrap().iter().map(|v| v.get("rain").copied()).collect();
+    assert_eq!(heard, [Some(0.5), Some(0.7), None]);
+
+    // A backup: one that crashes doesn't stop the others.
+    let place = std::env::temp_dir().join(format!("launcher-save-{}", std::process::id()));
+    let folder = |id: &str| std::fs::create_dir_all(place.join(id)).map(|_| place.join(id)).map_err(|e| e.to_string());
+    let saved = engine.save(folder);
+    assert_eq!(saved[0], ("a".into(), Ok(Some("the keys stay here".into()))));
+    assert!(saved[1].1.is_err());
+    let back = engine.restore(|id| Some(place.join(id)).filter(|f| f.join("data").exists()));
+    assert_eq!(back, [("a".into(), Ok(Some("1".into())))]);
+    std::fs::remove_dir_all(&place).unwrap();
+}

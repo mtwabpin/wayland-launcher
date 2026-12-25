@@ -121,7 +121,10 @@ pub fn event(panel: &Entity<Panel>, event: Event, cx: &mut App) {
             }
             return show(panel, text, cx);
         }
-        Event::Notify { .. } | Event::Open { .. } => return launcher_assembly::outside(&event),
+        Event::Notify { .. } | Event::Open { .. } => {
+            let engine = panel.read(cx).engine.clone();
+            return launcher_assembly::outside(&event, &engine);
+        }
         _ => {}
     }
     let handle = panel.read(cx).window.as_ref().map(|w| w.handle);
@@ -742,6 +745,7 @@ pub fn author(source: &Source) -> Option<String> {
     match source {
         Source::User => None,
         Source::Timer => Some("timer".into()),
+        Source::App { name, .. } => Some(name.clone()),
         Source::Plugin { id, why } if why.is_empty() => Some(id.clone()),
         Source::Plugin { id, why } => Some(format!("{id}, {why}")),
     }

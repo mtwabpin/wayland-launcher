@@ -20,6 +20,12 @@ launcher-desktop = { path = "crates/desktop" }
 launcher-files = { path = "crates/files" }
 launcher-assembly = { path = "crates/assembly" }
 launcher-http = { path = "crates/http" }
+launcher-calendar = { path = "crates/calendar" }
+launcher-backup = { path = "crates/backup" }
+launcher-secrets = { path = "crates/secrets" }
+launcher-codes = { path = "crates/codes" }
+launcher-assistant = { path = "crates/assistant" }
+launcher-system = { path = "crates/system" }
 async-channel = "=2.5.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

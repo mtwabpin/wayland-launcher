@@ -201,7 +201,7 @@ fn the_same_in_both_languages() {
                 && has(&Event::Copy("text[31m".into()))
         );
         let name = if lang == "lua" { "Lua" } else { "Js" };
-        assert!(has(&Event::Notify { title: format!("{name}: Rain"), text: "at 14:00".into() }));
+        assert!(has(&Event::Notify { title: format!("{name}: Rain"), text: "at 14:00".into(), buttons: vec![] }));
     }
     assert_eq!(std::fs::read_to_string(l.dir.join("secret.txt")).unwrap(), "planted");
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));

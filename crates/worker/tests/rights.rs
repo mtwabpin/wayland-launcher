@@ -487,6 +487,7 @@ fn a_manifest_that_is_no_small_file() {
             own: vec![home],
             worker: worker(),
             http: Http::default(),
+            secrets: Arc::new(launcher_core::secrets::InMemory::default()),
             work: Duration::from_secs(5),
         };
         let (tx, rx) = std::sync::mpsc::channel();

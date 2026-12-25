@@ -25,6 +25,11 @@ pub enum Source {
         why: String,
     },
     Timer,
+    /// A notification of an app: its id, and its name as the user knows it.
+    App {
+        id: String,
+        name: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

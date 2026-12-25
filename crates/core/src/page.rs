@@ -25,6 +25,9 @@ pub struct Page {
     /// `Activation::press` of the command, the result or the event that this page answers. Only the answer to the last thing the user did
     /// gets the keyboard by itself. 0 for a page that nobody asked for just now. Set by the launcher and never by a plugin.
     pub press: u64,
+    /// Every key goes to the page as `PageEvent::Key`, also letters and arrows: for games and other screens made of characters. Only Escape, and
+    /// what opens the launcher, still belong to the launcher.
+    pub all_keys: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -137,6 +140,9 @@ pub enum Input {
     Slider { value: f32, min: f32, max: f32, step: f32 },
     Folder(String),
     File(String),
+    /// For a password or a key. What is typed is shown as dots. It comes only with `Submit`, never with `Change`, and it is gone from the window
+    /// then. `set`: there is one already, which is never sent to the window.
+    Secret { set: bool },
 }
 
 /// What the user does on a page.

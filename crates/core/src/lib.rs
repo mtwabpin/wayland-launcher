@@ -1,9 +1,11 @@
 //! Everything the parts of the launcher share: the types they exchange, the engine that connects them, and the messages between processes.
 //! No GPUI, no Wayland. Almost every other crate builds on this one, so a change to an interface here is felt everywhere.
 #![deny(clippy::print_stderr)] // Use `complain`.
+pub mod alarm;
 pub mod commands;
 pub mod config;
 pub mod database;
+pub mod due;
 pub mod engine;
 pub mod entry;
 pub mod ipc;
@@ -14,6 +16,7 @@ mod parse;
 pub mod paths;
 pub mod provider;
 mod running;
+pub mod secrets;
 pub mod server;
 pub mod settings;
 pub mod store;
@@ -23,13 +26,16 @@ pub mod theme;
 mod turn;
 pub mod watch;
 
+pub use alarm::Alarm;
 pub use commands::Commands;
 pub use database::Database;
-pub use engine::{Engine, Event};
+pub use due::{Due, DueKind};
+pub use engine::{Engine, Event, Status};
 pub use entry::{Block, Entry, EntryId, Line, Source, Span, State, Tone};
 pub use item::{Action, Choice, Icon, Item, Kind};
 pub use page::{Page, PageEvent};
 pub use provider::{Activation, After, Call, CommandInfo, Output, Provider, Query};
+pub use secrets::{Secret, Secrets};
 pub use settings::Settings;
 pub use store::Store;
 

@@ -9,7 +9,9 @@ publish.workspace = true
 [dependencies]
 async-channel.workspace = true
 nucleo-matcher = { version = "=0.3.1", default-features = false, features = ["unicode-normalization", "unicode-casefold"] }
-rustix.workspace = true
+rustix = { workspace = true, features = ["time"] }
+# Wipes secrets from memory. The version and features that rustls and GPUI have.
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true

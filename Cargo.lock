@@ -3165,12 +3165,39 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "launcher-apps",
+ "launcher-assistant",
+ "launcher-backup",
+ "launcher-calendar",
+ "launcher-codes",
  "launcher-core",
  "launcher-desktop",
  "launcher-files",
  "launcher-plugins",
+ "launcher-secrets",
  "launcher-shader",
+ "launcher-system",
  "launcher-tools",
+]
+
+[[package]]
+name = "launcher-assistant"
+version = "0.1.0"
+dependencies = [
+ "launcher-core",
+]
+
+[[package]]
+name = "launcher-backup"
+version = "0.1.0"
+dependencies = [
+ "launcher-core",
+]
+
+[[package]]
+name = "launcher-calendar"
+version = "0.1.0"
+dependencies = [
+ "launcher-core",
 ]
 
 [[package]]
@@ -3180,6 +3207,13 @@ dependencies = [
  "launcher-core",
  "libc",
  "rustix",
+]
+
+[[package]]
+name = "launcher-codes"
+version = "0.1.0"
+dependencies = [
+ "launcher-core",
 ]
 
 [[package]]
@@ -3193,6 +3227,7 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 1.2.3+spec-1.1.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -3254,6 +3289,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "launcher-secrets"
+version = "0.1.0"
+dependencies = [
+ "launcher-core",
+]
+
+[[package]]
 name = "launcher-shader"
 version = "0.1.0"
 dependencies = [
@@ -3267,6 +3309,13 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "launcher-system"
+version = "0.1.0"
+dependencies = [
+ "launcher-core",
 ]
 
 [[package]]

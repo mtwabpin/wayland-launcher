@@ -3,8 +3,8 @@
 use launcher_core::{Commands, Database, Engine, Event, Line, Provider, Tone, paths, server};
 use std::sync::Arc;
 
-/// Things the window can't do itself: `Event::Notify` and `Event::Open`.
-pub fn outside(event: &Event) {
+/// Things the window can't do itself: `Event::Notify` and `Event::Open`. A button on a notification runs a line of the engine.
+pub fn outside(event: &Event, _engine: &Arc<Engine>) {
     match event {
         Event::Open { url, activation } => {
             // Finding the browser reads files, so it must not hold up the window.
@@ -18,7 +18,7 @@ pub fn outside(event: &Event) {
                 launcher_core::complain(e);
             }
         }
-        Event::Notify { title, text } => launcher_desktop::notify(title, text),
+        Event::Notify { title, text, .. } => launcher_desktop::notify(title, text),
         _ => {}
     }
 }
@@ -48,9 +48,16 @@ pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::
     providers.extend(launcher_desktop::providers(Box::new(move |id| apps.of_window(id))));
     providers.push(Arc::new(launcher_files::Files::default()));
     providers.push(Arc::new(launcher_shader::Shaders::default()));
+    let secrets = launcher_secrets::keyring();
+    providers.push(Arc::new(launcher_calendar::Agenda::default()));
+    providers.push(Arc::new(launcher_backup::Backup::default()));
+    providers.push(Arc::new(launcher_codes::Codes::new(secrets.clone())));
+    providers.push(Arc::new(launcher_assistant::Assistant::new(secrets.clone())));
+    providers.push(Arc::new(launcher_system::System::default()));
     // Last, so that no plugin can take the name of a command of our own.
     // With `plugins = false` it reads and starts nothing, until the setting changes.
-    let plugins = launcher_plugins::Plugins::new(launcher_plugins::Options::default()).map(|p| providers.push(Arc::new(p)));
+    let plugins =
+        launcher_plugins::Plugins::new(launcher_plugins::Options { secrets, ..Default::default() }).map(|p| providers.push(Arc::new(p)));
     if plugins.is_err() {
         providers.push(Arc::new(launcher_plugins::Off));
     }

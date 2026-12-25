@@ -85,6 +85,7 @@ impl Launcher {
             database: Some(home.join("plugins.sqlite")),
             own: vec![home],
             worker,
+            secrets: Arc::new(launcher_core::secrets::InMemory::default()),
             http,
             work,
         };

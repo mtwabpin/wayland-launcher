@@ -337,7 +337,7 @@ impl Timers {
             engine.finish(&out, Ok(()));
         }
         let text = if p.saved.what == What::Reminder { details } else { format!("Time is up: {details}") };
-        engine.send(Event::Notify { title, text });
+        engine.send(Event::Notify { title, text, buttons: vec![] });
     }
 
     // ---------- commands ----------

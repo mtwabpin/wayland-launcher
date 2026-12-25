@@ -53,10 +53,24 @@ pub enum Event {
     /// Replace one card of an open page, so that focus and scrolling stay.
     Card { provider: String, page: u64, card: Card },
     ClosePage { provider: String, page: u64 },
+    /// All lines that stay above the log, in their order.
+    Status(Arc<Vec<Status>>),
     /// A desktop notification, and an http(s) address for the browser. The window hands both to `launcher_assembly::outside`.
-    Notify { title: String, text: String },
+    /// `buttons` are what is written on each, and the line that it runs: ("In 10 minutes", "remind 10m tea").
+    Notify { title: String, text: String, buttons: Vec<(String, String)> },
     Open { url: String, activation: Activation },
     Quit,
+}
+
+/// A line above the log that stays until it is taken back: what a plugin says with `status`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Status {
+    pub provider: String,
+    /// Whose it is, among those of the provider: the id of a plugin.
+    pub id: String,
+    pub line: Line,
+    /// What Enter or a click does.
+    pub action: Option<Action>,
 }
 
 pub struct Engine {
@@ -74,6 +88,8 @@ pub struct Engine {
     turn: Mutex<Turn>,
     on_reload: Mutex<Option<Arc<Reload>>>,
     at_end: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+    status: Mutex<Vec<Status>>,
+    values: Mutex<BTreeMap<String, f32>>,
 }
 
 type Reload = dyn Fn() -> Result<(), String> + Send + Sync;
@@ -200,6 +216,8 @@ impl Engine {
             turn: Mutex::default(),
             on_reload: Mutex::default(),
             at_end: Mutex::default(),
+            status: Mutex::default(),
+            values: Mutex::default(),
             providers,
         });
         let me = Arc::downgrade(&engine);
@@ -448,6 +466,61 @@ impl Engine {
     /// typed since, and once for each press.
     pub fn takes(&self, press: u64) -> bool {
         self.turn.lock().unwrap().takes(press, Instant::now())
+    }
+
+    /// Show this line above the log, or change it. None takes it away.
+    pub fn status(&self, provider: &str, id: &str, line: Option<(Line, Option<Action>)>) {
+        let mut all = self.status.lock().unwrap();
+        let at = all.iter().position(|s| s.provider == provider && s.id == id);
+        match (at, line) {
+            (None, None) => return,
+            (Some(at), None) => drop(all.remove(at)),
+            (at, Some((line, action))) => {
+                let new = Status { provider: provider.into(), id: id.into(), line, action };
+                match at {
+                    Some(at) if all[at] == new => return,
+                    Some(at) => all[at] = new,
+                    None => all.push(new),
+                }
+            }
+        }
+        self.send(Event::Status(Arc::new(all.clone())));
+    }
+
+    /// Give a number away under this name, or take it back. All providers hear of it.
+    pub fn give(&self, name: &str, value: Option<f32>) {
+        let mut all = self.values.lock().unwrap();
+        let before = match value {
+            Some(value) => all.insert(name.into(), value),
+            None => all.remove(name),
+        };
+        if before != value {
+            // Still locked, so that nobody hears of an older state last.
+            for p in &self.providers {
+                let _ = guard(|| {
+                    p.values(&all);
+                    Ok(())
+                });
+            }
+        }
+    }
+
+    /// What all providers have between these two times, the earliest first. It may take a moment, so not on the window's thread.
+    pub fn due(&self, from: i64, to: i64) -> Vec<crate::Due> {
+        let mut all: Vec<_> = self.providers.iter().flat_map(|p| guard(|| Ok(p.due(from, to))).unwrap_or_default()).collect();
+        all.sort_by(|a, b| (a.from, !a.whole_day, a.kind, &a.title).cmp(&(b.from, !b.whole_day, b.kind, &b.title)));
+        all
+    }
+
+    /// Everybody's part of a backup. `folder` makes an empty folder for a provider, by its id.
+    pub fn save(&self, folder: impl Fn(&str) -> Result<std::path::PathBuf, String>) -> Vec<(String, Result<Option<String>, String>)> {
+        let one = |p: &Arc<dyn Provider>| (p.id().to_string(), folder(p.id()).and_then(|f| guard(|| p.save(&f))));
+        self.providers.iter().map(one).collect()
+    }
+    /// The way back, for those that `folder` has something of.
+    pub fn restore(&self, folder: impl Fn(&str) -> Option<std::path::PathBuf>) -> Vec<(String, Result<Option<String>, String>)> {
+        let one = |p: &Arc<dyn Provider>| Some((p.id().to_string(), folder(p.id()).map(|f| guard(|| p.restore(&f)))?));
+        self.providers.iter().filter_map(one).collect()
     }
 
     pub fn page(&self, provider: &str, page: Page) {
