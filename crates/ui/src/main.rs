@@ -240,8 +240,8 @@ fn on_time(events: async_channel::Receiver<Event>, engine: Arc<Engine>, wanted: 
             }
             let (event, change) = wanted::decide(event, &wanted, &engine);
             if let Event::Quit = event {
-                // Also when the window hangs.
-                std::thread::spawn(|| {
+                // Also when the window hangs. If there is no room for this thread, the event still goes on, and a window that works ends.
+                let _ = std::thread::Builder::new().spawn(|| {
                     std::thread::sleep(Duration::from_secs(10));
                     leave(1)
                 });
@@ -279,5 +279,37 @@ pub fn trace(what: &str) {
         };
         let used = used.tv_sec as f64 * 1000. + used.tv_nsec as f64 / 1e6;
         let _ = writeln!(std::io::stderr(), "{:10.2} {used:8.2} {what}", now as f64 / 1000.);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use launcher_core::{Engine, Event, store::Memory};
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    use std::process::Command;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// Runs itself again as a process of its own, because it changes a limit.
+    #[test]
+    fn quitting_without_room_for_a_thread() {
+        if std::env::var_os("ALONE").is_none() {
+            let mut me = Command::new(std::env::current_exe().unwrap());
+            let out = me.args(["tests::quitting_without_room_for_a_thread", "--exact", "--nocapture"]).env("ALONE", "1").output().unwrap();
+            let said = [out.stdout, out.stderr].map(|s| String::from_utf8_lossy(&s).into_owned()).concat();
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let (engine, _reports) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
+        let (send, reports) = async_channel::unbounded();
+        let events = super::on_time(reports, engine, Arc::default(), None, super::Icons::new().0);
+        setrlimit(Resource::Nproc, Rlimit { current: Some(1), ..getrlimit(Resource::Nproc) }).unwrap();
+        assert!(std::thread::Builder::new().spawn(|| ()).is_err(), "the test itself doesn't work here");
+        send.send_blocking(Event::Quit).unwrap();
+        let start = Instant::now();
+        while !matches!(events.now(), Some(Event::Quit)) {
+            assert!(start.elapsed() < Duration::from_secs(5), "the window never hears that it shall end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
