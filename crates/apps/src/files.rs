@@ -2,13 +2,15 @@
 use crate::desktop::{self, Session, data_dirs};
 use crate::env::Env;
 use crate::exec::Opens;
-use crate::kinds::{FOLDER, Kinds};
+use crate::kinds::{FOLDER, Kinds, TEXT, is_program, is_text};
 use crate::{exec, explain, scope, start, start_app, url};
 use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-/// Opens a file or a folder with the default app for its kind. It is never run itself, whatever it is. `terminal` is the setting, for apps that
-/// need one. The error is a sentence for the user.
+/// Opens a file or a folder with the default app for its kind. A program is never started, not even through an app that would
+/// run it, such as Wine or Java: one that is text is shown in an editor, and any other isn't opened. `terminal` is the setting, for apps that need
+/// one. The error is a sentence for the user.
 pub fn open_file(path: &Path, terminal: &[String], token: Option<&str>) -> Result<(), String> {
     open(&Env::current(), path, terminal, token)
 }
@@ -31,7 +33,18 @@ fn open(env: &Env, path: &Path, terminal: &[String], token: Option<&str>) -> Res
     };
     let apps = desktop::load(&desktop::find(&data_dirs(env)), &Session::new(env));
     let defaults = url::defaults(env);
-    let app = kinds.family(&kind).iter().find_map(|kind| url::choose(&defaults, &apps, kind));
+    let mut family = kinds.family(&kind);
+    let program = what.is_file() && is_program(path, &family, what.permissions().mode() & 0o111 != 0);
+    if program {
+        if !is_text(path, &family) {
+            return Err("it is a program, and a search never starts one. The right arrow key on it offers “Show in its folder”. To run it, type $ and its path".into());
+        }
+        if !family.iter().any(|k| k == TEXT) {
+            family.push(TEXT.into());
+        }
+    }
+    // An app for this kind alone may be the one that runs it. One that opens any text is an editor.
+    let app = family.iter().find_map(|kind| url::choose(&defaults, &apps, kind, |app| !program || kind == TEXT || app.types.iter().any(|t| t == TEXT)));
     let app = app.ok_or_else(|| format!("no app is installed for this kind of file ({kind})"))?;
     let address = url::file_address(path);
     let opens = Opens::File(&address, path.to_str());
@@ -65,7 +78,7 @@ mod tests {
         let t = Folder::new(name);
         let sh = fs::canonicalize("/bin/sh").unwrap().display().to_string();
         let mv = exec::find("mv", &Env::current().dirs("PATH", "")).unwrap().display().to_string();
-        for program in ["editor", "viewer", "manager", "foot", "myshell"] {
+        for program in ["editor", "viewer", "manager", "runner", "foot", "myshell"] {
             let out = t.path("out").display().to_string();
             t.script(&format!("bin/{program}"), &format!("#!{sh}\n{{ echo {program}; pwd -P; printf '%s\\n' \"$@\"; }} > '{out}.tmp'\n{mv} '{out}.tmp' '{out}'\n"));
         }
@@ -125,6 +138,57 @@ mod tests {
         t.file("config/mimeapps.list", "[Default Applications]\nimage/png=editor.desktop\n");
         open(&env, &t.path("files/a b.png"), &[], None).unwrap();
         assert_eq!(said(&t)[0], b"editor");
+    }
+
+    /// Not by the launcher, and not by an app that would do it, even if that is the default for this kind.
+    #[test]
+    fn programs_are_never_started() {
+        let (t, env) = place("programs");
+        let kinds = [
+            ("*.sh", "application/x-shellscript"), ("*.py", "text/x-python"), ("*.desktop", "application/x-desktop"), ("*.jar", "application/java-archive"), ("*.exe", "application/x-msdownload"),
+            ("*.AppImage", "application/vnd.appimage"), ("*.lnk", "application/x-ms-shortcut"), ("*.msp", "application/x-wine-extension-msp"), ("", "application/octet-stream"),
+        ];
+        t.file("data/mime/globs2", &kinds.map(|(pattern, kind)| format!("50:{kind}:{pattern}\n")).concat());
+        t.file("data/mime/subclasses", "text/x-python application/x-executable\napplication/x-shellscript application/x-executable\napplication/vnd.appimage application/x-executable\n");
+        let types = kinds.map(|k| k.1).join(";");
+        t.file("data/applications/runner.desktop", &format!("[Desktop Entry]\nName=runner\nExec=runner %f\nMimeType={types}\n"));
+        t.file("config/mimeapps.list", &format!("[Default Applications]\n{}", kinds.map(|k| format!("{}=runner.desktop\n", k.1)).concat()));
+        let run = t.path("ran").display().to_string();
+        for name in ["evil.sh", "evil.py", "evil", "evil.desktop", "evil.run"] {
+            let path = t.script(&format!("files/{name}"), &format!("#!/bin/sh\necho > '{run}'\n"));
+            open(&env, &path, &[], None).unwrap();
+            assert_eq!(said(&t)[0], b"editor", "{name}");
+        }
+        for name in ["evil.jar", "evil.exe", "evil.EXE", "evil.AppImage", "evil.lnk", "evil.msp", "marked", "unmarked", "windows"] {
+            let path = t.script(&format!("files/{name}"), "");
+            let start: &[u8] = match name {
+                "marked" => b"\0\x01",
+                "windows" => b"MZ\0",
+                _ => b"\x7fELF\0",
+            };
+            fs::write(&path, start).unwrap();
+            if name != "marked" {
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            assert!(open(&env, &path, &[], None).unwrap_err().contains("it is a program"), "{name}");
+        }
+        // Not a program, so its default app has it, whatever that does with it.
+        let path = t.file("files/data", "");
+        fs::write(&path, b"\0\x01").unwrap();
+        open(&env, &path, &[], None).unwrap();
+        assert_eq!(said(&t)[0], b"runner");
+        // Folders open as before, whatever their name, and so do documents. On some disks every file may be run.
+        t.file("data/mime/globs2", "50:image/png:*.png\n50:application/pdf:*.pdf\n");
+        fs::create_dir(t.path("files/Setup.exe")).unwrap();
+        for (path, app) in [
+            (t.path("files/Setup.exe"), "manager"), (t.path("files"), "manager"), (t.script("files/photo.png", "x"), "viewer"), (t.script("files/a.exe.pdf", "MZ"), "viewer"),
+            (t.file("files/letter.pdf", "x"), "viewer"), (t.file("files/notes", "x"), "editor"),
+        ] {
+            open(&env, &path, &[], None).unwrap();
+            assert_eq!(said(&t)[0], app.as_bytes(), "{}", path.display());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!t.path("ran").exists() && !t.path("out").exists());
     }
 
     #[test]

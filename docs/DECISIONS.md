@@ -27,7 +27,8 @@ Choices made while building, one line each with the reason. The big ones (langua
   folder itself may be a link.
 - **The usual folders are left out when they are on a network or on a disk that comes and goes**, because nobody asked for those: `find` alone says so.
   A folder that is written down in the settings may be anywhere.
-- **Opening a file never runs it.** A script or a `.desktop` file goes to the app for its kind, mostly an editor.
+- **Opening a file never starts a program**, also not through an app that would run it (Wine, Java, a terminal). Scripts and `.desktop` files open in an
+  editor; AppImages, `.exe` and `.jar` files don't open at all, only their folder does. So a name that somebody sent can't start anything with one Enter.
 - **The confirmation of `logout` warns about unsaved work**: ending the session through logind works with every compositor, but programs can't ask.
 - **Only the centred panel** for now. The side and full-screen styles of the mockup stay possible later, as the plan says.
 - **The settings of a wallpaper say what one sees:** koi has 0 to 3 fish near the surface. Before, it was minutes of rest (`rest`), a leftover from the
