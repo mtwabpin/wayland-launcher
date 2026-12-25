@@ -4,6 +4,7 @@ mod chart;
 mod fit;
 mod form;
 mod graphic;
+mod grid;
 mod picture;
 mod shader;
 mod state;
@@ -48,6 +49,8 @@ pub struct Open {
 /// A text field of the Kit. It belongs to one window, so there are new ones each time the launcher is shown.
 struct Text {
     input: Field,
+    /// It shows dots, and the Kit neither copies nor cuts what is in it.
+    secret: bool,
     _events: Subscription,
 }
 enum Field {
@@ -166,6 +169,14 @@ impl Panel {
         self.page = Some(open);
     }
 
+    /// The window hides. The text fields belong to it, and a password isn't for whoever shows the next one.
+    pub fn page_hidden(&mut self) {
+        for open in [&mut self.page, &mut self.behind].into_iter().flatten() {
+            open.state.forget_secrets();
+            open.texts.clear();
+        }
+    }
+
     /// There is a page, and it has the keyboard.
     pub fn awake(&self) -> bool {
         self.page.as_ref().is_some_and(|p| !p.asleep)
@@ -240,9 +251,19 @@ impl Panel {
         }
     }
 
+    /// The page is a screen of characters, which has all the room there is.
+    pub fn page_fills(&self) -> bool {
+        self.page.as_ref().is_some_and(|open| grid::alone(&open.state).is_some())
+    }
+
     /// True when the key was used. All others go to the text field with the focus.
     pub fn page_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(open) = &mut self.page else { return false };
+        if open.state.takes_all() && named(key).as_deref() != Some("escape") {
+            // None of them does anything else, also those without a name.
+            named(key).into_iter().for_each(|name| self.page_tell(PageEvent::Key(name)));
+            return true;
+        }
         let (m, letter) = (key.modifiers, key.key.chars().count() == 1);
         if m.alt || m.function || (m.platform && !letter) || open.text().is_some_and(|t| t.input.composing(cx)) {
             return false;
@@ -344,12 +365,12 @@ impl Panel {
         let stops: Vec<(Name, Stop)> = open.state.texts().into_iter().filter_map(|s| Some((open.state.name(s)?, s))).collect();
         open.texts.retain(|name, _| stops.iter().any(|(n, _)| n == name));
         for (name, stop) in stops {
-            let (text, many) = (open.state.text(stop), open.state.typing(stop) == Some(true));
-            match open.texts.get(&name).filter(|t| matches!(t.input, Field::Many(_)) == many) {
+            let (text, many, secret) = (open.state.text(stop), open.state.typing(stop) == Some(true), open.state.secret(stop).is_some());
+            match open.texts.get(&name).filter(|t| (matches!(t.input, Field::Many(_)), t.secret) == (many, secret)) {
                 Some(t) if t.input.value(cx) == text => {}
                 Some(t) => t.input.set(text, window, cx),
                 None => {
-                    let made = make(name.clone(), text, open.state.placeholder(stop), many, window, cx);
+                    let made = make(name.clone(), text, open.state.placeholder(stop), (many, secret), window, cx);
                     open.texts.insert(name, made);
                 }
             }
@@ -429,6 +450,27 @@ impl Panel {
     }
 }
 
+/// What a page that gets every key calls one: a letter or sign as it is typed ("a", "A", "?"), else its name ("space", "up", "f1"). Before it
+/// "ctrl-", "alt-" and "shift-", in this order, where the letter doesn't say it. The key that opens the launcher may still be down, so it counts for
+/// nothing. None for keys that aren't for typing, such as those for the volume.
+fn named(key: &Keystroke) -> Option<String> {
+    const NAMES: [&str; 15] = [
+        "space", "enter", "tab", "escape", "backspace", "delete", "insert", "home", "end", "pageup", "pagedown", "left", "right", "up",
+        "down",
+    ];
+    let (m, name) = (key.modifiers, key.key.as_str());
+    let typed = key.key_char.as_deref().filter(|t| !m.control && !m.alt && !t.is_empty() && !t.contains(char::is_whitespace));
+    if let Some(typed) = typed {
+        return Some(typed.into());
+    }
+    let function = name.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok());
+    if !(name.chars().count() == 1 || NAMES.contains(&name) || function) {
+        return None;
+    }
+    let before = [(m.control, "ctrl-"), (m.alt, "alt-"), (m.shift, "shift-")];
+    Some(before.iter().filter(|b| b.0).map(|b| b.1).chain([name]).collect())
+}
+
 /// GPUI's own way makes our window the parent of the dialog. Only a normal window may be one, and for ours the compositor ends the connection.
 async fn choose(folder: bool, hide: impl FnOnce()) -> Result<Option<String>, ashpd::Error> {
     // Without a program that shows dialogs, this is what fails.
@@ -453,7 +495,7 @@ fn path(uri: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn make(name: Name, text: String, hint: String, many: bool, window: &mut Window, cx: &mut Context<Panel>) -> Text {
+fn make(name: Name, text: String, hint: String, (many, secret): (bool, bool), window: &mut Window, cx: &mut Context<Panel>) -> Text {
     // What the user does in the field itself: typing, or a click that brings the focus.
     fn heard(this: &mut Panel, name: &Name, event: &InputEvent, text: SharedString, cx: &mut Context<Panel>) {
         match event {
@@ -475,21 +517,58 @@ fn make(name: Name, text: String, hint: String, many: bool, window: &mut Window,
             let text = input.read(cx).value();
             heard(this, &name, event, text, cx);
         });
-        Text { input: Field::Many(input), _events: events }
+        Text { input: Field::Many(input), secret, _events: events }
     } else {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(text));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint).masked(secret).default_value(text));
         input.update(cx, |i, cx| i.set_selected_range(end..end, cx));
         let events = cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
             let text = input.read(cx).value();
             heard(this, &name, event, text, cx);
         });
-        Text { input: Field::One(input), _events: events }
+        Text { input: Field::One(input), secret, _events: events }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::path;
+    use super::{named, path};
+    use gpui_kit::{Keystroke, Modifiers};
+
+    #[test]
+    fn names_of_keys() {
+        let press = |key: &str, typed: Option<&str>, m: &str| {
+            let modifiers = Modifiers {
+                control: m.contains('c'),
+                alt: m.contains('a'),
+                shift: m.contains('s'),
+                platform: m.contains('p'),
+                ..Modifiers::default()
+            };
+            named(&Keystroke { modifiers, key: key.into(), key_char: typed.map(String::from) })
+        };
+        let all = [
+            press("a", Some("a"), ""),
+            press("a", Some("A"), "s"),
+            press("?", Some("?"), ""),
+            press("ö", Some("Ö"), "s"),
+            press("a", Some("a"), "p"),
+            press("a", None, "c"),
+            press("a", Some("a"), "ca"),
+            press("a", None, "cs"),
+            press("space", Some(" "), ""),
+            press("tab", None, "s"),
+            press("up", None, "ac"),
+            press("f12", None, ""),
+            press("escape", None, ""),
+            press("escape", None, "s"),
+        ];
+        let names = [
+            "a", "A", "?", "Ö", "a", "ctrl-a", "ctrl-alt-a", "ctrl-shift-a", "space", "shift-tab", "ctrl-alt-up", "f12", "escape",
+            "shift-escape",
+        ];
+        assert_eq!(all, names.map(|n| Some(n.to_string())));
+        assert_eq!(["xf86audiomute", "dead_acute", "fx", ""].map(|k| press(k, None, "")), [None, None, None, None]);
+    }
 
     #[test]
     fn addresses_of_files() {

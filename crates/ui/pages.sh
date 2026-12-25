@@ -6,7 +6,7 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
-parts=(question late todo form charts pictures load shaders themes wallpaper outside unknown)
+parts=(question late todo form secret screen charts pictures load shaders themes wallpaper outside unknown)
 limit=70 # Seconds for one part.
 
 question() {
@@ -97,6 +97,30 @@ form() {
   wtype /tmp/x; wtype -k Return; sleep 0.3
   say "all values" told 'Submit .*"loud": Bool(true), "name": String("Ada"), .*"photo": String("/tmp/x")'
   wtype -k Escape; sleep 0.3; wtype fi; sleep 0.3; shot after; say "typing goes to the prompt again" mapped
+}
+secret() {
+  # Not in the page's log, not in the clipboard, and only once in what is sent.
+  start secret; page secret; shot secret; wtype -k Tab; sleep 0.1; wtype 'xyzzy1'; sleep 0.6; shot secret-typed
+  say "what is typed into a field for a secret isn't reported" not told Change
+  printf 'before' | wl-copy; wtype -M ctrl a c x -m ctrl; sleep 0.2
+  say "nor copied or cut" test "$(wl-paste -n)" = before
+  wtype -k Return; sleep 0.4; shot secret-sent
+  say "Enter sends it, and nothing for the one that was left alone" told 'Submit .*"key": String("xyzzy1"), "name": String("Ada"), "other": Null'
+  wtype -M ctrl z -m ctrl; sleep 0.2; wtype -k Return; sleep 0.4
+  say "then the field is empty, also after undo" test "$(grep -c '"key": Null' "$log")" = 1
+  wtype half; sleep 0.2; touch "$shots/files/toggle"; await 3 not mapped; touch "$shots/files/toggle"; await 3 mapped; sleep 0.4; shot secret-again
+  wtype -k Tab; wtype -k Return; sleep 0.4; say "and a window that was hidden has forgotten it" test "$(grep -c '"key": Null' "$log")" = 2
+  say "it is in no other line" test "$(grep -c xyzzy1 "$log")" = 1
+}
+screen() {
+  start screen; page screen; shot screen
+  wtype aA? -k Tab -k Return -k Up -k space -k F5 -k BackSpace; wtype -M ctrl b -m ctrl; wtype -M shift -k Left -m shift; sleep 0.3
+  say "a page that wants them gets all keys" test "$(grep -oP '^page Key\("\K[^"]*' "$log" | paste -sd' ')" = 'a A ? tab enter up space f5 backspace ctrl-b shift-left'
+  click 961 541; sleep 0.2; say "a click is the number of a cell" told 'Select { card: "screen", index: [0-9]+ }'; grep '^page Select' "$log" || true
+  wtype -k Escape; sleep 0.3; say "Esc closes it" told Closed
+  start screen-busy; page "busy screen"; sleep 0.5; shot screen-busy
+  local used; used=$(cpu 4); say "thirty new screens a second need $((used / 40)) % of a processor" test "$used" -lt 1200
+  shot screen-later; say "and it moves" not cmp -s "$shots/screen-busy.png" "$shots/screen-later.png"
 }
 charts() {
   start charts; page charts; shot charts
