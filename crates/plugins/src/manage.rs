@@ -466,17 +466,19 @@ fn remove(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), St
         };
         return ask_first(out, &format!("{what} Type “plugin remove {} yes” if you want that", p.id));
     }
-    if !p.place.as_os_str().is_empty() {
-        host.db.unlink(&p.place)?;
+    // First what it stored. As long as that is there, the plugin is too, and the user can try again.
+    host.forget(&p.id)?;
+    let gone = if !p.place.as_os_str().is_empty() {
+        host.db.unlink(&p.place)
     } else {
         // Its own folder and nothing else, even if somebody put a link there.
-        let meta = p.folder.symlink_metadata().map_err(|e| e.to_string())?;
-        let gone = if meta.is_symlink() { std::fs::remove_file(&p.folder) } else { std::fs::remove_dir_all(&p.folder) };
-        gone.map_err(|e| format!("{}: {e}", p.folder.display()))?;
-    }
-    host.forget(&p.id)?;
+        let link = p.folder.is_symlink();
+        let gone = if link { std::fs::remove_file(&p.folder) } else { std::fs::remove_dir_all(&p.folder) };
+        gone.map_err(|e| format!("{}: {e}", p.folder.display()))
+    };
     host.reload();
     refresh(host);
+    gone?;
     out.text(&format!("{} is gone", p.name()));
     Ok(())
 }

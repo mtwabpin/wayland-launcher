@@ -96,6 +96,15 @@ impl Db {
         launcher_core::lock(&self.0)
     }
 
+    /// All of this or, after an error, nothing. Nobody else can write meanwhile: the same user can have a launcher in another session.
+    fn step<T>(&self, work: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+        let mut db = self.lock();
+        let step = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(text)?;
+        let done = work(&step)?;
+        step.commit().map_err(text)?;
+        Ok(done)
+    }
+
     // ---------- the user's decisions ----------
 
     fn read_choice(db: &Connection, plugin: &str) -> Result<Choice, String> {
@@ -119,15 +128,9 @@ impl Db {
     pub fn choose(&self, plugin: &str, choice: &Choice) -> Result<(), String> {
         Self::write_choice(&self.lock(), plugin, choice)
     }
-    /// Read, change and write in one step: the same user can have a launcher in another session, and nothing that it writes meanwhile may be
-    /// lost. `change` gets what is saved now and answers with what to save. None: leave it as it is. It must not use the database.
+    /// `change` gets what is saved now and answers with what to save. None: leave it as it is. It must not use the database.
     pub fn change_choice(&self, plugin: &str, change: impl FnOnce(Choice) -> Option<Choice>) -> Result<(), String> {
-        let mut db = self.lock();
-        // Immediate: from here on nobody else can write. Without `commit` nothing has happened.
-        let step = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(text)?;
-        let Some(new) = change(Self::read_choice(&step, plugin)?) else { return Ok(()) };
-        Self::write_choice(&step, plugin, &new)?;
-        step.commit().map_err(text)
+        self.step(|db| change(Self::read_choice(db, plugin)?).map_or(Ok(()), |new| Self::write_choice(db, plugin, &new)))
     }
 
     /// The entry of the launcher's log that says why a plugin doesn't work.
@@ -300,13 +303,14 @@ impl Db {
         lines
     }
 
-    /// Forget a plugin, its data included.
+    /// Forget a plugin, its data included. Never by half: without its choice nobody would know any more whose data the rest is.
     pub fn forget(&self, plugin: &str) -> Result<(), String> {
-        let db = self.lock();
-        for table in ["choice", "setting", "store", "main.cache", "brief.cache", "timer", "log"] {
-            db.execute(&format!("DELETE FROM {table} WHERE plugin = ?1"), [plugin]).map_err(text)?;
-        }
-        Ok(())
+        self.step(|db| {
+            for table in ["choice", "setting", "store", "main.cache", "brief.cache", "timer", "log"] {
+                db.execute(&format!("DELETE FROM {table} WHERE plugin = ?1"), [plugin]).map_err(text)?;
+            }
+            Ok(())
+        })
     }
 }
 

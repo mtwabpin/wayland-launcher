@@ -444,7 +444,7 @@ impl Host {
         let _changing = self.changing.lock().unwrap();
         let old = self.plugins.write().unwrap().remove(id);
         old.iter().for_each(|p| self.retire(p));
-        self.db.forget(id)
+        self.db.forget(id).inspect_err(|_| self.read_all()) // Then all of it is still there.
     }
 
     /// Whoever deletes a plugin's folder is done with it, or has exchanged it. If there is one again, it has to ask.

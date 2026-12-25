@@ -2,6 +2,7 @@
 mod common;
 use common::{Launcher, folder, wait, worker, write};
 use launcher_core::{Event, PageEvent, Provider, Query, State};
+use launcher_plugins::testing::sql;
 use launcher_plugins::{Http, Options, Plugins};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -155,6 +156,34 @@ fn another_prefix_asks_again() {
     assert_eq!(found, 0);
     l.text("plugin allow s search");
     assert_eq!(l.search("pass six")[0].title, "six");
+}
+
+/// Something is in the way in the middle of it. Then nothing is gone, the user hears why, and the next try does all of it.
+#[test]
+fn removed_as_a_whole() {
+    let lua = "command('bank', function() local old = store.get('kept') store.set('kept', 'SECRET') return tostring(old) end)";
+    for (own, what) in [(false, "plugin remove bank yes"), (true, "plugin remove bank yes"), (true, "plugin forget bank yes")] {
+        let l = Launcher::new(folder(), Http::default());
+        let there = || match own {
+            true => l.install("bank", &command("bank"), &[("main.lua", lua)]),
+            false => drop(add(&l, "bank", "bank", &command("bank"), lua)),
+        };
+        there();
+        l.text("plugin allow bank");
+        assert_eq!(l.text("bank"), "nil");
+        let database = l.dir.join("launcher/plugins.sqlite");
+        sql(&database, "CREATE TRIGGER stop BEFORE DELETE ON store BEGIN SELECT RAISE(ABORT, 'not now'); END");
+        let e = l.error(what);
+        assert!(e.contains("not now"), "{e}");
+        assert_eq!(l.run("bank").text(), "SECRET", "{what}, own: {own}: it is gone by half");
+        sql(&database, "DROP TRIGGER stop");
+        l.text(what);
+        if what.contains("remove") {
+            there();
+        }
+        l.text("plugin allow bank");
+        assert_eq!(l.text("bank"), "nil", "{what}, own: {own}: its data is left");
+    }
 }
 
 /// Permissions and data go with the plugin.
