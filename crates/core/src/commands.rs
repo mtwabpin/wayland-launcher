@@ -884,11 +884,11 @@ mod tests {
         assert!(!engine.config().searches.contains_key("yt"));
         run(&engine, "settings commands");
         let p = newest(&|p| p.tab == 7);
-        assert!(rows(&p, "commands").iter().all(|r| r.id != "help" && r.check == Some(true)));
+        assert!(rows(&p, "commands").iter().all(|r| r.id != "help" && r.on == Some(true)));
         engine.page_event(&p, PageEvent::Check { card: "commands".into(), row: "timer".into(), on: false });
-        let p = newest(&|p| rows(p, "commands").iter().any(|r| r.id == "timer" && r.check == Some(false)));
+        let p = newest(&|p| rows(p, "commands").iter().any(|r| r.id == "timer" && r.on == Some(false)));
         engine.page_event(&p, PageEvent::Check { card: "commands".into(), row: "timer".into(), on: true });
-        newest(&|p| rows(p, "commands").iter().all(|r| r.check == Some(true)));
+        newest(&|p| rows(p, "commands").iter().all(|r| r.on == Some(true)));
         run(&engine, "settings aliases");
         let p = newest(&|p| p.tab == 8);
         assert!(rows(&p, "aliases").iter().all(|r| r.buttons.is_empty()), "those are from the file");
