@@ -79,6 +79,15 @@ pub struct Status {
     pub action: Option<Action>,
 }
 
+/// Where the user has changed a setting.
+#[derive(Clone, Copy)]
+pub enum By<'a> {
+    /// With a command, and this is what it writes to.
+    Command(&'a Output),
+    /// On a page of the launcher, never on one of a plugin: nobody checks this.
+    Page,
+}
+
 pub struct Engine {
     providers: Vec<Arc<dyn Provider>>,
     commands: Mutex<CommandTable>,
@@ -471,10 +480,11 @@ impl Engine {
     /// ["a", "b"]. `Value::Null` takes the change back. It is saved and applied when this returns, and the error is a sentence for the user. Never call it
     /// in `configure`.
     ///
-    /// `out`: of the command that does it, or None when the user did it on a page of the launcher. Only the user changes settings: it is refused when a
-    /// plugin or a timer runs the line. The plugin host never calls this for a plugin.
-    pub fn set_setting(&self, key: &str, value: impl Into<serde_json::Value>, out: Option<&Output>) -> Result<(), String> {
-        out.map_or(Ok(()), only_the_user)?;
+    /// Only the user changes settings: it is refused when a plugin or a timer runs the line. The plugin host never calls this for a plugin.
+    pub fn set_setting(&self, key: &str, value: impl Into<serde_json::Value>, by: By) -> Result<(), String> {
+        if let By::Command(out) = by {
+            only_the_user(out)?;
+        }
         let set = self.on_setting.lock().unwrap().clone().ok_or("there are no settings to change")?;
         set(key, value.into())
     }

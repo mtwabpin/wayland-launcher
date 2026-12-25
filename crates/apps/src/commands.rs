@@ -30,14 +30,20 @@ pub fn quoted(id: &str) -> String {
     format!("\"{}\"", id.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// For what the browser sends somewhere: a plugin could give anything away with it.
+fn only_the_user(out: &Output) -> Result<(), String> {
+    match out.source() {
+        Source::User => Ok(()),
+        _ => Err("only you can open the browser, not a plugin or a timer".into()),
+    }
+}
+
 impl Inner {
     pub fn command(self: &Arc<Self>, call: &Call, out: &Output) -> Result<(), String> {
         let search = lock(&self.searches).get(&call.name).cloned().filter(|_| list().iter().all(|c| c.name != call.name));
         if call.name == "web" || search.is_some() {
             // Only Enter sends something, never a line that a plugin or a timer runs.
-            if out.source() != Source::User {
-                return Err("only you can search the web, not a plugin or a timer".into());
-            }
+            only_the_user(out)?;
             // As it was typed: quotes mean something to search engines.
             let address = search.unwrap_or_else(|| lock(&self.web).clone());
             self.search_web(&call.name, &address, &call.rest, &call.activation)?;
@@ -51,6 +57,7 @@ impl Inner {
         let app = |hidden: bool| if text.is_empty() { Err(missing()) } else { self.named(&apps, &text, hidden) };
         match call.name.as_str() {
             "open" if text.contains("://") => {
+                only_the_user(out)?;
                 url::open(&self.env, &lock(&self.terminal).clone(), call.activation.token.as_deref(), &text)?;
                 self.hide_window();
             }

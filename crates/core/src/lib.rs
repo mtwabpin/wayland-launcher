@@ -30,7 +30,7 @@ pub use alarm::Alarm;
 pub use commands::Commands;
 pub use database::Database;
 pub use due::{Due, DueKind};
-pub use engine::{Engine, Event, Status};
+pub use engine::{By, Engine, Event, Status};
 pub use entry::{Block, Entry, EntryId, Line, Source, Span, State, Tone};
 pub use item::{Action, Choice, Icon, Item, Kind};
 pub use page::{Page, PageEvent};
