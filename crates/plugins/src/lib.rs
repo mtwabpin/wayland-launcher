@@ -6,6 +6,7 @@ mod background;
 mod db;
 mod exec;
 mod files;
+mod hint;
 mod host;
 mod http;
 mod manage;

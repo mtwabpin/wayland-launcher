@@ -70,6 +70,8 @@ pub struct Spawner(mpsc::Sender<Order>);
 
 type Order = (&'static str, Option<Test>, mpsc::Sender<Result<Worker, String>>);
 
+pub const GONE: &str = "the part that starts plugins has stopped";
+
 /// Start a worker wrongly on purpose.
 #[derive(Clone, Default)]
 pub struct Test {
@@ -93,18 +95,22 @@ impl Spawner {
         std::thread::Builder::new().name("plugin-starter".into()).spawn(run).expect("a thread");
         Spawner(tx)
     }
+    /// The kernel may take long, so don't wait for the answer without an end. A worker that comes when nobody waits any more is killed.
+    pub fn order(&self, lang: &'static str) -> Result<mpsc::Receiver<Result<Worker, String>>, String> {
+        self.with(lang, None)
+    }
+    #[cfg(feature = "testing")]
     pub fn spawn(&self, lang: &'static str) -> Result<Worker, String> {
-        self.order(lang, None)
+        self.order(lang)?.recv().map_err(|e| e.to_string())?
     }
     #[cfg(feature = "testing")]
     pub fn spawn_wrongly(&self, lang: &'static str, test: Test) -> Result<Worker, String> {
-        self.order(lang, Some(test))
+        self.with(lang, Some(test))?.recv().map_err(|e| e.to_string())?
     }
-    fn order(&self, lang: &'static str, test: Option<Test>) -> Result<Worker, String> {
+    fn with(&self, lang: &'static str, test: Option<Test>) -> Result<mpsc::Receiver<Result<Worker, String>>, String> {
         let (tx, rx) = mpsc::channel();
-        let gone = "the part that starts plugins has stopped";
-        self.0.send((lang, test, tx)).map_err(|_| gone)?;
-        rx.recv().map_err(|_| gone)?
+        self.0.send((lang, test, tx)).map_err(|_| GONE)?;
+        Ok(rx)
     }
 }
 
@@ -233,16 +239,17 @@ impl Worker {
         Ok(worker)
     }
 
-    /// Wait until the sandbox is closed and the language is there. The worker has seen no script yet.
-    pub fn wait_ready(&mut self, wake: &Wake) -> Result<(), End> {
+    /// Wait until the sandbox is closed and the language is there. The worker has seen no script yet. After `TimeLimit` it can be asked again.
+    pub fn wait_ready(&mut self, until: Instant, wake: &Wake) -> Result<(), End> {
         if self.ready {
             return Ok(());
         }
-        match self.next(Some(Instant::now() + Duration::from_secs(5)), wake)? {
+        match self.next(Some(until), wake)? {
             Some((wire::READY, _)) => {
                 self.ready = true;
                 Ok(())
             }
+            None => Err(End::TimeLimit), // Somebody rang.
             Some((wire::REFUSED, b)) => Err(End::Refused(String::from_utf8_lossy(&b).into())),
             _ => Err(End::Protocol("unexpected message")),
         }
@@ -338,16 +345,7 @@ impl Worker {
         if let Some(end) = &self.dead {
             return end.clone();
         }
-        let end = unsafe {
-            let fd = self.pidfd.as_raw_fd();
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, null::<c_void>(), 0);
-            while libc::waitid(libc::P_PIDFD, fd as libc::id_t, &mut info, libc::WEXITED) < 0
-                && Error::last_os_error().raw_os_error() == Some(libc::EINTR)
-            {}
-            let status = info.si_status();
-            if info.si_code == libc::CLD_EXITED { End::Exit(status) } else { End::Signal(status) }
-        };
+        let end = kill(&self.pidfd);
         self.dead = Some(end.clone());
         end
     }
@@ -366,7 +364,26 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        // One that is still starting may stand in the kernel, and dies only when it comes out. Whoever pressed Stop doesn't wait for that.
+        if !self.ready
+            && self.dead.is_none()
+            && let Ok(fd) = self.pidfd.try_clone()
+            && std::thread::Builder::new().spawn(move || kill(&fd)).is_ok()
+        {
+            return;
+        }
         self.kill();
+    }
+}
+
+fn kill(process: &OwnedFd) -> End {
+    let fd = process.as_raw_fd();
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, null::<c_void>(), 0);
+        while libc::waitid(libc::P_PIDFD, fd as libc::id_t, &mut info, libc::WEXITED) < 0 && Error::last_os_error().raw_os_error() == Some(libc::EINTR) {}
+        let status = info.si_status();
+        if info.si_code == libc::CLD_EXITED { End::Exit(status) } else { End::Signal(status) }
     }
 }
 

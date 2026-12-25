@@ -61,7 +61,7 @@ pub fn run(host: &Arc<Host>, call: &Call, out: &Output) -> Result<(), String> {
             Ok(())
         }
         "new" => new(host, rest, out),
-        "add" => add(host, rest, out),
+        "add" => add(host, rest, call.activation.press, out),
         "remove" => remove(host, &*find()?, more, out),
         "forget" => forget(host, rest, out),
         "reload" => {
@@ -122,13 +122,22 @@ fn span(text: impl Into<String>, tone: Tone) -> Span {
     Span { text: clean(&text.into()), tone, bold: false }
 }
 
+/// "Notes  1.0.0  asks for permission"
+fn title(p: &Plugin, m: &manifest::Manifest) -> Line {
+    Line(vec![Span { bold: true, ..span(&m.name, Tone::Normal) }, span(format!("  {}  {}", m.version, state(p)), Tone::Dim)])
+}
+
+/// "Notes is on and may use: Search"
+pub fn may(p: &Plugin) -> String {
+    let (choice, wants) = (p.choice(), p.manifest.as_ref().map(|m| m.permissions.wants()).unwrap_or_default());
+    let on: Vec<&str> = wants.iter().filter(|w| choice.allowed.contains(w.id)).map(|w| w.title).collect();
+    if on.is_empty() { format!("{} is on", p.name()) } else { format!("{} is on and may use: {}", p.name(), on.join(", ")) }
+}
+
 fn show(host: &Host, p: &Plugin, out: &Output) -> Result<(), String> {
     let Some(m) = &p.manifest else { return Err(format!("{}: {}", p.folder.display(), p.error)) };
     let choice = p.choice();
-    let mut l = vec![
-        Line(vec![Span { bold: true, ..span(&m.name, Tone::Normal) }, span(format!("  {}  {}", m.version, state(p)), Tone::Dim)]),
-        Line::plain(&m.about),
-    ];
+    let mut l = vec![title(p, m), Line::plain(&m.about)];
     l.extend(words(m));
     l.extend(m.timers.iter().map(|t| Line::toned(&format!("Runs {}", t.when), Tone::Dim)));
     let wants = m.permissions.wants();
@@ -153,7 +162,7 @@ fn show(host: &Host, p: &Plugin, out: &Output) -> Result<(), String> {
     l.push(Line::toned(&p.folder.display().to_string(), Tone::Dim));
     match p.status() {
         Status::Asks(_) if host.plugin(&p.id).is_none() => {
-            l.push(Line::toned(&format!("It comes with {} and isn't added yet. Type “plugin add {}”", launcher_core::NAME, p.id), Tone::Accent));
+            l.push(Line::toned(&format!("It comes with the launcher and isn't added yet. Type “plugin add {}”", p.id), Tone::Accent));
         }
         Status::Asks(_) => {
             l.extend(p.leftover().map(|t| Line::toned(&t, Tone::Warn)));
@@ -222,12 +231,8 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
         }
     })?;
     refresh(host);
-    let choice = host.plugin(&p.id).ok_or("the plugin is gone")?.choice();
-    let on: Vec<&str> = wants.iter().filter(|w| choice.allowed.contains(w.id)).map(|w| w.title).collect();
-    let mut l = vec![Line::plain(&match on.is_empty() {
-        true => format!("{} is on", p.name()),
-        false => format!("{} is on and may use: {}", p.name(), on.join(", ")),
-    })];
+    let now = host.plugin(&p.id).ok_or("the plugin is gone")?;
+    let (choice, mut l) = (now.choice(), vec![Line::plain(&may(&now))]);
     l.extend(leftover.map(|t| Line::toned(&t, Tone::Warn)));
     // What exactly, because plugin.toml can have changed since the user read it.
     for w in wants.iter().filter(|w| choice.allowed.contains(w.id)) {
@@ -353,7 +358,7 @@ fn new(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
 }
 
 /// Use a plugin that comes with the launcher, or one from where somebody is working on it.
-fn add(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
+fn add(host: &Host, args: &[&str], press: u64, out: &Output) -> Result<(), String> {
     let name = args.first().ok_or("which one? Type “plugin add todo” for one that comes with the launcher, or “plugin add ~/code/hello” for a folder")?;
     let (folder, link) = match host.official(name) {
         Some(folder) => (folder, PathBuf::from(name)),
@@ -367,8 +372,11 @@ fn add(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
         }
     };
     let m = manifest::parse(&files::Held::open(&folder)?.manifest()?)?;
+    // Whoever adds “weather” wants to see the weather.
+    let after = m.commands.iter().find(|c| c.name == m.id && host.official(name).is_some()).map(|c| c.name.as_str());
     if let Some(p) = host.plugin(&m.id).filter(|p| p.folder == folder && matches!(p.status(), Status::Asks(_))) {
-        ask::show(host, &p, None); // Copied into the launcher's folder, or “Not now” before.
+        out.block(Block::Text(vec![title(&p, &m)]));
+        ask::show(host, &p, after, press, out); // Copied into the launcher's folder, or “Not now” before.
         return Ok(());
     }
     if let Some(p) = host.plugin(&m.id) {
@@ -381,11 +389,14 @@ fn add(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
     host.reload();
     refresh(host);
     let p = host.plugin(&m.id).ok_or("the plugin can't be read")?;
-    show(host, &p, out)?;
-    if matches!(p.status(), Status::Asks(_)) {
-        // Whoever adds “weather” wants to see the weather.
-        let line = p.manifest.iter().flat_map(|m| &m.commands).find(|c| c.name == p.id && host.official(name).is_some());
-        ask::show(host, &p, line.map(|c| c.name.clone()));
+    let asks = matches!(p.status(), Status::Asks(_));
+    if asks && host.engine().upgrade().is_some_and(|e| e.visible()) {
+        out.block(Block::Text(vec![title(&p, &m)])); // The page says the rest.
+    } else {
+        show(host, &p, out)?;
+    }
+    if asks {
+        ask::show(host, &p, after, press, out);
     }
     Ok(())
 }

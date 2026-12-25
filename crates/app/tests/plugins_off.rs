@@ -1,4 +1,4 @@
-//! While the setting `plugins` is off, which it is by itself, nothing of a plugin runs: not an installed one that is switched on, not one that
+//! While the setting `plugins` is off, nothing of a plugin runs: not an installed one that is switched on, not one that
 //! comes with the launcher. The whole launcher runs here as a program of its own, beside a stand-in for the worker that writes down each start.
 use launcher_core::{Event, State};
 use std::path::{Path, PathBuf};
@@ -17,6 +17,7 @@ fn launcher() {
         std::process::exit(1);
     });
     let (engine, events) = launcher_app::start().unwrap_or_else(|e| panic!("{e}"));
+    drop(std::panic::take_hook()); // Its own hides the messages below.
     engine.opened();
     for line in ["plugin reload", "plugin allow hello", "plugin enable hello", "hello", "plugin", "plugin new other", "other", "plugin info hello"] {
         let id = engine.submit(line).unwrap();
@@ -100,15 +101,17 @@ fn nothing_of_a_plugin_runs() {
     }
     let home = Home::new();
     // Switched on, workers start: so this test would see them. The plugin stays installed, agreed to and enabled.
-    let (text, starts) = home.run("plugins = true\n");
-    assert!(starts > 2, "{starts} starts\n{text}");
+    for settings in ["", "plugins = true\n"] {
+        let (text, starts) = home.run(settings);
+        assert!(starts > 2, "{settings:?}: {starts} starts\n{text}");
+    }
 
     // A folder that would stop whoever reads it: opening a pipe that nobody writes to never ends.
     let trap = home.0.join("data/launcher/plugins/trap");
     std::fs::create_dir(&trap).unwrap();
     assert!(Command::new("mkfifo").arg(trap.join("plugin.toml")).status().unwrap().success());
     let before = everything_in(&home.0.join("data/launcher/plugins"));
-    for settings in ["", "plugins = false\n", "plugins = 'true'\n", "plugins = 1\n"] {
+    for settings in ["plugins = false\n", "plugins = 'false'\n", "plugins = 0\n", "plugins = flase\n"] {
         let (text, starts) = home.run(settings);
         assert_eq!(starts, 0, "{settings:?}: {text}");
         assert_eq!(text.matches("Plugins are off").count(), 6, "{settings:?}: {text}"); // Each line that begins with “plugin”.

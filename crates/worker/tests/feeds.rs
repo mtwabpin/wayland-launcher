@@ -242,7 +242,7 @@ fn links_that_lead_nowhere() {
     l.wait(|e| matches!(e, Event::Open { url, .. } if url == fine).then_some(()));
     assert_eq!(opened(&l), [""; 0], "opened before the good one");
     // The same from the prompt.
-    for i in 0..bad.len() {
+    for (i, link) in bad.iter().enumerate() {
         let found = l.search(&format!("f bad {i}"));
         assert_eq!(found[0].title, format!("Bad {i}"));
         l.activate(&found[0]);
@@ -251,7 +251,7 @@ fn links_that_lead_nowhere() {
             Event::Open { url, .. } => panic!("opened {url}"),
             _ => None,
         });
-        println!("{}: {e}", bad[i]);
+        println!("{link}: {e}");
     }
     l.activate(&l.search("f fine")[0]);
     l.wait(|e| matches!(e, Event::Open { url, .. } if url == fine).then_some(()));

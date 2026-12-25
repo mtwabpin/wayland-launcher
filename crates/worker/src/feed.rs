@@ -1,5 +1,5 @@
 //! `feed.parse`: RSS, RDF and Atom. It runs in the sandbox, because the text comes from strangers.
-use roxmltree::{Document, Node, ParsingOptions};
+use roxmltree::{Document, Error, Node, ParsingOptions};
 use serde_json::{Value, json};
 
 /// How much of a summary is kept, and how much of a text is looked at before its tags are gone.
@@ -12,7 +12,10 @@ pub fn parse(text: &str) -> Result<Value, String> {
         return Err("not a feed: it defines entities".into());
     }
     let options = ParsingOptions { allow_dtd: true, nodes_limit: 200_000, ..ParsingOptions::default() };
-    let document = Document::parse_with_options(text.trim_start_matches('\u{feff}').trim_start(), options).map_err(|e| format!("not a feed: {e}"))?;
+    let document = Document::parse_with_options(text.trim_start_matches('\u{feff}').trim_start(), options).map_err(|e| match e {
+        Error::NodesLimitReached | Error::AttributesLimitReached => "this feed is too large".into(),
+        e => format!("not a feed: {e}"),
+    })?;
     let root = document.root_element();
     let atom = name(root) == "feed";
     if !atom && !["rss", "rdf"].contains(&name(root).to_lowercase().as_str()) {
@@ -151,6 +154,7 @@ mod tests {
         for bad in ["", "hello", "<html></html>", "<rss>", "{\"a\":1}"] {
             assert!(parse(bad).unwrap_err().starts_with("not a feed"), "{bad}");
         }
+        assert_eq!(parse(&format!("<rss><channel>{}</channel></rss>", "<item/>".repeat(200_000))).unwrap_err(), "this feed is too large");
         // Entities that grow without end.
         let bomb = format!("<!DOCTYPE rss [<!ENTITY a \"{0}\"><!ENTITY b \"{1}\"><!ENTITY c \"{2}\">]><rss><channel><title>&c;</title></channel></rss>", "x".repeat(1000), "&a;".repeat(1000), "&b;".repeat(1000));
         assert!(parse(&bomb).is_err());

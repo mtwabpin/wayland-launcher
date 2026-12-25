@@ -6,7 +6,7 @@ use crate::manage;
 use crate::manifest::Permissions;
 use launcher_core::entry::clean;
 use launcher_core::page::{Body, Button, Card, Field, Input, Page};
-use launcher_core::{Activation, Line, PageEvent, Tone};
+use launcher_core::{Activation, Line, Output, PageEvent, Source, Tone};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -22,6 +22,8 @@ pub struct Question {
     shown: Shown,
     /// The line to run once the user agreed.
     pub line: Option<String>,
+    /// It came from a line that must not reach the disk, so nothing that follows from it may.
+    private: bool,
 }
 
 /// What the page says. The user agrees to exactly this, and not to what is there by then.
@@ -38,20 +40,23 @@ fn shown(p: &Plugin) -> Option<Shown> {
     Some(Shown { folder: p.folder.clone(), stamp: p.stamp.clone(), permissions, leftover: p.leftover() })
 }
 
-pub fn show(host: &Host, p: &Plugin, line: Option<String>) {
-    show_with(host, p, line, None);
+/// `line`: runs once the user agreed. `press`: of the user, see `Activation`. `out`: of the line that asks.
+pub fn show(host: &Host, p: &Plugin, line: Option<&str>, press: u64, out: &Output) {
+    // The space in front says that it stays private, as it did the first time.
+    let line = line.map(|l| if out.private() { format!(" {l}") } else { l.into() });
+    show_with(host, p, line, press, out.private(), None);
 }
 
-fn show_with(host: &Host, p: &Plugin, line: Option<String>, problem: Option<&str>) {
+fn show_with(host: &Host, p: &Plugin, line: Option<String>, press: u64, private: bool, problem: Option<&str>) {
     if let Some(shown) = shown(p) {
-        let id = host.ask(Question { plugin: p.id.clone(), shown, line });
-        page(host, p, id, problem);
+        let id = host.ask(Question { plugin: p.id.clone(), shown, line, private });
+        page(host, p, id, press, problem);
     } else if problem.is_some() {
         crate::background::tell(host, p, "it asked for permission", format!("{}: {}", p.name(), p.error));
     }
 }
 
-fn page(host: &Host, p: &Plugin, id: u64, problem: Option<&str>) {
+fn page(host: &Host, p: &Plugin, id: u64, press: u64, problem: Option<&str>) {
     let (Some(m), Some(engine)) = (&p.manifest, host.engine().upgrade()) else { return };
     let choice = p.choice();
     let new = choice.agreed.as_ref().map(|old| m.permissions.more_than(old));
@@ -84,10 +89,12 @@ fn page(host: &Host, p: &Plugin, id: u64, problem: Option<&str>) {
     }));
     text.extend(p.leftover().map(|t| Line::toned(&t, Tone::Warn)));
     text.extend(manage::words(m));
-    text.push(Line::toned(&format!("{} {}, from {}", p.id, m.version, p.folder.display()), Tone::Dim));
+    let from = if p.shipped { "comes with the launcher".into() } else { format!("from {}", p.folder.display()) };
+    text.push(Line::toned(&format!("{} {}, {from}", p.id, m.version), Tone::Dim));
     let card = |id: &str, body| Card { id: id.into(), title: String::new(), column: 0, body };
     let page = Page {
         id,
+        press,
         by: BY.into(),
         title: format!("Allow {}?", m.name),
         columns: 1,
@@ -98,7 +105,7 @@ fn page(host: &Host, p: &Plugin, id: u64, problem: Option<&str>) {
     engine.page(crate::ID, page);
 }
 
-pub fn event(host: &Host, id: u64, question: &Question, event: PageEvent) {
+pub fn event(host: &Host, id: u64, question: &Question, event: PageEvent, activation: &Activation) {
     match event {
         PageEvent::Closed => host.forget_page(id),
         PageEvent::Submit { card, values } if card == FORM => {
@@ -110,14 +117,21 @@ pub fn event(host: &Host, id: u64, question: &Question, event: PageEvent) {
             // `decide` makes sure that this is still the plugin when the answer counts.
             if shown(&p).as_ref() != Some(&question.shown) {
                 crate::page::close(host, id);
-                return show_with(host, &p, question.line.clone(), Some("The plugin changed while you were reading. Please look again."));
+                return show_with(host, &p, question.line.clone(), activation.press, question.private, Some("The plugin changed while you were reading. Please look again."));
             }
             match agree(host, &p, &values) {
-                Err(problem) => page(host, &p, id, Some(&problem)),
+                Err(problem) => page(host, &p, id, activation.press, Some(&problem)),
                 Ok(()) => {
                     crate::page::close(host, id);
-                    if let (Some(engine), Some(line)) = (host.engine().upgrade(), &question.line) {
-                        engine.submit_with(line, Activation::default());
+                    let Some(engine) = host.engine().upgrade() else { return };
+                    if let Some(p) = host.plugin(&p.id) {
+                        let source = Source::Plugin { id: p.id.clone(), why: "you agreed".into() };
+                        let out = if question.private { engine.private_entry(p.name(), source) } else { engine.entry(p.name(), source) };
+                        out.text(&manage::may(&p));
+                        engine.finish(&out, Ok(()));
+                    }
+                    if let Some(line) = &question.line {
+                        engine.submit_with(line, activation.clone());
                     }
                 }
             }

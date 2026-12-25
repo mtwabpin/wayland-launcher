@@ -145,7 +145,7 @@ fn saving() {
     // A plugin that somebody copies into the folder is there, and asks.
     write(&l.dir.join("launcher/plugins/copied"), "copied", "[[command]]\nname = 'copied'\n", &[("main.js", "command('copied', () => 'yes')")]);
     std::thread::sleep(Duration::from_millis(400));
-    assert!(l.asks("copied") && l.error("copied").contains("isn't a command"));
+    assert!(l.asks("copied") && l.error("copied").contains("needs your permission first"));
 }
 
 /// The setting `plugins` is switched off while plugins are at work.
@@ -159,7 +159,7 @@ fn switched_off_while_running() {
     let spin = l.engine.submit("spin").unwrap();
     std::thread::sleep(Duration::from_millis(300));
     let start = std::time::Instant::now();
-    l.engine.set_config(Config::default());
+    l.engine.set_config(Config { plugins: false, ..Config::default() });
     l.finished(spin);
     assert!(start.elapsed() < Duration::from_secs(2), "it went on for {:?}", start.elapsed());
     assert!(matches!(l.run("fine").state, State::Failed(_)));
@@ -173,6 +173,6 @@ fn switched_off_while_running() {
         assert!(l.wait(|e| if let Event::Results { search, items, .. } = e && *search == n { Some(items.is_empty()) } else { None }));
     }
     // And on again.
-    l.engine.set_config(Config { plugins: true, ..Config::default() });
+    l.engine.set_config(Config::default());
     assert_eq!(l.text("fine"), "fine");
 }

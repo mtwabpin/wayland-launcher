@@ -1,11 +1,11 @@
 //! The commands `wallpaper` and `shader`, wallpapers among the search results, and everything the wallpaper process has to be told.
 use crate::page::{self, Change};
-use crate::{Choice, Gallery, Look, Saved, client, gallery::Entry, settings, size, thumbs, why};
+use crate::{Choice, Gallery, Look, Saved, client, gallery::Entry, settings, size, thumbs::{self, Small}, why};
 use launcher_core::config::Config;
 use launcher_core::ipc::Wallpaper;
 use launcher_core::page::Card;
 use launcher_core::{
-    Action, Block, Call, CommandInfo, Engine, Event, Icon, Item, Kind, Output, PageEvent, Provider, Query, Tone, paths,
+    Action, Block, Call, CommandInfo, Engine, Event, Icon, Item, Kind, Output, Page, PageEvent, Provider, Query, Tone, paths,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -37,8 +37,8 @@ struct Shared {
     gallery: Gallery,
     /// What the wallpaper remembers, somewhere else in tests.
     state: Option<PathBuf>,
-    /// Every shader with the place of its small picture.
-    list: Mutex<Arc<Vec<(Entry, PathBuf)>>>,
+    /// Every shader with its small picture.
+    list: Mutex<Arc<Vec<(Entry, Small)>>>,
     /// What the list was made from.
     seen: Mutex<Option<(Stamp, Look)>>,
     /// Live values from plugins, kept for a wallpaper that starts later.
@@ -48,7 +48,7 @@ struct Shared {
     old_monitors: AtomicBool,
     /// Only one thread may start the process.
     starting: Mutex<()>,
-    /// The shaders and theme whose small pictures were asked for last.
+    /// The small pictures that were asked for last.
     pictured: Mutex<Vec<PathBuf>>,
     page: Mutex<Option<page::State>>,
     wishes: Mutex<Wishes>,
@@ -136,7 +136,7 @@ impl Provider for Shaders {
         };
         let shared = &self.shared;
         let list = shared.list.lock().unwrap().clone();
-        let mut found: Vec<(usize, u32, &(Entry, PathBuf))> = list.iter().filter_map(|e| {
+        let mut found: Vec<(usize, u32, &(Entry, Small))> = list.iter().filter_map(|e| {
             let at = matches(&e.0, wanted)?;
             Some((at.0, at.1, e))
         }).collect();
@@ -153,7 +153,7 @@ impl Provider for Shaders {
         if score == LISTED && "off".starts_with(wanted) {
             items.push(Item { score: score - items.len() as i32, ..off() });
         }
-        if found.iter().any(|(_, _, (e, picture))| !e.header.needs_photo && !picture.exists()) {
+        if found.iter().any(|(_, _, (e, small))| !e.header.needs_photo && !small.path.exists()) {
             shared.clone().picture();
         }
         items
@@ -162,7 +162,7 @@ impl Provider for Shaders {
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
         let args: Vec<&str> = call.args.iter().map(String::as_str).collect();
         match (call.name.as_str(), args.as_slice()) {
-            ("wallpaper", []) => self.shared.open_page(),
+            ("wallpaper", []) => self.shared.open_page(call.activation.press),
             ("shader", [] | ["list"]) => self.shared.show_list(out),
             ("wallpaper", args) | ("shader", ["set", args @ ..]) => self.shared.set(args, out),
             ("shader", ["export", args @ ..]) => self.shared.export(args, out),
@@ -189,7 +189,7 @@ fn matches(e: &Entry, wanted: &str) -> Option<(usize, u32)> {
     Some((2, title[..word.0].chars().count() as u32))
 }
 
-fn item((e, picture): &(Entry, PathBuf), monitors: &[Monitor]) -> Item {
+fn item((e, small): &(Entry, Small), monitors: &[Monitor]) -> Item {
     let line = format!("wallpaper {}", e.id);
     // One that needs a picture waits for its path.
     let action = if e.header.needs_photo { Action::Fill("wallpaper ~/".into()) } else { Action::Run(line.clone()) };
@@ -202,7 +202,7 @@ fn item((e, picture): &(Entry, PathBuf), monitors: &[Monitor]) -> Item {
     }
     Item {
         id: format!("shader:{}", e.id), title: e.title.clone(), subtitle: String::new(), kind: Kind::Wallpaper, matched: vec![], score: 0, action, more,
-        icon: if picture.exists() { Icon::File(picture.clone()) } else { Icon::Builtin("command".into()) }, choice: Default::default(), provider: String::new(),
+        icon: if small.path.exists() { Icon::File(small.path.clone()) } else { Icon::Builtin("command".into()) }, choice: Default::default(), provider: String::new(),
     }
 }
 
@@ -224,7 +224,7 @@ pub(crate) fn full(path: &str) -> PathBuf {
 }
 
 /// What people call a shader, a picture or a colour, as `Gallery::find` wants it.
-fn spec(list: &[(Entry, PathBuf)], words: &[&str]) -> Option<String> {
+fn spec(list: &[(Entry, Small)], words: &[&str]) -> Option<String> {
     let text = words.join(" ");
     if let [one] = words {
         if one.starts_with("color:") || one.starts_with('#') {
@@ -237,7 +237,7 @@ fn spec(list: &[(Entry, PathBuf)], words: &[&str]) -> Option<String> {
             return Some(if shader { file.to_string_lossy().into_owned() } else { format!("photo:{}", file.display()) });
         }
     }
-    let same = |e: &&(Entry, PathBuf)| e.0.id == text || e.0.id == text.replace(' ', "-") || e.0.title.eq_ignore_ascii_case(&text);
+    let same = |e: &&(Entry, Small)| e.0.id == text || e.0.id == text.replace(' ', "-") || e.0.title.eq_ignore_ascii_case(&text);
     list.iter().find(same).map(|e| e.0.id.clone())
 }
 
@@ -258,6 +258,7 @@ impl Shared {
                 Job::Settings(new) => {
                     let old = config.replace(new.clone());
                     self.look(&new);
+                    self.keep();
                     match old {
                         None => self.begin(&new),
                         Some(old) if client::running() => {
@@ -277,6 +278,7 @@ impl Shared {
                     }
                     if let Some(c) = config.as_ref().filter(|_| self.engine().is_some_and(|e| e.visible())) {
                         self.look(c); // A shader file may be new.
+                        self.keep();
                         self.old_monitors.store(true, Relaxed);
                     }
                 }
@@ -371,12 +373,12 @@ impl Shared {
         }
         *seen = now;
         let entries = self.gallery.list().into_iter();
-        let list = entries.filter_map(|e| Some((e.clone(), thumbs::path(&self.gallery.find(&e.id).ok()?, &look)))).collect();
+        let list = entries.filter_map(|e| Some((e.clone(), Small::find(&self.gallery, &e.id, &look)?))).collect();
         *self.list.lock().unwrap() = Arc::new(list);
         self.search_again();
         let mut page = self.page.lock().unwrap();
         if let (Some(state), Some(engine)) = (page.as_mut(), self.engine()) {
-            state.new_list(self.shaders(&self.saved()));
+            state.new_list(self.shaders(&self.saved(), &look));
             engine.page(ID, state.page());
             drop(page);
             self.clone().picture();
@@ -390,17 +392,24 @@ impl Shared {
         }
     }
 
-    /// Has the missing small pictures made, once for each set of shaders and each theme.
+    /// The search results show the pictures as files.
+    fn keep(&self) {
+        self.list.lock().unwrap().iter().for_each(|e| e.1.keep());
+    }
+
+    /// Has the missing small pictures made, once for each set of shaders and photos, and each theme.
     fn picture(self: Arc<Shared>) {
-        let wanted: Vec<PathBuf> = self.list.lock().unwrap().iter().map(|e| e.1.clone()).collect();
-        if std::mem::replace(&mut *self.pictured.lock().unwrap(), wanted.clone()) == wanted {
-            return;
-        }
         let Some(engine) = self.engine() else { return };
         let theme = engine.config().theme.clone();
         drop(engine);
+        let others = self.page.lock().unwrap().as_ref().map(page::State::others).unwrap_or_default();
+        let of_others = others.iter().filter_map(|o| Small::find(&self.gallery, o, &Look::from(&theme)));
+        let wanted: Vec<PathBuf> = self.list.lock().unwrap().iter().map(|e| e.1.clone()).chain(of_others).filter(|s| !s.is_ready()).map(|s| s.path).collect();
+        if std::mem::replace(&mut *self.pictured.lock().unwrap(), wanted.clone()) == wanted {
+            return;
+        }
         let _ = std::thread::Builder::new().name("pictures".into()).spawn(move || {
-            let _ = thumbs::request(&self.gallery, &theme, || {
+            let _ = thumbs::request(&self.gallery, &theme, &others, || {
                 self.search_again();
                 self.update(|p| if p.new_pictures() { vec![p.gallery()] } else { vec![] });
             });
@@ -427,8 +436,8 @@ impl Shared {
             Block::List(list.iter().map(|e| item(e, &monitors)).collect())
         };
         let block = out.block(items());
-        // The first time, the small pictures take a few seconds.
-        thumbs::request(&self.gallery, &engine.config().theme, || out.set(block, items()))
+        // The first time, those of the user's own shaders take a moment.
+        thumbs::request(&self.gallery, &engine.config().theme, &[], || out.set(block, items()))
     }
 
     fn set(&self, args: &[&str], out: &Output) -> Result<(), String> {
@@ -489,27 +498,28 @@ impl Shared {
     // ---------- the page ----------
 
     /// All shaders, and those from elsewhere that are on now.
-    fn shaders(&self, saved: &Saved) -> Vec<(Entry, PathBuf)> {
+    fn shaders(&self, saved: &Saved, look: &Look) -> Vec<(Entry, Small)> {
         let mut list = self.list.lock().unwrap().to_vec();
         for c in saved.all.iter().chain(saved.monitors.values()).filter(|c| !c.off() && !c.shader.starts_with("photo:")) {
             if !list.iter().any(|e| e.0.id == c.shader)
-                && let Ok(source) = self.gallery.find(&c.shader)
+                && let (Ok(source), Some(small)) = (self.gallery.find(&c.shader), Small::find(&self.gallery, &c.shader, look))
             {
                 let entry = Entry { id: c.shader.clone(), title: name(&c.shader), header: crate::Header::parse(&source.text), path: source.path };
-                list.insert(0, (entry, PathBuf::new()));
+                list.insert(0, (entry, small));
             }
         }
         list
     }
 
-    fn open_page(self: &Arc<Shared>) -> Result<(), String> {
+    fn open_page(self: &Arc<Shared>, press: u64) -> Result<(), String> {
         let engine = self.engine().ok_or("The launcher is about to end")?;
-        self.look(&engine.config());
+        let config = engine.config();
+        self.look(&config);
         let names = |monitors: &[Monitor]| monitors.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
         let (saved, monitors, values) = (self.saved(), names(&self.monitors.lock().unwrap()), self.values.lock().unwrap().clone());
-        let mut state = page::State::new(self.shaders(&saved), monitors, saved, values);
+        let mut state = page::State::new(self.shaders(&saved, &Look::from(&config.theme)), monitors, saved, values);
         let mut page = self.page.lock().unwrap();
-        engine.page(ID, state.page());
+        engine.page(ID, Page { press, ..state.page() });
         *page = Some(state);
         drop(page);
         self.clone().picture();
@@ -543,11 +553,17 @@ impl Shared {
                 self.wish(true);
             }
             PageEvent::Change { field, value, .. } => {
-                let mut change = Change::Nothing;
+                let (mut change, mut new_photo) = (Change::Nothing, false);
                 self.update(|p| {
+                    let before = p.photo();
                     change = p.change(&field, &value);
-                    if change == Change::Look { vec![p.preview()] } else { vec![] }
+                    new_photo = p.photo() != before;
+                    let gallery = new_photo.then(|| p.gallery());
+                    (change == Change::Look).then(|| p.preview()).into_iter().chain(gallery).collect()
                 });
+                if new_photo {
+                    self.clone().picture();
+                }
                 match change {
                     Change::Look => self.wish(false),
                     Change::Moves(true) => self.still(false),
@@ -776,7 +792,6 @@ mod tests {
         let state = Some("/nowhere/wallpaper.json".into());
         let s = Shaders { shared: Arc::new(Shared { gallery: Gallery { folders: vec![] }, state, ..Shared::default() }), jobs: OnceLock::new() };
         s.shared.look(&Config::default());
-        *s.shared.pictured.lock().unwrap() = s.shared.list.lock().unwrap().iter().map(|e| e.1.clone()).collect(); // so that nothing starts
         s
     }
 

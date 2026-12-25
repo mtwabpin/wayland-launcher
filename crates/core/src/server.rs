@@ -229,16 +229,28 @@ pub fn start(claim: Claim, engine: &Arc<Engine>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Whoever asked may type as soon as we answer, so the window must have the keyboard by then. A compositor that never gives it can't hold us up.
 fn shown(engine: &Engine, event: Event) {
-    let (ready, wait) = std::sync::mpsc::sync_channel(1);
     engine.send(event);
+    ready(engine);
+}
+
+/// Whoever asked may type as soon as we answer, so the window must have the keyboard by then. A compositor that never gives it can't hold us up.
+fn ready(engine: &Engine) {
+    let (ready, wait) = std::sync::mpsc::sync_channel(1);
     engine.send(Event::Ready(ready));
     let _ = wait.recv_timeout(READY);
 }
 
+/// Shows the window for a line, and says which press of the user that is.
+fn reveal(engine: &Engine) -> u64 {
+    let (press, answer) = std::sync::mpsc::sync_channel(1);
+    engine.send(Event::Reveal(press));
+    answer.recv_timeout(READY).unwrap_or(0)
+}
+
 fn answer(engine: &Arc<Engine>, request: Request, client: &mut Client) -> Response {
     let mut text = String::new();
+    let show = matches!(request, Request::RunAndShow { .. });
     match request {
         Request::Toggle { token } => shown(engine, Event::Toggle { token }),
         Request::Show { token, text } => shown(engine, Event::Show { token, text }),
@@ -253,11 +265,16 @@ fn answer(engine: &Arc<Engine>, request: Request, client: &mut Client) -> Respon
                 return error(e);
             }
         }
-        Request::Run { line, wait, token } => {
+        Request::Run { line, wait, token } | Request::RunAndShow { line, wait, token } => {
             if wait && let Err(e) = client.wait() {
                 return e;
             }
-            let Some(out) = engine.launch(&line, Source::User, Activation { token }) else { return error("there is nothing to run") };
+            // Without `show` it can be a status bar, which knows nothing of the user, so nobody has pressed anything.
+            let press = if show { reveal(engine) } else { 0 };
+            let Some(out) = engine.launch(&line, Source::User, Activation { token, press }) else { return error("there is nothing to run") };
+            if show {
+                ready(engine);
+            }
             while wait && !client.gone() {
                 if let Some(entry) = out.0.wait(Duration::from_millis(250)) {
                     text = entry.text();
@@ -296,10 +313,10 @@ mod tests {
             "echo"
         }
         fn commands(&self) -> Vec<CommandInfo> {
-            ["echo", "wait"].map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() }).into()
+            ["echo", "wait", "press"].map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() }).into()
         }
         fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
-            out.text(&call.rest);
+            out.text(&if call.name == "press" { call.activation.press.to_string() } else { call.rest.clone() });
             while call.name == "wait" && !out.stopped() {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -391,6 +408,29 @@ mod tests {
         assert!(!dir.socket().exists());
         assert!(matches!(Connection::open_at(&dir.socket()), Err(Failure::NotRunning)));
         launcher(&dir).0.end();
+    }
+
+    /// A line from outside is no press of the user, unless the window says so.
+    #[test]
+    fn lines_from_outside() {
+        let dir = Folder::new();
+        let (engine, events) = launcher(&dir);
+        let run = || dir.ask(&Request::Run { line: "press".into(), wait: true, token: None }).text;
+        assert_eq!(run(), "0");
+        engine.opened();
+        assert_eq!(run(), "0");
+        let press = std::thread::scope(|s| {
+            let client = s.spawn(|| dir.ask(&Request::RunAndShow { line: "press".into(), wait: true, token: None }).text);
+            loop {
+                match events.recv_blocking().unwrap() {
+                    Event::Reveal(press) => press.send(7).unwrap(),
+                    Event::Ready(ready) => break ready.send(()).unwrap(),
+                    _ => {}
+                }
+            }
+            client.join().unwrap()
+        });
+        assert_eq!(press, "7");
     }
 
     #[test]

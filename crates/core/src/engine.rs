@@ -3,6 +3,7 @@ use crate::entry::{Block, Entry, EntryId, Line, Source, State};
 use crate::page::{Card, Page, PageEvent};
 use crate::provider::{Activation, After, Call, CommandInfo, Output, Provider, Query};
 use crate::store::Store;
+use crate::turn::Turn;
 use crate::{Action, Item, parse};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -32,7 +33,10 @@ pub enum Event {
     Show { token: Option<String>, text: Option<String> },
     Hide,
     Toggle { token: Option<String> },
-    /// Comes after every `Show` and `Toggle` from the socket: send something, or drop it, as soon as what is typed arrives in the prompt, or
+    /// `Show` for a line from outside, which waits for its `Activation::press`: `Engine::press` if the window was hidden until now, or else 0.
+    /// Only the window knows that in time.
+    Reveal(std::sync::mpsc::SyncSender<u64>),
+    /// Comes after every `Show`, `Toggle` and `Reveal` from the socket: send something, or drop it, as soon as what is typed arrives in the prompt, or
     /// at once when the window hides. The command that asked waits for it, but not for long.
     Ready(std::sync::mpsc::SyncSender<()>),
     Config(Arc<crate::config::Config>),
@@ -59,6 +63,7 @@ pub struct Engine {
     configuring: Mutex<()>,
     refreshing: Mutex<()>,
     page_events: Vec<Arc<Mutex<PageEvents>>>,
+    turn: Mutex<Turn>,
     on_reload: Mutex<Option<Arc<Reload>>>,
     at_end: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
@@ -111,7 +116,7 @@ struct Results {
 /// Keys must arrive in the order they were pressed. A thread takes them out as long as there are any.
 #[derive(Default)]
 struct PageEvents {
-    queue: VecDeque<(u64, PageEvent)>,
+    queue: VecDeque<(u64, PageEvent, Activation)>,
     busy: bool,
 }
 
@@ -180,6 +185,7 @@ impl Engine {
             configuring: Mutex::default(),
             refreshing: Mutex::default(),
             page_events: providers.iter().map(|_| Arc::default()).collect(),
+            turn: Mutex::default(),
             on_reload: Mutex::default(),
             at_end: Mutex::default(),
             providers,
@@ -262,9 +268,12 @@ impl Engine {
                 self.shared.send(Event::Hide);
             }
             Some(Action::Activate(data)) => {
-                // The name of a file stays off the disk.
-                let (me, title, private) = (self.clone(), item.title.clone(), item.kind == crate::Kind::File);
-                let Some(p) = self.providers.iter().find(|p| p.id() == item.provider).cloned() else { return };
+                // The name of a file stays off the disk, and so do words that were only typed.
+                let private = matches!(item.kind, crate::Kind::File | crate::Kind::Web);
+                let (me, title) = (self.clone(), item.title.clone());
+                let Some(p) = self.providers.iter().find(|p| p.id() == item.provider).cloned() else {
+                    return self.failure(&title, "the part of the launcher that this row belongs to isn't there", private);
+                };
                 let run = move || match guard(|| p.activate(&data, &activation)) {
                     Ok(After::Hide) => me.shared.send(Event::Hide),
                     Ok(After::Stay) => {}
@@ -285,6 +294,36 @@ impl Engine {
     /// Whether a line must never reach the disk: it begins with a space, or one of its commands is private.
     fn private(&self, line: &str) -> bool {
         line.starts_with(' ') || self.any_private(line, &self.config().aliases, &mut MAX_COMMANDS.clone())
+    }
+
+    /// Whether nobody runs one of the commands of a line, by the rules of `run_text`. Such a line may be a password that was meant for another
+    /// window, so it never reaches the disk. The same goes for one that can't be read to its end. `keeps` doesn't count it: until the program
+    /// ends the window has it, so that a typo can be corrected.
+    fn unknown(&self, text: &str, aliases: &Aliases, left: &mut usize) -> bool {
+        let named = |word: &str| self.commands.lock().unwrap().by_name.contains_key(word);
+        let accepted = |text: &str| self.providers.iter().any(|p| p.accepts(text));
+        let word = parse::first_word(text).0;
+        let whole = is_raw(text) || (!aliases.contains_key(word) && !named(word) && accepted(text));
+        let commands: Vec<&str> = match parse::pipes(text) {
+            _ if whole => vec![text],
+            Ok(all) => all.into_iter().flatten().collect(),
+            Err(_) => return true,
+        };
+        commands.into_iter().any(|command| {
+            let (word, rest) = parse::first_word(command);
+            if let Some(line) = aliases.get(word).filter(|_| !whole) {
+                let mut others = aliases.clone();
+                others.remove(word);
+                return self.unknown(format!("{line} {rest}").trim(), &others, left);
+            }
+            if *left == 0 {
+                return true;
+            }
+            *left -= 1;
+            let known = (named(word) && !command.starts_with('$')) || accepted(command);
+            // With a hint somebody knows what it was meant for: “weather tokyo” without the plugin for it.
+            !known && !self.providers.iter().any(|p| p.hint(command).is_some())
+        })
     }
 
     /// Goes through the commands as `run_text` does. A line that is broken, or that runs too many of them, only fails, but it would be saved too.
@@ -309,7 +348,8 @@ impl Engine {
         })
     }
 
-    /// Run a line and get the id of its log entry. None for an empty line. A space in front keeps it out of the history and off the disk.
+    /// Run a line and get the id of its log entry. None for an empty line. A space in front keeps it out of the history and off the disk, and a
+    /// line with a command that nobody knows stays off the disk by itself.
     pub fn submit(self: &Arc<Self>, line: &str) -> Option<EntryId> {
         self.submit_from(line, Source::User)
     }
@@ -323,15 +363,18 @@ impl Engine {
 
     /// The same, for those who want to wait for the end: `Running::wait`.
     pub(crate) fn launch(self: &Arc<Self>, line: &str, source: Source, activation: Activation) -> Option<Output> {
-        let (private, keep) = (self.private(line), self.keeps(line));
-        let line: String = line.trim().chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+        // Cleaned first, or a sign that nobody sees would hide a private command.
+        let line: String = line.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+        let (private, keep, line) = (self.private(&line), self.keeps(&line), line.trim().to_string());
         if line.is_empty() {
             return None;
         }
-        if source == Source::User && keep {
+        // Before anything is saved: what is deleted again can still be found in the files for a while.
+        let unknown = guard(|| Ok(self.unknown(&line, &self.config().aliases, &mut MAX_COMMANDS.clone()))).unwrap_or(true);
+        if source == Source::User && keep && !unknown {
             self.shared.store.typed(&line);
         }
-        let out = self.begin(&line, source, private);
+        let out = self.begin(&line, source, private || unknown);
         let (me, mine) = (self.clone(), out.clone());
         let run = move || {
             let result = guard(|| me.run_line(&line, activation, &mine));
@@ -390,17 +433,19 @@ impl Engine {
         if let Some(i) = provider.filter(|_| !text.starts_with('$')) {
             call.name = word.into();
             call.args = if is_raw(text) { vec![] } else { parse::words(rest)? };
-            return self.providers[i].run(&call, out);
+            let p = &self.providers[i];
+            return p.run(&call, &out.of(p.id()));
         }
         match self.providers.iter().find(|p| p.accepts(text)) {
-            Some(p) => p.run(&call, out),
+            Some(p) => p.run(&call, &out.of(p.id())),
             None if word.contains(['|', '&']) => Err(format!("“{word}” isn't a command or an app. “|” and “&&” need a space on both sides")),
             None => {
                 let (commands, config) = (self.commands(), self.config());
                 let names = commands.iter().map(|c| &c.name).chain(config.aliases.keys()).map(String::as_str);
                 let hint = parse::closest(word, names).map(|c| format!(". Did you mean “{c}”?")).unwrap_or_default();
                 let short: String = if text.chars().count() > 80 { text.chars().take(79).chain(['…']).collect() } else { text.into() };
-                Err(format!("“{short}” isn't a command or an app{hint}"))
+                let help = self.providers.iter().find_map(|p| guard(|| Ok(p.hint(text))).ok().flatten());
+                Err(help.unwrap_or_else(|| format!("“{short}” isn't a command or an app{hint}")))
             }
         }
     }
@@ -408,6 +453,11 @@ impl Engine {
     /// A new log entry to write to, for work that didn't start from a line: a timer, a plugin. Call `finish` when it is done.
     pub fn entry(&self, input: &str, source: Source) -> Output {
         self.begin(input, source, false)
+    }
+
+    /// The same, but it never reaches the disk: for what goes on with a private entry, see `Output::private`.
+    pub fn private_entry(&self, input: &str, source: Source) -> Output {
+        self.begin(input, source, true)
     }
 
     fn begin(&self, input: &str, source: Source, private: bool) -> Output {
@@ -420,7 +470,7 @@ impl Engine {
         self.shared.send(Event::Entry(Arc::new(entry.clone())));
         let running = Running::new(self.shared.clone(), entry, false, private);
         self.shared.running.lock().unwrap().insert(id, running.clone());
-        Output(running)
+        Output(running, "".into())
     }
 
     pub fn finish(&self, out: &Output, result: Result<(), String>) {
@@ -498,6 +548,11 @@ impl Engine {
     pub fn commands(&self) -> Vec<CommandInfo> {
         self.commands.lock().unwrap().all.clone()
     }
+    /// The id of the provider that runs a command.
+    pub(crate) fn runs(&self, command: &str) -> Option<&str> {
+        let at = self.commands.lock().unwrap().by_name.get(command).copied()?;
+        Some(self.providers[at].id())
+    }
     pub fn config(&self) -> Arc<crate::config::Config> {
         self.shared.config.lock().unwrap().clone()
     }
@@ -528,6 +583,20 @@ impl Engine {
         }
     }
 
+    /// The user starts something, with Enter, a click or a key of the compositor (`Event::Reveal`). The number is for `Activation::press`.
+    pub fn press(&self) -> u64 {
+        self.turn.lock().unwrap().press(Instant::now())
+    }
+    /// The user types something else, turns to a page or hides the window. No other page may take that away now.
+    pub fn typed(&self) {
+        self.turn.lock().unwrap().typed();
+    }
+    /// Does a new page with this `Page::press` get the keyboard by itself? Only as the answer to the last press, within a second, with nothing
+    /// typed since, and once for each press.
+    pub fn takes(&self, press: u64) -> bool {
+        self.turn.lock().unwrap().takes(press, Instant::now())
+    }
+
     pub fn page(&self, provider: &str, page: Page) {
         self.send(Event::Page(Arc::new(Page { provider: provider.into(), ..page })));
     }
@@ -538,22 +607,26 @@ impl Engine {
         self.send(Event::ClosePage { provider: provider.into(), page });
     }
     pub fn page_event(&self, page: &Page, event: PageEvent) {
+        self.page_event_with(page, event, Activation::default());
+    }
+    /// The same with the number of the press, for an event that may open another page.
+    pub fn page_event_with(&self, page: &Page, event: PageEvent, activation: Activation) {
         let Some(i) = self.providers.iter().position(|p| p.id() == page.provider) else { return };
         let mut events = self.page_events[i].lock().unwrap();
-        events.queue.push_back((page.id, event));
+        events.queue.push_back((page.id, event, activation));
         if !std::mem::replace(&mut events.busy, true) {
             let (p, queue) = (self.providers[i].clone(), self.page_events[i].clone());
             drop(events);
             let run = move || {
                 loop {
                     let mut e = queue.lock().unwrap();
-                    let Some((page, event)) = e.queue.pop_front() else {
+                    let Some((page, event, activation)) = e.queue.pop_front() else {
                         e.busy = false;
                         return;
                     };
                     drop(e);
                     let _ = guard(|| {
-                        p.page_event(page, event);
+                        p.page_event_with(page, event, &activation);
                         Ok(())
                     });
                 }
@@ -568,6 +641,7 @@ impl Engine {
     /// The window has hidden itself.
     pub fn closed(&self) {
         self.visible.store(false, Ordering::Relaxed);
+        self.typed(); // Whoever opens it again may want something else.
         for p in &self.providers {
             let p = p.clone();
             if let Err(e) = thread(move || p.closed()) {
@@ -697,7 +771,7 @@ impl Shared {
 mod tests {
     use super::*;
     use crate::{Icon, Kind, store::Memory};
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
     struct Echo;
     impl Provider for Echo {
@@ -788,7 +862,7 @@ mod tests {
             let State::Failed(e) = done(&rx, engine.submit(line).unwrap()).0.state else { panic!() };
             assert!(e.contains(part), "{e}");
         }
-        assert_eq!(engine.history(3), ["nonsense x", "crash", "wait"]);
+        assert_eq!(engine.history(3), ["crash", "wait", "bar"], "what nobody knows isn't kept");
     }
 
     /// Commands for lines with pipes and aliases.
@@ -820,6 +894,9 @@ mod tests {
                 _ => out.text(&format!("<{}{}>", call.line, call.input.as_ref().map(|i| format!(" with {i}")).unwrap_or_default())),
             }
             Ok(())
+        }
+        fn hint(&self, line: &str) -> Option<String> {
+            (line == "weather tokyo").then(|| "Type “plugin add weather” first".into())
         }
         fn page_event(&self, page: u64, event: PageEvent) {
             self.0.lock().unwrap().push((page, event));
@@ -863,11 +940,12 @@ mod tests {
         for (line, part) in [
             ("say a | fail | up", "Failed"), ("fail && say a", "Failed"), ("args \"a", "never closed"), ("args a |", "after the last"),
             ("me", "“me too”"), ("a 1", "“a "), ("args|up", "space on both sides"), ("bomb", "more than 100"),
+            ("wether tokyo", "isn't a command"), ("weather tokyo", "Type “plugin add weather” first"),
         ] {
             let State::Failed(e) = run(line).1 else { panic!("{line}") };
             assert!(e.contains(part), "{line}: {e}");
         }
-        let token = Activation { token: Some("t".into()) };
+        let token = Activation { token: Some("t".into()), ..Activation::default() };
         assert_eq!(done(&rx, engine.submit_with("args 1 | up", token).unwrap()).0.text(), "TOKEN SOME(\"T\")");
         // The first half of a pipe can be stopped too.
         let id = engine.submit("wait | up").unwrap();
@@ -880,6 +958,124 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(engine.log(None, 1)[0].id < id);
+    }
+
+    /// Enter on a row of a list in the log, and the other actions in its menu.
+    #[test]
+    fn rows_in_the_log_find_their_provider() {
+        struct Rows(&'static str);
+        impl Provider for Rows {
+            fn id(&self) -> &str {
+                self.0
+            }
+            fn commands(&self) -> Vec<CommandInfo> {
+                vec![CommandInfo { name: self.0.into(), usage: String::new(), about: String::new() }]
+            }
+            fn accepts(&self, line: &str) -> bool {
+                line == "$ two"
+            }
+            fn run(&self, _: &Call, out: &Output) -> Result<(), String> {
+                let row = |provider: &str| Item {
+                    id: String::new(), title: "row".into(), subtitle: String::new(), icon: Icon::None, kind: Kind::App, matched: vec![], score: 0,
+                    action: Action::Activate(json!(1)), more: vec![("More".into(), Action::Activate(json!(2)))], choice: Default::default(),
+                    provider: provider.into(),
+                };
+                let block = out.block(Block::List(vec![row("")]));
+                out.block(Block::List(vec![row("two"), row("gone")]));
+                out.set(block, Block::List(vec![row(""), row("")]));
+                Ok(())
+            }
+            fn activate(&self, data: &Value, _: &Activation) -> Result<After, String> {
+                Err(format!("{data} for {}", self.0))
+            }
+        }
+        let (engine, rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Rows("one")), Arc::new(Rows("two"))]);
+        let rows = |line: &str| -> Vec<Item> {
+            let blocks = done(&rx, engine.submit(line).unwrap()).0.blocks;
+            blocks.into_iter().flat_map(|b| if let Block::List(items) = b { items } else { vec![] }).collect()
+        };
+        let of = |items: &[Item]| items.iter().map(|i| i.provider.clone()).collect::<Vec<_>>();
+        let all = rows("one && two");
+        assert_eq!(of(&all), ["one", "one", "two", "gone", "two", "two", "two", "gone"]);
+        assert_eq!(of(&rows("$ two")), ["one", "one", "two", "gone"], "the first one that accepts it");
+        for (row, action, answer) in [(0, 0, "1 for one"), (0, 1, "2 for one"), (2, 0, "1 for two"), (3, 0, "isn't there"), (3, 1, "isn't there")] {
+            engine.activate(&all[row], action, Activation::default());
+            let start = Instant::now();
+            let said = loop {
+                match rx.try_recv() {
+                    Ok(Event::Entry(e)) => {
+                        if let State::Failed(why) = &e.state {
+                            break why.clone();
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => std::thread::sleep(Duration::from_millis(1)),
+                }
+                assert!(start.elapsed() < Duration::from_secs(5), "Enter on row {row} did nothing");
+            };
+            assert!(said.contains(answer), "{row} {action}: {said}");
+        }
+    }
+
+    /// Whatever way a page comes up, it brings the number of the press that it answers.
+    #[test]
+    fn a_page_knows_its_press() {
+        #[derive(Default)]
+        struct Opener(std::sync::OnceLock<std::sync::Weak<Engine>>);
+        impl Opener {
+            fn open(&self, press: u64) {
+                self.0.get().unwrap().upgrade().unwrap().page("opener", Page { press, ..Page::default() });
+            }
+        }
+        impl Provider for Opener {
+            fn id(&self) -> &str {
+                "opener"
+            }
+            fn start(&self, engine: std::sync::Weak<Engine>) {
+                self.0.set(engine).unwrap();
+            }
+            fn commands(&self) -> Vec<CommandInfo> {
+                vec![CommandInfo { name: "open".into(), usage: String::new(), about: String::new() }]
+            }
+            fn run(&self, call: &Call, _: &Output) -> Result<(), String> {
+                self.open(call.activation.press);
+                Ok(())
+            }
+            fn activate(&self, _: &Value, activation: &Activation) -> Result<After, String> {
+                self.0.get().unwrap().upgrade().unwrap().submit_with("open", activation.clone());
+                Ok(After::Stay)
+            }
+            fn page_event_with(&self, _: u64, _: PageEvent, activation: &Activation) {
+                self.open(activation.press);
+            }
+        }
+        let (engine, rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Opener::default())]);
+        let takes = || loop {
+            if let Event::Page(page) = rx.recv_blocking().unwrap() {
+                return engine.takes(page.press);
+            }
+        };
+        let press = || Activation { press: engine.press(), ..Activation::default() };
+        let row = Item { action: Action::Activate(Value::Null), provider: "opener".into(), ..Echo.search(&Query::new("x")).remove(0) };
+        let page = Page { provider: "opener".into(), ..Page::default() };
+        engine.submit_with("open", press());
+        assert!(takes(), "a line");
+        engine.activate(&row, 0, press());
+        assert!(takes(), "a result that starts a line");
+        engine.page_event_with(&page, PageEvent::Button("b".into()), press());
+        assert!(takes(), "a button on a page");
+        // What nobody pressed never does, not even right after a press.
+        press();
+        engine.submit_from("open", Source::Timer);
+        assert!(!takes(), "a timer");
+        engine.submit_from("open", Source::Plugin { id: "x".into(), why: String::new() });
+        assert!(!takes(), "a plugin in the background");
+        engine.page_event(&page, PageEvent::Tab(0));
+        assert!(!takes(), "an event without a press");
+        let before = press();
+        engine.closed();
+        engine.submit_with("open", before);
+        assert!(!takes(), "the window was hidden meanwhile");
     }
 
     /// `Engine::end` as the tools count on it to get rid of commands that ignore being stopped.
@@ -974,7 +1170,10 @@ mod tests {
                 "secret"
             }
             fn commands(&self) -> Vec<CommandInfo> {
-                vec![CommandInfo { name: "look".into(), usage: String::new(), about: String::new() }]
+                ["look", "alias"].map(|n| CommandInfo { name: n.into(), usage: String::new(), about: String::new() }).into()
+            }
+            fn accepts(&self, line: &str) -> bool {
+                line.starts_with('$')
             }
             fn private(&self, command: &str) -> bool {
                 command.starts_with("look")
@@ -992,10 +1191,12 @@ mod tests {
         let (engine, rx) = Engine::new(config, Arc::new(store), vec![Arc::new(Echo), Arc::new(Secret)]);
         for line in [
             "look xyzzy", "l xyzzy", "ll xyzzy", "echo xyzzy && look 1", "echo 1 && look xyzzy", "look xyzzy | echo", "look \"xyzzy", "echo 1 && && l xyzzy", " echo xyzzy",
+            "lo\u{1}ok xyzzy", "\u{1} echo xyzzy",
         ] {
-            assert!(!engine.keeps(line), "{line}");
+            let clean = line.replace('\u{1}', "");
+            assert!(!engine.keeps(&clean), "{line}");
             for source in [Source::User, Source::Timer] {
-                assert_eq!(done(&rx, engine.submit_from(line, source).unwrap()).0.input, line.trim(), "the window shows it");
+                assert_eq!(done(&rx, engine.submit_from(line, source).unwrap()).0.input, clean.trim(), "the window shows it");
             }
         }
         // In another place the word means nothing. A shell and an alias take the whole line as it is.
@@ -1003,19 +1204,103 @@ mod tests {
             assert!(engine.keeps(line), "{line}");
             done(&rx, engine.submit(line).unwrap());
         }
-        let file = Item { kind: Kind::File, action: Action::Activate(Value::Null), provider: "secret".into(), ..Echo.search(&Query::new("xyzzy.pdf")).remove(0) };
-        engine.activate(&file, 0, Activation::default());
-        let failed = loop {
-            if let Event::Entry(e) = rx.recv_blocking().unwrap() && e.input == "xyzzy.pdf" && e.state != State::Running {
-                break e;
-            }
-        };
-        assert!(matches!(&failed.state, State::Failed(why) if why.contains("can't be opened")));
+        for kind in [Kind::File, Kind::Web] {
+            let row = Item { kind, action: Action::Activate(Value::Null), provider: "secret".into(), ..Echo.search(&Query::new("xyzzy.pdf")).remove(0) };
+            engine.activate(&row, 0, Activation::default());
+            let failed = loop {
+                if let Event::Entry(e) = rx.recv_blocking().unwrap() && e.input == "xyzzy.pdf" && e.state != State::Running {
+                    break e;
+                }
+            };
+            assert!(matches!(&failed.state, State::Failed(why) if why.contains("can't be opened")));
+        }
+        // What a provider starts later for such a line.
+        let out = engine.launch(" echo", Source::User, Activation::default()).unwrap();
+        assert!(out.private() && out.scratch().private() && !engine.entry("a", Source::Timer).private());
+        engine.finish(&engine.private_entry("xyzzy", Source::Timer), Ok(()));
         engine.shared.store.flush();
         assert_eq!(engine.history(20).len(), 5);
         let files: Vec<Vec<u8>> = std::fs::read_dir(&dir.0).unwrap().map(|f| std::fs::read(f.unwrap().path()).unwrap()).collect();
         let on_disk = |word: &str| files.iter().any(|f| f.windows(word.len()).any(|w| w == word.as_bytes()));
         assert!(on_disk("plugh") && !on_disk("xyzzy"));
+    }
+
+    /// Perhaps a password that was meant for another window. The store notes all that it ever gets, because what is deleted later can stay in
+    /// its files.
+    #[test]
+    fn lines_that_nobody_knows() {
+        #[derive(Default)]
+        struct Spy(Memory, Mutex<String>);
+        impl Store for Spy {
+            fn save(&self, entry: &Entry) {
+                *self.1.lock().unwrap() += &format!("{entry:?}\n");
+                self.0.save(entry);
+            }
+            fn typed(&self, line: &str) {
+                *self.1.lock().unwrap() += &format!("typed {line}\n");
+                self.0.typed(line);
+            }
+            fn load(&self, before: Option<EntryId>, limit: usize) -> Vec<Entry> {
+                self.0.load(before, limit)
+            }
+            fn history(&self, limit: usize) -> Vec<String> {
+                self.0.history(limit)
+            }
+            fn remove(&self, id: EntryId) {
+                self.0.remove(id);
+            }
+            fn clear(&self) {
+                self.0.clear();
+            }
+            fn forget(&self, line: Option<&str>) {
+                self.0.forget(line);
+            }
+        }
+        /// Its hint and what it accepts may break.
+        struct Broken;
+        impl Provider for Broken {
+            fn id(&self) -> &str {
+                "broken"
+            }
+            fn hint(&self, line: &str) -> Option<String> {
+                assert!(!line.contains("broken"));
+                None
+            }
+        }
+        let aliases = [
+            ("two", "say 1 && up"), ("typo", "sya"), ("deep", "say 1 && typo"), ("long", "two && two && two && two && two"),
+            ("longer", "long && long && long && long && long"), ("longest", "longer && longer && longer"), ("me", "me"), ("say", "say hello"),
+        ];
+        let aliases = aliases.map(|(a, b)| (a.to_string(), b.to_string())).into();
+        let store = Arc::new(Spy::default());
+        let providers: Vec<Arc<dyn Provider>> = vec![Arc::new(Words::default()), Arc::new(Broken)];
+        let (engine, rx) = Engine::new(crate::config::Config { aliases, ..Default::default() }, store.clone(), providers);
+        for line in [
+            "xyzzy", "xyzzy one two", "Say xyzzy", "say 1 && xyzzy", "xyzzy && say 1", "say 1 | xyzzy | up", "say 1 && fail && xyzzy", "typo xyzzy", "deep xyzzy",
+            "say|xyzzy", "xyzzy&&say", "say \"xyzzy", "say xyzzy |", "say xyzzy && && say 1", "| xyzzy", "me xyzzy", "xyzzy $ ls", "xyzzy\n",
+            "say 1 && weather tokyo && xyzzy", "broken xyzzy",
+        ] {
+            assert!(engine.keeps(line), "{line}: the arrow key brings it back");
+            for source in [Source::User, Source::Timer] {
+                let e = done(&rx, engine.submit_from(line, source).unwrap()).0;
+                assert!(e.input == line.trim() && matches!(e.state, State::Failed(_)), "the window shows it: {e:?}");
+            }
+        }
+        // Nobody can say what is in this one: it runs too many commands. So the arrow key leaves it out too.
+        assert!(!engine.keeps("longest xyzzy"));
+        done(&rx, engine.submit("longest xyzzy").unwrap());
+        assert_eq!((store.1.lock().unwrap().as_str(), engine.history(9).len(), engine.log(None, 9).len()), ("", 0, 0));
+        // These have somebody who runs them, or who knows what to do about them.
+        let known = [
+            "say 1", "two 1", "say a | up", "say \"xyzzy && sya\"", "$ xyzzy | sya", "say 1 && $ xyzzy && sya", "$xyzzy", "2 && xyzzy", "weather tokyo",
+            "say 1 && weather tokyo", "long 1", "fail xyzzy",
+        ];
+        for line in known {
+            done(&rx, engine.submit(line).unwrap());
+        }
+        let saved: Vec<String> = engine.log(None, 99).into_iter().rev().map(|e| e.input).collect();
+        assert_eq!(saved, known);
+        assert_eq!(engine.history(99).into_iter().rev().collect::<Vec<_>>(), known);
     }
 
     #[test]

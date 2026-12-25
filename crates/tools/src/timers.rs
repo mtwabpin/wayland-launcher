@@ -38,6 +38,16 @@ struct Saved {
     start: i64,
     /// For a stopwatch the same as `start`.
     due: i64,
+    /// This file is the only one that may hold it: nothing about it goes into the log on the disk.
+    #[serde(default)]
+    private: bool,
+}
+
+impl Saved {
+    /// An entry about it that didn't start from its line.
+    fn entry(&self, engine: &Engine) -> Output {
+        if self.private { engine.private_entry(&self.line, Source::Timer) } else { engine.entry(&self.line, Source::Timer) }
+    }
 }
 
 struct Pending {
@@ -179,9 +189,10 @@ impl Timers {
 
     pub fn start(self: &Arc<Self>, engine: Weak<Engine>) {
         if self.engine.set(engine).is_ok() {
-            self.load();
+            // Before the thread, which may get its turn later than the first new timer.
+            let again = self.load();
             let me = self.clone();
-            std::thread::Builder::new().name("timers".into()).spawn(move || me.work()).expect("a thread");
+            std::thread::Builder::new().name("timers".into()).spawn(move || me.work(again)).expect("a thread");
         }
     }
 
@@ -191,15 +202,16 @@ impl Timers {
 
     // ---------- the file ----------
 
-    fn load(&self) {
-        let Ok(text) = std::fs::read(&self.file) else { return };
+    /// Returns those that go on in the log.
+    fn load(&self) -> Vec<Saved> {
+        let Ok(text) = std::fs::read(&self.file) else { return vec![] };
         let saved: Vec<Saved> = match serde_json::from_slice(&text) {
             Ok(saved) => saved,
             Err(e) => {
                 let aside = self.file.with_extension("broken");
                 let _ = std::fs::rename(&self.file, &aside);
-                complain(format!("The list of timers can't be read, so it is empty now. The old one is in {}: {e}", aside.display()));
-                return;
+                complain(format!("The list of timers can't be read, so it is empty now. The old one is in {}, with a mistake at line {}, column {}", aside.display(), e.line(), e.column()));
+                return vec![];
             }
         };
         let clock = Clock::now();
@@ -207,6 +219,9 @@ impl Timers {
         for s in saved.into_iter().take(MOST) {
             list.add(s, clock);
         }
+        // Overdue ones are for the loop.
+        let goes_on = |p: &&Pending| p.saved.what == What::Stopwatch || (p.saved.what == What::Timer && p.left(clock) > 0);
+        list.pending.iter().filter(goes_on).map(|p| p.saved.clone()).collect()
     }
 
     fn save(&self, list: &List) {
@@ -224,7 +239,8 @@ impl Timers {
 
     // ---------- the thread ----------
 
-    fn work(self: Arc<Self>) {
+    /// `again`: from before the restart.
+    fn work(self: Arc<Self>, again: Vec<Saved>) {
         let timer = |clock| timerfd_create(clock, TimerfdFlags::CLOEXEC).expect("a timer");
         let (steady, wall) = (timer(TimerfdClockId::Boottime), timer(TimerfdClockId::Realtime));
         let set = |fd: &OwnedFd, flags, ms: i64| {
@@ -232,13 +248,10 @@ impl Timers {
             let value = Timespec { tv_sec: ms / 1000, tv_nsec: ms % 1000 * 1_000_000 };
             let _ = timerfd_settime(fd, flags, &Itimerspec { it_interval: Timespec { tv_sec: 0, tv_nsec: 0 }, it_value: value });
         };
-        // Those from before the restart go on in the log. Overdue ones are for the loop.
-        let clock = Clock::now();
-        let again: Vec<Saved> = self.list.lock().unwrap().pending.iter().filter(|p| p.saved.what == What::Stopwatch || (p.saved.what == What::Timer && p.left(clock) > 0)).map(|p| p.saved.clone()).collect();
         for saved in again {
             let (me, Some(engine)) = (self.clone(), self.engine()) else { return };
             std::thread::spawn(move || {
-                let out = engine.entry(&saved.line, Source::Timer);
+                let out = saved.entry(&engine);
                 let engine = Arc::downgrade(&engine);
                 me.watch(saved.id, &out);
                 if let Some(engine) = engine.upgrade() {
@@ -304,7 +317,7 @@ impl Timers {
             live.out.set(live.block, plain(&news, Tone::Good));
             live.out.set(live.block + 1, plain(&details, Tone::Dim));
         } else {
-            let out = engine.entry(&p.saved.line, Source::Timer);
+            let out = p.saved.entry(engine);
             out.block(plain(&news, Tone::Good));
             out.dim(&details);
             engine.finish(&out, Ok(()));
@@ -314,6 +327,16 @@ impl Timers {
     }
 
     // ---------- commands ----------
+
+    /// Whether the command lists or stops, and one of them is private: then the answer has names in it, and maybe the line too.
+    pub fn private(&self, command: &str, rest: &str) -> bool {
+        let first = rest.split_whitespace().next().unwrap_or_default().to_lowercase();
+        let names = match first.as_str() {
+            "" => command != "stopwatch",
+            first => ["list", "stop", "cancel", "remove", "delete"].contains(&first),
+        };
+        names && self.list.lock().unwrap().pending.iter().any(|p| p.saved.private)
+    }
 
     pub fn run(self: &Arc<Self>, command: &str, rest: &str, line: &str, out: &Output) -> Result<(), String> {
         let rest = rest.trim();
@@ -352,7 +375,7 @@ impl Timers {
             if list.pending.len() >= MOST {
                 return Err(format!("There are already {MOST} timers and reminders. Stop some first, “timer” lists them"));
             }
-            let id = list.add(Saved { id: 0, what, name: name.clone(), line: line.into(), start: clock.wall, due }, clock);
+            let id = list.add(Saved { id: 0, what, name: name.clone(), line: line.into(), start: clock.wall, due, private: out.private() }, clock);
             self.save(&list);
             id
         };
@@ -436,6 +459,8 @@ impl Timers {
         }
         let item = |p: &&Pending| {
             let title = p.title();
+            // The row is still there when nothing private is left.
+            let stop = format!("{}timer stop {title}", if p.saved.private { " " } else { "" });
             Item {
                 id: format!("timer:{}", p.saved.id),
                 subtitle: match p.saved.what {
@@ -443,8 +468,8 @@ impl Timers {
                     What::Reminder => format!("At {}, in {}", at(p.saved.due, clock), short_length(p.left(clock) / 1000)),
                     What::Stopwatch => format!("{} since {}", p.count(clock), at(p.saved.start, clock)),
                 },
-                action: Action::Fill(format!("timer stop {title}")),
-                more: vec![("Stop".into(), Action::Run(format!("timer stop {title}")))],
+                action: Action::Fill(stop.clone()),
+                more: vec![("Stop".into(), Action::Run(stop))],
                 title: capital(&title), icon: Icon::Builtin("command".into()), kind: Kind::Command, matched: vec![], score: 0, choice: Default::default(), provider: String::new(),
             }
         };
@@ -516,11 +541,11 @@ fn reminder(text: &str, now: &ZonedDateTime) -> Option<(ZonedDateTime, String)> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use launcher_core::{Entry, State, store::Memory};
+    use launcher_core::{Activation, Database, Entry, State, store::Memory};
     use std::time::{Duration, Instant};
 
     fn saved(what: What, start: i64, due: i64) -> Saved {
-        Saved { id: 0, what, name: "tea".into(), line: "x".into(), start, due }
+        Saved { id: 0, what, name: "tea".into(), line: "x".into(), start, due, private: false }
     }
 
     #[test]
@@ -686,6 +711,32 @@ mod tests {
         assert!(t.newest().text().starts_with("42\n1 s timer: time is up\n1 s from "), "{}", t.newest().text());
     }
 
+    /// The thread gets its turn only after somebody has set a new timer. That one is not from before the restart.
+    #[test]
+    fn a_timer_before_the_thread() {
+        let path = file("early");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let now = Clock::now().wall;
+        std::fs::write(&path, serde_json::to_vec(&[saved(What::Timer, now, now + 3_600_000)]).unwrap()).unwrap();
+        let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
+        let timers = Timers::new(path.clone());
+        // What `start` does, in slow motion.
+        assert!(timers.engine.set(Arc::downgrade(&engine)).is_ok());
+        let again = timers.load();
+        let t = Test { engine, events, timers, file: path };
+        let early = t.begin("timer 1h early");
+        wait(|| t.timers.list.lock().unwrap().pending.iter().any(|p| p.live.is_some()));
+        let me = t.timers.clone();
+        std::thread::spawn(move || me.work(again));
+        wait(|| t.timers.list.lock().unwrap().pending.iter().all(|p| p.live.is_some()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!early.is_finished(), "its command ended, and the count stands still");
+        let log = t.engine.log(None, 10);
+        assert!(log.len() == 2 && log.iter().all(|e| e.state == State::Running), "{log:?}");
+        t.timers.run("timer", "stop all", "timer stop all", &t.engine.entry("timer stop all", Source::User)).unwrap();
+        early.join().unwrap().unwrap();
+    }
+
     #[test]
     fn lists_and_stops() {
         let t = Test::new(file("list"));
@@ -710,6 +761,79 @@ mod tests {
         assert_eq!(t.saved(), ["Water plants"]);
         assert_eq!(t.run("timer stop all").unwrap(), "Stopped: Water plants");
         assert!(t.saved().is_empty() && t.notes().is_empty());
+    }
+
+    /// Reads everything in the state folder but the file of timers.
+    #[test]
+    fn private_ones_stay_out_of_the_log() {
+        let path = file("private");
+        let folder = path.parent().unwrap();
+        std::fs::create_dir_all(folder).unwrap();
+        let start = || {
+            // The threads of the engine before this one need a moment to let go of the log.
+            let since = Instant::now();
+            let store = loop {
+                let (store, problem) = Database::open(folder);
+                let Some(why) = problem else { break store };
+                assert!(since.elapsed() < Duration::from_secs(5), "{why}");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            let tools = crate::Tools::new(path.clone(), crate::Shell::new("/bin/sh".into(), folder.into()));
+            Engine::new(Default::default(), Arc::new(store), vec![Arc::new(tools)])
+        };
+        let found = || {
+            let files = std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()).filter(|f| *f != path);
+            let files: Vec<Vec<u8>> = files.map(|f| std::fs::read(f).unwrap().to_ascii_lowercase()).collect();
+            ["plugh", "xyzzy"].map(|word| files.iter().any(|f| f.windows(word.len()).any(|w| w == word.as_bytes())))
+        };
+        let read = || serde_json::from_slice::<Vec<serde_json::Value>>(&std::fs::read(&path).unwrap_or_default()).unwrap_or_default();
+        type Events = async_channel::Receiver<Event>;
+        let rings = |events: &Events| while !matches!(events.recv_blocking().unwrap(), Event::Notify { .. }) {};
+        let done = |events: &Events, line: &str| loop {
+            if let Event::Entry(e) = events.recv_blocking().unwrap() && e.input == line && e.state != State::Running {
+                break e;
+            }
+        };
+
+        let (engine, events) = start();
+        engine.submit(" timer 1s xyzzy").unwrap();
+        rings(&events);
+        for line in [" timer 1h xyzzy one", " remind tomorrow 9:00 xyzzy two", " stopwatch xyzzy three", "timer 1h plugh"] {
+            engine.submit(line).unwrap();
+        }
+        wait(|| read().len() == 4);
+        for line in ["timer", "timer stop xyzzy", "timer stop xyzzy two"] {
+            engine.submit(line).unwrap();
+            done(&events, line);
+        }
+        engine.end();
+        assert_eq!(found(), [true, false]);
+        drop(engine);
+
+        // The time of one is over before the restart. Another one is written as older versions did it.
+        let mut all = read();
+        assert_eq!(all.len(), 3);
+        for one in &mut all {
+            match one["name"].as_str().unwrap() {
+                "xyzzy one" => one["due"] = one["start"].clone(),
+                "plugh" => assert_eq!(one.as_object_mut().unwrap().remove("private"), Some(false.into())),
+                _ => {}
+            }
+        }
+        std::fs::write(&path, serde_json::to_vec(&all).unwrap()).unwrap();
+        let (engine, events) = start();
+        rings(&events);
+        engine.submit("timer").unwrap();
+        let list = done(&events, "timer");
+        let Some(Block::List(rows)) = list.blocks.first() else { panic!("{list:?}") };
+        assert_eq!(rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["Xyzzy three", "Plugh"]);
+        engine.submit("timer stop all").unwrap();
+        done(&events, "timer stop all");
+        engine.activate(&rows[0], 1, Activation::default());
+        done(&events, "timer stop xyzzy three");
+        engine.end();
+        assert_eq!(found(), [true, false]);
+        let _ = std::fs::remove_dir_all(folder.parent().unwrap());
     }
 
     #[test]

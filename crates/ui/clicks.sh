@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Does every click reach the window? The surface that notices a click beside it is made by another thread, and must never lie above it. Here that
+# thread gets only what is left of a busy processor, so that the wrong order, if there is one, comes each time and not one time in twenty.
+#   crates/ui/clicks.sh [folder for screenshots]      after `tools/build`, about a minute
+# UI_BIN: a folder with other programs to test. ROUNDS: how often each, 10 if it isn't set. KINDS: only these of "key text quick page".
+# SLOW=no: without the busy processor.
+set -euo pipefail
+self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
+: "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build} rounds=${ROUNDS:-10} kinds=${KINDS:-key text quick page}
+
+inside() {
+  umbriel msg cheatsheet-close >/dev/null 2>&1 || true
+  # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
+  wtype -s 280000 & sleep 0.2
+  swaybg -c '#5a7a6a' >/dev/null 2>&1 & sleep 0.3
+  cpu=$(taskset -cp $$ | sed 's/.*[-,: ]//')
+  for _ in 1 2 3; do taskset -c "$cpu" timeout 280 bash -c 'while :; do :; done' & done
+
+  mkdir -p "$XDG_DATA_HOME/applications"; export XDG_DATA_DIRS="$shots/none"
+  printf '[Desktop Entry]\nType=Application\nName=Zebra test\nExec=touch %s/started\n' "$shots" > "$XDG_DATA_HOME/applications/zebra.desktop"
+  "$bin/launcher-ui" --seconds 250 > "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
+  "$bin/launcher" show; await 3 mapped; sleep 0.3; click 300 700; say "a click beside it hides it" until_yes 2 not mapped
+  slow
+  many key "opened by its key" row launcher toggle
+  many text "opened with a text" row launcher show ze
+  many quick "shown, hidden and shown at once" row thrice
+  # Its thread is starved, so it may not answer in time. That is no fault of the launcher, and the next part must run anyway.
+  "$bin/launcher" quit >/dev/null 2>&1 || true
+  until_yes 2 not kill -0 $pid 2>/dev/null || kill -KILL $pid; wait $pid 2>/dev/null || true
+
+  many page "a page that opens by itself" page
+}
+
+# The thread `keys` of our program.
+slow() {
+  [[ ${SLOW:-} != no ]] || return 0
+  local t; t=$(grep -lx keys /proc/$pid/task/*/comm | cut -d/ -f5)
+  taskset -cp "$cpu" "$t" >/dev/null && chrt -i -p 0 "$t" || echo "  FAIL  that thread can't be slowed down"
+}
+many() { # which kind, what to say, and how one round goes
+  [[ " $kinds " == *" $1 "* ]] || return 0
+  local kind=$1 text=$2 lost=0 i; shift 2
+  for ((i = 1; i <= rounds; i++)); do "$@" || lost=$((lost + 1)); done
+  say "$text, $lost of $rounds clicks are lost" test $lost = 0
+}
+row() { # A click on the first result starts it.
+  # Not at once: half a second after a program was started, the launcher empties a prompt that still has the same text.
+  sleep 0.5; rm -f "${shots:?}/started"; "$@"; await 3 mapped; sleep 0.2
+  [[ $* == *ze ]] || wtype ze; sleep 0.3; click 768 220; until_yes 1 test -e "$shots/started" || { shot "lost-$kind-$i"; "$bin/launcher" hide; await 3 not mapped; return 1; }
+  await 3 not mapped
+}
+launcher() { "$bin/launcher" "$@"; }
+thrice() { local i all=(); for i in 1 2 3; do launcher toggle & all+=($!); done; wait "${all[@]}"; }
+page() {
+  local log="$shots/page-$i.log"; "$bin/launcher-ui" --seconds 30 --show --sample "$shots" > "$log" 2>&1 & pid=$!; await 10 mapped; sleep 0.3; slow
+  wtype 'later page permissions'; sleep 0.2; wtype -k Return; await 3 not mapped; await 4 mapped; sleep 0.9
+  # The first click may only take the page, because it has come late. One that hides the window is lost.
+  local good=0; click 404 436; agreed || { mapped && click 404 436 && agreed; } || { good=1; shot "lost-$kind-$i"; }
+  kill $pid; wait $pid 2>/dev/null || true; return $good
+}
+agreed() { until_yes 1 grep -q 'page Submit' "$log"; }
+
+click() { wlrctl pointer move -9999 -9999; wlrctl pointer move "$1" "$2"; sleep 0.1; wlrctl pointer click left; }
+mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
+not() { ! "$@"; }
+until_yes() { local i; for ((i = 0; i < $1 * 20; i++)); do "${@:2}" && return; sleep 0.05; done; return 1; }
+await() { until_yes "$@" || echo "  FAIL  waited $1 s in vain for: ${*:2}"; } # When it is no point of its own.
+say() { local text=$1; shift; if "$@" >/dev/null 2>&1; then echo "  ok    $text"; else echo "  FAIL  $text"; fi; }
+shot() { grim "$shots/$1.png"; }
+
+if [[ ${1:-} == inside ]]; then
+  # It types, so never on a real screen.
+  [[ ${XDG_RUNTIME_DIR:-} == */nested.*/run ]] || { echo "only inside tools/nested" >&2; exit 2; }
+  inside; echo "the end"; exit
+fi
+
+export root shots; shots=$(realpath -m "${1:-$TMPDIR/ui-clicks}"); mkdir -p "$shots"
+printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$shots/nested.toml"
+"$root/tools/nested" -t 285 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
+grep -E '^  (ok|FAIL)' "$shots/said" || true
+grep -q '^the end$' "$shots/said" || { echo "  FAIL  it stopped before the end: $shots/said"; exit 1; }
+echo "screenshots: $shots"
+! grep -q FAIL "$shots/said"

@@ -2,7 +2,7 @@
 use crate::look::Look;
 use crate::panel::{Panel, ROW};
 use gpui_kit::{prelude::*, *};
-use launcher_core::{Action, Item};
+use launcher_core::{Action, Item, Kind};
 
 pub struct Menu {
     item: Item,
@@ -54,6 +54,7 @@ impl Panel {
     pub fn menu_view(&self, menu: &Menu, rows: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::of(cx);
         let first = match menu.item.action {
+            Action::Run(_) if menu.item.kind == Kind::Answer => "Keep in log",
             Action::Run(_) => "Run",
             Action::Activate(_) => "Open",
             Action::Fill(_) => "Put into the prompt",
@@ -77,7 +78,7 @@ impl Panel {
                 .when(menu.at == i, |r| r.bg(look.surface))
                 .child(div().min_w_0().truncate().child(name))
                 .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                    if this.pointer_moved(event) && let Some(menu) = &mut this.menu && menu.at != i {
+                    if this.pointer_moved(event, cx) && let Some(menu) = &mut this.menu && menu.at != i {
                         menu.at = i;
                         cx.notify();
                     }

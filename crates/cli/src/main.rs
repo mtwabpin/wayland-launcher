@@ -19,7 +19,9 @@ Usage: {} <command>
   toggle              Show or hide the window. Starts the launcher when it isn't running
   show [text]         Show the window, with this text in the prompt
   hide                Hide the window
-  run [--wait] <line> Run a line as if it had been typed. --wait prints its result
+  run <line>          Run a line as if it had been typed
+      --show          and show the window. Its page gets the keyboard if the window was hidden
+      --wait          and print its result
   status              Say whether it is running
   reload              Read the settings again
   quit                End the launcher
@@ -77,15 +79,19 @@ fn run() -> Result<(), End> {
             quit()
         }
         "run" => {
-            let wait = rest.first() == Some(&"--wait");
-            rest.drain(..wait as usize);
+            let (mut show, mut wait) = (false, false);
+            while let Some(flag @ ("--show" | "--wait")) = rest.first().copied() {
+                *(if flag == "--show" { &mut show } else { &mut wait }) = true;
+                rest.remove(0);
+            }
             if rest.first() == Some(&"--") {
                 rest.remove(0);
             }
             if rest.is_empty() {
                 return Err(Usage("“run” needs a line to run".into()));
             }
-            let request = Request::Run { line: rest.join(" "), wait, token: token() };
+            let (line, token) = (rest.join(" "), token());
+            let request = if show { Request::RunAndShow { line, wait, token } } else { Request::Run { line, wait, token } };
             let answer = connect()?.ask(&request, (!wait).then_some(ANSWER)).map_err(failed).and_then(check)?;
             print(&answer.text)
         }

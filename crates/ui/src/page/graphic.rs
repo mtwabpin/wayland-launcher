@@ -72,10 +72,15 @@ impl Panel {
         let (w, h) = (side - 10., ((side - 10.) * 0.625).round());
         let all = tiles.iter().enumerate().map(|(i, tile)| {
             let on = selected == Some(i);
-            let image = open.pictures.get(&picture::tile(card, &tile.id)).and_then(|p| p.image.clone());
-            let image = image.map(|p| img(p).w(px(w)).h(px(h)).rounded(px(7.)));
+            let picture = open.pictures.get(&picture::tile(card, &tile.id));
+            let image = picture.and_then(|p| p.image.clone()).map(|p| img(p).w(px(w)).h(px(h)).rounded(px(7.)));
             let title = div().px(px(2.)).flex().gap(px(6.)).child(div().flex_1().min_w_0().truncate().child(tile.title.clone()));
             let note = (!tile.note.is_empty()).then(|| div().flex_none().text_size(px(13.)).text_color(look.accent).child(tile.note.clone()));
+            // One without a picture is a frame around its note. A grey area is a picture that is on its way.
+            let empty = tile.picture.is_none() || picture.is_some_and(|p| p.broken);
+            let frame = div().w(px(w)).h(px(h)).mb(px(5.)).rounded(px(7.)).overflow_hidden().flex().items_center().justify_center();
+            let frame = if empty { frame.border_1().border_color(soft(look)) } else { frame.bg(soft(look)) };
+            let (inside, beside) = if empty { (note, None) } else { (None, note) };
             let edge = match (on, focused) {
                 (true, true) => look.accent,
                 (true, false) => look.accent.opacity(0.5),
@@ -91,8 +96,8 @@ impl Panel {
                 .border_color(edge)
                 .text_size(px(14.))
                 .cursor_pointer()
-                .child(div().w(px(w)).h(px(h)).mb(px(5.)).rounded(px(7.)).bg(soft(look)).children(image))
-                .child(title.children(note))
+                .child(frame.children(image).children(inside))
+                .child(title.children(beside))
                 .children((on && focused).then(|| reveal(open)))
                 // The first click chooses, and one on what is chosen is Enter.
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -142,15 +147,12 @@ impl Panel {
         });
         let above = div().flex().flex_wrap().gap(px(14.)).mb(px(6.)).text_size(px(13.)).text_color(dim).children(chosen).children(names);
         let above = above.child(div().ml_auto().child(format!("{} to {}", short(low), amount(high))));
-        // Below it: at most five labels.
-        let some = labels.len().min(5);
-        let below: Vec<_> = (0..some).map(|i| labels[if some > 1 { i * (labels.len() - 1) / (some - 1) } else { 0 }].clone()).collect();
         let select = move |state: &mut State, x: f32| state.select(c, (x * count as f32) as usize);
         let area = div().relative().child(chart(kind, series, selected, look)).children(ring(open, stop, 4., look));
         div()
             .child(above)
             .child(area.child(self.page_pointer(stop, select, cx)))
-            .when(some > 0, |d| d.child(div().flex().justify_between().mt(px(4.)).text_size(px(13.)).text_color(dim).children(below)))
+            .when(!labels.is_empty(), |d| d.child(div().mt(px(4.)).text_size(px(13.)).text_color(dim).child(chart::names(labels, count))))
     }
 
     /// Follows the pressed pointer over a chart or slider. `act` gets the place from 0 to 1.

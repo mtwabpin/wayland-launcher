@@ -7,7 +7,7 @@ use launcher_core::NAME;
 use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use wayland_client::{
@@ -52,6 +52,8 @@ const LIMIT_FIRST: Duration = Duration::from_secs(30);
 /// graphics, which took 2.5 seconds on a busy computer.
 const PATIENCE: Duration = Duration::from_secs(5);
 const PATIENCE_FIRST: Duration = Duration::from_secs(15);
+/// How long the window waits for our surface, which usually takes one or two milliseconds.
+const FIRST: Duration = Duration::from_millis(100);
 /// What the compositor sends to say which key is which.
 pub fn keymap(context: &xkb::Context, fd: OwnedFd, size: u32) -> Option<xkb::Keymap> {
     // Read, not mapped: the compositor may take the file away.
@@ -72,7 +74,8 @@ pub enum Found {
 }
 
 enum Order {
-    Grab,
+    /// With who waits for it, and whether somebody was first: this thread, or the window that opens without it.
+    Grab(mpsc::Sender<()>, Arc<AtomicBool>),
     Settle(mpsc::Sender<()>),
     Release,
     Ready(mpsc::SyncSender<()>),
@@ -86,6 +89,7 @@ pub struct Keys {
     wake: Arc<OwnedFd>,
     screens: Arc<Mutex<Vec<(i32, i32)>>>,
     answered: Arc<AtomicBool>,
+    grabs: Arc<AtomicU32>,
 }
 
 impl Keys {
@@ -93,7 +97,7 @@ impl Keys {
     pub fn start(found: impl Fn(Found) + Send + 'static) -> Option<Keys> {
         let (orders, todo) = mpsc::channel();
         let wake = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).ok()?);
-        let keys = Keys { orders, wake, screens: Arc::default(), answered: Arc::default() };
+        let keys = Keys { orders, wake, screens: Arc::default(), answered: Arc::default(), grabs: Arc::default() };
         let (own, (ready, wait)) = (keys.clone(), mpsc::channel());
         let run = move || {
             let Some((mut state, queue)) = State::new(Box::new(found), &own) else { return };
@@ -110,9 +114,22 @@ impl Keys {
         let _ = rustix::io::write(&*self.wake, &1u64.to_ne_bytes());
     }
 
-    /// The keyboard is ours as soon as the compositor reads this.
+    /// When this returns, the compositor shows our surface, and only then may a window open: of two surfaces the later one lies above, and ours
+    /// would get every click that is meant for the window. If it takes too long, the window has to do without.
     pub fn grab(&self) {
-        self.order(Order::Grab);
+        let ((done, wait), taken) = (mpsc::channel(), Arc::<AtomicBool>::default());
+        self.order(Order::Grab(done, taken.clone()));
+        let late = |time| wait.recv_timeout(time).is_err();
+        // A surface that comes after the window would also take the keyboard from it. So once it is on its way, it is worth a longer wait.
+        if late(FIRST) && (!taken.swap(true, Relaxed) || late(4 * FIRST)) {
+            launcher_core::complain("the window opens without waiting any longer for the keyboard. A click beside it won't hide it this time");
+        }
+        self.grabs.fetch_add(1, Relaxed); // Not before: a window that opens meanwhile may lie below.
+    }
+
+    /// How many of our surfaces the compositor has had. A window from before the last one lies below it.
+    pub fn grabs(&self) -> u32 {
+        self.grabs.load(Relaxed)
     }
 
     /// The window is there. When this returns, all keys from before have been handed over, and the window has the keyboard alone.
@@ -192,6 +209,8 @@ struct Cover {
     surface: WlSurface,
     layer: ZwlrLayerSurfaceV1,
     viewport: Option<WpViewport>,
+    /// The compositor has said how large it is, and got its pixel.
+    there: bool,
 }
 
 fn compose(context: &xkb::Context) -> Option<xkb::compose::State> {
@@ -253,7 +272,21 @@ impl State {
             queue.dispatch_pending(self).ok()?;
             while let Ok(order) = todo.try_recv() {
                 match order {
-                    Order::Grab => self.grab(),
+                    Order::Grab(done, taken) => {
+                        if !taken.swap(true, Relaxed) {
+                            self.grab();
+                            let began = Instant::now();
+                            while self.covers.iter().any(|c| !c.there) && began.elapsed() < 3 * FIRST {
+                                queue.roundtrip(self).ok()?;
+                            }
+                            let there = self.covers.iter().all(|c| c.there);
+                            queue.roundtrip(self).ok()?; // Now it has read the answer too, and shows them.
+                            if !there || done.send(()).is_err() {
+                                self.release();
+                                self.shown = None;
+                            }
+                        }
+                    }
                     Order::Release => {
                         self.release();
                         if self.shown.take().is_some() && self.asked.is_none() {
@@ -350,7 +383,7 @@ impl State {
             }
             layer.set_keyboard_interactivity(if i == 0 { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
             surface.commit();
-            self.covers.push(Cover { output: name, surface, layer, viewport });
+            self.covers.push(Cover { output: name, surface, layer, viewport, there: false });
         }
     }
 
@@ -449,7 +482,8 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
         let Some(i) = state.covers.iter().position(|c| c.layer == *layer) else { return };
         match event {
             zwlr_layer_surface_v1::Event::Configure { serial, width, height } => {
-                let cover = &state.covers[i];
+                let cover = &mut state.covers[i];
+                cover.there = true;
                 layer.ack_configure(serial);
                 if let Some(v) = &cover.viewport {
                     v.set_destination(width.max(1) as i32, height.max(1) as i32);

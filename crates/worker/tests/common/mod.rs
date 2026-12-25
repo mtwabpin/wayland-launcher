@@ -6,16 +6,17 @@ use launcher_plugins::{Http, Options, Plugins, User};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 pub struct Launcher {
     pub engine: Arc<Engine>,
+    pub plugins: Arc<Plugins>,
     pub events: async_channel::Receiver<Event>,
     pub dir: PathBuf,
     /// Events that were not about the entry somebody waited for.
-    pub others: std::sync::Mutex<Vec<Event>>,
+    pub others: Mutex<Vec<Event>>,
     pub log: Arc<Memory>,
 }
 
@@ -58,22 +59,22 @@ impl Launcher {
     pub fn of(user: User, shipped: Option<PathBuf>, dir: PathBuf, http: Http, worker: PathBuf, work: Duration) -> Launcher {
         Launcher::start(user, shipped, dir, http, worker, work, Arc::default())
     }
-    /// End it and start a new one with the same files and log.
+    /// End it and start a new one with the same files and log. The plugins in the folder “shipped” come with it.
     pub fn again(mut self, between: impl FnOnce(&Path)) -> Launcher {
         let (dir, log) = (std::mem::take(&mut self.dir), self.log.clone());
         drop(self);
         between(&dir);
         let home = dir.join("home");
         let user = User::new(|name| (name == "HOME").then(|| home.clone().into()), dir.join("etc"));
-        Launcher::start(user, None, dir, Http::default(), worker(), Duration::from_secs(5), log)
+        let shipped = Some(dir.join("shipped")).filter(|s| s.is_dir());
+        Launcher::start(user, shipped, dir, Http::default(), worker(), Duration::from_secs(5), log)
     }
     fn start(user: User, shipped: Option<PathBuf>, dir: PathBuf, http: Http, worker: PathBuf, work: Duration, log: Arc<Memory>) -> Launcher {
         let home = dir.join("launcher");
         let options = Options { folder: home.join("plugins"), shipped, database: Some(home.join("plugins.sqlite")), own: vec![home], worker, http, work };
         let plugins = Arc::new(Plugins::of(user, options).unwrap());
-        let config = Config { plugins: true, ..Config::default() }; // They are off by themselves.
-        let (engine, events) = Engine::new(config, log.clone(), vec![plugins]);
-        Launcher { engine, events, dir, others: Default::default(), log }
+        let (engine, events) = Engine::new(Config::default(), log.clone(), vec![plugins.clone()]);
+        Launcher { engine, plugins, events, dir, others: Default::default(), log }
     }
 
     /// Put a plugin into the folder and let the launcher see it.
@@ -83,11 +84,11 @@ impl Launcher {
     }
 
     pub fn event(&self) -> Event {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(60); // The kernel alone can hold up a new sandbox for 10.
         loop {
             match self.events.try_recv() {
                 Ok(e) => return e,
-                Err(_) if Instant::now() > end => panic!("nothing happened for 20 seconds"),
+                Err(_) if Instant::now() > end => panic!("nothing happened for 60 seconds"),
                 Err(_) => std::thread::sleep(Duration::from_micros(200)),
             }
         }
@@ -155,6 +156,46 @@ pub fn write(folder: &Path, id: &str, manifest: &str, files: &[(&str, &str)]) {
     std::fs::write(folder.join("plugin.toml"), head + manifest).unwrap();
     for (name, text) in files {
         std::fs::write(folder.join(name), text).unwrap();
+    }
+}
+
+pub fn wait(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Every host name leads here too. It keeps every request from the beginning, gives them all the same answer, and none while it holds.
+pub struct Web {
+    asked: Mutex<Vec<String>>,
+    pub hold: AtomicBool,
+    pub answer: Mutex<&'static str>,
+}
+impl Web {
+    pub fn start(answer: &'static str) -> (Arc<Web>, Http) {
+        let (web, listener) = (Arc::new(Web { asked: Mutex::default(), hold: AtomicBool::new(false), answer: Mutex::new(answer) }), TcpListener::bind("127.0.0.1:0").unwrap());
+        let (me, at) = (web.clone(), listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let web = me.clone();
+                std::thread::spawn(move || {
+                    let Some((head, _)) = request(&mut BufReader::new(stream.try_clone().unwrap())) else { return };
+                    web.asked.lock().unwrap().push(head.split(' ').nth(1).unwrap_or_default().into());
+                    let start = Instant::now();
+                    while web.hold.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(5) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    let answer = *web.answer.lock().unwrap();
+                    let _ = write!(&stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
+                });
+            }
+        });
+        (web, Http::with_server(at))
+    }
+    pub fn count(&self, path: &str) -> usize {
+        self.asked.lock().unwrap().iter().filter(|p| *p == path).count()
     }
 }
 
@@ -256,6 +297,7 @@ fn answer(mut out: impl Write, head: &str, body: &[u8]) -> Option<()> {
         ("/packed", _) => reply("200 OK", "Content-Encoding: gzip\r\n", b"\x1f\x8b"),
         ("/empty", _) => write!(out, "HTTP/1.1 204 No Content\r\n\r\n").ok(),
         ("/v1/search", query) if query.contains("name=Nowhere") => reply("200 OK", "", br#"{"generationtime_ms":0.1}"#),
+        ("/v1/search", query) if query.contains("name=Broken") => reply("500 Internal Server Error", "", b""),
         ("/v1/search", query) => {
             let name = if query.contains("name=New+York") { "New York" } else { "Utrecht" };
             reply("200 OK", "", format!(r#"{{"results":[{{"id":1,"name":"{name}","latitude":52.09083,"longitude":5.12222,"country":"The Netherlands"}}]}}"#).as_bytes())

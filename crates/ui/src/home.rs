@@ -41,10 +41,7 @@ impl Panel {
         let look = Look::of(cx);
         match self.log.row(row) {
             Row::Pins => self.pinned(&look, window, cx),
-            Row::Empty => {
-                let text = "The log is empty. What you run shows up here.";
-                div().px(px(18.)).pb(px(18.)).text_color(look.dim).child(text).into_any_element()
-            }
+            Row::Empty => self.empty(&look, cx),
             Row::Head(e) => self.head(e, &look, cx),
             Row::Body(e, part) => self.body(e, part, &look, window, cx),
         }
@@ -71,7 +68,7 @@ impl Panel {
                 .border_2()
                 .border_color(if self.pin == Some(i) { look.accent } else { transparent_black() })
                 .cursor_pointer()
-                .hover(|b| b.bg(look.hover))
+                .when(self.pointing(), |b| b.hover(|b| b.bg(look.hover)))
                 .child(self.tile(item, 42., 11., look.surface, window, cx))
                 .child(div().w_full().truncate().text_center().text_size(px(13.)).child(item.title.clone()))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
@@ -97,7 +94,8 @@ impl Panel {
             .id("copy")
             .role(Role::Button)
             .aria_label("Copy")
-            .when(!chosen, |c| c.invisible().group_hover("entry", |c| c.visible()))
+            .when(!chosen, |c| c.invisible())
+            .when(!chosen && self.pointing(), |c| c.group_hover("entry", |c| c.visible()))
             .cursor_pointer()
             .h(px(21.))
             .flex()
@@ -132,7 +130,7 @@ impl Panel {
                     .text_ellipsis()
                     .cursor_pointer()
                     .when(chosen, |t| t.text_color(fg))
-                    .hover(move |t| t.text_color(fg))
+                    .when(self.pointing(), |t| t.hover(move |t| t.text_color(fg)))
                     .child(e.input.clone())
                     .on_click(cx.listener(move |this, _, window, cx| this.fill(&input, window, cx))),
             )
@@ -200,7 +198,7 @@ impl Panel {
                         .px(px(10.))
                         .rounded(px(10.))
                         .cursor_pointer()
-                        .hover(|r| r.bg(look.hover))
+                        .when(self.pointing(), |r| r.hover(|r| r.bg(look.hover)))
                         .when(chosen, |r| r.bg(look.surface))
                         .child(self.tile(&item, 28., 7., look.surface, window, cx))
                         .child(div().min_w_0().truncate().child(item.title.clone()))

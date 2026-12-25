@@ -49,6 +49,10 @@ fn main() {
                 continue;
             }
             Event::Show { .. } => engine.opened(),
+            Event::Reveal(ref press) => {
+                let _ = press.send(if engine.visible() { 0 } else { engine.press() });
+                engine.opened();
+            }
             Event::Hide => engine.closed(),
             _ => {}
         }

@@ -1,4 +1,5 @@
 //! The window of the launcher. Resident: it waits without a window until it is asked to show one.
+mod examples;
 mod home;
 mod icons;
 mod keys;
@@ -7,18 +8,20 @@ mod look;
 mod menu;
 mod page;
 mod panel;
+mod queue;
 #[cfg(debug_assertions)]
 mod sample;
+mod wanted;
 mod wayland;
 
 use gpui_kit::{QuitMode, layer_shell::KeyboardInteractivity, prelude::*};
 use launcher_core::{Engine, Event, NAME};
 use icons::Icons;
-use keys::Keys;
+use keys::{Found, Keys};
 use panel::Panel;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, LazyLock};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 
 struct Args {
@@ -126,8 +129,17 @@ fn main() {
     }
     // First of all, because the user may be typing already.
     let (found, finds) = async_channel::unbounded();
+    let known = Arc::new(OnceLock::<Arc<Engine>>::new());
+    let own = known.clone();
+    let found = move |f: Found| {
+        // Said here, because the window may still be busy opening: a page that comes now mustn't take the rest of the word.
+        if let (Found::Key(_), Some(engine)) = (&f, own.get()) {
+            engine.typed();
+        }
+        drop(found.try_send(f))
+    };
     let keys = match args.keyboard {
-        None | Some(KeyboardInteractivity::Exclusive) => Keys::start(move |f| drop(found.try_send(f))),
+        None | Some(KeyboardInteractivity::Exclusive) => Keys::start(found),
         _ => None,
     };
     let wanted = Arc::new(AtomicBool::new(args.show));
@@ -139,8 +151,9 @@ fn main() {
         let _ = wait.recv_timeout(Duration::from_millis(200));
     }
     let (engine, reports) = start(&args);
+    let _ = known.set(engine.clone());
     let (icons, news) = Icons::new();
-    let events = on_time(reports, wanted.clone(), keys.clone(), icons.clone());
+    let events = on_time(reports, engine.clone(), wanted.clone(), keys.clone(), icons.clone());
     let keyboard = args.keyboard.unwrap_or(if keys.is_some() { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::OnDemand });
     let app = gpui_kit::application().with_assets(look::Assets).with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
@@ -195,7 +208,7 @@ fn main() {
         })
         .detach();
         cx.spawn(async move |cx| {
-            while let Ok(first) = events.recv().await {
+            while let Some(first) = events.next().await {
                 // Everything that is waiting, for one frame.
                 let mut next = Some(first);
                 while let Some(event) = next {
@@ -206,7 +219,7 @@ fn main() {
                         leave(0)
                     }
                     cx.update(|cx| panel::event(&panel, event, cx));
-                    next = events.try_recv().ok();
+                    next = events.now();
                 }
             }
             leave(0)
@@ -216,20 +229,16 @@ fn main() {
 }
 
 /// Looks at the events on a thread of its own before the window gets them, so that a busy window can't delay taking the keyboard.
-/// Toggle becomes Show or Hide on the way.
-fn on_time(events: async_channel::Receiver<Event>, wanted: Arc<AtomicBool>, keys: Option<Keys>, icons: Icons) -> async_channel::Receiver<Event> {
-    let (to, out) = async_channel::unbounded();
+/// Toggle becomes Show or Hide on the way, and Reveal becomes Show.
+fn on_time(events: async_channel::Receiver<Event>, engine: Arc<Engine>, wanted: Arc<AtomicBool>, keys: Option<Keys>, icons: Icons) -> queue::Receiver {
+    let (to, out) = queue::new();
     std::thread::spawn(move || {
         while let Ok(event) = events.recv_blocking() {
-            let event = match event {
-                Event::Ready(done) => {
-                    keys.iter().for_each(|k| k.ready(done.clone()));
-                    continue;
-                }
-                Event::Toggle { .. } if wanted.load(Relaxed) => Event::Hide,
-                Event::Toggle { token } => Event::Show { token, text: None },
-                other => other,
-            };
+            if let Event::Ready(done) = event {
+                keys.iter().for_each(|k| k.ready(done.clone()));
+                continue;
+            }
+            let (event, change) = wanted::decide(event, &wanted, &engine);
             if let Event::Quit = event {
                 // Also when the window hangs.
                 std::thread::spawn(|| {
@@ -237,8 +246,7 @@ fn on_time(events: async_channel::Receiver<Event>, wanted: Arc<AtomicBool>, keys
                     leave(1)
                 });
             }
-            let show = matches!(event, Event::Show { .. });
-            if (show || matches!(event, Event::Hide | Event::Quit)) && wanted.swap(show, Relaxed) != show {
+            if let Some(show) = change {
                 trace(if show { "show" } else { "hide" });
                 match &keys {
                     Some(keys) if show => keys.grab(),
@@ -249,7 +257,7 @@ fn on_time(events: async_channel::Receiver<Event>, wanted: Arc<AtomicBool>, keys
             if let Event::Results { search, items, .. } = &event {
                 icons.prepare(*search, items);
             }
-            if to.try_send(event).is_err() {
+            if !to.send(event) {
                 return;
             }
         }

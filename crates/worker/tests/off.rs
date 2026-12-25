@@ -1,95 +1,95 @@
-//! What is switched off, or gone, does nothing any more, also when it saw it coming.
+//! What is switched off, or gone, does nothing any more, also when it was in the middle of something. Nothing here depends on how fast the
+//! computer is: the server on the web holds its answers until the launcher has said that the plugin is off.
 mod common;
-use common::{Launcher, folder, write};
-use launcher_plugins::Http;
-use std::io::{Read, Write};
-use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
-use std::time::Duration;
+use common::{Launcher, Web, folder, wait, write};
+use launcher_core::State;
+use launcher_plugins::{Http, testing};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering::SeqCst}};
 
-/// A search holds on until the user has switched its plugin off. Its end must not prepare a worker for the next search.
+const ROUNDS: usize = 10;
+
+const RIGHTS: &str = "[search]\nwhy = 'x'\n[permissions]\ninternet = { hosts = ['api.example.org'], why = 'x' }\n";
+
+/// The plugin lies outside the launcher's folder, or the launcher would read it again when it sees the new files.
+fn launcher(id: &str, code: &str, http: Http) -> Launcher {
+    let l = Launcher::bare(folder(), http);
+    write(&l.dir.join("code").join(id), id, RIGHTS, &[("main.lua", code)]);
+    write(&l.dir.join("code/other"), "other", "[[command]]\nname = 'other'\n", &[("main.lua", "command('other', function() return 'here' end)")]);
+    l.text(&format!("plugin add {}", l.dir.join("code/other").display()));
+    l.text("plugin allow other");
+    l
+}
+
+/// Switch it on, and wait until a worker waits for the next search.
+fn on(l: &Launcher, id: &str) {
+    if l.run(&format!("plugin info {id}")).state != State::Done {
+        l.text(&format!("plugin add {}", l.dir.join("code").join(id).display()));
+        l.text(&format!("plugin allow {id}"));
+    }
+    l.text(&format!("plugin enable {id}"));
+    l.engine.opened();
+    wait("no worker waits", || l.plugins.waits(id));
+}
+
+/// Longer than a worker needs that was started before: these start one after the other.
+fn others(l: &Launcher) {
+    for _ in 0..8 {
+        assert_eq!(l.text("other"), "here");
+    }
+}
+
+/// A search holds on until the user has switched its plugin off. Its end must not start a worker for the next search.
 #[test]
 fn off_is_off() {
-    let started = Arc::new(AtomicUsize::new(0));
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let (at, count) = (listener.local_addr().unwrap(), started.clone());
-    std::thread::spawn(move || {
-        for mut s in listener.incoming().flatten() {
-            let count = count.clone();
-            std::thread::spawn(move || {
-                let mut b = [0; 2000];
-                let n = s.read(&mut b).unwrap_or(0);
-                if b[..n].windows(5).any(|w| w == b"/slow") {
-                    std::thread::sleep(Duration::from_secs(2));
-                } else {
-                    count.fetch_add(1, Ordering::SeqCst);
-                }
-                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
-            });
-        }
-    });
-    let l = Launcher::new(folder(), Http::with_server(at));
-    let rain = l.dir.join("code/rain");
-    let code = "http.get('https://api.example.org/started') search(function(t) if t:find('plugin') then http.get('https://api.example.org/slow') end return {} end)";
-    write(&rain, "rain", "[search]\nwhy = 'x'\n[permissions]\ninternet = { hosts = ['api.example.org'], why = 'x' }\n", &[("main.lua", code)]);
-    l.engine.opened();
-    for line in ["plugin disable rain", "plugin remove rain yes"].repeat(4) {
-        if l.engine.submit("plugin info rain").is_some_and(|id| l.finished(id).state != launcher_core::State::Done) {
-            l.text(&format!("plugin add {}", rain.display()));
-            l.text("plugin allow rain");
-        }
-        l.text("plugin enable rain");
-        l.engine.opened();
-        std::thread::sleep(Duration::from_millis(400));
+    let (web, http) = Web::start("ok");
+    // Each start asks twice. The answer to the first comes when the plugin is off, so the second shows who still works then.
+    let code = "for i = 1, 2 do http.get('https://api.example.org/started') end
+        search(function(t) if t:find('plugin') then http.get('https://api.example.org/search') end return {} end)";
+    let l = launcher("rain", code, http);
+    let mut late = vec![];
+    for (round, line) in ["plugin disable rain", "plugin remove rain yes"].repeat(ROUNDS / 2).into_iter().enumerate() {
+        on(&l, "rain");
+        web.hold.store(true, SeqCst);
+        let before = web.count("/search");
         l.engine.search(line);
-        std::thread::sleep(Duration::from_millis(80));
+        wait("no search", || web.count("/search") > before);
         l.text(line);
-        std::thread::sleep(Duration::from_millis(20));
-        let before = started.load(Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(500));
-        assert!(before > 0 && started.load(Ordering::SeqCst) == before, "it started after “{line}”");
+        let off = web.count("/started");
+        web.hold.store(false, SeqCst);
+        others(&l);
+        if web.count("/started") > off {
+            late.push(round);
+        }
     }
+    assert!(web.count("/started") >= 2 * ROUNDS);
+    assert!(late.is_empty(), "it started after it was switched off, in {} of {ROUNDS} rounds: {late:?}", late.len());
 }
 
 /// Switched off in the one moment when a search has taken its worker and nobody could stop it.
 #[test]
-#[ignore = "its own helper sometimes comes too early. A version without that is on its way"]
 fn off_while_a_search_takes_its_worker() {
-    let started = Arc::new(AtomicUsize::new(0));
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let (at, count) = (listener.local_addr().unwrap(), started.clone());
-    std::thread::spawn(move || {
-        for mut s in listener.incoming().flatten() {
-            count.fetch_add(1, Ordering::SeqCst);
-            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
-        }
-    });
-    let l = Launcher::bare(folder(), Http::with_server(at));
-    let code = "search(function(t) http.get('https://api.example.org/late') return {} end)";
-    l.install("late", "[search]\nwhy = 'x'\n[permissions]\ninternet = { hosts = ['api.example.org'], why = 'x' }\n", &[("main.lua", code)]);
-    l.text("plugin allow late");
-    let wait = |what: &dyn Fn() -> bool| {
-        let start = std::time::Instant::now();
-        while !what() {
-            assert!(start.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    };
-    l.engine.opened();
-    // Until its worker is there, a search would start one itself.
-    std::thread::sleep(Duration::from_millis(800));
-    let (engine, hit) = (l.engine.clone(), Arc::new(AtomicUsize::new(0)));
-    let hits = hit.clone();
-    *launcher_plugins::testing::TAKEN.lock().unwrap() = Some(Box::new(move |id| {
-        if id == "late" && hits.fetch_add(1, Ordering::SeqCst) == 0 {
-            let off = engine.submit("plugin disable late").unwrap();
-            while !engine.log(None, 20).iter().any(|e| e.id == off && e.state == launcher_core::State::Done) {
-                std::thread::sleep(Duration::from_millis(5));
+    let (web, http) = Web::start("ok");
+    let l = launcher("late", "search(function(t) http.get('https://api.example.org/late') return {} end)", http);
+    let mut late = vec![];
+    for round in 0..ROUNDS {
+        on(&l, "late");
+        let (engine, off) = (l.engine.clone(), Arc::new(AtomicBool::new(false)));
+        let done = off.clone();
+        *testing::TAKEN.lock().unwrap() = Some(Box::new(move |id| {
+            if id == "late" && !done.load(SeqCst) {
+                let entry = engine.submit("plugin disable late").unwrap();
+                wait("it wasn't switched off", || engine.log(None, 20).iter().any(|e| e.id == entry && e.state == State::Done));
+                done.store(true, SeqCst);
             }
+        }));
+        let before = web.count("/late");
+        l.engine.search("weather");
+        wait("the search took no worker", || off.load(SeqCst));
+        others(&l);
+        if web.count("/late") > before {
+            late.push(round);
         }
-    }));
-    l.engine.search("weather");
-    wait(&|| hit.load(Ordering::SeqCst) > 0);
-    std::thread::sleep(Duration::from_millis(700));
-    *launcher_plugins::testing::TAKEN.lock().unwrap() = None;
-    assert_eq!(started.load(Ordering::SeqCst), 0, "it searched after it was switched off");
+    }
+    *testing::TAKEN.lock().unwrap() = None;
+    assert!(late.is_empty(), "it searched after it was switched off, in {} of {ROUNDS} rounds: {late:?}", late.len());
 }

@@ -12,6 +12,8 @@ use std::sync::{Mutex, MutexGuard};
 /// How much a plugin may store, and how much of the web is kept for it.
 pub const STORE_LIMIT: usize = 5 << 20;
 const CACHE_LIMIT: usize = 5 << 20;
+/// The part of it that is only in memory.
+const BRIEF_LIMIT: usize = 1 << 20;
 const LOG_LINES: usize = 500;
 
 /// What the user decided about one plugin.
@@ -68,7 +70,7 @@ impl Db {
         let db = db.map_err(text)?;
         db.busy_timeout(std::time::Duration::from_secs(2)).map_err(text)?;
         db.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY;
              CREATE TABLE IF NOT EXISTS choice (plugin TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS linked (folder TEXT PRIMARY KEY, id TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS setting (plugin TEXT, name TEXT, value TEXT NOT NULL, PRIMARY KEY (plugin, name)) WITHOUT ROWID;
@@ -83,6 +85,9 @@ impl Db {
         if db.prepare("SELECT id FROM linked").is_err() {
             db.execute_batch("ALTER TABLE linked ADD COLUMN id TEXT NOT NULL DEFAULT ''").map_err(text)?;
         }
+        // For what must not reach the disk. It ends with the launcher.
+        db.execute_batch("ATTACH DATABASE ':memory:' AS brief; CREATE TABLE brief.cache (plugin TEXT, key TEXT, at INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (plugin, key))")
+            .map_err(text)?;
         Ok(Db(Mutex::new(db)))
     }
 
@@ -220,22 +225,24 @@ impl Db {
     /// A saved answer that is at most `age` seconds old.
     pub fn cached(&self, plugin: &str, key: &str, age: u64) -> Option<String> {
         let since = now() - age.min(i64::MAX as u64) as i64;
-        let sql = "SELECT value FROM cache WHERE plugin = ?1 AND key = ?2 AND at > ?3 AND at <= ?4";
+        let sql = "SELECT value FROM (SELECT * FROM main.cache UNION ALL SELECT * FROM brief.cache)
+             WHERE plugin = ?1 AND key = ?2 AND at > ?3 AND at <= ?4 ORDER BY at DESC LIMIT 1";
         self.lock().query_row(sql, params![plugin, key, since, now()], |r| r.get(0)).ok()
     }
-    /// Best effort: without it the plugin only asks the web again.
-    pub fn cache(&self, plugin: &str, key: &str, value: &str) {
+    /// Best effort: without it the plugin only asks the web again. `disk`: false keeps it in memory.
+    pub fn cache(&self, plugin: &str, key: &str, value: &str, disk: bool) {
         let db = self.lock();
-        if key.len() + value.len() > CACHE_LIMIT {
+        let (table, limit) = if disk { ("main.cache", CACHE_LIMIT) } else { ("brief.cache", BRIEF_LIMIT) };
+        if key.len() + value.len() > limit {
             return;
         }
-        let _ = db.execute("INSERT OR REPLACE INTO cache VALUES (?1, ?2, ?3, ?4)", params![plugin, key, now(), value]);
+        let _ = db.execute(&format!("INSERT OR REPLACE INTO {table} VALUES (?1, ?2, ?3, ?4)"), params![plugin, key, now(), value]);
         // The newest ones that fit stay.
-        let _ = db.execute(
-            "DELETE FROM cache WHERE plugin = ?1 AND rowid NOT IN (SELECT id FROM (SELECT rowid AS id,
-             SUM(LENGTH(CAST(key AS BLOB)) + LENGTH(CAST(value AS BLOB)) + 200) OVER (ORDER BY at DESC, rowid DESC) AS total FROM cache WHERE plugin = ?1) WHERE total <= ?2)",
-            params![plugin, CACHE_LIMIT as i64],
+        let sql = format!(
+            "DELETE FROM {table} WHERE plugin = ?1 AND rowid NOT IN (SELECT id FROM (SELECT rowid AS id,
+             SUM(LENGTH(CAST(key AS BLOB)) + LENGTH(CAST(value AS BLOB)) + 200) OVER (ORDER BY at DESC, rowid DESC) AS total FROM {table} WHERE plugin = ?1) WHERE total <= ?2)"
         );
+        let _ = db.execute(&sql, params![plugin, limit as i64]);
     }
 
     // ---------- timers and log ----------
@@ -268,7 +275,7 @@ impl Db {
     /// Forget a plugin, its data included.
     pub fn forget(&self, plugin: &str) -> Result<(), String> {
         let db = self.lock();
-        for table in ["choice", "setting", "store", "cache", "timer", "log"] {
+        for table in ["choice", "setting", "store", "main.cache", "brief.cache", "timer", "log"] {
             db.execute(&format!("DELETE FROM {table} WHERE plugin = ?1"), [plugin]).map_err(text)?;
         }
         Ok(())
@@ -314,16 +321,24 @@ mod tests {
     fn the_cache_forgets_the_oldest() {
         let db = Db::open(None).unwrap();
         for i in 0..8 {
-            db.cache("a", &i.to_string(), &"x".repeat(1 << 20));
+            db.cache("a", &i.to_string(), &"x".repeat(1 << 20), true);
         }
         assert!(db.cached("a", "0", 60).is_none() && db.cached("a", "7", 60).is_some() && db.cached("b", "7", 60).is_none());
         assert!(db.cached("a", "7", 0).is_none());
         // What was asked takes room too.
         for i in 0..8 {
-            db.cache("a", &format!("{i}{}", "x".repeat(1 << 20)), "{}");
+            db.cache("a", &format!("{i}{}", "x".repeat(1 << 20)), "{}", true);
         }
-        let size: i64 = db.lock().query_row("SELECT SUM(LENGTH(key) + LENGTH(value)) FROM cache", [], |r| r.get(0)).unwrap();
+        let size: i64 = db.lock().query_row("SELECT SUM(LENGTH(key) + LENGTH(value)) FROM main.cache", [], |r| r.get(0)).unwrap();
         assert!(size <= CACHE_LIMIT as i64, "{size}");
+        // In memory it holds less, and both go when the plugin goes.
+        for i in 0..8 {
+            db.cache("a", &format!("brief {i}"), &"x".repeat(300 << 10), false);
+        }
+        assert!(db.cached("a", "brief 4", 60).is_none() && db.cached("a", "brief 5", 60).is_some());
+        db.forget("a").unwrap();
+        let left: i64 = db.lock().query_row("SELECT (SELECT COUNT(*) FROM main.cache) + (SELECT COUNT(*) FROM brief.cache)", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
         for i in 0..600 {
             db.note("a", &format!("line {i}\x1b[31m"));
         }

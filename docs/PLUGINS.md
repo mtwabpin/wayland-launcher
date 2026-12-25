@@ -71,6 +71,12 @@ Calls wait for their answer; there is nothing to `await`. Lua counts from 1 and 
 and `coroutine`, but no `os`, `io` or `debug`. Text or a number that a command returns is shown in the log. `call.rest` is exactly what the user
 typed, `args` its words without quotes. Tones: normal, dim, accent, good, warn, error, info.
 
+A line that begins with a space is private: nothing of it reaches the disk, also not what the plugin shows, its errors, or answers from the web
+that it asked to keep. What you put into the store or a file yourself stays.
+
+The text of a search isn't sent yet, and may be half a password. So the launcher shows the error of a search only in its window, and keeps
+answers from the web only in memory. What you `log` or store in a search does reach the disk: leave out what was typed.
+
 A failed call raises an error, which ends the run and is shown to the user. Catch it with `pcall` or `try`. In Lua its text starts with the place,
 “main.lua:24: ”, which `text:gsub("^[^:]+:%d+: ", "")` takes away. `error("There is no such city", 0)` shows the user this line and no
 place, and so does `throw "There is no such city"` in JavaScript, where `e.message` never has the place.
@@ -85,7 +91,7 @@ place, and so does `throw "There is no such city"` in JavaScript, where `e.messa
 | `time.now()`, `time.format(at, "%H:%M", zone)`, `time.parts(at, zone)`, `time.from(parts, zone)`, `time.parse(text, zone)` | Seconds since 1970. Without a zone such as "Europe/Amsterdam" it is the user's time. Formats as in `date`: %Y %m %d %-d %H %M %a %A %b %B. `parse` reads "2026-12-24", "2026-12-24 18:30", "2026-12-24T17:30:00Z" and dates of mails and feeds |
 | `http.get(url, options)`, `http.json(url, options)`, `http.post(url, body, options)`, `http.request(options)` | Only https, only the hosts in the manifest. Options: `query = { city = "New York" }`, `headers`, `cache = "30m"`, `timeout` in seconds; `request` also `url`, `method`, `body`. Returns `{ status, ok, headers, body }`, `http.json` only the content. All of them raise an error when nobody answers; `http.json` also when the status isn't 200 to 299 or the content isn't JSON |
 | `feed.parse(text)` | RSS and Atom: `{ title, link, items }`, each item with `id`, `title`, `link`, `date` and `text` without HTML. `time.parse` reads the dates |
-| `files.folders()`, `files.list(path)`, `files.read(path)`, `files.write(path, text)` | Paths are inside the first chosen folder, or whole ones inside any of them |
+| `files.folders()`, `files.list(path)`, `files.read(path)`, `files.write(path, text)` | Paths are inside the first chosen folder, or whole ones inside any of them. Each write looks at all the rules below, so write once with everything and not hundreds of small files |
 | `exec(program, args, { input, folder, timeout })` | Returns `{ ok, code, out, err }` |
 | `copy(text)`, `open(url)`, `notify(title, text)` | |
 | `require("name")` | `name.lua` or `name.js` beside the main file. JavaScript modules set `exports` |
@@ -119,6 +125,10 @@ The plugin keeps running while its page is open, so variables stay. `page.open` 
 `buttons = { { id = "add", label = "Add", tone = "accent" } }`, `keys = { { key = "space", label = "Pause" } }` and `every`, the seconds between ticks. New settings
 reach it when it is opened again.
 
+A page that comes more than a second after Enter, or after the user typed on, is shown without the keyboard until the user takes it. The window
+shows about 1000 lines and 100,000 letters of text, code and grids together, 2000 letters in a line, 300 in a title or cell, and 40,000 values
+in all charts together, and says how much it left out. Values of fields and options are never cut. When several versions of a card wait for the window, only the newest is shown.
+
 | Card | With |
 |---|---|
 | `text = ...` | `tone` |
@@ -129,7 +139,8 @@ reach it when it is opened again.
 | `form = fields` | `submit`. A field has `id`, `label`, `help` and its value: `text = ""` (`hint`, `lines`), `choice = "a"` (`options = { "a", "b" }`), `switch = true`, `date = "2026-12-24"` or `slider = 5` (`min`, `max`, `step`) |
 | `code = ...` | `language` |
 | `grid = ...` | Text in fixed squares, for games and clocks |
-| `image = "a.png"`, `shader = "a.frag"` | A file beside the main one. Shaders are GLSL with `void mainImage(out vec4 color, in vec2 p)` and take `params = { rain = 0.5 }`; a picture has 4 MB at most |
+| `image = "a.png"` | A file beside the main one, 4 MB at most |
+| `shader = "a.frag"` | A file beside the main one, in GLSL with `void mainImage(out vec4 color, in vec2 p)`. It takes `params = { rain = 0.5 }`. Only for plugins that come with the launcher; this may change |
 
 What the user typed in a form stays when the page changes. A field takes your value when it differs from the last one you sent, and after
 `submit` the next version of the form sets all its fields. Text sends `change` after a short pause, so don't replace the form in answer to it.
@@ -139,8 +150,8 @@ Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `r
 `change(field, value, card)`, `submit(values, card)`, `tab(number)`, `key(name)`, `tick()` (only while the window is visible) and `closed()`.
 
 ## Limits
-- A run may use 5 seconds of processor time and 64 MB of memory, and take 2 minutes in all; a timer or event 1 minute. A search has 150 ms
-  and 1.5 seconds.
+- A run may use 5 seconds of processor time and 64 MB of memory (its whole process 192 MB at most), and take 2 minutes in all; a timer or
+  event 1 minute. A search has 150 ms and 1.5 seconds.
 - All plugins together: 6 commands and open pages (4 pages at most), 4 timers and events, 4 searches at the same time. One plugin runs one
   timer and one event at a time; the others wait.
 - 50 requests and 20 MB from the web and files, 5 notifications, 3 links and 100 programs in one run. An answer or file has 4 MB at most,
@@ -171,9 +182,10 @@ and for a plugin with `write = true`:
 These rules are looked at before each run and each time that it writes, so a folder can also stop working later. The user then reads in the log
 which folder it was, why, and how to give another one.
 
-What the launcher doesn't notice:
+What the launcher doesn't notice or hide:
 - a folder with programs that only your shell adds to `PATH`. Programs in there are safe, but not a script that loads a file from beside it
 - reading a folder with settings whose name has no dot. Only writing there is refused
+- how long an answer takes. A plugin that measures may guess whether a hidden folder is there, but reads nothing in it
 - one folder that is mounted at two places. If a plugin may write to the one, don't keep the code of another plugin in the other
 - a folder that was deleted and made again, on a disk that keeps no creation times. It can get the number of the old one, and with it what the
   user allowed the old one

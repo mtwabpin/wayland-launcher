@@ -24,6 +24,8 @@ pub enum Request {
     Hide,
     /// Run a line as if typed. `wait` answers only when it has finished, with its text.
     Run { line: String, #[serde(default)] wait: bool, #[serde(default)] token: Option<String> },
+    /// The same, and show the window. Only the page of such a line may take the keyboard, and only if the window was hidden.
+    RunAndShow { line: String, #[serde(default)] wait: bool, #[serde(default)] token: Option<String> },
     Status,
     Reload,
     Quit,

@@ -154,7 +154,7 @@ echo "== as part of the launcher"
 launcher
 sleep 1; check "nothing chosen: no process" "$("$wall" status 2>&1 | grep -c 'No wallpaper is running')" "$("$wall" status 2>&1)"
 echo open >&3; echo "search wallpaper" >&3; for _ in {1..200}; do grep -q ' 13 with' "$HOME/said" && break; sleep 0.1; done; echo close >&3
-check "small pictures come one after another" "$(grep -c 'with a picture' "$HOME/said") >= 13" "$(grep 'with a picture' "$HOME/said" | tail -1)"
+check "small pictures of all shaders at once" "$(grep 'with a picture' "$HOME/said" | head -1 | grep -c ' 13 with') == 1" "$(grep 'with a picture' "$HOME/said" | head -1)"
 say "wallpaper koi speed=0.5" > /dev/null; pid=$(get .pid); until_is "a command starts it" '.screens[0]|(.shader=="koi" and .params.speed==0.5)' '.screens[0]|[.shader,.params]'
 say "shader set koi=1" > /dev/null; until_is "a setting, the others stay" '.screens[0].params=={"koi":1,"speed":0.5}' '.screens[0].params'
 echo open >&3; until_is "stands still while the window is open" '.paused==["panel"]' '.paused'; still "really"; echo close >&3; until_is "and goes on" '.paused==[]' '.paused'
@@ -174,7 +174,7 @@ exec 3>&-; wait $who; cp "$wall" "$HOME/launcher-wallpaper"; "$wall" quit; sleep
 say "wallpaper off" > /dev/null; sleep 0.5; check "off ends it" "$("$wall" status 2>&1 | grep -c 'No wallpaper is running')" "$("$wall" status 2>&1)"; exec 3>&-; wait $who ;;
 page)
 echo "== the page"
-launcher; echo open >&3; echo wallpaper >&3; on_page "the gallery" 'gallery: .* of 15, at Some(0), \[\]'; on_page "a preview" 'preview: '; on_page "pictures come in" 'gallery: 14 pictures of 15'
+launcher; echo open >&3; echo wallpaper >&3; on_page "the gallery" 'gallery: .* of 15, at Some(0), \["photo Your own"\]'; on_page "a preview" 'preview: '; on_page "pictures come in" 'gallery: 14 pictures of 15'
 echo "select 5" >&3; on_page "another shader, only looked at" 'about: Jellyfish'; check "so there is no wallpaper yet" "$("$wall" status 2>&1 | grep -c 'No wallpaper is running')" "$("$wall" status 2>&1)"
 echo "enter koi" >&3; until_is "Enter uses it" '.screens[0].shader=="koi"' '.screens[0].shader'; on_page "and it is marked" 'gallery: .*koi In use'; on_page "nothing else to say" 'about: Koi | .*MIT$'
 picture q1; for n in $(seq 2.95 -0.05 0); do echo "change 0/koi/koi $n"; done >&3; until_is "a slider changes it at once, while the window is open" '(.paused==["panel"]) and .screens[0].params.koi==0' '[.paused,.screens[0].params]'
