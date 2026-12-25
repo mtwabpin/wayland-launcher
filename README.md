@@ -8,7 +8,15 @@ wallpapers. "Launcher" is a working title.
 - **Type** a sum (`18 * 1.21`), a conversion (`5 ft 3 in to cm`), a date (`next friday`), or `$` and a shell command. Answers and output stay in the log
 - **Files:** `find tax` looks for names of files and folders in Documents, Downloads, Pictures, Music, Videos and Desktop. `find` alone says how to
   choose others. The names are only in memory, never on the disk
-- **Commands** for timers, reminders and a stopwatch, open windows, media players, themes, aliases. `help` lists them all
+- **Commands** for timers and a stopwatch, open windows, media players, themes, aliases. `help` lists them all, and `help louder` finds one by what it does.
+  `yt`, `wiki`, `maps` and your own searches open in the browser, and only when you press Enter on them
+- **Reminders** can repeat (`remind every mon and thu 18:00 bins`), and the notification lets you put one off or mark it done. `alarm 7:00` rings each
+  minute until you stop it, 10 minutes at most. `reminders` lists what will come, `reminders past` what went off. A sleeping computer isn't woken
+- **Settings:** each can be changed from the prompt (`config glass 0.2`) or on the page `settings`, and `undo` takes it back. The launcher never writes
+  `config.toml`: your change counts until that file says something else
+- **Backup:** `backup now` puts settings, aliases, log, reminders and plugins with their data into one file, daily or weekly if you like. `backup restore`
+  shows first what is in it and what it replaces, and `backup undo` takes it back. Passwords and keys that the launcher recognises stay out, what
+  you wrote yourself is in it as it is, and plugins ask for their permissions again
 - **Control the desktop:** volume and microphone, brightness, Wi-Fi, VPN, Bluetooth, power profile, battery, `lock` and `suspend`. `logout`, `reboot` and
   `poweroff` ask first. A clipboard history, off until you set `clipboard = true`
 - **Live wallpapers:** `wallpaper` opens a page with a gallery, a preview and the settings of each one. Shader files from elsewhere work too: each is
@@ -105,10 +113,10 @@ Five come with it:
 
 | | | Asks for |
 |---|---|---|
-| `todo` | A list of things to do, with due days | seeing what you type in the prompt, to find your todos; notifications |
-| `notes` | Write things down and find them again | seeing what you type after `n ` |
+| `todo` | `todo call mom tomorrow 18:30 #family`: things to do, with days in words, tags, and a reminder when it is time | seeing what you type in the prompt, to find your todos; notifications |
+| `notes` | `note` keeps a text, `notes <words>` finds it again | seeing what you type after `n ` |
 | `weather` | Rain and temperature, and a warning before it rains | the weather service Open-Meteo, notifications |
-| `feeds` | News from the websites you choose | all websites, opening your browser, seeing what you type after `f ` |
+| `feeds` | News from the websites you choose, by RSS and Atom, with tags, saved articles, and lists from other readers (OPML) | all websites, opening your browser, seeing what you type after `f `, notifications for websites where you switch them on |
 | `currency` | Money, with the reference rates of central banks | the rates from frankfurter.dev; seeing what you type in the prompt, to answer `20 usd to eur`; the clipboard, only to copy a result |
 
 Type `plugin add todo` in the launcher, read what it wants, switch off what you don't like, and agree. `plugin` lists them all.
