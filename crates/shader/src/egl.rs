@@ -3,14 +3,15 @@ use khronos_egl as egl;
 use std::ffi::c_void;
 use std::os::fd::{FromRawFd, OwnedFd};
 
-const PLATFORM_WAYLAND: egl::Enum = 0x31D8;
-const PLATFORM_SURFACELESS: egl::Enum = 0x31DD;
-const CONTEXT_PRIORITY_LEVEL: egl::Int = 0x3100;
-const CONTEXT_PRIORITY_LOW: egl::Int = 0x3103;
-const ROBUST_ACCESS: egl::Int = 0x31B2;
-const RESET_STRATEGY: egl::Int = 0x31BD;
-const LOSE_CONTEXT_ON_RESET: egl::Int = 0x31BF;
-const NATIVE_FENCE: egl::Enum = 0x3144;
+// Numbers of extensions, which the crate `khronos-egl` doesn't have. They are in the header `EGL/eglext.h`, under the name behind each.
+const PLATFORM_WAYLAND: egl::Enum = 0x31D8; // EGL_PLATFORM_WAYLAND_EXT
+const PLATFORM_SURFACELESS: egl::Enum = 0x31DD; // EGL_PLATFORM_SURFACELESS_MESA
+const CONTEXT_PRIORITY_LEVEL: egl::Int = 0x3100; // EGL_CONTEXT_PRIORITY_LEVEL_IMG
+const CONTEXT_PRIORITY_LOW: egl::Int = 0x3103; // EGL_CONTEXT_PRIORITY_LOW_IMG
+const NATIVE_FENCE: egl::Enum = 0x3144; // EGL_SYNC_NATIVE_FENCE_ANDROID
+// The first extension for contexts that notice a reset. Later EGL itself got the same, with other numbers for these two.
+const ROBUST_ACCESS_EXT: egl::Int = 0x30BF; // EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT
+const RESET_STRATEGY_EXT: egl::Int = 0x3138; // EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT
 
 pub type Api = egl::DynamicInstance<egl::EGL1_5>;
 type DupFence = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
@@ -65,9 +66,10 @@ impl Egl {
         let low_priority = has("EGL_IMG_context_priority");
         let mut attributes = vec![egl::CONTEXT_MAJOR_VERSION, 3, egl::CONTEXT_MINOR_VERSION, 0];
         if has("EGL_EXT_create_context_robustness") {
-            attributes.extend([0x30BF, 1, 0x3138, LOSE_CONTEXT_ON_RESET]);
+            attributes.extend([ROBUST_ACCESS_EXT, 1, RESET_STRATEGY_EXT, egl::LOSE_CONTEXT_ON_RESET]);
         } else if has("EGL_KHR_create_context") {
-            attributes.extend([ROBUST_ACCESS, 1, RESET_STRATEGY, LOSE_CONTEXT_ON_RESET]);
+            let (robust, strategy) = (egl::CONTEXT_OPENGL_ROBUST_ACCESS, egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY);
+            attributes.extend([robust, 1, strategy, egl::LOSE_CONTEXT_ON_RESET]);
         }
         if low_priority {
             attributes.extend([CONTEXT_PRIORITY_LEVEL, CONTEXT_PRIORITY_LOW]);

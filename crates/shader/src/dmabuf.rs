@@ -12,6 +12,22 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 /// DRM_FORMAT_ABGR8888: red first in memory, like GL's RGBA8.
 pub const FOURCC: u32 = 0x3432_4241;
 
+// Numbers of EGL's extensions, which the crate `khronos-egl` doesn't have. In the header `EGL/eglext.h` each name begins with `EGL_`.
+const DEVICE_EXT: i32 = 0x322C;
+const DRM_RENDER_NODE_FILE_EXT: i32 = 0x3377;
+const LINUX_DMA_BUF_EXT: u32 = 0x3270;
+const LINUX_DRM_FOURCC_EXT: i32 = 0x3271;
+const DMA_BUF_PLANE0_FD_EXT: i32 = 0x3272;
+const DMA_BUF_PLANE0_OFFSET_EXT: i32 = 0x3273;
+const DMA_BUF_PLANE0_PITCH_EXT: i32 = 0x3274;
+const DMA_BUF_PLANE0_MODIFIER_LO_EXT: i32 = 0x3443;
+const DMA_BUF_PLANE0_MODIFIER_HI_EXT: i32 = 0x3444;
+
+// How a modifier is put together, from the header `drm_fourcc.h` of libdrm: its highest 8 bits say who made the layout. For AMD, bit 13
+// says that it is compressed (DCC).
+const MOD_VENDOR_AMD: u64 = 0x02; // DRM_FORMAT_MOD_VENDOR_AMD
+const AMD_DCC_SHIFT: u64 = 13; // AMD_FMT_MOD_DCC_SHIFT
+
 type CreateImage = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *mut c_void, *const i32) -> *mut c_void;
 type DestroyImage = unsafe extern "system" fn(*mut c_void, *mut c_void) -> u32;
 type QueryModifiers = unsafe extern "system" fn(*mut c_void, i32, i32, *mut u64, *mut u32, *mut i32) -> u32;
@@ -50,10 +66,10 @@ fn node(e: &Egl) -> Result<File, String> {
     let mut device = 0isize;
     // SAFETY: EGL_DEVICE_EXT gives a device that lives as long as the display, and the string belongs to it.
     let path = unsafe {
-        if attribute(e.display.as_ptr(), 0x322C, &mut device) == 0 {
+        if attribute(e.display.as_ptr(), DEVICE_EXT, &mut device) == 0 {
             return Err("The graphics driver doesn't say which card it uses".into());
         }
-        let path = string(device as *mut c_void, 0x3377); // EGL_DRM_RENDER_NODE_FILE_EXT
+        let path = string(device as *mut c_void, DRM_RENDER_NODE_FILE_EXT);
         if path.is_null() {
             return Err("There is no graphics card, only software".into());
         }
@@ -70,7 +86,7 @@ impl Maker {
         // SAFETY: both arrays have room for 64.
         unsafe { query(e.display.as_ptr(), FOURCC as i32, 64, all.as_mut_ptr(), external.as_mut_ptr(), &mut count) };
         // AMD's compressed layouts need more than one plane, which wgpu can't open.
-        let compressed = |m: u64| m >> 56 == 2 && m >> 13 & 1 == 1;
+        let compressed = |m: u64| m >> 56 == MOD_VENDOR_AMD && m >> AMD_DCC_SHIFT & 1 == 1;
         let modifiers = (0..count.clamp(0, 64) as usize).filter(|&i| external[i] == 0 && !compressed(all[i])).map(|i| all[i]).collect();
         // SAFETY: the signature is the one in gbm.h. The device uses the file, which lives as long as it does.
         unsafe {
@@ -124,18 +140,23 @@ pub fn open(e: &Egl, r: &Renderer, b: &Buffer, width: u32, height: u32) -> Resul
     let create: CreateImage = find(e, "eglCreateImageKHR")?;
     let destroy: DestroyImage = find(e, "eglDestroyImageKHR")?;
     let bind: ImageTarget = find(e, "glEGLImageTargetTexture2DOES")?;
+    // Pairs of a name and its value. The picture has one plane, number 0. Its layout has 64 bits, and a value only 32.
     #[rustfmt::skip]
     let attributes = [
-        egl::WIDTH, width as i32, egl::HEIGHT, height as i32,
-        0x3271, FOURCC as i32,                                                             // EGL_LINUX_DRM_FOURCC_EXT
-        0x3272, b.fd.as_raw_fd(), 0x3273, b.offset as i32, 0x3274, b.stride as i32,         // plane 0: file, offset, pitch
-        0x3443, b.modifier as u32 as i32, 0x3444, (b.modifier >> 32) as i32,                // plane 0: layout, low and high
+        egl::WIDTH, width as i32,
+        egl::HEIGHT, height as i32,
+        LINUX_DRM_FOURCC_EXT, FOURCC as i32,
+        DMA_BUF_PLANE0_FD_EXT, b.fd.as_raw_fd(),
+        DMA_BUF_PLANE0_OFFSET_EXT, b.offset as i32,
+        DMA_BUF_PLANE0_PITCH_EXT, b.stride as i32,
+        DMA_BUF_PLANE0_MODIFIER_LO_EXT, b.modifier as u32 as i32,
+        DMA_BUF_PLANE0_MODIFIER_HI_EXT, (b.modifier >> 32) as i32,
         egl::NONE,
     ];
     // SAFETY: the context is current, and the texture keeps the image's memory after the image is gone.
     unsafe {
         let none = std::ptr::null_mut();
-        let image = create(e.display.as_ptr(), none, 0x3270, none, attributes.as_ptr()); // EGL_LINUX_DMA_BUF_EXT
+        let image = create(e.display.as_ptr(), none, LINUX_DMA_BUF_EXT, none, attributes.as_ptr());
         if image.is_null() {
             return Err(format!("The graphics driver can't open a shared picture: {:?}", e.api.get_error()));
         }
