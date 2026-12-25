@@ -8,13 +8,15 @@ const TAGS = 8;
 const TAG = /^\p{L}[\p{L}\p{N}_-]{0,23}$/u;
 
 const all = () => store.all("todo").map(({ key, value }) => ({ ...value, tags: value.tags ?? [], key }));
-const finished = todos => todos.filter(t => t.done).sort((a, b) => b.done - a.done);
 const tagged = (todos, tags) => todos.filter(t => tags.every(tag => t.tags.includes(tag)));
 // The pinned ones first, then in the order of their days and times, those without a day last.
-function waiting(todos) {
+function ordered(todos) {
   const place = t => `${t.pin ? 0 : 1}${t.due ?? "9"} ${t.at ?? "99"}${t.key}`;
-  return todos.filter(t => !t.done).map(t => [place(t), t]).sort(([a], [b]) => a < b ? -1 : 1).map(([, t]) => t);
+  return todos.map(t => [place(t), t]).sort(([a], [b]) => a < b ? -1 : 1).map(([, t]) => t);
 }
+const waiting = todos => ordered(todos.filter(t => !t.done));
+// The last ones first. Those that were ticked together stay in the order in which they stood in the list.
+const finished = todos => ordered(todos.filter(t => t.done)).sort((a, b) => b.done - a.done);
 
 const hashes = tags => tags.map(t => "#" + t).join(" ");
 const short = text => `“${text.length > 40 ? text.slice(0, 40) + "…" : text}”`;
@@ -81,8 +83,10 @@ function undo() {
   return `Taken back: ${last.what}`;
 }
 
-const tick = (todos, on) =>
-  commit(`${on ? "Ticked" : "Opened again"} ${names(todos)}`, todos.map(t => ({ ...t, done: on ? Math.floor(time.now()) : null })));
+const tick = (todos, on) => {
+  const done = on ? Math.floor(time.now()) : null;
+  return commit(`${on ? "Ticked" : "Opened again"} ${names(todos)}`, todos.map(t => ({ ...t, done })));
+};
 const pin = (todos, on) => commit(`${on ? "Pinned" : "Unpinned"} ${names(todos)}`, todos.map(t => ({ ...t, pin: on })));
 const remove = todos => commit(`Deleted ${names(todos)}`, todos.map(t => ({ ...t, gone: true })));
 
