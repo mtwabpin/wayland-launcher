@@ -12,7 +12,7 @@ const ANSWER: Duration = Duration::from_millis(500);
 impl Engine {
     /// Does something with the secrets of this owner, with the window hidden if the user will be asked. For a command or a page, on a thread that may
     /// wait for minutes. The number is the press for a page that comes after it, 0 if the window didn't come back. None: the user didn't unlock the
-    /// keyring, so the window stays away, and the caller tells them in a notification that nothing has changed.
+    /// keyring, or said no, so the window stays away, and the caller tells them in a notification that nothing has changed.
     pub fn with_keyring<T>(
         &self,
         secrets: &dyn Secrets,
@@ -20,7 +20,20 @@ impl Engine {
         press: u64,
         work: impl FnOnce() -> Result<T, String>,
     ) -> (Result<T, String>, Option<u64>) {
-        if !self.visible() || !secrets.locked(owner).unwrap_or(false) {
+        self.aside(press, || secrets.locked(owner).unwrap_or(false), work)
+    }
+    /// The same for something that removes secrets: some keyrings ask before that, also when nothing is locked.
+    pub fn out_of_keyring<T>(
+        &self,
+        secrets: &dyn Secrets,
+        owner: &str,
+        press: u64,
+        work: impl FnOnce() -> Result<T, String>,
+    ) -> (Result<T, String>, Option<u64>) {
+        self.aside(press, || secrets.confirms() || secrets.locked(owner).unwrap_or(false), work)
+    }
+    fn aside<T>(&self, press: u64, asks: impl Fn() -> bool, work: impl FnOnce() -> Result<T, String>) -> (Result<T, String>, Option<u64>) {
+        if !self.visible() || !asks() {
             return (work(), Some(press));
         }
         self.send(Event::Hide);
@@ -31,7 +44,7 @@ impl Engine {
         }
         let began = Instant::now();
         let result = work();
-        if result.is_err() && began.elapsed() > ANSWER && secrets.locked(owner) == Ok(true) {
+        if result.is_err() && began.elapsed() > ANSWER && asks() {
             return (result, None);
         }
         let (shown, wait) = std::sync::mpsc::sync_channel(1);

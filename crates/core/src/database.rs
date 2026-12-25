@@ -159,7 +159,7 @@ impl Store for Database {
             // From now on `wrote` adds what is new, and here comes the rest.
             let all = known.get_or_insert_with(|| {
                 let mut new = Known::default();
-                self.held.lock().unwrap().entries().for_each(|e| new.add(named(&e.source)));
+                self.held.lock().unwrap().sources().for_each(|s| new.add(named(s)));
                 new
             });
             if all.whole {
@@ -596,7 +596,7 @@ fn write(db: &Connection, ops: &[Op]) -> Result<(), Problem> {
 }
 
 /// The blocks as text. Of long output only the end is kept.
-fn blocks(entry: &Entry) -> String {
+pub(crate) fn blocks(entry: &Entry) -> String {
     let mut text = json(&entry.blocks);
     let mut keep = crate::engine::MAX_LINES;
     while text.len() > MAX_ENTRY && keep > 0 {
@@ -1075,7 +1075,7 @@ mod tests {
             assert_eq!(search(&db, "RUN line @weather", limit), every(4, 2));
             assert_eq!(search(&db, "@timers @apps", limit), (1..=100).rev().filter(|i| i % 4 == 1 || i % 4 == 3).collect::<Vec<_>>());
             // Words from different lines, and the number of the entry.
-            assert_eq!(search(&db, "0 1 of 2", limit).contains(&92), true);
+            assert!(search(&db, "0 1 of 2", limit).contains(&92));
             let today = search(&db, "@today", limit).len();
             // At midnight some of them may be from yesterday already.
             assert!(today == 90 || search(&db, "@today @yesterday", limit).len() == 90);

@@ -5,6 +5,7 @@ use launcher_core::page::{Body, Input, Row};
 use launcher_core::{Entry, Event, Page, PageEvent, State, Store};
 use launcher_plugins::Http;
 use serde_json::{Value, json};
+use std::path::Path;
 use std::sync::{Arc, atomic::Ordering::SeqCst};
 
 fn launcher(id: &str) -> Launcher {
@@ -16,21 +17,27 @@ fn launcher(id: &str) -> Launcher {
     l.text(&format!("plugin allow {id}"));
     l
 }
-/// The same code, with its timer as a command: no test can wait for a timer, and none should have it come in between, because a new one runs
-/// at once.
+/// The same code, with its timer as a command: no test can wait for a timer, and none should have it come in between, because a new one
+/// runs at once.
 fn by_hand(id: &str, main: &str, timer: &str, l: &Launcher, change: impl Fn(String) -> String, more: &str) {
     let from = common::shipped().join(id);
-    let read = |name: &str| std::fs::read_to_string(from.join(name)).unwrap();
-    assert!(read(main).contains(&format!("timer(\"{timer}\"")));
-    let toml = read("plugin.toml").replace("[[timer]]", "[[command]]").replace("every = \"30m\"\n", "").replace("at = \"09:00\"\n", "");
+    assert!(std::fs::read_to_string(from.join(main)).unwrap().contains(&format!("timer(\"{timer}\"")));
+    place(&from, id, l, change, more);
+}
+/// The files of a plugin instead of those that are there. The folder stays the same one, or the data would be gone.
+fn place(from: &Path, id: &str, l: &Launcher, change: impl Fn(String) -> String, more: &str) {
     let to = l.dir.join("launcher/plugins").join(id);
     std::fs::create_dir_all(&to).unwrap();
-    for file in std::fs::read_dir(&from).unwrap().flatten() {
-        let name = file.file_name().into_string().unwrap();
-        let code = read(&name).replace(&format!("timer(\"{timer}\""), &format!("command(\"{timer}\""));
-        std::fs::write(to.join(name), change(code)).unwrap();
+    std::fs::read_dir(&to).unwrap().flatten().for_each(|old| std::fs::remove_file(old.path()).unwrap());
+    for file in std::fs::read_dir(from).unwrap().flatten() {
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        let text = if file.file_name() == "plugin.toml" {
+            text.replace("[[timer]]", "[[command]]").replace("every = \"30m\"\n", "").replace("at = \"09:00\"\n", "") + more
+        } else {
+            change(text.replace("timer(\"", "command(\""))
+        };
+        std::fs::write(to.join(file.file_name()), text).unwrap();
     }
-    std::fs::write(to.join("plugin.toml"), toml + more).unwrap();
     l.text("plugin reload");
     l.text(&format!("plugin allow {id}"));
 }
@@ -552,6 +559,158 @@ fn looking_for_news() {
     let p = send(&l, &p, PageEvent::Tab(WEBSITES));
     let bad = rows(&p).into_iter().find(|r| r.subtitle.contains("/moment")).unwrap();
     assert!(bad.subtitle.starts_with("not a feed"), "{}", bad.subtitle);
+}
+
+/// What `agenda`, the next reminder and shaders hear of the todos.
+#[test]
+fn todos_in_the_agenda() {
+    let l = launcher("todo");
+    let dates = || {
+        let db = database(&l);
+        let mut all = db.prepare("SELECT id, value FROM agenda WHERE plugin = 'todo' ORDER BY id").unwrap();
+        let all = all.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap();
+        all.map(|r| r.map(|(id, v)| (id, serde_json::from_str::<Value>(&v).unwrap())).unwrap()).collect::<Vec<_>>()
+    };
+    let plan = || database(&l).query_row("SELECT data FROM later WHERE plugin = 'todo'", [], |r| r.get::<_, String>(0)).ok();
+    l.text("todo Pay rent in 3 days 18:30 #home");
+    l.text("todo Call mom later");
+    l.text("todo Read in 2 days 9:00");
+    let all = dates();
+    assert_eq!(all.iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), ["todo/000000000001", "todo/000000000003"]);
+    let rent = &all[0].1;
+    assert_eq!(
+        (&rent["title"], &rent["at"], &rent["note"], &rent["todo"]),
+        (&json!("Pay rent"), &json!("18:30"), &json!("#home"), &json!(true))
+    );
+    assert!(plan().unwrap().ends_with(" 09:00\""), "{:?}", plan()); // The next one only.
+    l.text("todo done 1");
+    assert_eq!(dates().len(), 1);
+    assert!(plan().unwrap().ends_with(" 18:30\""), "{:?}", plan());
+    l.text("todo due 1 none");
+    assert_eq!((dates().len(), plan()), (0, None));
+    l.text("todo undo");
+    assert_eq!((dates().len(), plan().is_some()), (1, true));
+    // Somebody else adds one.
+    let manifest = "[permissions]\nlists = { why = \"x\" }\n[[command]]\nname = \"other\"\n";
+    l.install("other", manifest, &[("main.js", "command('other', () => { lists.add('todo', { text: 'Theirs', due: '2027-01-01' }); })")]);
+    l.text("plugin allow other");
+    l.text("other");
+    wait("the agenda doesn't know the todo of another plugin", || dates().iter().any(|d| d.1["title"] == "Theirs"));
+}
+
+/// Others find the same in the lists as the pages show.
+#[test]
+fn what_other_plugins_read() {
+    let l = Launcher::new(folder(), Http::with_server(server().0));
+    for id in ["todo", "notes", "feeds"] {
+        l.text(&format!("plugin add {id}"));
+        l.text(&format!("plugin allow {id}"));
+    }
+    let manifest = "[permissions]\nlists = { why = \"x\" }\n[[command]]\nname = \"look\"\n";
+    let code = "command('look', () => JSON.stringify([lists.todos(), lists.notes(9), lists.unread(9)]))";
+    l.install("other", manifest, &[("main.js", code)]);
+    l.text("plugin allow other");
+    let look = || serde_json::from_str::<Value>(&l.text("look")).unwrap();
+    l.text("todo Pay rent 2040-01-31 18:30 #home");
+    l.text("note Wifi");
+    l.text("feeds add news.example.org/feed");
+    let all = look();
+    let rent = json!({ "id": "todo/000000000001", "text": "Pay rent", "due": "2040-01-31", "at": "18:30", "tags": ["home"], "pin": false });
+    assert_eq!((&all[0], &all[1][0]["text"]), (&json!([rent]), &json!("Wifi")));
+    let titles = |all: &Value| all[2].as_array().unwrap().iter().map(|n| n["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(titles(&all), ["First & best", "Second"]);
+    l.others.lock().unwrap().clear();
+    let p = open(&l, "feeds");
+    send(&l, &p, row("news", &rows(&p)[0].id, Some("mark")));
+    assert_eq!(titles(&look()), ["Second"]);
+}
+
+/// The time of a todo came while the launcher wasn't there.
+#[test]
+fn a_todo_reminds_when_its_time_comes() {
+    let dir = folder();
+    let to = dir.join("shipped/todo");
+    std::fs::create_dir_all(&to).unwrap();
+    for file in std::fs::read_dir(common::shipped().join("todo")).unwrap().flatten() {
+        std::fs::copy(file.path(), to.join(file.file_name())).unwrap();
+    }
+    let patience = std::time::Duration::from_secs(5);
+    let l = Launcher::beside(Some(dir.join("shipped")), dir, Http::default(), common::worker(), patience);
+    l.text("plugin add todo");
+    l.text("plugin allow todo");
+    l.text("todo Pay rent in 2 days 18:30 #home");
+    l.text("todo Later in 3 days 18:30");
+    let mut todo = stored(&l, "todo", "todo/000000000001");
+    todo["due"] = json!("2020-01-31");
+    let change = "UPDATE store SET value = ?1 WHERE plugin = 'todo' AND key = 'todo/000000000001'";
+    database(&l).execute(change, [todo.to_string()]).unwrap();
+    let sql = "UPDATE later SET at = 1000, due = 1000, data = '\"2020-01-31 18:30\"' WHERE plugin = 'todo'";
+    assert_eq!(database(&l).execute(sql, []).unwrap(), 1);
+    let l = l.again(|_| ());
+    l.engine.opened();
+    let (title, text) = l.wait(|e| if let Event::Notify { title, text, .. } = e { Some((title.clone(), text.clone())) } else { None });
+    assert_eq!((title.as_str(), text.as_str()), ("Todo: Pay rent", "Overdue since 31 Jan 2020 18:30  #home"));
+}
+
+/// Whoever goes back to drop 7 finds everything that it knows, and what it doesn't know is still there after the next update.
+#[test]
+fn back_to_drop_7_and_forth() {
+    let (web, http) = Web::start(common::FEED);
+    let l = Launcher::bare(folder(), http);
+    let old = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/drop-7");
+    let put = |from: &Path| ["todo", "notes", "feeds"].iter().for_each(|id| place(&from.join(id), id, &l, |c| c, ""));
+    put(&common::shipped());
+    l.text("todo Pay rent 2040-01-31 18:30 #home");
+    for line in ["todo Call mom later", "todo Milk", "todo pin 3", "todo done 2", "note Wifi code is 1234", "note Second"] {
+        l.text(line);
+    }
+    let p = open(&l, "notes wifi");
+    send(&l, &p, PageEvent::Button("pin".into()));
+    l.text("feeds add news.example.org/feed #tech");
+    let p = open(&l, "feeds");
+    let p = send(&l, &p, row("news", &rows(&p)[0].id, Some("mark")));
+    assert_eq!(p.tabs[0], "New (1)");
+    let before = |key: &str| stored(&l, "todo", key);
+    let rent = before("todo/000000000001");
+    assert_eq!(rent["at"], "18:30");
+
+    put(&old);
+    let p = open(&l, "todo");
+    let all: Vec<_> = rows(&p).into_iter().map(|r| (r.title, r.note, r.check)).collect();
+    let open_ = |title: &str, note: &str| (title.to_string(), note.to_string(), Some(false));
+    assert_eq!(all, [open_("Pay rent", "31 Jan"), open_("Call mom", "Later")]);
+    l.engine.page_event(&p, PageEvent::Check { card: "list".into(), row: rows(&p)[0].id.clone(), on: true });
+    let p = send(&l, &page(&l), PageEvent::Tab(1));
+    assert_eq!(titles(&p), ["Pay rent", "Milk"]);
+    let p = open(&l, "notes");
+    assert_eq!(titles(&p).len(), 2);
+    let wifi = rows(&p).into_iter().find(|r| r.title == "Wifi code is 1234").unwrap();
+    send(&l, &p, row("list", &wifi.id, None));
+    let p = open(&l, "feeds");
+    assert_eq!(titles(&p), ["First & best", "Second"]);
+    assert!(rows(&p).iter().all(|r| r.note != "new"), "{p:?}"); // They were there at the last visit.
+    let p = send(&l, &p, PageEvent::Tab(1));
+    assert_eq!((rows(&p)[0].title.as_str(), rows(&p)[0].subtitle.as_str()), ("News", "https://news.example.org/feed"));
+    let third = "<item><title>Third</title><link>https://news.example.org/3</link></item></channel>";
+    *web.answer.lock().unwrap() = common::FEED.replace("</channel>", third).leak();
+    l.text("fetch");
+    let p = open(&l, "feeds");
+    assert!(rows(&p).iter().any(|r| r.title == "Third" && r.note == "new"), "{p:?}");
+    // Its last word, or the next version could take over before the visit is stored.
+    wait("drop 7 forgets the visit", || stored(&l, "feeds", "visited") != stored(&l, "feeds", "marked"));
+
+    put(&common::shipped());
+    let mut now = before("todo/000000000001");
+    assert!(now["done"].is_number());
+    now["done"] = Value::Null;
+    assert_eq!(now, rent);
+    let p = open(&l, "notes");
+    assert_eq!((titles(&p)[0].as_str(), rows(&p)[0].note.starts_with("Pinned")), ("Wifi code is 1234", true));
+    let p = open(&l, "feeds");
+    assert_eq!((p.tabs[0].as_str(), rows(&p).len()), ("New (1)", 1)); // The third one was seen.
+    assert_eq!(l.search("f third")[0].title, "Third");
+    let feed = stored(&l, "feeds", "feed/000000000001");
+    assert_eq!(feed["tags"], json!(["tech"]));
 }
 
 /// As if the plugin had stored a list of so many.

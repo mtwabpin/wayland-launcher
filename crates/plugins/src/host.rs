@@ -11,7 +11,7 @@ use crate::process::{Spawner, Wake};
 use crate::run::{Limits, Run, Stop};
 use crate::{keys, kolahal, manage};
 use launcher_core::secrets::NoSecrets;
-use launcher_core::{Activation, Engine, Entry, Event, Line, PageEvent, Secrets, Source, Tone};
+use launcher_core::{Activation, Engine, Entry, EntryId, Event, Line, PageEvent, Secrets, Source, Tone};
 use launcher_http::Http;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -179,8 +179,8 @@ pub struct Host {
     active: Mutex<Vec<(String, Weak<Wake>)>>,
     /// Held while the list of plugins or a decision of the user changes.
     changing: Mutex<()>,
-    /// What `explain` said since the start, by plugin.
-    said: Mutex<BTreeMap<String, String>>,
+    /// What `explain` said since the start, by plugin, and which entry that is.
+    said: Mutex<BTreeMap<String, (String, EntryId)>>,
     /// Wakes the thread behind timers and events: something changed.
     pub bell: Arc<Wake>,
 }
@@ -405,24 +405,34 @@ impl Host {
         let now: BTreeMap<String, String> = self.plugins().iter().filter_map(|p| Some((p.id.clone(), self.trouble(p)?))).collect();
         let mut said = self.said.lock().unwrap();
         let about = |id: &str| format!("{} {id}", manage::COMMAND);
-        for (id, entry) in self.db.told() {
-            if now.contains_key(&id) && now.get(&id) == said.get(&id) {
-                continue;
-            }
-            // The number can belong to something else after the log was cleared.
+        let take_out = |id: &str, entry: EntryId| {
+            // The number can belong to something else: after the log was cleared, or in the log of another session.
             let ours = |e: &Entry| {
-                e.id == entry && e.input == about(&id) && matches!(&e.source, Source::Plugin { id, .. } if id == launcher_core::NAME)
+                e.id == entry && e.input == about(id) && matches!(&e.source, Source::Plugin { id, .. } if id == launcher_core::NAME)
             };
             if engine.log(Some(entry + 1), 1).iter().any(ours) {
                 engine.remove(entry);
+                self.db.untell(id, entry);
             }
-            self.db.tell(&id, None);
+        };
+        let own: Vec<_> = said.iter().map(|(id, (_, entry))| (id.clone(), *entry)).collect();
+        said.retain(|id, (why, _)| now.get(id) == Some(why));
+        for (id, entry) in own.into_iter().chain(self.db.told()).filter(|(id, _)| !said.contains_key(id)) {
+            take_out(&id, entry);
         }
-        for (id, why) in now.iter().filter(|(id, why)| said.get(*id) != Some(why)) {
+        for (id, why) in now {
+            if said.contains_key(&id) {
+                continue;
+            }
             let line = Line::toned(&crate::plugins::sentence(why.clone()), Tone::Warn);
-            self.db.tell(id, Some(engine.notice(&about(id), vec![line])));
+            let entry = engine.notice(&about(&id), vec![line]);
+            // The number comes with the entry, so a launcher that is killed right here leaves an entry that nobody takes out. The log is written
+            // by a thread of its own, so mostly the entry is lost then too.
+            for other in self.db.tell(&id, entry) {
+                take_out(&id, other); // Written at the same moment by another launcher that still has this log.
+            }
+            said.insert(id, (why, entry));
         }
-        *said = now;
     }
 
     /// The new list. What is no longer in it stops.
@@ -853,6 +863,8 @@ impl Drop for Preparing<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use launcher_core::Store;
+    use launcher_core::store::Memory;
 
     /// As an older launcher wrote it.
     #[test]
@@ -973,6 +985,69 @@ mod tests {
         // Also at the same moment.
         std::thread::scope(|s| drop([&one, &two].map(|host| s.spawn(move || (0..50).for_each(|_| drop(fails(host)))))));
         assert_eq!(one.db.choice("bank").failures, 105);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The log has one entry about a plugin that doesn't work, and which one that is stands in the database.
+    fn log_of(host: &Host, log: &Arc<Memory>) -> Arc<Engine> {
+        let engine = Engine::new(Default::default(), log.clone(), vec![]).0;
+        host.engine.set(Arc::downgrade(&engine)).unwrap();
+        engine
+    }
+    fn said(log: &Memory) -> Vec<String> {
+        log.load(None, 1000).iter().filter(|e| e.input == "plugin bank").map(|e| format!("{} {}", e.id, e.text())).collect()
+    }
+    fn write_toml(dir: &Path, name: &str) {
+        let toml =
+            format!("id = 'bank'\nname = 'Bank'\nversion = '1'\napi = 1\nmain = 'main.lua'\n[permissions]\n{name} = {{ why = 'x' }}\n");
+        std::fs::write(dir.join("bank/plugin.toml"), toml).unwrap();
+    }
+
+    /// Two launchers find out at the same moment, and write into one log.
+    #[test]
+    fn found_out_by_two_at_once() {
+        let (dir, one, two) = two("told-at-once");
+        let log = Arc::new(Memory::default());
+        let engine = log_of(&one, &log);
+        two.engine.set(Arc::downgrade(&engine)).unwrap();
+        for n in 0..60 {
+            write_toml(&dir, &format!("nonsense-{n}"));
+            std::thread::scope(|s| drop([&one, &two].map(|host| s.spawn(|| host.reload()))));
+            assert_eq!(said(&log).len(), 1, "round {n}: {:?}", said(&log));
+        }
+        write_toml(&dir, "copy");
+        [&one, &two].into_iter().for_each(Host::reload);
+        assert!(said(&log).is_empty(), "{:?}", said(&log));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The launcher in the second session has a log of its own, in which the numbers mean something else. It must not take away what the first one
+    /// knows about its log.
+    #[test]
+    fn found_out_by_two_with_their_own_logs() {
+        let (dir, one, two) = two("told-in-two-logs");
+        let logs = [Arc::new(Memory::default()), Arc::new(Memory::default())];
+        let engines = (log_of(&one, &logs[0]), log_of(&two, &logs[1]));
+        for _ in 0..3 {
+            engines.1.notice("something else", vec![]);
+        }
+        write_toml(&dir, "nonsense");
+        for host in [&one, &two, &one, &two] {
+            host.reload();
+        }
+        let count = || logs.each_ref().map(|log| said(log).len());
+        assert_eq!(count(), [1, 1]);
+        // The first one starts anew, with the log that it had.
+        drop((one, engines.0));
+        let (db, work) = (Db::open(Some(&dir.join("plugins.sqlite"))).unwrap(), Duration::from_secs(1));
+        let one = Host::new(dir.clone(), None, vec![], User::default(), db, Http::default(), Path::new("/nowhere"), work).unwrap();
+        let _engine = log_of(&one, &logs[0]);
+        one.switch(true);
+        assert_eq!(count(), [1, 1], "{:?}", said(&logs[0]));
+        write_toml(&dir, "copy");
+        [&one, &two].into_iter().for_each(Host::reload);
+        assert_eq!(count(), [0, 0], "{:?} {:?}", said(&logs[0]), said(&logs[1]));
+        assert_eq!(logs[1].load(None, 9).len(), 3);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

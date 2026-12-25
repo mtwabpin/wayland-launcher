@@ -6,7 +6,7 @@
 // what the other one does at the same moment.
 const ARTICLES = 5000; // of all feeds together
 const KEEP = 100; // of one feed
-const ROOM = 3 << 20; // bytes for all articles, and for what the search sees. The launcher keeps 5 MB for a plugin.
+const ROOM = 3600 << 10; // bytes for all articles and their marks, and for what the search sees. The launcher keeps 5 MB for a plugin.
 const SEARCHED = 600 << 10;
 
 const feeds = () => store.all("feed").map(({ key, value }) => ({ ...value, tags: value.tags ?? [], key }));
@@ -34,13 +34,11 @@ function when(text) {
 
 const count = () => store.keys("feed/").length || 1;
 const most = n => Math.max(10, Math.min(KEEP, Math.floor(ARTICLES / n)));
-// Some names of articles are hundreds of letters long.
-const short = id => id.slice(-100);
 
 // These articles, the newest first, as far as there is room.
 function keep(key, articles) {
-  const n = count(), kept = articles.slice(0, most(n));
-  while (kept.length > 1 && bytes(JSON.stringify(kept)) > ROOM / n) kept.splice(Math.floor(kept.length * 0.8));
+  const n = count(), kept = articles.slice(0, most(n)), size = () => bytes(JSON.stringify([kept, kept.map(a => a.id)]));
+  while (kept.length > 1 && size() > ROOM / n) kept.splice(Math.floor(kept.length * 0.8));
   const index = kept.filter(a => a.link).map(a => [a.title, a.link, Math.floor(a.date)]);
   while (index.length && bytes(JSON.stringify(index)) > SEARCHED / n) index.splice(Math.floor(index.length * 0.8));
   store.set("news:" + key, kept);
@@ -61,7 +59,7 @@ function put(key, items) {
   const old = new Map(news(key).map(n => [n.id, n]));
   let before = now;
   const sent = items.map(({ id, title, link, text, date }) => {
-    id = short(id);
+    id = id.slice(-1000);
     // An article without a date is a little older than the one before it. One that is known keeps its time.
     const at = old.get(id)?.date ?? when(date) ?? before - 0.001;
     before = at;
@@ -87,14 +85,25 @@ function restore(key, [feed, ...parts]) {
   ["news:", "index:", "read:"].forEach((start, i) => store.set(start + key, parts[i]));
 }
 
-// Version 1.0 kept only the time of the last visit: what was there before it was read. Who takes that away does the work.
-function upgrade() {
-  const visited = store.get("visited") ?? 0;
-  if (!store.remove("visited")) return;
-  for (const { key } of feeds()) {
-    const articles = keep(key, news(key).map(n => ({ ...n, id: short(n.id) })));
-    store.set("read:" + key, Object.fromEntries(articles.filter(n => n.seen <= visited).map(n => [n.id, 1])));
-  }
+// The user looks at the page. Version 1.0 knows only this time, so going back to it loses nothing.
+function visit() {
+  const now = time.now();
+  store.set("visited", now);
+  store.set("marked", now);
 }
 
-module.exports = { feeds, name, news, change, put, trim, remove, restore, upgrade };
+// The user comes from version 1.0, for the first time or after going back to it: then these two times differ. What was there when they
+// looked at the page of that version is read.
+function upgrade() {
+  const visited = store.get("visited") ?? 0, marked = store.get("marked") ?? 0;
+  if (visited === marked) return;
+  const all = feeds().map(f => f.key), gone = key => !all.includes(key.slice(key.indexOf(":") + 1));
+  ["index:", "read:"].forEach(start => store.keys(start).filter(gone).forEach(key => store.remove(key)));
+  for (const key of all) {
+    const old = store.get("read:" + key) ?? {}, read = n => old[n.id] || (n.seen > marked && n.seen <= visited);
+    store.set("read:" + key, Object.fromEntries(keep(key, news(key)).filter(read).map(n => [n.id, 1])));
+  }
+  store.set("marked", visited);
+}
+
+module.exports = { feeds, name, news, change, put, trim, remove, restore, visit, upgrade };
