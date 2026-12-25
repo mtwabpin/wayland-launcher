@@ -48,8 +48,10 @@ impl Inner {
                 self.hide_window();
             }
             "open" => {
-                // A hidden app opens by its exact name.
-                let ready = exact(&apps, &text, false)?.map_or_else(|| app(false), Ok)?;
+                if text.is_empty() {
+                    return Err(missing());
+                }
+                let ready = self.meant(&apps, &text)?;
                 self.open(ready, None, &call.activation)?;
                 self.hide_window();
             }
@@ -128,6 +130,11 @@ impl Inner {
             return Err(format!("this name is too long. {LONGEST_NAME} letters are the most"));
         }
         Ok((ready, name))
+    }
+
+    /// The app that `open` starts and `info` is about. A hidden one only by its exact name.
+    pub fn meant<'a>(&self, apps: &'a [Ready], text: &str) -> Result<&'a Ready, String> {
+        exact(apps, text, false)?.map_or_else(|| self.named(apps, text, false), Ok)
     }
 
     /// The app somebody means: by its id or its name, else the best one a search finds.

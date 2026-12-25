@@ -3315,6 +3315,7 @@ dependencies = [
 name = "launcher-system"
 version = "0.1.0"
 dependencies = [
+ "launcher-apps",
  "launcher-core",
 ]
 
