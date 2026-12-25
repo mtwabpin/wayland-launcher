@@ -473,7 +473,7 @@ fn what_never_reaches_the_disk() {
     }
     // In another place the word means nothing. A shell and an alias take the whole line as it is.
     for line in ["echo look plugh", "echo \"1 && look plugh\"", "loop plugh", "$ echo && look plugh", "alias x = echo && look plugh"] {
-        assert!(engine.keeps(line), "{line}");
+        assert!(engine.keeps(line) && !engine.has_key(line), "{line}");
         done(&rx, engine.submit(line).unwrap());
     }
     for kind in [Kind::File, Kind::Web] {

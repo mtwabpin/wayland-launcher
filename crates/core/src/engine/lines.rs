@@ -53,6 +53,15 @@ impl Engine {
         })
     }
 
+    /// Whether there is a key in this line, or an address with one. That is less than being private: `find tax` is a fine alias.
+    pub(crate) fn has_key(&self, line: &str) -> bool {
+        self.reveals(line.trim(), &self.config().aliases, &mut MAX_COMMANDS.clone())
+    }
+
+    fn reveals(&self, line: &str, aliases: &Aliases, left: &mut usize) -> bool {
+        crate::secrets::holds_key(line) || (crate::secrets::could_hold_key(line) && self.any_private(line, aliases, left))
+    }
+
     /// Goes through the commands as `run_text` does. A line that is broken, or that runs too many of them, only fails, but it would be saved too.
     fn any_private(&self, text: &str, aliases: &Aliases, left: &mut usize) -> bool {
         if crate::secrets::holds_key(text) {
@@ -69,8 +78,7 @@ impl Engine {
             }
             *left -= 1;
             let (word, rest) = parse::first_word(command);
-            // What an alias is to stand for is as private as the same line without it.
-            if word == "alias" && rest.split_once('=').is_some_and(|(_, line)| self.any_private(line, aliases, left)) {
+            if word == "alias" && rest.split_once('=').is_some_and(|(_, line)| self.reveals(line.trim(), aliases, left)) {
                 return true;
             }
             let behind = |line: &String| {

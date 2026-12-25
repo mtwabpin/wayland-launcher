@@ -35,6 +35,12 @@ pub fn holds_key(text: &str) -> bool {
     small.contains("otpauth://") || small.contains("otpauth-migration://") || small.contains("otpauth%3a") || is_key(text.trim())
 }
 
+/// Whether a part of this line could be a key, or an address that has one. Only for a line that is private anyway, since a long name can look like it.
+pub fn could_hold_key(line: &str) -> bool {
+    let ends = line.char_indices().filter(|(i, _)| line[..*i].ends_with(' ')).map(|(i, _)| &line[i..]);
+    line.contains("://") || line.split_whitespace().chain(ends).any(is_key)
+}
+
 /// A key alone, as sites show it: 16 or more letters and digits of Base32, all in one case, in one piece or in groups of 4. Small letters count only
 /// with a digit among them, or long words would, too.
 fn is_key(text: &str) -> bool {
@@ -136,7 +142,7 @@ mod tests {
     #[test]
     fn a_key_is_known_without_its_address() {
         for key in [
-            "HXDMVJECJJWSRB3H", " hxdm vjec jjws rb3h\n", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "GEZDGNBVGY3TQOI=",
+            "HXDMVJECJJWSRB3H", " hxdm vjec jjws rb3h\n", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "GEZDGNBVGY3TQOJQGEZDGNBVGY======",
             "OTPAUTH://totp/a?secret=b", "https://a.example/qr?data=otpauth%3A%2F%2Ftotp",
         ] {
             assert!(holds_key(key), "{key}");
@@ -147,6 +153,12 @@ mod tests {
         ] {
             assert!(!holds_key(text), "{text}");
         }
+        for line in [
+            "codes add HXDMVJECJJWSRB3H mail", "codes add mail hxdm vjec jjws rb3h", "agenda add https://a.example/b", "é HXDMVJECJJWSRB3H",
+        ] {
+            assert!(could_hold_key(line), "{line}");
+        }
+        assert!(["codes add", "find tax", "", "ask sum this up in three words"].iter().all(|line| !could_hold_key(line)));
     }
 
     #[test]
