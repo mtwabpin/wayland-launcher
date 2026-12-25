@@ -23,6 +23,12 @@ impl Length {
             if found {
                 rest = rest.strip_prefix("and ").or_else(|| rest.strip_prefix(',')).unwrap_or(rest).trim_start();
             }
+            // Written like this, it is the only one without a number.
+            if let Some(after) = rest.strip_prefix("half an hour").or_else(|| rest.strip_prefix("half hour")) {
+                all.seconds += 1800;
+                (rest, found) = (after.trim_start(), true);
+                continue;
+            }
             let digits = rest.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(rest.len());
             let (amount, after) = match rest.split_once(' ') {
                 Some(("a" | "an" | "one", after)) => (1.0, after),
@@ -52,6 +58,9 @@ impl Length {
         found.then_some(all)
     }
 
+    pub fn span(self) -> Option<Span> {
+        self.times(1)
+    }
     fn times(self, sign: i64) -> Option<Span> {
         Span::new().try_months(self.months * sign).ok()?.try_days(self.days * sign).ok()?.try_seconds(self.seconds * sign).ok()
     }
@@ -129,7 +138,7 @@ struct Reader<'a> {
     side: Side,
 }
 
-fn weekday(word: &str) -> Option<Weekday> {
+pub fn weekday(word: &str) -> Option<Weekday> {
     Some(match word {
         "mon" | "monday" => Weekday::Monday,
         "tue" | "tues" | "tuesday" => Weekday::Tuesday,
@@ -142,7 +151,7 @@ fn weekday(word: &str) -> Option<Weekday> {
     })
 }
 
-fn month(word: &str) -> Option<i8> {
+pub fn month(word: &str) -> Option<i8> {
     const NAMES: [&str; 12] =
         ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
     let i = NAMES.iter().position(|n| *n == word || (word.len() == 3 && n.starts_with(word)) || (word == "sept" && *n == "september"))?;
@@ -374,10 +383,20 @@ pub fn answer(line: &str, now: &ZonedDateTime, asked: bool) -> Option<Answer> {
         return None;
     }
     let line = line.trim().trim_end_matches('?').to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = match line.strip_prefix("how far away is ").or(line.strip_prefix("how far is ")) {
+        Some(day) => format!("days until {day}"),
+        None => line,
+    };
     let line = line.strip_prefix("how many ").or(line.strip_prefix("how ")).unwrap_or(&line);
     let today = now.date();
     let coming = Reader { now, today, side: Side::Coming };
     let past = Reader { now, today, side: Side::Past };
+
+    const WHICH_DAY: [&str; 6] =
+        ["what day is ", "which day is ", "what weekday is ", "which weekday is ", "the weekday of ", "weekday of "];
+    if let Some(day) = WHICH_DAY.iter().find_map(|words| line.strip_prefix(words)) {
+        return Some(when(&Point::Day(coming.point(day)?.day()), now));
+    }
 
     // "days until 24 dec", "how long since 1 may", "weeks between 1 may and 3 june".
     let (first, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -491,20 +510,6 @@ pub fn day(text: &str, today: Date) -> Option<Date> {
     Reader { now: &now, today, side: Side::Coming }.day(&words(&text))
 }
 
-/// The moment meant by "tomorrow 9:00", "in 2 hours", "1h30m", "24 dec". A day alone means nine in the morning.
-pub fn moment(text: &str, now: &ZonedDateTime) -> Option<ZonedDateTime> {
-    if text.len() > LONGEST {
-        return None;
-    }
-    if let Some(length) = Length::parse(text.strip_prefix("in ").unwrap_or(text)) {
-        return now.checked_add(length.times(1)?).ok();
-    }
-    match (Reader { now, today: now.date(), side: Side::Coming }).point(text)? {
-        Point::Moment(m) => Some(m),
-        Point::Day(d) => d.to_datetime(time(9, 0, 0, 0)).to_zoned_datetime(now.time_zone().clone()).ok(),
-    }
-}
-
 /// For tests here and in other modules: Thursday 24 December 2026, 22:15 in Berlin.
 #[cfg(test)]
 pub fn test_now() -> ZonedDateTime {
@@ -538,6 +543,8 @@ mod tests {
             ("24 december 2027", "Friday 24 December 2027"), ("dec 24, 2027", "Friday 24 December 2027"), ("24th of december", "Thursday 24 December 2026"), ("24. dec", "Thursday 24 December 2026"),
             ("2026-12-24", "Thursday 24 December 2026"), ("24.12.2027", "Friday 24 December 2027"), ("1.2.", "Monday 1 February 2027"), ("31/12/2026", "Thursday 31 December 2026"),
             ("12/31/2026", "Thursday 31 December 2026"), ("29 feb", "Tuesday 29 February 2028"), ("thu 24 dec", "Thursday 24 December 2026"), ("tomorrow 15:00", "Friday 25 December, 15:00"),
+            ("the weekday of 14 march", "Sunday 14 March 2027"), ("what day is christmas?", "Friday 25 December 2026"), ("What weekday is 24.12.2027", "Friday 24 December 2027"),
+            ("how far away is 14 march", "80 days"), ("how far is tomorrow", "1 day"),
             ("tomorrow at noon", "Friday 25 December, 12:00"), ("9am 1 march 2027", "Monday 1 March 2027, 09:00"),
         ] {
             assert_eq!(shown(line), want, "{line}");

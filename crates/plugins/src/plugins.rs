@@ -111,7 +111,17 @@ impl Plugins {
             stay(run);
             Ok(())
         });
+        // The plugin was exchanged, or taken away. What the list says about that may be older than that.
+        let ended = |stop: &Stop| match stop {
+            Stop::NoStart(_) => !plugin.there(),
+            stop => *stop == Stop::Worker(End::Stopped) && !out.stopped(),
+        };
+        if result.as_ref().is_err_and(ended) {
+            self.host.reload();
+        }
+        let trouble = || self.host.plugin(&plugin.id).filter(|p| !Arc::ptr_eq(p, plugin)).and_then(|p| self.host.trouble(&p));
         match result {
+            Err(Stop::NoStart(_)) if trouble().is_some() => Err(trouble().unwrap_or_default()),
             Err(stop) => match stop.describe(plugin.name()) {
                 Some(line) => {
                     if !out.private() {

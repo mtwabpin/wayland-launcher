@@ -113,7 +113,7 @@ impl Db {
             }
             None => Connection::open_in_memory(),
         };
-        let db = db.map_err(text)?;
+        let mut db = db.map_err(text)?;
         db.busy_timeout(std::time::Duration::from_secs(2)).map_err(text)?;
         db.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY;
@@ -124,7 +124,7 @@ impl Db {
              CREATE TABLE IF NOT EXISTS cache (plugin TEXT, key TEXT, at INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (plugin, key));
              CREATE TABLE IF NOT EXISTS timer (plugin TEXT, name TEXT, last INTEGER NOT NULL, PRIMARY KEY (plugin, name)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS log (n INTEGER PRIMARY KEY, plugin TEXT NOT NULL, at INTEGER NOT NULL, line TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS told (plugin TEXT PRIMARY KEY, entry INTEGER NOT NULL) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS notice (n INTEGER PRIMARY KEY, plugin TEXT NOT NULL, entry INTEGER NOT NULL, UNIQUE (plugin, entry));
              CREATE TABLE IF NOT EXISTS base (plugin TEXT PRIMARY KEY, version INTEGER NOT NULL, pages INTEGER NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS page (plugin TEXT, n INTEGER, version INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (plugin, n));
              CREATE TABLE IF NOT EXISTS agenda (plugin TEXT, id TEXT, day TEXT NOT NULL, todo INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (plugin, id)) WITHOUT ROWID;
@@ -135,6 +135,16 @@ impl Db {
         .map_err(text)?;
         if db.prepare("SELECT id FROM linked").is_err() {
             db.execute_batch("ALTER TABLE linked ADD COLUMN id TEXT NOT NULL DEFAULT ''").map_err(text)?;
+        }
+        // An older launcher had one for each plugin.
+        let old = |db: &Connection| db.prepare("SELECT entry FROM told").is_ok();
+        if old(&db) {
+            let step = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(text)?;
+            if old(&step) {
+                let sql = "INSERT OR IGNORE INTO notice (plugin, entry) SELECT plugin, entry FROM told; DROP TABLE told";
+                step.execute_batch(sql).map_err(text)?;
+            }
+            step.commit().map_err(text)?;
         }
         // For what must not reach the disk. It ends with the launcher.
         db.execute_batch("ATTACH DATABASE ':memory:' AS brief; CREATE TABLE brief.cache (plugin TEXT, key TEXT, at INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (plugin, key))")
@@ -197,19 +207,32 @@ impl Db {
         self.step(true, |db| change(db.choice(plugin)?).map_or(Ok(()), |new| Self::write_choice(db.0, plugin, &new)))
     }
 
-    /// The entry of the launcher's log that says why a plugin doesn't work.
+    // ---------- what the log says about plugins with trouble ----------
+
+    // By the number of the entry. A second session has a log of its own, where the number means something else or nothing, so each launcher takes
+    // out only what it finds in its log.
     pub fn told(&self) -> Vec<(String, EntryId)> {
         let db = self.lock();
-        let Ok(mut q) = db.prepare("SELECT plugin, entry FROM told") else { return vec![] };
+        let Ok(mut q) = db.prepare("SELECT plugin, entry FROM notice") else { return vec![] };
         let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)));
         rows.map(|r| r.flatten().collect()).unwrap_or_default()
     }
-    /// Lost, it only means that the log says it twice.
-    pub fn tell(&self, plugin: &str, entry: Option<EntryId>) {
-        let _ = match entry {
-            Some(e) => self.lock().execute("INSERT OR REPLACE INTO told VALUES (?1, ?2)", params![plugin, e]),
-            None => self.lock().execute("DELETE FROM told WHERE plugin = ?1", [plugin]),
+    /// Returns the others about this plugin: somebody may have written one since `told`. Of two that do this at the same time, the second one sees
+    /// the first.
+    pub fn tell(&self, plugin: &str, entry: EntryId) -> Vec<EntryId> {
+        let tell = |db: &Step| {
+            db.0.execute("INSERT OR IGNORE INTO notice (plugin, entry) VALUES (?1, ?2)", params![plugin, entry]).map_err(text)?;
+            // Nobody comes back for those of a second session, or of a log that was cleared.
+            let old = "DELETE FROM notice WHERE plugin = ?1 AND entry <> ?2 AND n NOT IN (SELECT n FROM notice WHERE plugin = ?1 ORDER BY n DESC LIMIT 8)";
+            db.0.execute(old, params![plugin, entry]).map_err(text)?;
+            let mut q = db.0.prepare("SELECT entry FROM notice WHERE plugin = ?1 AND entry <> ?2").map_err(text)?;
+            let rows = q.query_map(params![plugin, entry], |r| r.get(0)).map_err(text)?;
+            Ok(rows.flatten().collect())
         };
+        self.step(true, tell).unwrap_or_default()
+    }
+    pub fn untell(&self, plugin: &str, entry: EntryId) {
+        let _ = self.lock().execute("DELETE FROM notice WHERE plugin = ?1 AND entry = ?2", params![plugin, entry]);
     }
 
     /// The places of all plugins that the user agreed to, by id.

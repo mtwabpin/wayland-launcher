@@ -50,6 +50,10 @@ pub trait Secrets: Send + Sync + 'static {
     fn locked(&self, _owner: &str) -> Result<bool, String> {
         Ok(false)
     }
+    /// Whether the user is asked before something is removed, also when nothing is locked, as KeePassXC does. Never asks them.
+    fn confirms(&self) -> bool {
+        false
+    }
     /// Everything this owner has, with one question to the user at most.
     fn all(&self, owner: &str) -> Result<Vec<(String, Secret)>, String> {
         let one = |name: String| Some(self.get(owner, &name).transpose()?.map(|secret| (name, secret)));

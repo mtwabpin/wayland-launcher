@@ -1,12 +1,16 @@
 //! Tests: what was typed, when it rings, and what is left after a restart.
+use super::list::digits;
 use super::*;
 use launcher_core::{Activation, Database, Entry, State, store::Memory};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+mod clocks;
+mod reminders;
+
 fn saved(what: What, start: i64, due: i64) -> Saved {
-    Saved { id: 0, what, name: "tea".into(), line: "x".into(), start, due, private: false }
+    Saved { name: "tea".into(), line: "x".into(), start, ..commands::new(what, due, Clock { wall: start, steady: 0 }) }
 }
 
 #[test]
@@ -15,18 +19,10 @@ fn what_was_typed() {
     for (text, want) in [
         ("10m tea", Some((600, "tea"))), ("1 h 30 min big roast", Some((5400, "big roast"))), ("tea 10m", Some((600, "tea"))), ("5", Some((300, ""))), ("5 tea", Some((300, "tea"))),
         ("1:30 Eggs", Some((90, "Eggs"))), ("1:00:05", Some((3605, ""))), ("for 10 minutes", Some((600, ""))), ("1.5h", Some((5400, ""))), ("2 days", Some((172800, ""))),
+        ("half an hour nap", Some((1800, "nap"))),
         ("90s 4 cups", Some((90, "4 cups"))), ("tea", None), ("0", None), ("", None), ("99999999999999999999", None), ("1:99", None), ("-5m", None), ("2 years", None),
     ] {
         assert_eq!(timer(text), want.map(|(s, n)| (s, n.to_string())), "{text}");
-    }
-    for (text, want) in [
-        ("23:30 call Mum", Some(("2026-12-24 23:30", "call Mum"))), ("15:30 call", Some(("2026-12-25 15:30", "call"))), ("tomorrow 9:00 water", Some(("2026-12-25 09:00", "water"))),
-        ("me to call at 23:30", Some(("2026-12-24 23:30", "call"))), ("me tomorrow to call", Some(("2026-12-25 09:00", "call"))), ("in 2 hours sleep", Some(("2026-12-25 00:15", "sleep"))),
-        ("10m look", Some(("2026-12-24 22:25", "look"))), ("next friday 6 pm party", Some(("2027-01-01 18:00", "party"))), ("24 dec 2027 gifts", Some(("2027-12-24 09:00", "gifts"))),
-        ("23:30", Some(("2026-12-24 23:30", ""))), ("call mum", None), ("", None), ("25:00 call", None),
-    ] {
-        let found = reminder(text, &dates::test_now()).map(|(t, n)| (t.strftime("%Y-%m-%d %H:%M").to_string(), n));
-        assert_eq!(found, want.map(|(t, n)| (t.to_string(), n.to_string())), "{text}");
     }
     assert_eq!([5, 65, 3725].map(digits), ["0:05", "1:05", "1:02:05"]);
 }
@@ -35,9 +31,9 @@ fn what_was_typed() {
 fn random_lines() {
     const PIECES: &[&str] = &[
         "5", "10", ":", " ", " ", " ", "m", "h", "min", "month", "for", "in", "at", "to", "me", "tomorrow", "24 dec", "friday", "9:00",
-        "99999999999", "-", ".", "é", "\"", "pm", "years",
+        "99999999999", "-", ".", "é", "\"", "pm", "years", "half an hour",
     ];
-    let (mut seed, now, mut found) = (5u64, dates::test_now(), 0);
+    let (mut seed, mut found) = (5u64, 0);
     for _ in 0..20_000 {
         let mut next = |n: usize| {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -48,44 +44,8 @@ fn random_lines() {
             assert!((1..=366 * 86400).contains(&seconds), "{line}");
             found += 1;
         }
-        found += reminder(&line, &now).is_some() as usize;
     }
-    assert!(found > 1000, "{found}");
-}
-
-/// A timer of 10 minutes and a reminder in 10 minutes, and what happens to the clocks.
-#[test]
-fn clocks_that_jump() {
-    const M: i64 = 60_000;
-    let start = Clock { wall: 1_000 * M, steady: 5 * M };
-    let list = || {
-        let mut list = List::default();
-        list.add(saved(What::Timer, start.wall, start.wall + 10 * M), start);
-        list.add(saved(What::Reminder, start.wall, start.wall + 10 * M), start);
-        list
-    };
-    let after = |list: &mut List, wall: i64, steady: i64| {
-        list.take_due(Clock { wall: start.wall + wall * M, steady: start.steady + steady * M })
-            .0
-            .iter()
-            .map(|p| p.saved.what)
-            .collect::<Vec<_>>()
-    };
-    // An ordinary day, or asleep in between: once each, late or not.
-    let mut l = list();
-    assert_eq!(after(&mut l, 9, 9), []);
-    assert_eq!(after(&mut l, 300, 300), [What::Timer, What::Reminder]);
-    assert_eq!(after(&mut l, 301, 301), []);
-    // Set an hour ahead: the reminder's time has come, the timer's not.
-    let mut l = list();
-    assert_eq!(after(&mut l, 61, 1), [What::Reminder]);
-    assert_eq!(l.pending[0].saved.due, start.wall + 70 * M);
-    assert_eq!(after(&mut l, 70, 10), [What::Timer]);
-    // Set an hour back: the timer doesn't wait for it.
-    let mut l = list();
-    assert_eq!(after(&mut l, -50, 10), [What::Timer]);
-    assert_eq!(after(&mut l, 9, 69), []);
-    assert_eq!(after(&mut l, 10, 70), [What::Reminder]);
+    assert!(found > 500, "{found}");
 }
 
 struct Test {
@@ -106,14 +66,17 @@ impl Test {
         let (engine, timers, line) = (self.engine.clone(), self.timers.clone(), line.to_string());
         std::thread::spawn(move || {
             let out = engine.entry(&line, Source::User);
-            let (command, rest) = line.split_once(' ').unwrap_or((&line, ""));
-            let result = timers.run(command, rest, &line, &out);
+            let result = timers.run(&call(&line), &out);
             engine.finish(&out, result.clone());
             result
         })
     }
     fn run(&self, line: &str) -> Result<String, String> {
-        self.begin(line).join().unwrap().map(|()| self.newest().text())
+        self.begin(line).join().unwrap().map(|()| self.entry(line).text())
+    }
+    /// The last one of this line. A thread that goes on with a timer may have made another one since.
+    fn entry(&self, line: &str) -> Entry {
+        self.engine.log(None, 50).into_iter().find(|e| e.input == line).unwrap()
     }
     fn newest(&self) -> Entry {
         self.engine.log(None, 1).remove(0)
@@ -135,6 +98,10 @@ impl Drop for Test {
     }
 }
 
+fn call(line: &str) -> Call {
+    let (name, rest) = line.split_once(' ').unwrap_or((line, ""));
+    Call { line: line.into(), name: name.into(), rest: rest.into(), ..Call::default() }
+}
 fn file(name: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!("timers-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
@@ -187,7 +154,7 @@ fn counts_and_rings_once() {
     // After another command on the same line, whose answer stays.
     let out = t.engine.entry("calc 6*7 && timer 1s", Source::User);
     out.big("42");
-    t.timers.run("timer", "1s", "timer 1s", &out).unwrap();
+    t.timers.run(&call("timer 1s"), &out).unwrap();
     assert!(t.newest().text().starts_with("42\n1 s timer: time is up\n1 s from "), "{}", t.newest().text());
 }
 
@@ -213,7 +180,7 @@ fn a_timer_before_the_thread() {
     assert!(!early.is_finished(), "its command ended, and the count stands still");
     let log = t.engine.log(None, 10);
     assert!(log.len() == 2 && log.iter().all(|e| e.state == State::Running), "{log:?}");
-    t.timers.run("timer", "stop all", "timer stop all", &t.engine.entry("timer stop all", Source::User)).unwrap();
+    t.timers.run(&call("timer stop all"), &t.engine.entry("timer stop all", Source::User)).unwrap();
     early.join().unwrap().unwrap();
 }
 
