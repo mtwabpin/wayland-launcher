@@ -81,7 +81,8 @@ impl Panel {
         };
         let buttons: Vec<_> = pins.iter().enumerate().map(button).collect();
         let row = div().flex().gap(px(6.)).px(px(18.)).pt(px(if pins.is_empty() { 10. } else { 14. }));
-        row.when(!pins.is_empty(), |r| r.pb(px(12.))).children(buttons).into_any_element()
+        let row = row.when(!pins.is_empty(), |r| r.pb(px(12.))).children(buttons);
+        div().child(row).children(self.status_lines(look, cx)).into_any_element()
     }
 
     fn head(&self, at: usize, look: &Look, cx: &mut Context<Self>) -> AnyElement {

@@ -184,7 +184,7 @@ impl Panel {
                 Kind::Plugin => "plugin",
                 Kind::Web => "search",
                 Kind::Wallpaper => "app",
-                Kind::Event => "history",
+                Kind::Event => "calendar",
             },
         };
         let line = if side > 36. { 24. } else { 20. };
@@ -224,6 +224,9 @@ impl Panel {
                 [("↑ ↓", "choose"), ("Enter", enter), ("Tab", "what is in it"), ("Ctrl+C", copy), ("Del", "remove"), ("Esc", "back")];
             let some: Vec<_> = some.into_iter().filter(|(key, _)| *key != "Tab" || items(entry).next().is_some()).collect();
             return hints(&some, look);
+        }
+        if self.status.is_chosen() {
+            return hints(&[("↑ ↓", "choose"), ("Enter", "do it"), ("Esc", "back")], look);
         }
         if self.example.is_some() {
             return hints(&[("↑ ↓", "choose"), ("Enter", "into the prompt"), ("Esc", "back")], look);

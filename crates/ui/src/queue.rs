@@ -92,6 +92,10 @@ fn put(waiting: &mut VecDeque<Event>, event: Event) {
             }
             waiting.push_back(Event::Page(new));
         }
+        Event::Status(new) => match waiting.iter_mut().find(|e| matches!(e, Event::Status(_))) {
+            Some(old) => *old = Event::Status(new),
+            None => waiting.push_back(Event::Status(new)),
+        },
         other => waiting.push_back(other),
     }
 }
@@ -142,6 +146,7 @@ mod tests {
         let many = (0..10_000).map(|i| news("a", if i % 2 == 0 { "x" } else { "y" }, &i.to_string()));
         assert_eq!(left(many), ["a x=9998", "a y=9999"]);
         assert_eq!(left((0..100).map(|i| page(&[("x", &i.to_string())]))), ["a page x=99"]);
+        assert_eq!(left((0..100).map(|_| Event::Status(Arc::default()))), ["-"]);
         // Another page, and what isn't about pages, stays as it is.
         let mixed = [news("a", "x", "1"), Event::Cleared, news("b", "x", "1"), Event::Cleared, news("a", "x", "2")];
         assert_eq!(left(mixed), ["a x=2", "-", "b x=1", "-"]);

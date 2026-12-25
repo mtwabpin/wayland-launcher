@@ -6,7 +6,7 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
-parts=(question late todo form secret screen charts pictures load shaders themes wallpaper outside unknown)
+parts=(question late todo form secret screen charts pictures load shaders themes wallpaper outside unknown status)
 limit=70 # Seconds for one part.
 
 question() {
@@ -97,6 +97,15 @@ form() {
   wtype /tmp/x; wtype -k Return; sleep 0.3
   say "all values" told 'Submit .*"loud": Bool(true), "name": String("Ada"), .*"photo": String("/tmp/x")'
   wtype -k Escape; sleep 0.3; wtype fi; sleep 0.3; shot after; say "typing goes to the prompt again" mapped
+}
+status() {
+  start status; wtype '$ status 5'; sleep 0.2; wtype -k Return; sleep 0.5; shot status
+  wtype -k Down; sleep 0.2; shot status-chosen; wtype -k Return; sleep 0.4
+  say "Enter on a line above the log does what it is for" test "$(grep -cx 'ran \$ mail' "$log")" = 1
+  wtype -k Down -k Down -k Down; sleep 0.2; shot status-log;
+  wtype -k Up; sleep 0.2; wtype -k Return; sleep 0.4; say "and Up leads back" test "$(grep -cx 'ran \$ updates' "$log")" = 1
+  click 560 470; sleep 0.3; shot status-all
+  wtype fi; sleep 0.3; shot status-typed; wtype -k Escape; wtype '$ status 0'; sleep 0.2; wtype -k Return; sleep 0.4; shot status-none
 }
 secret() {
   # Not in the page's log, not in the clipboard, and only once in what is sent.

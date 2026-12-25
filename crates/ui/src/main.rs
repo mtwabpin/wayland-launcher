@@ -11,6 +11,7 @@ mod panel;
 mod queue;
 #[cfg(debug_assertions)]
 mod sample;
+mod status;
 mod wanted;
 mod wayland;
 

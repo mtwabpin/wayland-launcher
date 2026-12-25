@@ -102,6 +102,12 @@ impl Panel {
             cx.notify();
             return true;
         }
+        // From the last line above the log, Down goes on to the log.
+        let above = self.status.is_chosen();
+        if above && !m.control && !m.shift && self.status_key(&key.key, window, cx) {
+            cx.notify();
+            return true;
+        }
         if self.entry.is_some() && !matches!(key.key.as_str(), "pageup" | "pagedown") {
             if self.entry_key(m, &key.key, window, cx) {
                 cx.notify();
@@ -136,6 +142,9 @@ impl Panel {
             (false, false, "escape") => self.hide(Some(window), cx),
             (false, false, "up") | (true, false, "p") if list => self.step(false, !m.control, cx),
             (false, false, "down") | (true, false, "n") if list => self.step(true, !m.control, cx),
+            (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && !above && self.status.step(true) => {
+                self.pin = None
+            }
             (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && !self.log.entries.is_empty() => {
                 self.choose_entry(0, cx)
             }
@@ -187,7 +196,11 @@ impl Panel {
         match (m.control, m.shift, key) {
             (false, false, "down") => self.choose_entry(at + 1, cx),
             (false, false, "up") if at > 0 => self.choose_entry(at - 1, cx),
-            (false, false, "up" | "escape") => self.entry = None,
+            (false, false, "up") => {
+                self.entry = None;
+                self.status.step(false);
+            }
+            (false, false, "escape") => self.entry = None,
             (false, _, "enter") => match item.and_then(|n| items(entry).nth(n)).cloned() {
                 Some(item) => self.activate(item, 0, window, cx),
                 None => self.fill(&entry.input.clone(), window, cx),

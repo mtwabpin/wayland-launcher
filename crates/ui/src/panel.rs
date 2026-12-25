@@ -8,6 +8,7 @@ use crate::keys::{Found, Keys};
 use crate::log::Log;
 use crate::look::{MONO, SANS};
 use crate::menu::Menu;
+use crate::status::Statuses;
 use crate::wayland::{Shape, Wayland};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions};
@@ -82,6 +83,7 @@ pub struct Panel {
     history: Vec<String>,
     recalled: Option<usize>,
     pub log: Log,
+    pub status: Statuses,
     /// The entry of the log that the keys are about, and perhaps one of the items in it.
     pub entry: Option<(EntryId, Option<usize>)>,
     /// The chosen one of the examples that an empty log shows.
@@ -330,6 +332,7 @@ impl Panel {
             sent: false,
             emptying: None,
             pins: vec![],
+            status: Statuses::default(),
             pin: None,
             history: vec![],
             recalled: None,
@@ -471,6 +474,7 @@ impl Panel {
             self.waiting.clear();
             (self.pin, self.entry, self.example, self.copied, self.menu) = (None, None, None, None, None);
             (self.emptying, self.sent) = (None, false);
+            self.status.fresh();
             self.page_hidden();
             self.engine.closed();
             if let Some(w) = &self.wayland {
@@ -510,6 +514,7 @@ impl Panel {
             // Not `hide`: it may be wanted again since then.
             Event::Hide => self.close(window, cx),
             Event::Page(_) | Event::Card { .. } | Event::ClosePage { .. } => self.page_changed(event, window, cx),
+            Event::Status(all) => self.status.set(all),
             Event::Config(config) => crate::look::apply(&config, cx),
             _ => return, // The others don't get here: `event` above or main.rs has dealt with them.
         }

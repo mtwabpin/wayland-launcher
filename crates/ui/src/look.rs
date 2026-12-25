@@ -107,9 +107,11 @@ pub fn apply(config: &Config, cx: &mut App) {
 /// Our own line icons, then those of the Kit.
 pub struct Assets;
 
-const ICONS: [(&str, &[u8]); 13] = [
+const ICONS: [(&str, &[u8]); 15] = [
     ("app", include_bytes!("icons/app.svg")),
     ("back", include_bytes!("icons/back.svg")),
+    ("bell", include_bytes!("icons/bell.svg")),
+    ("calendar", include_bytes!("icons/calendar.svg")),
     ("check", include_bytes!("icons/check.svg")),
     ("close", include_bytes!("icons/close.svg")),
     ("command", include_bytes!("icons/command.svg")),

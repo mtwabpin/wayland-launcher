@@ -179,6 +179,22 @@ impl Provider for Sample {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }
+            // So many lines above the log. Two of them do something.
+            line if line.strip_prefix("$ status ").is_some_and(|n| n.parse::<usize>().is_ok()) => {
+                let engine = self.1.get().and_then(Weak::upgrade).ok_or("too late")?;
+                let all = [
+                    ("backup", "Backup is running, 3 of 12 GB", false),
+                    ("mail", "4 new messages", true),
+                    ("updates", "12 updates, one of them for the kernel", true),
+                    ("weather", "Rain from 14:00", false),
+                    ("battery", "The mouse needs a new battery", false),
+                ];
+                let shown = line.trim_start_matches("$ status ").parse().unwrap_or(0);
+                for (i, (id, text, does)) in all.into_iter().enumerate() {
+                    let action = does.then(|| Action::Run(format!("$ {id}")));
+                    engine.status("sample", id, (i < shown).then(|| (Line::plain(text), action)));
+                }
+            }
             "$ wait" => {
                 let (tx, rx) = std::sync::mpsc::channel();
                 out.on_stop(move || {
