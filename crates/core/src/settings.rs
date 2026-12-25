@@ -1,19 +1,21 @@
 //! Reads the settings: `config.toml` and `themes/*.toml`. The launcher never writes there, because on NixOS nobody can. What is chosen with a
-//! command is kept in the state folder.
-use crate::config::{Config, OnBattery};
+//! command or on the page is kept in the state folder. Which settings there are is in `keys.rs`.
+pub mod keys;
+
+use crate::config::Config;
 use crate::theme::Theme;
-use crate::{EntryId, parse, paths};
+use crate::{EntryId, lock, parse, paths};
+use keys::{Key, short};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use toml::de::{DeTable, DeValue};
 
-/// All settings at the top of the file. The command “config” shows each of them.
-pub const KEYS: [&str; 10] =
-    ["theme", "glass", "results", "terminal", "web_search", "clipboard", "plugins", "aliases", "wallpaper", "files"];
 pub const FILE: &str = "config.toml";
 const THEMES: &str = "themes";
 const CHOSEN: &str = "chosen.json";
@@ -22,6 +24,8 @@ const CHOSEN: &str = "chosen.json";
 pub struct Settings {
     folders: Vec<PathBuf>,
     state: PathBuf,
+    /// Held while something chosen is read, changed and written.
+    saving: Mutex<()>,
 }
 
 /// The result of reading them.
@@ -33,22 +37,37 @@ pub struct Loaded {
     pub problems: Vec<String>,
     /// The aliases that were set with the command.
     pub own_aliases: BTreeMap<String, String>,
-    /// The theme that the files name, if they name one.
-    pub theme: Option<String>,
+    /// What the files say, for each setting that they name: "wallpaper.idle", "searches.yt".
+    pub in_file: BTreeMap<String, Value>,
+    /// What was chosen here instead, as far as it counts.
+    pub chosen: BTreeMap<String, Value>,
+    /// What was chosen here and doesn't count any more, because the files say something else since.
+    pub over: Vec<String>,
+    /// Settings that are off until the user switches them on, and about which there is a mistake in the files.
+    pub doubtful: BTreeSet<&'static str>,
 }
 
-/// What was chosen with a command.
+/// What was chosen with a command or on the page.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Chosen {
+    /// Before there were others. Now it is one of the settings.
+    #[serde(skip_serializing)]
     theme: Option<ChosenTheme>,
+    settings: BTreeMap<String, Choice>,
     aliases: BTreeMap<String, String>,
     /// The entry in the log that says what is wrong with the settings.
     notice: Option<EntryId>,
 }
 
-/// It counts until the files name another theme than they did when it was chosen, or name one for the first time.
-#[derive(Serialize, Deserialize)]
+/// It counts until the files say something else than they did when it was chosen, or name this setting for the first time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    pub value: Value,
+    pub instead_of: Option<Value>,
+}
+
+#[derive(Deserialize)]
 struct ChosenTheme {
     name: String,
     instead_of: Option<String>,
@@ -59,13 +78,13 @@ impl Default for Settings {
     fn default() -> Settings {
         let mut folders = paths::system_config();
         folders.push(paths::config());
-        Settings { folders, state: paths::state() }
+        Settings::new(folders, paths::state())
     }
 }
 
 impl Settings {
     pub fn new(folders: Vec<PathBuf>, state: PathBuf) -> Settings {
-        Settings { folders, state }
+        Settings { folders, state, saving: Mutex::default() }
     }
 
     /// The user's own folder.
@@ -81,20 +100,31 @@ impl Settings {
         for folder in &self.folders {
             let path = folder.join(FILE);
             let before = out.problems.len();
-            let text = read(&path, &mut out.problems);
-            if text.is_none() && out.problems.len() > before {
-                out.config.plugins = false; // Perhaps it says so.
-            }
-            if let Some(text) = text {
-                let name = if folder == self.folder() { FILE.into() } else { paths::short(&path) };
-                read_config(name, &text, &mut out);
+            match read(&path, &mut out.problems) {
+                Some(text) => {
+                    let name = if folder == self.folder() { FILE.into() } else { paths::short(&path) };
+                    read_config(name, &text, &mut out);
+                }
+                // Perhaps it says that something is off.
+                None if out.problems.len() > before => keys::KEYS.iter().for_each(|key| out.doubt(key)),
+                None => {}
             }
         }
         let chosen = self.chosen();
-        if let Some(t) = chosen.theme.filter(|t| t.instead_of == out.theme)
-            && let Some(t) = out.themes.iter().find(|o| o.name == t.name)
-        {
-            out.config.theme = t.clone();
+        for (name, choice) in chosen.settings {
+            let now = out.in_file.get(&name);
+            if out.doubtful.contains(name.as_str()) {
+                continue;
+            }
+            if keys::same(choice.instead_of.as_ref(), now) {
+                // Also what is kept is only taken when it fits: a theme may be gone.
+                if let Ok(value) = check(&name, choice.value, &out.themes, "") {
+                    out.put(&name, &value);
+                    out.chosen.insert(name, value);
+                }
+            } else if now.is_some() {
+                out.over.push(name);
+            }
         }
         out.config.aliases.extend(chosen.aliases.clone());
         out.own_aliases = chosen.aliases;
@@ -120,10 +150,16 @@ impl Settings {
     }
 
     fn chosen(&self) -> Chosen {
-        fs::read(self.state.join(CHOSEN)).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+        let text = fs::read(self.state.join(CHOSEN)).ok();
+        let mut chosen: Chosen = text.and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+        if let Some(ChosenTheme { name, instead_of }) = chosen.theme.take() {
+            chosen.settings.entry("theme".into()).or_insert(Choice { value: name.into(), instead_of: instead_of.map(Value::from) });
+        }
+        chosen
     }
 
     fn choose(&self, change: impl FnOnce(&mut Chosen)) -> Result<(), String> {
+        let _one_at_a_time = lock(&self.saving);
         let mut chosen = self.chosen();
         change(&mut chosen);
         let (file, new) = (self.state.join(CHOSEN), self.state.join(format!("{CHOSEN}.new")));
@@ -136,9 +172,20 @@ impl Settings {
         save().map_err(|e| format!("can't save this in {}: {e}", paths::short(&file)))
     }
 
-    /// None: the one in the files.
-    pub fn choose_theme(&self, name: Option<&str>, instead_of: Option<&str>) -> Result<(), String> {
-        self.choose(|c| c.theme = name.map(|n| ChosenTheme { name: n.into(), instead_of: instead_of.map(String::from) }))
+    /// Set these settings, each as `check` returned it, or let the files decide again with None. The way back is the same call with what it returns.
+    pub fn choose_settings(&self, new: Vec<(String, Option<Choice>)>) -> Result<Vec<(String, Option<Choice>)>, String> {
+        let mut before = vec![];
+        self.choose(|c| {
+            for (name, choice) in new {
+                let old = match choice {
+                    Some(choice) => c.settings.insert(name.clone(), choice),
+                    None => c.settings.remove(&name),
+                };
+                before.push((name, old));
+            }
+        })?;
+        before.reverse();
+        Ok(before)
     }
 
     /// None: remove it.
@@ -169,6 +216,54 @@ fn read(path: &Path, problems: &mut Vec<String>) -> Option<String> {
     };
     problems.push(format!("{} {problem}", paths::short(path)));
     None
+}
+
+/// The table of searches, whose names the user makes up.
+pub const SEARCHES: &str = "searches";
+
+/// A value for this setting as it is kept, or what is wrong with it. `written`: for that sentence.
+pub fn check(name: &str, value: Value, themes: &[Theme], written: &str) -> Result<Value, String> {
+    if let Some(search) = name.strip_prefix("searches.") {
+        return check_search(search, value, search, written);
+    }
+    keys::find(name).ok_or_else(|| format!("there is no setting “{name}”"))?.check(value, themes, name, written)
+}
+
+fn check_search(search: &str, value: Value, called: &str, written: &str) -> Result<Value, String> {
+    if !keys::word(search) || search.len() > 40 {
+        return Err(format!("“{}” can't be the name of a search: use one word without $ = | & \\ and quotes", short(search)));
+    }
+    match value {
+        Value::String(address) if keys::web(&address) => Ok(address.into()),
+        _ => Err(format!(
+            "“{called}” must be an address such as \"https://example.org/?q=%s\" with one %s for the words, or \"\" for none, not {}",
+            short(written)
+        )),
+    }
+}
+
+impl Loaded {
+    /// `value` as it came out of `check`.
+    fn put(&mut self, name: &str, value: &Value) {
+        if let Some(key) = keys::find(name) {
+            key.put(&mut self.config, &self.themes, value);
+        } else if let (Some(search), Some(address)) = (name.strip_prefix("searches."), value.as_str()) {
+            match address {
+                "" => drop(self.config.searches.remove(search)),
+                address => drop(self.config.searches.insert(search.into(), address.into())),
+            }
+        }
+    }
+
+    /// The files say something about this setting that nobody understands. If it is one that the user has to switch on, it is off, whatever another
+    /// file or the page says.
+    fn doubt(&mut self, key: &'static Key) {
+        if let Some(off) = key.off() {
+            key.put(&mut self.config, &self.themes, &off);
+            self.in_file.remove(key.name);
+            self.doubtful.insert(key.name);
+        }
+    }
 }
 
 /// One TOML file and its mistakes.
@@ -209,31 +304,21 @@ impl<'a> File<'a> {
         self.problem(key.span(), format!("“{name}” isn't a setting{within}. {hint}"));
     }
 
+    fn written(&self, value: &Spanned<DeValue>) -> &'a str {
+        self.text.get(value.span()).unwrap_or_default()
+    }
+
     fn wrong(&mut self, key: &str, value: &Spanned<DeValue>, expected: &str) {
-        let written = short(self.text.get(value.span()).unwrap_or_default());
-        self.problem(value.span(), format!("“{key}” must be {expected}, not {written}"));
+        self.problem(value.span(), format!("“{key}” must be {expected}, not {}", short(self.written(value))));
     }
 
     fn table<'v, 't>(&mut self, key: &str, value: &'v Spanned<DeValue<'t>>) -> Option<&'v DeTable<'t>> {
         if let DeValue::Table(t) = value.get_ref() {
             return Some(t);
         }
-        self.wrong(key, value, &format!("a table: [{key}]"));
+        // Not what is there instead: it may be the address of a calendar, with a key in it.
+        self.problem(value.span(), format!("“{key}” must be a table: [{key}]"));
         None
-    }
-
-    fn number(&mut self, key: &str, value: &Spanned<DeValue>, range: std::ops::RangeInclusive<f64>, whole: bool) -> Option<f64> {
-        let number: Option<f64> = match value.get_ref() {
-            DeValue::Integer(i) => i64::from_str_radix(i.as_str(), i.radix()).ok().map(|i| i as f64),
-            DeValue::Float(f) if !whole => f.as_str().parse().ok(),
-            _ => None,
-        };
-        let number = number.filter(|n| range.contains(n));
-        if number.is_none() {
-            let kind = if whole { "a whole number" } else { "a number" };
-            self.wrong(key, value, &format!("{kind} from {} to {}", range.start(), range.end()));
-        }
-        number
     }
 
     fn text(&mut self, key: &str, value: &Spanned<DeValue>, expected: &str) -> Option<String> {
@@ -245,12 +330,19 @@ impl<'a> File<'a> {
     }
 }
 
-fn short(text: &str) -> String {
-    let mut out: String = text.chars().take(30).map(|c| if c.is_control() { ' ' } else { c }).collect();
-    if out.len() < text.len() {
-        out.push('…');
+/// Null for what none of our settings can be.
+fn json(value: &DeValue) -> Value {
+    let plain = |value: &DeValue| match value {
+        DeValue::String(s) => s.as_ref().into(),
+        DeValue::Boolean(b) => (*b).into(),
+        DeValue::Integer(i) => i64::from_str_radix(i.as_str(), i.radix()).map_or(Value::Null, Value::from),
+        DeValue::Float(f) => f.as_str().parse::<f64>().map_or(Value::Null, Value::from),
+        _ => Value::Null,
+    };
+    match value {
+        DeValue::Array(all) => all.iter().map(|v| plain(v.get_ref())).collect(),
+        value => plain(value),
     }
-    out
 }
 
 /// In the order of the file, so that mistakes are too.
@@ -261,122 +353,71 @@ fn entries<'v, 't>(table: &'v DeTable<'t>) -> Vec<(&'v Spanned<std::borrow::Cow<
 }
 
 fn read_config(name: String, text: &str, out: &mut Loaded) {
-    let Loaded { config, themes, problems, theme: named, .. } = out;
+    let mut problems = std::mem::take(&mut out.problems);
     let before = problems.len();
-    let (mut file, table) = File::parse(name, text, problems);
-    // Parts of a broken file are lost. If one of them may have been about plugins, they are off.
-    let doubtful = file.problems.len() > before && text.contains("plugins");
+    let (mut file, table) = File::parse(name, text, &mut problems);
+    let broken = file.problems.len() > before;
     for (key, value) in entries(&table) {
         let name: &str = key.get_ref();
-        match name {
-            "theme" => {
-                if let Some(t) = file.text(name, value, "the name of a theme") {
-                    match themes.iter().find(|o| o.name == t) {
-                        Some(theme) => {
-                            config.theme = theme.clone();
-                            *named = Some(t);
-                        }
-                        None => {
-                            let names: Vec<_> = themes.iter().map(|t| t.name.as_str()).collect();
-                            file.problem(value.span(), format!("there is no theme “{}”. There are: {}", short(&t), names.join(", ")));
-                        }
-                    }
+        let within = keys::within(name);
+        if let Some(key) = keys::find(name) {
+            read_key(key, name, value, &mut file, out);
+        } else if name == "aliases" {
+            let Some(table) = file.table(name, value) else { continue };
+            for (key, value) in entries(table) {
+                let Some(line) = file.text(key.get_ref(), value, "a line in quotes") else { continue };
+                match parse::alias(key.get_ref(), &line) {
+                    Ok(()) => drop(out.config.aliases.insert(key.get_ref().to_string(), line)),
+                    Err(e) => file.problem(key.span(), e),
                 }
             }
-            "glass" => config.glass = file.number(name, value, 0.0..=1.0, false).map_or(config.glass, |n| n as f32),
-            "results" => config.results = file.number(name, value, 1.0..=50.0, true).map_or(config.results, |n| n as usize),
-            "terminal" => {
-                let words = match value.get_ref() {
-                    DeValue::String(s) => parse::words(s).ok(),
-                    DeValue::Array(a) => {
-                        let text = |v: &Spanned<DeValue>| if let DeValue::String(s) = v.get_ref() { Some(s.to_string()) } else { None };
-                        a.iter().map(text).collect()
+        } else if name == SEARCHES {
+            let Some(table) = file.table(name, value) else { continue };
+            for (key, value) in entries(table) {
+                match check_search(key.get_ref(), json(value.get_ref()), key.get_ref(), file.written(value)) {
+                    Ok(address) => {
+                        let name = format!("{SEARCHES}.{}", key.get_ref());
+                        out.put(&name, &address);
+                        out.in_file.insert(name, address);
                     }
-                    _ => None,
-                };
-                match words {
-                    Some(w) => config.terminal = w,
-                    None => file.wrong(name, value, "a command such as \"foot -e\" or a list of words"),
+                    Err(e) => file.problem(value.span(), e),
                 }
             }
-            "web_search" => {
-                let expected = "an address such as \"https://duckduckgo.com/?q=%s\" with one %s for the words, or \"\" for none";
-                match file.text(name, value, expected) {
-                    Some(t) if t.is_empty() || searches(&t) => config.web_search = t,
-                    Some(_) => file.wrong(name, value, expected),
-                    None => {}
+        } else if !within.is_empty() {
+            let all = || keys::KEYS.iter().filter(|k| k.name.split_once('.').is_some_and(|(table, _)| table == name));
+            let Some(table) = file.table(name, value) else {
+                all().for_each(|key| out.doubt(key)); // “notifications = false”
+                continue;
+            };
+            for (word, value) in entries(table) {
+                match all().find(|k| k.name.split_once('.').is_some_and(|(_, last)| last == word.get_ref())) {
+                    Some(key) => read_key(key, word.get_ref(), value, &mut file, out),
+                    None => file.unknown(word, &format!(" of [{name}]"), &within),
                 }
             }
-            "clipboard" => match value.get_ref() {
-                DeValue::Boolean(b) => config.clipboard = *b,
-                _ => file.wrong(name, value, "true or false"),
-            },
-            "plugins" => match value.get_ref() {
-                DeValue::Boolean(b) => config.plugins = *b,
-                _ => {
-                    config.plugins = false; // Whoever writes "no" or 0 wants them off.
-                    file.wrong(name, value, "true or false");
-                }
-            },
-            "aliases" => {
-                let Some(table) = file.table(name, value) else { continue };
-                for (key, value) in entries(table) {
-                    let Some(line) = file.text(key.get_ref(), value, "a line in quotes") else { continue };
-                    match parse::alias(key.get_ref(), &line) {
-                        Ok(()) => drop(config.aliases.insert(key.get_ref().to_string(), line)),
-                        Err(e) => file.problem(key.span(), e),
-                    }
-                }
-            }
-            "wallpaper" => {
-                let Some(table) = file.table(name, value) else { continue };
-                let w = &mut config.wallpaper;
-                for (key, value) in entries(table) {
-                    let name: &str = key.get_ref();
-                    match name {
-                        "max_fps" => w.max_fps = file.number(name, value, 1.0..=1000.0, true).map_or(w.max_fps, |n| n as u32),
-                        "idle" => w.idle = file.number(name, value, 0.0..=1e6, true).map_or(w.idle, |n| n as u32),
-                        "battery" => match value.get_ref() {
-                            DeValue::String(s) if s == "still" => w.battery = OnBattery::Still,
-                            DeValue::String(s) if s == "slow" => w.battery = OnBattery::Slow,
-                            DeValue::String(s) if s == "full" => w.battery = OnBattery::Full,
-                            _ => file.wrong(name, value, "\"still\", \"slow\" or \"full\""),
-                        },
-                        _ => file.unknown(key, " of [wallpaper]", &["max_fps", "battery", "idle"]),
-                    }
-                }
-            }
-            "files" => {
-                let Some(table) = file.table(name, value) else { continue };
-                for (key, value) in entries(table) {
-                    if key.get_ref() != "folders" {
-                        file.unknown(key, " of [files]", &["folders"]);
-                        continue;
-                    }
-                    let folder = |v: &Spanned<DeValue>| match v.get_ref() {
-                        DeValue::String(s) if s.starts_with('/') || s.starts_with("~/") || s == "~" => Some(s.to_string()),
-                        _ => None,
-                    };
-                    match value.get_ref() {
-                        DeValue::Array(all) if all.iter().all(|v| folder(v).is_some()) => {
-                            config.files.folders = Some(all.iter().filter_map(folder).collect())
-                        }
-                        _ => file.wrong("folders", value, "a list of folders such as [\"~/Documents\", \"/data/photos\"]"),
-                    }
-                }
-            }
-            _ => file.unknown(key, "", &KEYS),
+        } else {
+            file.unknown(key, "", &keys::top());
         }
     }
-    if doubtful {
-        config.plugins = false;
+    // Parts of a broken file are lost. What one of them may have been about is off.
+    if broken {
+        keys::KEYS.iter().filter(|k| text.contains(k.name.split('.').next().unwrap_or(k.name))).for_each(|k| out.doubt(k));
     }
+    out.problems = problems;
 }
 
-/// An address that a browser gets as it is, apart from the words.
-fn searches(address: &str) -> bool {
-    let plain = |c: char| c.is_ascii_alphanumeric() || ":/?=._~%+,@#-&".contains(c);
-    address.starts_with("https://") && address.matches("%s").count() == 1 && address.chars().all(plain)
+fn read_key(key: &'static Key, called: &str, value: &Spanned<DeValue>, file: &mut File, out: &mut Loaded) {
+    match key.check(json(value.get_ref()), &out.themes, called, file.written(value)) {
+        Ok(value) => {
+            out.put(key.name, &value);
+            out.doubtful.remove(key.name);
+            out.in_file.insert(key.name.into(), value);
+        }
+        Err(e) => {
+            file.problem(value.span(), e);
+            out.doubt(key);
+        }
+    }
 }
 
 fn read_themes(folder: &Path, out: &mut Loaded) {
@@ -463,6 +504,7 @@ fn hex(text: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::OnBattery;
     use crate::testing::Folder;
 
     struct Place(Folder);
@@ -532,6 +574,102 @@ mod tests {
             read_config("a.toml".into(), broken, &mut l);
             assert!(!l.config.plugins && !l.problems.is_empty(), "{broken} {:?}", l.problems);
         }
+    }
+
+    /// One right and some wrong values for each setting. A new one that isn't here fails the test.
+    #[test]
+    fn every_setting() {
+        let p = Place::new();
+        for (name, right, wrong) in [
+            ("theme", "'nord'", &["'none'", "1"][..]),
+            ("glass", "0.5", &["1.1", "-0.1", "nan", "'x'"]),
+            ("font.mono", "'Fira Code'", &["1", "' '", "\"a\\u0007\""]),
+            ("font.sans", "'Inter'", &["['Inter']"]),
+            ("font.size", "1.25", &["0.5", "1.6", "inf"]),
+            ("results", "20", &["0", "51", "2.5", "'8'"]),
+            ("web_search", "'https://a.example/?q=%s'", &["'http://a.example/?q=%s'", "'altavista'", "false"]),
+            ("files.folders", "['~/A b']", &["'~/A'", "['A']", "[['/a']]"]),
+            ("commands_off", "['maps']", &["'maps'", "['a b']", "['$']"]),
+            ("wallpaper.max_fps", "30", &["0", "2e3"]),
+            ("wallpaper.battery", "'slow'", &["'Slow'", "false"]),
+            ("wallpaper.idle", "60", &["-1"]),
+            ("calendar.sources", "['~/a.ics', 'https://a.example/x.ics']", &["['a.ics']", "['http://a.example/x']", "['https://a b']", "'~/a.ics'"]),
+            ("calendar.days", "7", &["0", "1000"]),
+            ("plugins", "false", &["'true'", "1"]),
+            ("catalogues", "['https://a.example/list']", &["['~/list']", "true"]),
+            ("clipboard", "true", &["1", "'on'"]),
+            ("notifications.log", "true", &["'true'", "1"]),
+            ("notifications.disk", "true", &["'true'", "1"]),
+            ("notifications.mute", "['org.a.Chat']", &["'org.a.Chat'", "['']"]),
+            ("screen_time.on", "true", &["'true'", "1"]),
+            ("screen_time.limit", "120", &["-1", "1441"]),
+            ("screen_time.backup", "true", &["'true'"]),
+            ("codes", "true", &["'true'", "{ on = true }"]),
+            ("backup.folder", "'~/Backups'", &["'Backups'", "['/a']", "'../a'"]),
+            ("backup.every", "'daily'", &["'hourly'", "true", "1"]),
+            ("backup.keep", "9", &["0"]),
+            ("backup.log", "false", &["1"]),
+            ("terminal", "'foot -e'", &["1", "'\"'", "['foot', 1]"]),
+            ("speech.voice", "'anna'", &["1"]),
+            ("speech.speed", "1.5", &["0", "9"]),
+            ("assistant.on", "true", &["'true'", "1"]),
+            ("assistant.model", "'small'", &["1"]),
+        ] {
+            let key = keys::find(name).unwrap();
+            let l = p.read(&format!("{name} = {right}"));
+            let (mut config, now) = (l.config.clone(), l.in_file[name].clone());
+            assert!(l.problems.is_empty() && key.get(&mut config) != key.default(), "{name}: {:?}", l.problems);
+            assert!(keys::same(Some(&key.get(&mut config)), Some(&now)), "{name}");
+            // The value goes through the file of what was chosen and comes back.
+            let s = p.settings();
+            s.choose_settings(vec![(name.into(), Some(Choice { value: now, instead_of: None }))]).unwrap();
+            assert_eq!(p.read("").config, l.config, "{name}");
+            for wrong in wrong {
+                let l = p.read(&format!("# first\n{name} = {wrong}"));
+                assert!(l.problems.len() == 1 && l.problems[0].starts_with("config.toml, line 2: "), "{name} = {wrong}: {:?}", l.problems);
+                // Neither the value nor what was chosen before counts for something that has to be switched on.
+                let expected = if key.care == keys::Care::Off { key.off().unwrap() } else { key.get(&mut p.read("").config) };
+                assert_eq!(key.get(&mut l.config.clone()), expected, "{name} = {wrong}");
+            }
+            s.choose_settings(vec![(name.into(), None)]).unwrap();
+        }
+        let tested = 33;
+        assert_eq!(keys::KEYS.len(), tested, "a setting is missing in this test");
+    }
+
+    #[test]
+    fn off_until_switched_on() {
+        let p = Place::new();
+        p.write("system/config.toml", "clipboard = true\ncodes = true\n[notifications]\nlog = true\ndisk = true\n[calendar]\nsources = ['/a']");
+        let all = |l: &Loaded| {
+            let c = &l.config;
+            [c.clipboard, c.codes, c.notifications.log, c.notifications.disk, !c.calendar.sources.is_empty()]
+        };
+        assert_eq!(all(&p.read("")), [true; 5]);
+        assert_eq!(all(&p.read("clipboard = 'no'\ncodes = 0\nnotifications = false\ncalendar.sources = false")), [false; 5]);
+        // A file that is broken may have said it in the part that is lost.
+        assert_eq!(all(&p.read("clipboard = \n[notifications\nlog = false")), [false, true, false, false, true]);
+        fs::write(p.0.0.join("user/config.toml"), b"\xff").unwrap();
+        assert_eq!(all(&p.settings().read()), [false; 5]);
+        // A calendar's address may have a key in it, and problems go into the log.
+        for text in ["calendar = 'https://a.example/key'", "[calendar]\nsources = 'https://a.example/key'", "calendar.sources = ['https://k ey']"] {
+            let l = p.read(text);
+            assert!(l.problems.len() == 1 && !l.problems[0].contains("//a.") && !l.problems[0].contains("k ey"), "{:?}", l.problems);
+        }
+        let sources = keys::find("calendar.sources").unwrap();
+        let shown = sources.shown(&serde_json::json!(["~/a", "https://me:pass@a.example/key.ics", "https://a.example"]));
+        assert_eq!(shown, "~/a, https://a.example/…, https://a.example");
+    }
+
+    #[test]
+    fn own_searches() {
+        let l = Place::new().read(
+            "web_search = 'Brave'\n[searches]\ngh = 'https://github.com/search?q=%s'\nyt = ''\n'a b' = 'https://a.example/%s'\nx = 'https://a.example'\nn = 1",
+        );
+        assert_eq!(l.config.searches.keys().collect::<Vec<_>>(), ["gh", "maps", "wiki"]);
+        assert_eq!((l.config.web_search.as_str(), l.problems.len()), ("https://search.brave.com/search?q=%s", 3), "{:?}", l.problems);
+        assert!(l.problems[0].contains("line 5: “a b” can't be the name of a search") && l.problems[1].contains("line 6: “x” must be an address"));
+        assert!(crate::config::SEARCHES.iter().all(|(name, address)| keys::word(name) && keys::web(address)));
     }
 
     #[test]
@@ -616,18 +754,38 @@ mod tests {
         let p = Place::new();
         let s = p.settings();
         assert_eq!(p.read("theme = 'nord'\naliases.a = 'file'").config.theme.name, "nord");
-        s.choose_theme(Some("rose-pine"), Some("nord")).unwrap();
+        let choose = |name: &str, value: Value, instead_of: Option<Value>| {
+            s.choose_settings(vec![(name.into(), Some(Choice { value, instead_of }))]).unwrap()
+        };
+        choose("theme", "rose-pine".into(), Some("nord".into()));
         s.choose_alias("a", Some("own")).unwrap();
         let l = s.read();
-        assert_eq!((l.config.theme.name.as_str(), l.theme.as_deref(), l.config.aliases["a"].as_str()), ("rose-pine", Some("nord"), "own"));
+        assert_eq!((l.config.theme.name.as_str(), l.in_file["theme"].as_str(), l.config.aliases["a"].as_str()), ("rose-pine", Some("nord"), "own"));
         // The user writes another theme into the file: that is newer than the choice.
         assert_eq!(p.read("theme = 'gruvbox-light'").config.theme.name, "gruvbox-light");
         // The same when there was none, even if they write the one that is there without any settings.
-        s.choose_theme(Some("nord"), None).unwrap();
+        choose("theme", "nord".into(), None);
         assert_eq!(p.read("").config.theme.name, "nord");
         assert_eq!(p.read("theme = 'gruvbox'").config.theme.name, "gruvbox");
         s.choose_alias("a", None).unwrap();
         assert_eq!(s.read().config.aliases.len(), 0);
+        // Each setting on its own, and the way back.
+        let before = choose("wallpaper.idle", 60.into(), None);
+        choose("glass", 0.3.into(), None);
+        let l = p.read("theme = 'gruvbox'\nglass = 0.5");
+        assert_eq!((l.config.wallpaper.idle, l.config.glass, l.over), (60, 0.5, vec!["glass".to_string(), "theme".into()]));
+        s.choose_settings(before).unwrap();
+        assert_eq!(s.read().config.wallpaper.idle, 300);
+        choose("glass", 0.3.into(), Some(0.5.into()));
+        assert_eq!(s.read().config.glass, 0.3);
+        // As drop 7 kept it. And what doesn't fit any more is left out.
+        fs::write(p.0.0.join("state/chosen.json"), r#"{"theme":{"name":"nord","instead_of":"gruvbox"},"aliases":{"b":"c"}}"#).unwrap();
+        let l = s.read();
+        assert_eq!((l.config.theme.name.as_str(), l.config.aliases["b"].as_str()), ("nord", "c"));
+        choose("results", 5000.into(), None);
+        choose("nonsense", 1.into(), None);
+        let l = s.read();
+        assert_eq!((l.config.theme.name.as_str(), l.config.results, l.problems.len()), ("nord", 8, 0));
         fs::write(p.0.0.join("state/chosen.json"), "{").unwrap();
         assert_eq!(s.read().problems.len(), 0);
     }

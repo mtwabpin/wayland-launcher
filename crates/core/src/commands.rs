@@ -1,6 +1,6 @@
 //! The launcher's own commands, and all command names as search results.
 use crate::provider::{Call, CommandInfo, Output, Provider, Query};
-use crate::settings::{self, Loaded, Settings};
+use crate::settings::{self, Choice as Chosen, Loaded, Settings, keys};
 use crate::{Action, Block, Choice, Engine, Entry, Icon, Item, Kind, Line, NAME, Source, Tone, config::Config, parse, paths, watch};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -88,7 +88,7 @@ impl Own {
     }
 
     fn theme(&self, engine: &Engine, what: &str, out: &Output) -> Result<(), String> {
-        let Loaded { themes, theme: in_file, config, .. } = self.state.lock().unwrap().loaded.clone();
+        let Loaded { themes, in_file, config, .. } = self.state.lock().unwrap().loaded.clone();
         if what.is_empty() {
             let items = themes.iter().map(|t| {
                 let note = if t.name == config.theme.name {
@@ -113,7 +113,9 @@ impl Own {
                 None => format!("There is no theme “{name}”. There are: {}", names.join(", ")),
             });
         }
-        self.settings.choose_theme(Some(name.as_str()).filter(|n| Some(*n) != in_file.as_deref()), in_file.as_deref())?;
+        let instead_of = in_file.get("theme").cloned();
+        let choice = (instead_of.as_ref() != Some(&name.as_str().into())).then(|| Chosen { value: name.as_str().into(), instead_of });
+        self.settings.choose_settings(vec![("theme".into(), choice)])?;
         self.apply(engine, false);
         out.text(&format!("Theme is now {name}."));
         Ok(())
@@ -179,22 +181,11 @@ impl Own {
             true => format!("Settings from {}", paths::short(&file)),
             false => format!("There is no {} yet, so nothing is changed there.", paths::short(&file)),
         });
-        let terminal = if c.terminal.is_empty() { "found by itself".into() } else { c.terminal.join(" ") };
-        let rows = [
-            ("theme", c.theme.name.clone()),
-            ("glass", c.glass.to_string()),
-            ("results", c.results.to_string()),
-            ("terminal", terminal),
-            ("web_search", if c.web_search.is_empty() { "off".into() } else { c.web_search.clone() }),
-            ("clipboard", if c.clipboard { "on" } else { "off" }.into()),
-            ("aliases", c.aliases.len().to_string()),
-            ("plugins", if c.plugins { "on, experimental" } else { "off" }.into()),
-            ("wallpaper.max_fps", c.wallpaper.max_fps.to_string()),
-            ("wallpaper.battery", format!("{:?}", c.wallpaper.battery).to_lowercase()),
-            ("wallpaper.idle", c.wallpaper.idle.to_string()),
-            ("files.folders", c.files.folders.as_ref().map_or("your own folders".into(), |all| all.join(", "))),
-        ];
-        out.block(Block::Table { head: vec!["Setting".into(), "Value".into()], rows: rows.map(|(k, v)| vec![k.into(), v]).into() });
+        let mut c = (*c).clone();
+        let mut rows: Vec<Vec<String>> = keys::KEYS.iter().map(|k| vec![k.name.into(), k.shown(&k.get(&mut c))]).collect();
+        rows.extend(c.searches.iter().map(|(name, address)| vec![format!("{}.{name}", settings::SEARCHES), address.clone()]));
+        rows.push(vec!["aliases".into(), c.aliases.len().to_string()]);
+        out.block(Block::Table { head: vec!["Setting".into(), "Value".into()], rows });
         if !problems.is_empty() {
             out.block(Block::Text(problems.iter().map(|p| Line::toned(p, Tone::Warn)).collect()));
         }
@@ -561,7 +552,7 @@ mod tests {
         assert!(run("alias").1.contains("w\tweather oslo"));
         let config = run("config").1;
         assert!(config.contains("theme\tgruvbox-light"));
-        for key in settings::KEYS {
+        for key in keys::top() {
             assert!(config.lines().any(|l| l.starts_with(key)), "“config” doesn't show {key}");
         }
 
