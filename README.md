@@ -71,8 +71,8 @@ You can type at once: the launcher takes the keyboard before its window is drawn
 can a letter still reach the program below: usually about 13 ms, but 60 ms were seen on a very busy computer. Letters that you type while Super is
 still down go to the compositor's shortcuts, as in any program.
 
-A key can also open a page: `spawn launcher run --show wallpaper`. Unlike `toggle`, it needs a launcher that is running already. Without `--show` the line
-runs in the background and the window stays as it is.
+A key can also open a page: `spawn launcher run --show wallpaper`. It starts the launcher too if it isn't running. Without `--show` the line runs in
+the background, the window stays as it is, and nothing is started.
 
 The module starts the launcher with your session, as the user service `launcher`, so that the key only has to show the window. It restarts it after a
 crash. With `programs.launcher.autostart = false` there is no service, and the first press starts it. This needs a session that starts
