@@ -165,7 +165,7 @@ fn apart(program: &Path, folder: &Path) -> Command {
     let mut cmd = Command::new(program);
     cmd.current_dir(folder).env_clear().envs(launcher_apps::child_environment(folder));
     let before = || {
-        // SAFETY: plain system calls, with nothing that belongs to somebody else.
+        // SAFETY: they get numbers and no addresses, and change only the process they are called in, which is the new one.
         unsafe {
             for signal in 1..=64 {
                 libc::signal(signal, libc::SIG_DFL);
@@ -177,14 +177,17 @@ fn apart(program: &Path, folder: &Path) -> Command {
         }
         Ok(setsid().map(drop)?)
     };
-    // SAFETY: `before` runs between fork and exec, and makes only system calls.
+    // SAFETY: `before` runs between fork and exec, in a copy of the launcher that has only this one thread. A lock that another thread held
+    // there stays closed for ever, so `before` takes no memory and calls only what is allowed at this point: `signal` and `setsid` are in
+    // the list of signal-safety(7), and `syscall` only calls the kernel. The errors hold a number.
     unsafe { cmd.pre_exec(before) };
     cmd
 }
 
 /// Whoever started the launcher may have left SIGCHLD ignored. Then the system doesn't tell how a child ended, and gives its number away at once.
 fn remember_children() {
-    // SAFETY: looks at the setting, and changes it only if nobody here handles the signal.
+    // SAFETY: a `sigaction` of zeros is a valid one: no handler, and no signal held back. The first call gets null for a new setting, so it
+    // only writes the old one to `now`. The second one puts no function of ours there, so nothing can run at a bad moment.
     unsafe {
         let mut now: libc::sigaction = std::mem::zeroed();
         if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut now) == 0 && now.sa_sigaction == libc::SIG_IGN {
@@ -715,7 +718,7 @@ mod tests {
         let old = |name: &str| format!("{}_ORIG_{name}", launcher_core::NAME.to_uppercase());
         launcher.env("LIBS", "ours").env(old("LIBS"), "theirs").env("MORE", "ours").env(old("MORE"), "");
         launcher.stderr(OpenOptions::new().write(true).open("/dev/full").unwrap());
-        // SAFETY: only system calls between fork and exec.
+        // SAFETY: between fork and exec only `signal` is called, and signal-safety(7) allows it there.
         unsafe {
             launcher.pre_exec(|| {
                 for signal in [libc::SIGCHLD, libc::SIGINT, libc::SIGHUP] {

@@ -521,7 +521,7 @@ impl Panel {
             Event::Hide => self.close(window, cx),
             Event::Page(_) | Event::Card { .. } | Event::ClosePage { .. } => self.page_changed(event, window, cx),
             Event::Config(config) => crate::look::apply(&config, cx),
-            _ => return, // Pages come later. The others never get here.
+            _ => return, // The others don't get here: `event` above or main.rs has dealt with them.
         }
         cx.notify();
     }

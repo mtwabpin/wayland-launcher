@@ -26,7 +26,7 @@ pub trait Store: Send + Sync + 'static {
     fn on_problem(&self, _tell: Box<dyn Fn(String) + Send>) {}
 }
 
-/// Forgets everything at the end. For tests, and until the database is there.
+/// Forgets everything at the end. For tests, examples, and the window with `--sample`.
 #[derive(Default)]
 pub struct Memory(Mutex<Vec<Entry>>, Mutex<Vec<String>>);
 

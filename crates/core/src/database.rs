@@ -1,5 +1,5 @@
-//! The log on disk, in SQLite. One thread does all the work, so nobody waits for the disk except to read old entries.
-//! After damage to the file the newest entries can be missing: they stay in the damaged file, which is kept under another name.
+//! The log on disk, in SQLite. One thread does the work. Others wait for it only to read old entries, and at the end until all is saved.
+//! A damaged file is put aside under another name, and a new log begins empty: what was saved before is only in that other file.
 //! What can't be written, because the disk is full for example, waits in memory and is tried again.
 use crate::{Block, Entry, EntryId, State, Store};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
@@ -23,7 +23,7 @@ const STEPS: [&str; 1] = ["
     CREATE TABLE typed (n INTEGER PRIMARY KEY AUTOINCREMENT, line TEXT NOT NULL UNIQUE);
 "];
 
-/// What is kept: this many days, and this many bytes of the newest entries.
+/// What is kept: the entries of so many days, of these only the newest up to so many bytes, and the last so many lines that were typed.
 #[derive(Clone, Copy)]
 struct Limits {
     days: i64,

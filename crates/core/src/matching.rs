@@ -1,5 +1,5 @@
-//! How well a name fits what somebody typed. Apps, windows and whatever else is found by name use the same rules, so that their results
-//! can stand in one list: `Hit::score` and `Hit::matched` go straight into an `Item`.
+//! How well a name fits what somebody typed. Apps and files use these rules, so that their results can stand in one list: `Hit::score` and
+//! `Hit::matched` go straight into an `Item`. Windows and commands have rules of their own, with scores that fit in between.
 //!
 //! ```
 //! use launcher_core::matching::{Search, Texts};

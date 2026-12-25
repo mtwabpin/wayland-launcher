@@ -48,7 +48,8 @@ pub enum Block {
     Image(#[serde(serialize_with = "crate::item::lossy")] std::path::PathBuf),
 }
 
-/// Text never holds control characters: `Line::plain` and `Line::ansi` take them out.
+/// Text never holds control characters: `Line::plain` and `Line::toned` take them out. Whoever makes spans without them has to call
+/// `clean`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Line(pub Vec<Span>);
 

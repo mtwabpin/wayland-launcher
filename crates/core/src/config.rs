@@ -1,4 +1,4 @@
-//! Settings. The core track turns this into the TOML file; everyone else reads the fields.
+//! The settings, as all parts of the launcher read them. `settings.rs` fills them in from the files of the user.
 use crate::theme::Theme;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

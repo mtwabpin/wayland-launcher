@@ -41,7 +41,7 @@ pub struct Response {
     pub visible: bool,
 }
 
-/// Messages to the wallpaper process, the same way, over `paths::socket("wallpaper")`. The shader track owns the details.
+/// Messages to the wallpaper process, the same way, over `paths::socket("wallpaper")`. The crate `launcher-wallpaper` carries them out.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "lowercase")]
 pub enum Wallpaper {

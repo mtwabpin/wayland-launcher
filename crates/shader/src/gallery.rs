@@ -12,7 +12,8 @@ pub struct Source {
     pub text: String,
     /// Where it is, so that a change can be noticed.
     pub path: Option<PathBuf>,
-    /// Comes with the launcher: tested, so its loops are left alone.
+    /// Comes with the launcher, and is tested. If its text begins with `#version`, the loops are left alone. Every other text gets the
+    /// budget of `guard` into its loops.
     pub builtin: bool,
 }
 
@@ -51,7 +52,7 @@ pub const BUILTIN: &[(&str, &str)] = builtin! {
 /// What a monitor shows while its own wallpaper isn't ready, or when that doesn't work.
 pub const INSTEAD: (&str, &str) = ("contour", include_str!("../shaders/contour.frag"));
 
-/// The biggest shader file that is read. The largest in the gallery has 50 KB.
+/// The biggest shader file that is read. The largest in the gallery, `earth`, has 61 KB.
 const MAX_FILE: u64 = 1 << 20;
 
 /// Shaders in folders, on top of the built-in ones. A later folder wins when two have the same name.

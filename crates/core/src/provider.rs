@@ -5,7 +5,11 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Apps, tools, windows, the plugin host: each is one provider. All calls come from background threads, never from the window's.
+/// Apps, tools, windows, the plugin host: each is one provider.
+///
+/// Most calls come from background threads. But `id`, `slow`, `keeps` and `private` are also called on the window's thread, which stands
+/// still until they return: so they must be quick and never wait for a disk or another program. `start`, `configure` and `commands` are
+/// called for the first time on the thread that makes the engine, and the window comes only after that.
 pub trait Provider: Send + Sync + 'static {
     fn id(&self) -> &str;
 

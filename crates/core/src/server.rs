@@ -165,6 +165,8 @@ impl Drop for Slot {
 
 pub struct Client {
     io: BufReader<Timed>,
+    /// Nobody reads it, so its name begins with `_`. It holds one of the places for clients, or after `wait` one for those that wait, and
+    /// gives it back when it is dropped.
     _slot: Slot,
     waiting: Arc<AtomicUsize>,
     after: Option<Box<dyn FnOnce()>>,

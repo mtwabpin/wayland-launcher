@@ -1,4 +1,7 @@
-//! Connects the window, the providers and the log. The window calls these functions and listens to `Event`s; nothing here blocks it.
+//! Connects the window, the providers and the log. The window calls these functions and listens to `Event`s.
+//!
+//! Most of them return at once. These don't, so an open window calls them on another thread: `log` and `history` wait for the disk,
+//! `submit` and `activate` ask the providers first, and `end` waits for the commands that still run.
 use crate::entry::{Block, Entry, EntryId, Line, Source, State};
 use crate::page::{Card, Page, PageEvent};
 use crate::provider::{Activation, After, Call, CommandInfo, Output, Provider, Query};

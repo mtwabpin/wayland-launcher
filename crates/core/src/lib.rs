@@ -1,5 +1,5 @@
 //! Everything the parts of the launcher share: the types they exchange, the engine that connects them, and the messages between processes.
-//! No GPUI, no Wayland. Interfaces here change only by agreement between all tracks.
+//! No GPUI, no Wayland. Almost every other crate builds on this one, so a change to an interface here is felt everywhere.
 #![deny(clippy::print_stderr)] // Use `complain`.
 pub mod commands;
 pub mod config;

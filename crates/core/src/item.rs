@@ -69,8 +69,8 @@ pub enum Kind {
 pub enum Icon {
     #[default]
     None,
-    /// One of the window's own line icons: "command", "sum", "terminal", "window", "file", "plugin", "history".
-    /// An empty name: its icon isn't looked for yet, so its place stays empty.
+    /// One of the window's own line icons, such as "app", "command" or "file". All of them are in `ICONS` in `ui/src/look.rs`, and a name
+    /// that isn't there looks like "app". An empty name: its icon isn't looked for yet, so its place stays empty.
     Builtin(String),
     /// An SVG or PNG file. Whoever makes the item looks up theme icons, not the window.
     File(#[serde(serialize_with = "lossy")] PathBuf),

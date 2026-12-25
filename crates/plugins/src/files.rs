@@ -21,6 +21,7 @@ fn open_beneath(folder: &File, path: &Path, flags: i32, mode: u32) -> Result<Fil
 
 fn open(folder: i32, path: &Path, flags: i32, mode: u32, resolve: u64) -> Result<File, String> {
     let name = CString::new(path.as_os_str().as_bytes()).map_err(|_| outside())?;
+    // SAFETY: it holds only numbers, so all zeros is a valid one. `libc` lets nobody write it with its fields, because it may get more.
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
     // O_NONBLOCK: a named pipe in the folder must not hang the launcher. O_PATH opens nothing, and doesn't take it.
     let more = if flags & libc::O_PATH == 0 { libc::O_NONBLOCK | libc::O_NOCTTY } else { 0 };
@@ -28,6 +29,8 @@ fn open(folder: i32, path: &Path, flags: i32, mode: u32, resolve: u64) -> Result
     how.mode = mode as u64;
     how.resolve = resolve;
     let size = std::mem::size_of_val(&how);
+    // SAFETY: the kernel only reads: `name`, which ends with a zero, and as many bytes of `how` as it has. Both live until it is done. A
+    // `folder` that isn't open would only be an error.
     let fd = unsafe { libc::syscall(libc::SYS_openat2, folder, name.as_ptr(), &how, size) } as i32;
     if fd < 0 {
         let e = Error::last_os_error();
@@ -39,6 +42,7 @@ fn open(folder: i32, path: &Path, flags: i32, mode: u32, resolve: u64) -> Result
         };
         return Err(format!("{}: {what}", path.display()));
     }
+    // SAFETY: not below 0, so it is an open descriptor. It is new, and nobody else knows it.
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
@@ -196,7 +200,9 @@ pub fn write(folders: &[PathBuf], path: &str, text: &str) -> Result<(), String> 
     let c = |s: &OsStr| CString::new(s.as_bytes()).map_err(|_| outside());
     let to = c(name)?;
     // What is there already keeps its rights. Links, pipes and folders are left alone.
+    // SAFETY: it holds only numbers, so all zeros is a valid one.
     let mut old: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `dir` is open, `to` ends with a zero, and `old` has room for all that is written there. It is read only after a success.
     let mode = if unsafe { libc::fstatat(dir.as_raw_fd(), to.as_ptr(), &mut old, libc::AT_SYMLINK_NOFOLLOW) } == 0 {
         if old.st_mode & libc::S_IFMT != libc::S_IFREG {
             return Err(format!("{path}: not a regular file"));
@@ -219,10 +225,12 @@ pub fn write(folders: &[PathBuf], path: &str, text: &str) -> Result<(), String> 
     } else {
         file.write_all(text.as_bytes()).map_err(|e| e.to_string())
     };
+    // SAFETY: here and below, `dir` is open, and both names end with a zero and live until the call is done.
     if result.is_ok() && unsafe { libc::renameat(dir.as_raw_fd(), from.as_ptr(), dir.as_raw_fd(), to.as_ptr()) } < 0 {
         result = Err(Error::last_os_error().to_string());
     }
     if result.is_err() {
+        // SAFETY: see above.
         unsafe { libc::unlinkat(dir.as_raw_fd(), from.as_ptr(), 0) };
     }
     result.map_err(|e| format!("{path}: {e}"))
@@ -358,6 +366,7 @@ mod tests {
         symlink(&dir, a.join("up")).unwrap();
         symlink("ok", a.join("inner")).unwrap();
         let pipe = CString::new(a.join("pipe").to_str().unwrap()).unwrap();
+        // SAFETY: the path ends with a zero and lives until the call is done.
         assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
         let chosen = [a.clone(), b.clone()];
         let full = |p: &str| dir.join(p).to_str().unwrap().to_string();

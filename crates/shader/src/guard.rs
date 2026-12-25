@@ -1,7 +1,7 @@
 //! Shaders that end, and soon. Nothing can stop one once the graphics card runs it: an endless loop freezes the whole desktop until the
 //! driver gives up after ten seconds and resets the card. So each pixel has a budget. How much a piece of code does is counted here, in
-//! steps: about one for each name and sign. Short loops with fixed bounds count as often as they turn. Every other loop pays for each
-//! turn while it runs, for all it does in that turn, and when the budget is spent all loops of that pixel end.
+//! steps: about one for each name and sign. Every loop, also a short one, asks before a turn and pays for all it does in that turn. When
+//! the budget is spent, all loops of that pixel end.
 use crate::preprocess::{Joined, Word, write};
 use crate::tokens::{is_name, tokens, value};
 use std::collections::{HashMap, HashSet};
