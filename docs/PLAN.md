@@ -224,7 +224,7 @@ control, Nix. All start at once, whatever milestone they belong to. The interfac
 | `drop-4` | Plugins on, the wallpaper gallery with ready-made pictures. `drop-4.1`: what is typed by mistake isn't saved |
 | `drop-5` | Finding files. Desktop control came earlier, with `drop-3` |
 | `drop-6` | Android's `.agsl` shaders, such as Kolahal's, open directly |
-| `drop-7` | What the [review of the architecture](ARCHITECTURE-REVIEW.md) found: faults first, then easier reading |
+| `drop-7` | What the [review of the architecture](ARCHITECTURE-REVIEW.md) found: faults first, then easier reading. `drop-7.1`: what is typed right after the launcher opens always arrives in it |
 
 ## 9. Testing
 - Core parsers: unit tests, plus random input for the prompt, pipes and manifests.
@@ -290,8 +290,6 @@ As of 2026-12-25. Nothing here stops daily use.
 - `find` shows folders with the icon of a file, and a single letter takes 0.15 s with 200,000 names.
 - A plugin's timer still runs twice when the same user has a launcher in two sessions and both wake in the same second. A run is only noted at its
   end: noted at its start, one that is cut off by switching the computer off would be skipped.
-- When the window is shown, hidden and shown again at once on a busy processor, a click can get lost. In the test that provokes it, `drop-5` lost 31
-  of 120 and `drop-7` 15 of 120.
 - The test `what_the_log_says_about_the_question` fails about once in a hundred runs on a busy computer: it can take the page of the weather for the
   question. The launcher itself does nothing wrong there.
 - The open window keeps its size when the resolution or the scale of the monitor changes, until it is opened again.
