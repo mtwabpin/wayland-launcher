@@ -391,11 +391,16 @@ fn nobody_stops_silently() {
     };
     let until = |l: &Launcher, id: &str, words: &str| {
         let start = Instant::now();
-        while !said(l, id).first().is_some_and(|t| t.contains(words)) {
-            assert!(start.elapsed() < Duration::from_secs(5), "{id}, {words}: {:?}", said(l, id));
+        // Once. The launcher from before `again` can still be writing the same, and the later of the two takes the other one out.
+        while !matches!(&said(l, id)[..], [one] if one.contains(words)) {
+            if start.elapsed() > Duration::from_secs(5) {
+                // The numbers and times say who has written another one.
+                let all = l.engine.log(None, 1000);
+                let ours: Vec<_> = all.iter().filter(|e| e.input == format!("plugin {id}")).collect();
+                panic!("{id}, {words}, now {:?}: {ours:#?}", std::time::SystemTime::now());
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(said(l, id).len(), 1);
     };
     l.text("plugin reload");
     assert!(said(&l, "rain").is_empty(), "nobody has agreed to it yet");

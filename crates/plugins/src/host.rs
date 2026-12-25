@@ -3,16 +3,17 @@ use crate::ask::{self, Question};
 use crate::base::Turns;
 use crate::db::{Choice, Db, Step};
 use crate::files::{self, Held, User};
-use crate::kolahal;
-use crate::manage;
 use crate::manifest::{self, Manifest};
+use crate::outside::Shown;
 use crate::page::Message;
 use crate::places::{For, Place, Places};
 use crate::process::{Spawner, Wake};
 use crate::run::{Limits, Run, Stop};
-use launcher_core::{Activation, Engine, Entry, Event, Line, PageEvent, Source, Tone};
+use crate::{keys, kolahal, manage};
+use launcher_core::secrets::NoSecrets;
+use launcher_core::{Activation, Engine, Entry, EntryId, Event, Line, PageEvent, Secrets, Source, Tone};
 use launcher_http::Http;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -45,7 +46,7 @@ pub struct Plugin {
 enum Page {
     /// Leads to the worker that shows it.
     Plugin(String, Sender<Message>),
-    Question(Question),
+    Question(Box<Question>),
     Own(Handler),
 }
 
@@ -140,6 +141,12 @@ fn belongs(choice: Choice, place: &Path, stamp: &str) -> Choice {
     Choice { on: unknown && choice.on, place: unknown.then(|| place.into()), ..Choice::default() }
 }
 
+/// Does the user allow this now, by what is saved?
+fn may(db: &Step, plugin: &Plugin, permission: &'static str) -> Result<(), String> {
+    let choice = belongs(db.choice(&plugin.id)?, &plugin.place, &plugin.stamp);
+    plugin.manifest.as_ref().ok_or("not allowed")?.permissions.check(&choice, permission)
+}
+
 pub struct Host {
     /// Where installed plugins live, one folder each.
     pub folder: PathBuf,
@@ -150,9 +157,13 @@ pub struct Host {
     pub user: User,
     pub db: Db,
     pub http: Http,
+    pub secrets: Arc<dyn Secrets>,
     pub spawner: Spawner,
     places: Arc<Places>,
     pub turns: Turns,
+    pub shown: Shown,
+    /// Plugins whose lists another plugin has changed. They hear of it.
+    pub changed: Mutex<BTreeSet<String>>,
     /// The setting `plugins` is off: nothing is read and no worker starts. So it is until the settings say something else.
     off: AtomicBool,
     work: Duration,
@@ -168,8 +179,8 @@ pub struct Host {
     active: Mutex<Vec<(String, Weak<Wake>)>>,
     /// Held while the list of plugins or a decision of the user changes.
     changing: Mutex<()>,
-    /// What `explain` said since the start, by plugin.
-    said: Mutex<BTreeMap<String, String>>,
+    /// What `explain` said since the start, by plugin, and which entry that is.
+    said: Mutex<BTreeMap<String, (String, EntryId)>>,
     /// Wakes the thread behind timers and events: something changed.
     pub bell: Arc<Wake>,
 }
@@ -192,10 +203,13 @@ impl Host {
             user,
             db,
             http,
+            secrets: Arc::new(NoSecrets),
             work,
             spawner: Spawner::new(worker),
             places: Arc::default(),
             turns: Turns::default(),
+            shown: Shown::default(),
+            changed: Mutex::default(),
             off: AtomicBool::new(true),
             engine: OnceLock::new(),
             plugins: RwLock::default(),
@@ -273,7 +287,7 @@ impl Host {
         self.official(id).map(|_| format!("“{id}” is a plugin that comes with the launcher. Give yours another id"))
     }
     /// A plugin with such a name could speak for somebody else, in a notification for example.
-    fn borrowed(&self, name: &str) -> bool {
+    pub fn borrowed(&self, name: &str) -> bool {
         let name = name.trim().to_lowercase().replace(' ', "-");
         RESERVED.contains(&name.as_str()) || self.official(&name).is_some()
     }
@@ -390,24 +404,34 @@ impl Host {
         let now: BTreeMap<String, String> = self.plugins().iter().filter_map(|p| Some((p.id.clone(), self.trouble(p)?))).collect();
         let mut said = self.said.lock().unwrap();
         let about = |id: &str| format!("{} {id}", manage::COMMAND);
-        for (id, entry) in self.db.told() {
-            if now.contains_key(&id) && now.get(&id) == said.get(&id) {
-                continue;
-            }
-            // The number can belong to something else after the log was cleared.
+        let take_out = |id: &str, entry: EntryId| {
+            // The number can belong to something else: after the log was cleared, or in the log of another session.
             let ours = |e: &Entry| {
-                e.id == entry && e.input == about(&id) && matches!(&e.source, Source::Plugin { id, .. } if id == launcher_core::NAME)
+                e.id == entry && e.input == about(id) && matches!(&e.source, Source::Plugin { id, .. } if id == launcher_core::NAME)
             };
             if engine.log(Some(entry + 1), 1).iter().any(ours) {
                 engine.remove(entry);
+                self.db.untell(id, entry);
             }
-            self.db.tell(&id, None);
+        };
+        let own: Vec<_> = said.iter().map(|(id, (_, entry))| (id.clone(), *entry)).collect();
+        said.retain(|id, (why, _)| now.get(id) == Some(why));
+        for (id, entry) in own.into_iter().chain(self.db.told()).filter(|(id, _)| !said.contains_key(id)) {
+            take_out(&id, entry);
         }
-        for (id, why) in now.iter().filter(|(id, why)| said.get(*id) != Some(why)) {
+        for (id, why) in now {
+            if said.contains_key(&id) {
+                continue;
+            }
             let line = Line::toned(&crate::plugins::sentence(why.clone()), Tone::Warn);
-            self.db.tell(id, Some(engine.notice(&about(id), vec![line])));
+            let entry = engine.notice(&about(&id), vec![line]);
+            // The number comes with the entry, so a launcher that is killed right here leaves an entry that nobody takes out. The log is written
+            // by a thread of its own, so mostly the entry is lost then too.
+            for other in self.db.tell(&id, entry) {
+                take_out(&id, other); // Written at the same moment by another launcher that still has this log.
+            }
+            said.insert(id, (why, entry));
         }
-        *said = now;
     }
 
     /// The new list. What is no longer in it stops.
@@ -427,6 +451,7 @@ impl Host {
     fn retire(&self, plugin: &Plugin) {
         *plugin.choice.lock().unwrap() = Choice::default();
         self.stop(&plugin.id);
+        self.take_back(&plugin.id);
     }
     /// Is it the one in the list? Whoever works for it asks this after `watch`: it leaves the list first and is stopped then, so one of the two
     /// always notices. Not superfluous beside `retire`, see there.
@@ -449,12 +474,29 @@ impl Host {
         new && on
     }
 
-    /// Delete everything about a plugin. `reload` finds it again, as a new one, if it is still there.
-    pub fn forget(&self, id: &str) -> Result<(), String> {
-        let _changing = self.changing.lock().unwrap();
+    /// Delete everything about a plugin. `reload` finds it again, as a new one, if it is still there. Returns what the user should read when its keys
+    /// couldn't be deleted.
+    pub fn forget(&self, id: &str) -> Result<Option<String>, String> {
+        let changing = self.changing.lock().unwrap();
         let old = self.plugins.write().unwrap().remove(id);
         old.iter().for_each(|p| self.retire(p));
-        self.db.forget(id).inspect_err(|_| self.read_all()) // Then all of it is still there.
+        self.db.forget(id).inspect_err(|_| self.read_all())?; // Then all of it is still there.
+        drop(changing);
+        // Last, and without a lock: the user may have to open the keyring. Nobody can use its keys any more, or save another one.
+        Ok(keys::forget(self, id))
+    }
+
+    /// Exchange everything about these plugins, for a backup that comes back. While `work` does that, none of them runs or stores anything.
+    pub fn exchange<T>(&self, ids: &[String], work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let _changing = self.changing.lock().unwrap();
+        let old: Vec<_> = {
+            let mut all = self.plugins.write().unwrap();
+            ids.iter().filter_map(|id| all.remove(id)).collect()
+        };
+        old.iter().for_each(|p| self.retire(p));
+        let done = work();
+        self.read_all();
+        done
     }
 
     /// Whoever deletes a plugin's folder is done with it, or has exchanged it. If there is one again, it has to ask.
@@ -583,6 +625,7 @@ impl Host {
         *plugin.choice.lock().unwrap() = new;
         if plugin.status() != Status::On {
             self.stop(&plugin.id);
+            self.take_back(&plugin.id);
         }
         self.drop_waiting(Some(&plugin.id));
         self.bell.ring();
@@ -612,6 +655,32 @@ impl Host {
             Some(_) => work(db),
             None => gone(),
         })
+    }
+    /// Something with what another plugin has stored, the `owner`, for one that has the `permission` for that. Both are asked in one step with it.
+    pub fn keep_for<T>(
+        &self,
+        plugin: &Plugin,
+        permission: &'static str,
+        owner: &Plugin,
+        writes: bool,
+        work: impl FnOnce(&Step) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let all = self.plugins.read().unwrap();
+        for p in [plugin, owner] {
+            if all.get(&p.id).is_none_or(|o| !std::ptr::eq(Arc::as_ptr(o), p)) {
+                return Err(format!("{} isn't there any more", p.name()));
+            }
+        }
+        self.db.step(writes, |db| {
+            may(db, plugin, permission)?;
+            let theirs = belongs(db.choice(&owner.id)?, &owner.place, &owner.stamp);
+            if theirs.active() { work(db) } else { Err(format!("{} is switched off", owner.name())) }
+        })
+    }
+    /// Asked right before something in another part of the launcher that needs a `permission`. Not in one step with it: that part has locks of its
+    /// own, and nothing of what it does is found by the next plugin with this id.
+    pub fn permitted(&self, plugin: &Plugin, permission: &'static str) -> Result<(), String> {
+        self.keep(plugin, false, |db| may(db, plugin, permission))
     }
     /// A line for “plugin log”.
     pub fn note(&self, plugin: &Plugin, line: &str) {
@@ -710,7 +779,7 @@ impl Host {
         (self.add_page(Page::Plugin(plugin.into(), tx)), rx)
     }
     pub fn ask(&self, question: Question) -> u64 {
-        self.add_page(Page::Question(question))
+        self.add_page(Page::Question(Box::new(question)))
     }
     /// A page of the launcher itself that is about plugins. It is forgotten when the user closes it, or by `page::close`.
     pub fn own_page(&self, handler: Handler) -> u64 {
@@ -806,6 +875,8 @@ impl Drop for Preparing<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use launcher_core::Store;
+    use launcher_core::store::Memory;
 
     /// As an older launcher wrote it.
     #[test]
@@ -926,6 +997,69 @@ mod tests {
         // Also at the same moment.
         std::thread::scope(|s| drop([&one, &two].map(|host| s.spawn(move || (0..50).for_each(|_| drop(fails(host)))))));
         assert_eq!(one.db.choice("bank").failures, 105);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The log has one entry about a plugin that doesn't work, and which one that is stands in the database.
+    fn log_of(host: &Host, log: &Arc<Memory>) -> Arc<Engine> {
+        let engine = Engine::new(Default::default(), log.clone(), vec![]).0;
+        host.engine.set(Arc::downgrade(&engine)).unwrap();
+        engine
+    }
+    fn said(log: &Memory) -> Vec<String> {
+        log.load(None, 1000).iter().filter(|e| e.input == "plugin bank").map(|e| format!("{} {}", e.id, e.text())).collect()
+    }
+    fn write_toml(dir: &Path, name: &str) {
+        let toml =
+            format!("id = 'bank'\nname = 'Bank'\nversion = '1'\napi = 1\nmain = 'main.lua'\n[permissions]\n{name} = {{ why = 'x' }}\n");
+        std::fs::write(dir.join("bank/plugin.toml"), toml).unwrap();
+    }
+
+    /// Two launchers find out at the same moment, and write into one log.
+    #[test]
+    fn found_out_by_two_at_once() {
+        let (dir, one, two) = two("told-at-once");
+        let log = Arc::new(Memory::default());
+        let engine = log_of(&one, &log);
+        two.engine.set(Arc::downgrade(&engine)).unwrap();
+        for n in 0..60 {
+            write_toml(&dir, &format!("nonsense-{n}"));
+            std::thread::scope(|s| drop([&one, &two].map(|host| s.spawn(|| host.reload()))));
+            assert_eq!(said(&log).len(), 1, "round {n}: {:?}", said(&log));
+        }
+        write_toml(&dir, "copy");
+        [&one, &two].into_iter().for_each(Host::reload);
+        assert!(said(&log).is_empty(), "{:?}", said(&log));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The launcher in the second session has a log of its own, in which the numbers mean something else. It must not take away what the first one
+    /// knows about its log.
+    #[test]
+    fn found_out_by_two_with_their_own_logs() {
+        let (dir, one, two) = two("told-in-two-logs");
+        let logs = [Arc::new(Memory::default()), Arc::new(Memory::default())];
+        let engines = (log_of(&one, &logs[0]), log_of(&two, &logs[1]));
+        for _ in 0..3 {
+            engines.1.notice("something else", vec![]);
+        }
+        write_toml(&dir, "nonsense");
+        for host in [&one, &two, &one, &two] {
+            host.reload();
+        }
+        let count = || logs.each_ref().map(|log| said(log).len());
+        assert_eq!(count(), [1, 1]);
+        // The first one starts anew, with the log that it had.
+        drop((one, engines.0));
+        let (db, work) = (Db::open(Some(&dir.join("plugins.sqlite"))).unwrap(), Duration::from_secs(1));
+        let one = Host::new(dir.clone(), None, vec![], User::default(), db, Http::default(), Path::new("/nowhere"), work).unwrap();
+        let _engine = log_of(&one, &logs[0]);
+        one.switch(true);
+        assert_eq!(count(), [1, 1], "{:?}", said(&logs[0]));
+        write_toml(&dir, "copy");
+        [&one, &two].into_iter().for_each(Host::reload);
+        assert_eq!(count(), [0, 0], "{:?} {:?}", said(&logs[0]), said(&logs[1]));
+        assert_eq!(logs[1].load(None, 9).len(), 3);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

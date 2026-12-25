@@ -3,7 +3,8 @@ mod common;
 use common::{Launcher, folder, wait, worker};
 use launcher_core::{Event, State};
 use launcher_plugins::Http;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// Lua, JavaScript, and what comes out. What fails has a “!” before its words. Each has the table `t (n INTEGER PRIMARY KEY, a, b)`, empty.
 #[rustfmt::skip]
@@ -179,6 +180,64 @@ fn beside(l: &Launcher) -> Launcher {
     two
 }
 
+/// Somebody changes the version all the time, and rests only while a launcher has asked for its turn, as one in a third session would. Both of these
+/// get all of their changes in.
+#[test]
+fn both_get_their_turn() {
+    let l = Launcher::bare(folder(), Http::default());
+    counter(&l);
+    l.text("add 1");
+    let (two, over) = (beside(&l), AtomicBool::new(false));
+    let file = rusqlite::Connection::open(l.dir.join("launcher/plugins.sqlite")).unwrap();
+    file.busy_timeout(Duration::from_secs(5)).unwrap();
+    let (start, over) = (Instant::now(), &over);
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            while !over.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(60) {
+                file.execute("UPDATE base SET version = version + 1 WHERE NOT EXISTS (SELECT 1 FROM turn)", []).unwrap();
+                std::thread::sleep(Duration::from_micros(50));
+            }
+        });
+        let runs = [&l, &two].map(|l| (l, l.engine.submit("add 5").unwrap()));
+        let ends = runs.map(|(l, id)| l.finished(id));
+        over.store(true, Ordering::Relaxed);
+        ends.iter().for_each(|e| assert_eq!(e.state, State::Done, "{}", e.text()));
+    });
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    assert_eq!((l.text("count"), two.text("count")), ("11 ok".into(), "11 ok".into()));
+}
+
+/// A launcher in another session asked for its turn and was killed. Nobody waits for it for ever, and whoever has waited too long reads why.
+#[test]
+fn a_turn_that_nobody_ends() {
+    let l = Launcher::bare(folder(), Http::default());
+    counter(&l);
+    let file = rusqlite::Connection::open(l.dir.join("launcher/plugins.sqlite")).unwrap();
+    file.busy_timeout(Duration::from_secs(5)).unwrap();
+    let asked = |plugin: &str, ms: i64| {
+        let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+        file.execute("INSERT OR REPLACE INTO turn VALUES (?1, 1, ?2)", rusqlite::params![plugin, now + ms]).unwrap();
+    };
+    let start = Instant::now();
+    asked("counter", 1900);
+    l.text("add 1");
+    assert!((Duration::from_millis(1800)..Duration::from_secs(5)).contains(&start.elapsed()), "{:?}", start.elapsed());
+    // The clock was set back since.
+    asked("counter", 3_600_000);
+    l.text("add 1");
+    assert_eq!(l.text("count"), "2 ok");
+    // Others ask again and again. The reason isn't that the plugin is slow.
+    asked("counter", 1900);
+    let run = l.engine.submit("add 1").unwrap();
+    let start = Instant::now();
+    while l.engine.log(Some(run + 1), 1).iter().any(|e| e.id == run && e.state == State::Running) {
+        asked("counter", 1900);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let State::Failed(e) = l.finished(run).state else { panic!("it didn't wait") };
+    assert!(e.contains("this plugin is changing the database in another session") && start.elapsed() < Duration::from_secs(10), "{e}");
+}
+
 /// Forgotten in one session while a run in the other one has it open: nothing of it comes back.
 #[test]
 fn forgotten_meanwhile() {
@@ -194,4 +253,68 @@ fn forgotten_meanwhile() {
     l.text("plugin allow counter");
     assert_eq!(l.text("size"), "0");
     assert_eq!(l.text("count"), "0 ok");
+}
+
+/// The worker itself is in other hands, and says what no plugin can make it say. Nothing of that is stored, and it ends the run.
+#[test]
+fn a_worker_that_lies() {
+    use launcher_wire::{self as wire, pages};
+    use std::io::Write;
+    let dir = folder();
+    let program = dir.join("worker");
+    let l = Launcher::with(dir, Http::default(), program.clone(), Duration::from_secs(5));
+    l.install("liar", &commands(["go".to_string()].into_iter()), &[("main.lua", "")]);
+    let page = |n: u32| [&n.to_le_bytes()[..], &[7; pages::SIZE]].concat();
+    let head = |what: u8, version: u64, n: u32| [&[what][..], &version.to_le_bytes(), &n.to_le_bytes()].concat();
+    let turn = head(pages::TURN, 0, 0);
+    let keep = |version, count, all: &[Vec<u8>]| [head(pages::KEEP, version, count), all.concat()].concat();
+    let far = |n: u32| vec![turn.clone(), keep(0, pages::MOST, &[page(n)])];
+    let many = || [&[pages::WRITE][..], &vec![page(1); pages::TO_HOST].concat()].concat();
+    let cases: Vec<(&str, Vec<Vec<u8>>, bool)> = vec![
+        ("a page far away", far(4_000_000_000), true),
+        ("one behind the last", far(pages::MOST + 1), true),
+        ("page 0", far(0), true),
+        ("more pages than it says", vec![turn.clone(), keep(0, 1, &[page(1), page(2)])], true),
+        ("too long a file", vec![turn.clone(), keep(0, 4_000_000_000, &[page(1)])], true),
+        ("half a page", vec![turn.clone(), keep(0, 1, &[page(1)[..999].to_vec()])], true),
+        ("without a turn", vec![keep(0, 1, &[page(1)])], true),
+        ("nothing", vec![vec![]], true),
+        ("something else", vec![vec![99, 1, 2, 3]], true),
+        ("too short", vec![vec![pages::TURN, 1]], true),
+        // These get an answer, and still nothing is there.
+        ("another version", vec![turn.clone(), keep(u64::MAX, 1, &[page(1)])], false),
+        ("without an end", vec![turn.clone(), [&[pages::WRITE][..], &page(1)].concat()], false),
+        ("the same page again and again", vec![many()], false),
+    ];
+    for (what, says, ends) in cases {
+        let mut file = std::io::BufWriter::new(std::fs::File::create(l.dir.join("says")).unwrap());
+        let mut say = |kind, parts: &[&[u8]]| file.write_all(&wire::frame(kind, parts, wire::MAX_TO_HOST).unwrap()).unwrap();
+        say(wire::READY, &[]);
+        for _ in 0..if what.ends_with("again") { 70 } else { 1 } {
+            says.iter().for_each(|body| say(wire::PAGES, &[body]));
+        }
+        // After the plugin's file, and after the command.
+        (0..2).for_each(|_| say(wire::DONE, &[&[wire::DONE_OK], b"null"]));
+        drop(file);
+        let (cat, says) = (tool("cat"), l.dir.join("says"));
+        std::fs::write(&program, format!("#!/bin/sh\n{cat} {} >&3\nexec {cat} <&3 >/dev/null\n", says.display())).unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        if what == "a page far away" {
+            l.text("plugin allow liar");
+        }
+        let e = l.run("go");
+        match &e.state {
+            State::Failed(e) => assert!(ends && e.contains("wrong message"), "{what}: {e}"),
+            state => assert!(!ends && *state == State::Done, "{what}: {state:?}"),
+        }
+        let db = rusqlite::Connection::open(l.dir.join("launcher/plugins.sqlite")).unwrap();
+        let rows: i64 = db.query_row("SELECT (SELECT COUNT(*) FROM page) + (SELECT COUNT(*) FROM base)", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 0, "{what}");
+    }
+}
+
+/// Where a program of the system is.
+fn tool(name: &str) -> String {
+    let path = std::env::var_os("PATH").unwrap();
+    std::env::split_paths(&path).map(|p| p.join(name)).find(|p| p.exists()).unwrap().display().to_string()
 }

@@ -257,16 +257,18 @@ Decided on 2026-12-24: our code is GPL-3.0-or-later. That also allows porting co
 As of 2026-12-25. Nothing here stops daily use.
 
 **Missing from this plan**
-- `backup`: settings, log and plugins as one file.
 - Scripts: an executable file in `~/.config/launcher/commands/` as a command.
 - `theme` covers colors. A command for the font is missing.
-- Plugins: secrets in the Secret Service, the permission `dbus`, updates, character screens (`grid` with keys), the card `web`.
+- Plugins: the permission `dbus`, updates, the card `web`.
 - Shaders: values from plugins (rain today, open todos). The wallpaper can take them, but the plugins have no call for it yet.
 - Milestone 6: a catalogue with checksums, and the final name.
 
 **Speed and memory**
 - Opening takes 124 ms (median of 50, nested compositor), and the goal is 100. About 108 of them pass inside GPUI until the window is there.
-- One limit for the memory of all plugins together. 14 workers with 192 MB each could take 2.7 GB. That is calculated, not measured.
+- One limit for the memory of all plugins together. 14 workers with 192 MB each could take 2.7 GB. That is calculated, not measured. There is none for
+  the disk either: 50 plugins with a full database each would take 800 MB.
+- With a plugin in another session that stores without a pause, storing can fail after 2 seconds, with a sentence that says so.
+- Searching the log for a word that isn't in it takes 0.7 s of processor time when the log is at its limit of 100 MB.
 - A slow search of one plugin holds up the results of all others, for 1.5 seconds at most.
 - If another program keeps the plugins' database locked, the first results of a search can come up to 4 seconds late.
 - A page that sends a large card all the time keeps a processor core busy. The updates per second need a limit.
@@ -289,9 +291,14 @@ As of 2026-12-25. Nothing here stops daily use.
   with their usual app.
 
 **Small things**
-- The field "New" of the todo page should understand "tomorrow", as the command does.
 - `clipboard` and Enter copies again what is copied already. The second row would be the better choice.
-- The help of `timer` and `remind` is too long for its row.
+- Two sessions of the same user share the file with the reminders. One can ring in both, or get lost when both change it in the same moment.
+- The buttons of a reminder's notification do nothing any more after a day, or when more than 20 of them are open.
+- `undo` in a second launcher reaches over a backup that was restored in the first.
+- `backup undo` leaves themes, shaders and plugins that the backup added. Restoring needs up to 1 GB of disk for a moment. What a plugin had planned
+  comes late when the backup is old.
+- The agenda learns of the todos in a restored backup at their next change, or at 9:00.
+- An alias with a name like `/x` counts more than the search of the log for x.
 - `find` shows folders with the icon of a file, and a single letter takes 0.15 s with 200,000 names.
 - A plugin's timer still runs twice when the same user has a launcher in two sessions and both wake in the same second. A run is only noted at its
   end: noted at its start, one that is cut off by switching the computer off would be skipped.

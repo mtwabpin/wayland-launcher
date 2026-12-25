@@ -97,6 +97,18 @@ impl Memory {
         self.used.retain(|id, _| !forgotten.contains(id));
     }
 
+    /// How much every app is used now, for a backup.
+    pub fn counts(&self, now: u64) -> BTreeMap<String, f64> {
+        self.used.keys().map(|id| (id.clone(), self.use_of(id, now))).collect()
+    }
+
+    /// As if it were used that much now.
+    pub fn set_counts(&mut self, counts: &BTreeMap<String, f64>, now: u64) {
+        (self.clock, self.seen) = (self.clock(now), now);
+        let at = self.clock;
+        self.used = counts.iter().map(|(id, n)| (id.clone(), Used { count: n.clamp(0., 1e6), at })).collect();
+    }
+
     /// All or nothing: a crash or a full disk leaves the old file.
     fn save(&self, file: &Path) -> io::Result<()> {
         let temporary = file.with_extension("tmp"); // Ours alone, because of the lock.

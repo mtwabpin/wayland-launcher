@@ -1,6 +1,6 @@
 //! The command `plugin`: see what is installed, agree to permissions, switch on and off, make a new one.
 use crate::host::{Host, Plugin, Status};
-use crate::{ask, files, manifest, templates};
+use crate::{ask, files, keys, manifest, templates};
 use launcher_core::entry::clean;
 use launcher_core::{Block, Call, CommandInfo, Line, Output, Span, Tone};
 use serde_json::Value;
@@ -12,7 +12,8 @@ pub const COMMAND: &str = "plugin";
 pub fn info() -> CommandInfo {
     CommandInfo {
         name: COMMAND.into(),
-        usage: "[list | info | allow | deny | enable | disable | set | log | new | add | remove | forget | reload] [<plugin>]".into(),
+        usage: "[list | info | allow | deny | enable | disable | set | secret | log | new | add | remove | forget | reload] [<plugin>]"
+            .into(),
         about: "Installed plugins and what they may do".into(),
     }
 }
@@ -43,6 +44,7 @@ pub fn run(host: &Arc<Host>, call: &Call, out: &Output) -> Result<(), String> {
             out.text(&format!("{} is switched {}", p.name(), if on { "on" } else { "off" }));
             Ok(())
         }
+        "secret" => keys::command(host, &find()?, more, call.activation.press, out),
         "set" => set(host, &*find()?, more, out),
         "log" => {
             let p = find()?;
@@ -170,6 +172,7 @@ fn show(host: &Host, p: &Plugin, out: &Output) -> Result<(), String> {
             span(format!("  {}{choices} {}", s.label, s.about), Tone::Dim),
         ]));
     }
+    l.extend(keys::state(host, p));
     l.push(Line::toned(&p.folder.display().to_string(), Tone::Dim));
     match p.status() {
         Status::Asks(_) if host.plugin(&p.id).is_none() => {
@@ -454,10 +457,15 @@ fn forget(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
             ),
         );
     }
-    host.forget(id)?;
+    let left = host.forget(id)?;
     host.reload();
     refresh(host);
-    out.text(&format!("Nothing is left of what “{}” stored", clean(id)));
+    match left {
+        None => out.text(&format!("Nothing is left of what “{}” stored", clean(id))),
+        Some(keys) => {
+            out.block(Block::Text(vec![Line::toned(&format!("All that “{}” stored is gone, but {keys}", clean(id)), Tone::Warn)]));
+        }
+    }
     Ok(())
 }
 
@@ -471,7 +479,7 @@ fn remove(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), St
         return ask_first(out, &format!("{what} Type “plugin remove {} yes” if you want that", p.id));
     }
     // First what it stored. As long as that is there, the plugin is too, and the user can try again.
-    host.forget(&p.id)?;
+    let left = host.forget(&p.id)?;
     let gone = if !p.place.as_os_str().is_empty() {
         host.db.unlink(&p.place)
     } else {
@@ -483,6 +491,11 @@ fn remove(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), St
     host.reload();
     refresh(host);
     gone?;
-    out.text(&format!("{} is gone", p.name()));
+    match left {
+        None => out.text(&format!("{} is gone", p.name())),
+        Some(keys) => {
+            out.block(Block::Text(vec![Line::toned(&format!("{} is gone, but {keys}", p.name()), Tone::Warn)]));
+        }
+    }
     Ok(())
 }

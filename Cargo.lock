@@ -3177,6 +3177,7 @@ dependencies = [
  "launcher-shader",
  "launcher-system",
  "launcher-tools",
+ "zbus 6.6.0",
 ]
 
 [[package]]
@@ -3190,7 +3191,14 @@ dependencies = [
 name = "launcher-backup"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "flate2",
+ "jiff",
  "launcher-core",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -3287,6 +3295,7 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 1.2.3+spec-1.1.0",
+ "url",
 ]
 
 [[package]]
