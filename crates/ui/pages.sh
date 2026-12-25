@@ -122,8 +122,10 @@ strangers() {
 tabs() {
   # Nine of them don't fit beside the title.
   start tabs; page tabs; shot tabs; wtype -M ctrl -M shift -k Tab -m shift -m ctrl; sleep 0.4; shot tabs-last
-  wtype -M ctrl -k Tab -m ctrl; sleep 0.4; shot tabs-first; say "back at the first one, it is where it was" cmp -s "$shots/tabs.png" "$shots/tabs-first.png"
-  click 840 191; sleep 0.4; shot tabs-second; say "a click on the second one" told 'Tab(1)'
+  wtype -M ctrl -k Tab -m ctrl; sleep 0.4; shot tabs-first; say "back at the first one, it is where it was" tabbar tabs tabs-first
+  click 820 191; sleep 0.4; shot tabs-second; say "a click on the second one" told 'Tab(1)'
+  wtype -k Down -k Down -k space; sleep 0.3; shot tabs-switch; say "space switches a row" told 'Check { card: "commands", row: "bluetooth", on: true }'
+  wtype -k Down -k space; sleep 0.2; say "one that is a tick too is a switch" told 'Check { card: "commands", row: "both", on: false }'
 }
 search() {
   local l
@@ -330,6 +332,7 @@ unknown() {
   "$bin/launcher" quit; wait $pid 2>/dev/null || true
 }
 
+tabbar() { cmp -s <(magick "$shots/$1.png" -crop 1048x64+436+154 rgba:-) <(magick "$shots/$2.png" -crop 1048x64+436+154 rgba:-); } # The same title and tabs?
 body() { cmp -s <(middle "$1") <(middle "$2"); } # The same below the prompt and above the line of keys?
 middle() { magick "$shots/$1.png" -crop 900x500+460+260 +repage rgb:-; }
 top() { cmp -s <(line "$1") <(line "$2"); } # The same first line: the title of a page with the keyboard, or the prompt?

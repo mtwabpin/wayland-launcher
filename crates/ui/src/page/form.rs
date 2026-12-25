@@ -29,14 +29,9 @@ impl Panel {
         let arrows = |cx: &mut Context<Self>| (arrow("‹", |s, c, f| s.step(c, f, -1), cx), arrow("›", |s, c, f| s.step(c, f, 1), cx));
         let control = match &field.input {
             Input::Switch(on) => {
-                let knob = div().absolute().top(px(3.)).size(px(16.)).rounded(px(8.));
-                let knob = if *on { knob.right(px(3.)).bg(look.bg) } else { knob.left(px(3.)).bg(look.dim) };
-                let switch = div().relative().flex_none().w(px(40.)).h(px(24.)).rounded(px(12.)).border_1().child(knob);
-                let switch =
-                    if *on { switch.bg(look.accent).border_color(look.accent) } else { switch.bg(look.surface).border_color(look.dim) };
                 let label = div().flex_1().min_w_0().child(field.label.clone()).children(about());
                 let row = div().id(name(stop)).flex().gap(px(12.)).py(px(4.)).cursor_pointer();
-                let row = row.child(switch.children(ring(open, stop, 12., &look))).child(label);
+                let row = row.child(switch(*on, &look).children(ring(open, stop, 12., &look))).child(label);
                 return row.on_click(click(|s, c, f| s.activate(Stop::Field(c, f)), cx)).into_any_element();
             }
             Input::Text { .. } | Input::Secret { .. } => self.page_text(open, stop, &look),
@@ -135,6 +130,14 @@ fn clicked((c, f): (usize, usize), act: Act, cx: &mut Context<Panel>) -> impl Fn
     move |_, window, cx| {
         let _ = panel.update(cx, |this, cx| this.page_click(Stop::Field(c, f), |s| act(s, c, f), window, cx));
     }
+}
+
+/// For something that is on or off.
+pub(super) fn switch(on: bool, look: &Look) -> Div {
+    let knob = div().absolute().top(px(3.)).size(px(16.)).rounded(px(8.));
+    let knob = if on { knob.right(px(3.)).bg(look.bg) } else { knob.left(px(3.)).bg(look.dim) };
+    let switch = div().relative().flex_none().w(px(40.)).h(px(24.)).rounded(px(12.)).border_1().child(knob);
+    if on { switch.bg(look.accent).border_color(look.accent) } else { switch.bg(look.surface).border_color(look.dim) }
 }
 
 /// Painted after a field for a secret, and so in charge of its text: an input method hears nothing of it. It could suggest it again somewhere else, or

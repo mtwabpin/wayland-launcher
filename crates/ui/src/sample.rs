@@ -6,6 +6,7 @@ use launcher_core::{
     Source, Span, Tone, config::Config, page::Body, store::Memory, theme::Theme,
 };
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::{path::PathBuf, time::Duration};
 
@@ -13,7 +14,8 @@ pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
     let wanted = std::env::var("SAMPLE_THEME").unwrap_or_default();
     let theme = Theme::built_in().into_iter().find(|t| t.name == wanted).unwrap_or_default();
     let key = icons.join("toggle");
-    let providers: Vec<Arc<dyn Provider>> = vec![Arc::new(Sample(icons, OnceLock::new())), Arc::new(launcher_core::find::Find::default())];
+    let providers: Vec<Arc<dyn Provider>> =
+        vec![Arc::new(Sample(icons, OnceLock::new(), AtomicBool::new(false))), Arc::new(launcher_core::find::Find::default())];
     let started = Engine::new(Config { theme, ..Config::default() }, Arc::new(Memory::default()), providers);
     // There is no socket. Whoever makes this file presses the launcher's key.
     let engine = Arc::downgrade(&started.0);
@@ -29,7 +31,8 @@ pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
     started
 }
 
-struct Sample(PathBuf, OnceLock<Weak<Engine>>);
+/// The last one: the window has hidden, and with it ended the page `once`.
+struct Sample(PathBuf, OnceLock<Weak<Engine>>, AtomicBool);
 
 const APPS: [(&str, &str); 12] = [
     ("Firefox", "Web browser"),
@@ -72,7 +75,14 @@ impl Provider for Sample {
     fn start(&self, engine: Weak<Engine>) {
         let _ = self.1.set(engine);
     }
+    fn closed(&self) {
+        println!("closed");
+        self.2.store(true, Ordering::Relaxed);
+    }
     fn page_event(&self, page: u64, event: PageEvent, _: &Activation) {
+        if page == pages::id("once") && self.2.load(Ordering::Relaxed) {
+            return println!("nobody knows this page any more: {event:?}");
+        }
         println!("page {event:?}");
         if let (Some(card), Some(engine)) = (pages::answer(&event), self.1.get().and_then(Weak::upgrade)) {
             engine.card("sample", page, card);
@@ -137,6 +147,7 @@ impl Provider for Sample {
         let name = line.strip_prefix("page ").unwrap_or_default();
         let (busy, name) = name.strip_prefix("busy ").map_or((false, name), |name| (true, name));
         if let Some(page) = pages::page(name, &self.0) {
+            self.2.store(false, Ordering::Relaxed);
             let engine = self.1.get().and_then(Weak::upgrade).ok_or("too late")?;
             if later {
                 engine.send(Event::Hide);

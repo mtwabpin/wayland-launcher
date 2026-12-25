@@ -1,4 +1,5 @@
 //! The window of the launcher. Resident: it waits without a window until it is asked to show one.
+mod dialog;
 mod examples;
 mod home;
 mod icons;
@@ -228,6 +229,7 @@ fn main() {
                 while let Some((turn, event)) = next {
                     if let Event::Quit = event {
                         cx.update(|cx| panel::event(&panel, turn, Event::Hide, cx));
+                        cx.update(|cx| panel.update(cx, |p, _| p.over()));
                         let engine = cx.update(|cx| panel.read(cx).engine.clone());
                         cx.background_executor().spawn(async move { engine.end() }).await;
                         leave(0)

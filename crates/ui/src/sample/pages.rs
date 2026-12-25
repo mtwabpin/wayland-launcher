@@ -22,10 +22,14 @@ fn text(value: &str, hint: &str, lines: u8) -> Input {
     Input::Text { value: value.into(), hint: hint.into(), lines }
 }
 
+pub fn id(name: &str) -> u64 {
+    name.bytes().map(u64::from).sum()
+}
+
 pub fn page(name: &str, folder: &Path) -> Option<Page> {
     let picture = |file: &str| Picture(std::fs::read(folder.join(file)).unwrap_or_default().into());
     let page = |title: &str, columns: u8, cards: Vec<Card>| Page {
-        id: name.bytes().map(u64::from).sum(),
+        id: id(name),
         by: "Lua plugin: sample".into(),
         title: title.into(),
         columns,
@@ -85,10 +89,22 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
             }
         }
         // More of them than there is room for beside the title.
-        "tabs" => Page {
-            tabs: words(&["Look", "Search", "Wallpaper", "Calendar", "Plugins", "Private", "More", "Commands", "Aliases"]),
-            ..page("Nine tabs", 1, vec![card("about", "", 0, Body::Text(vec![Line::plain("The one that is chosen is always in view.")]))])
-        },
+        "tabs" => {
+            let one = |id: &str, about: &str, on, check| Row { on: Some(on), check, ..row(id, id, about, "") };
+            let rows = vec![
+                one("battery", "How full it is", true, None),
+                one("bluetooth", "Paired devices", false, None),
+                one("both", "It says that it is a tick as well", true, Some(false)),
+            ];
+            Page {
+                tabs: words(&["Look", "Search", "Wallpaper", "Calendar", "Plugins", "Private", "More", "Commands", "Aliases"]),
+                ..page(
+                    "Nine tabs",
+                    1,
+                    vec![card("commands", "Which commands there are", 0, Body::List { rows, search: true, empty: "".into() })],
+                )
+            }
+        }
         // One with a value that isn't a number, one that is over, and a long one.
         "codes" => {
             let code = |id: &str, title: &str, about: &str, value: &str, left| Row {
@@ -108,7 +124,8 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
             ];
             page("Codes", 1, vec![card("codes", "", 0, Body::List { rows, search: true, empty: "No codes yet.".into() })])
         }
-        "form" => {
+        // The second one ends when the window hides, as those of some providers do.
+        "form" | "once" => {
             let choice = |value: &str, options: &[&str]| Input::Choice { value: value.into(), options: words(options) };
             let long: Vec<String> = (1..=30).map(|i| format!("Time zone number {i}")).collect();
             let fields = vec![

@@ -3,6 +3,7 @@
 mod draw;
 mod key;
 
+use crate::dialog::Dialog;
 use crate::icons::{APPS, Icons};
 use crate::keys::{Found, Keys};
 use crate::log::Log;
@@ -98,6 +99,7 @@ pub struct Panel {
     pub page: Option<crate::page::Open>,
     /// Another one, which came while the user was busy with the first.
     pub behind: Option<crate::page::Open>,
+    pub dialog: Dialog,
     loading: bool,
     #[cfg(debug_assertions)]
     pub slow: Duration,
@@ -131,7 +133,13 @@ pub fn event(panel: &Entity<Panel>, turn: u32, event: Event, cx: &mut App) {
             return show(panel, turn, text, cx);
         }
         // Only what is older: it may be wanted again since then.
-        Event::Hide => return hide(panel, turn, cx),
+        Event::Hide => {
+            let there = panel.read(cx).window_there();
+            hide(panel, turn, cx);
+            return if !there {
+                panel.update(cx, |p, _| p.left())
+            };
+        }
         // The names are read now, and only when somebody asks.
         Event::Fonts(answer) => return drop(answer.try_send(cx.text_system().all_font_names())),
         Event::Notify { .. } | Event::Open { .. } | Event::CopySecret(_) => {
@@ -204,7 +212,7 @@ pub fn show(panel: &Entity<Panel>, turn: u32, text: Option<String>, cx: &mut App
     }
     // It is hidden again, or even shown again, and the event that says so is on its way.
     if !wanted {
-        return;
+        return panel.update(cx, |p, _| p.left());
     }
     let (opening, keyboard) = panel.update(cx, |p, _| {
         if p.opening {
@@ -250,6 +258,7 @@ pub fn show(panel: &Entity<Panel>, turn: u32, text: Option<String>, cx: &mut App
                     launcher_core::complain(format!("can't open the window: {e:#}"));
                     p.window = None;
                     p.unwanted(turn);
+                    p.left();
                 }
                 (p.window.as_ref().filter(|w| w.turn != p.wanted.now()).map(|w| w.handle), p.next.take())
             });
@@ -357,6 +366,7 @@ impl Panel {
             menu: None,
             page: None,
             behind: None,
+            dialog: Dialog::default(),
             loading: false,
             #[cfg(debug_assertions)]
             slow: Duration::ZERO,
@@ -416,7 +426,9 @@ impl Panel {
         if let Some(apps) = self.icons.prepared(self.search) {
             self.pins = apps; // The first window has them in its first picture.
         }
-        self.engine.opened();
+        if self.dialog.tell_shown() {
+            self.engine.opened();
+        }
         self.fill(&text.unwrap_or_default(), window, cx);
         self.page_focus(window, cx);
         for (of, key) in std::mem::take(&mut self.early) {
@@ -490,6 +502,22 @@ impl Panel {
         self.window.as_ref().map(|w| w.handle)
     }
 
+    pub fn window_there(&self) -> bool {
+        self.window.is_some()
+    }
+    /// The window was hidden for a dialog, and may not come back.
+    pub fn left(&mut self) {
+        if self.dialog.left(self.window.is_some()) {
+            self.engine.closed();
+        }
+    }
+    /// The program ends, perhaps with a dialog still open.
+    pub fn over(&mut self) {
+        if self.dialog.over(self.window.is_some()) {
+            self.engine.closed();
+        }
+    }
+
     fn unwanted(&mut self, turn: u32) {
         self.wanted.end(turn);
         self.early.retain(|(t, _)| *t > turn);
@@ -516,7 +544,9 @@ impl Panel {
             self.status.fresh();
             self.search_end();
             self.page_hidden();
-            self.engine.closed();
+            if self.dialog.tell_hidden() {
+                self.engine.closed();
+            }
             if let Some(w) = &self.wayland {
                 w.drain();
             }

@@ -259,14 +259,16 @@ impl Panel {
         let (open, look) = (self.page.as_ref()?, Look::of(cx));
         let (Body::List { rows, .. }, r) = (&open.state.page.cards.get(c)?.body, *open.state.shown.get(c)?.get(at)?) else { return None };
         let (row, stop) = (rows.get(r)?, Stop::Row(c, r));
-        let (chosen, done, hover) = (open.state.focus == Some(stop), row.check == Some(true), look.hover);
+        // A row is one or the other. If it says both, it is a switch.
+        let check = row.check.filter(|_| row.on.is_none());
+        let (chosen, done, hover) = (open.state.focus == Some(stop), check == Some(true), look.hover);
         let buttons = row.buttons.iter().enumerate();
         let buttons =
             buttons.map(|(b, button)| self.page_button(open, Stop::RowButton(c, r, b), &button.label, button.tone, true, &look, cx));
         let buttons: Vec<_> = buttons.collect();
         let title = div().min_w_0().truncate().child(row.title.clone()).map(|t| match done {
             true => t.line_through().text_color(look.dim),
-            false => t.font_weight(if row.check.is_some() { FontWeight::NORMAL } else { FontWeight::MEDIUM }),
+            false => t.font_weight(if check.is_some() { FontWeight::NORMAL } else { FontWeight::MEDIUM }),
         });
         let subtitle = div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(look.dim).child(row.subtitle.clone());
         let element = div()
@@ -281,7 +283,8 @@ impl Panel {
             .rounded(px(10.))
             .cursor_pointer()
             .map(|r| if chosen { r.bg(soft(&look)).child(reveal(open)) } else { r.hover(move |r| r.bg(hover)) })
-            .children(row.check.map(|on| tick(on, &look)))
+            .children(check.map(|on| tick(on, &look)))
+            .children(row.on.map(|on| super::form::switch(on, &look)))
             .child(div().flex_1().min_w_0().flex().items_baseline().gap(px(10.)).child(title).child(subtitle))
             .child(div().flex_none().text_size(px(13.)).text_color(look.dim).child(row.note.clone()))
             .children((!row.value.is_empty()).then(|| {
@@ -295,7 +298,7 @@ impl Panel {
                 let bar = div().h_full().w(relative(part)).rounded(px(1.)).bg(look.accent);
                 div().absolute().left(px(10.)).right(px(10.)).bottom(px(2.)).h(px(2.)).rounded(px(1.)).bg(soft(&look)).child(bar)
             }))
-            // On a row with a box, a click means the box.
+            // On a row with a box or a switch, a click means that.
             .on_click(cx.listener(move |this, _, window, cx| {
                 let act = |s: &mut State| match s.check(c, r) {
                     Did::Nothing => s.activate(stop),
