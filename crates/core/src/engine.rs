@@ -60,6 +60,8 @@ pub enum Event {
     /// Replace one card of an open page, so that focus and scrolling stay.
     Card { provider: String, page: u64, card: Card },
     ClosePage { provider: String, page: u64 },
+    /// Show only these entries of the log, or all of them again. Comes from `log only plugins` and `log all`.
+    Filter(Option<Arc<crate::find::Filter>>),
     /// All lines that stay above the log, in their order.
     Status(Arc<Vec<Status>>),
     /// A desktop notification, and an http(s) address for the browser. The window hands both to `launcher_assembly::outside`.
@@ -97,7 +99,7 @@ pub struct Engine {
     closing: Arc<AtomicUsize>,
     boxes: Vec<Arc<Mailbox>>,
     latest: Arc<AtomicU64>,
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     ending: AtomicBool,
     /// Held while the providers are told about new settings or asked for their commands, so that the newest answer wins.
     configuring: Mutex<()>,
@@ -300,11 +302,14 @@ impl Engine {
     }
 
     fn ask(&self, r: &mut Results, search: u64, text: String, round: u64) {
-        for b in &self.boxes {
+        // What is typed to search the log is nobody else's business: a plugin could write it to the disk.
+        let only = crate::find::is_search(&text).then_some(crate::find::ID);
+        let asked = |p: &Arc<dyn Provider>| only.is_none_or(|id| p.id() == id);
+        for (b, _) in self.boxes.iter().zip(&self.providers).filter(|(_, p)| asked(p)) {
             b.0.lock().unwrap().query = Some(Query { text: text.clone(), number: search, round, latest: self.latest.clone() });
             b.1.notify_one();
         }
-        let fast = self.providers.iter().filter(|p| !p.slow()).count();
+        let fast = self.providers.iter().filter(|p| !p.slow() && asked(p)).count();
         // Asked again, what each of them said before counts until it has something new.
         let by_provider = if round > 0 { std::mem::take(&mut r.by_provider) } else { vec![vec![]; self.providers.len()] };
         *r = Results { search, text, round, waiting: fast, late: false, by_provider, closed: false };
@@ -374,8 +379,9 @@ impl Engine {
         let at = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as i64;
         let id = instead.unwrap_or_else(|| self.shared.last_id.fetch_add(1, Ordering::Relaxed) + 1);
         let entry = Entry { id, at, input: input.into(), source, state: State::Done, blocks };
-        if !private {
-            self.shared.store.save(&entry);
+        match private {
+            true => self.shared.store.hold(&entry),
+            false => self.shared.store.save(&entry),
         }
         self.shared.send(Event::Entry(Arc::new(entry)));
         id
@@ -397,11 +403,11 @@ impl Engine {
     // ---------- the log ----------
 
     pub fn stop(&self, id: EntryId) {
-        if let Some(r) = self.find(id) {
+        if let Some(r) = self.find_running(id) {
             r.stop();
         }
     }
-    fn find(&self, id: EntryId) -> Option<Arc<Running>> {
+    fn find_running(&self, id: EntryId) -> Option<Arc<Running>> {
         self.shared.running.lock().unwrap().get(&id).cloned()
     }
     /// Running entries in the order they started. Ctrl+C in the prompt stops the last one.
@@ -413,14 +419,14 @@ impl Engine {
         let mut all = self.shared.store.load(before, limit);
         // What is running has more to show than what was saved of it.
         for e in all.iter_mut().filter(|e| e.state == State::Running) {
-            if let Some(r) = self.find(e.id) {
+            if let Some(r) = self.find_running(e.id) {
                 *e = r.entry();
             }
         }
         all
     }
     pub fn remove(&self, id: EntryId) {
-        match self.find(id) {
+        match self.find_running(id) {
             Some(r) => {
                 r.hide();
                 r.stop();
