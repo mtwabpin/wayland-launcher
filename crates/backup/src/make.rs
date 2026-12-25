@@ -19,8 +19,8 @@ pub const ABOUT: &str = "about.json";
 pub const FORMAT: u32 = 1;
 
 /// What stays out of every backup, whatever the parts say.
-pub const LEFT_OUT: &str = "Passwords, keys and 2FA codes, addresses of calendars, what plugins may do, notifications of other apps, and lines that \
-                            began with a space";
+pub const LEFT_OUT: &str = "Passwords, keys and 2FA codes, addresses of calendars, what plugins may do, notifications of other apps, screen time, \
+                            and lines that began with a space";
 pub const TYPED: &str =
     "It holds the log, and with it what you typed and what came out, also a password in a command. Keep it where nobody else reads it";
 
@@ -62,7 +62,6 @@ pub fn label(id: &str) -> String {
         "shaders" => "Wallpaper",
         "agenda" => "Calendars",
         "plugins" => "Plugins",
-        "desktop" => "Screen time",
         other => return launcher_core::sentence(&launcher_core::entry::clean(other)),
     };
     known.into()
