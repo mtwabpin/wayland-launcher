@@ -518,6 +518,8 @@ struct Locked {
     asked: AtomicUsize,
     /// What is in another part of the keyring, which is still locked.
     unseen: Mutex<BTreeSet<String>>,
+    /// It asks before it removes something, also when it is open.
+    confirms: AtomicBool,
 }
 
 const UNSEEN: &str = "there is nothing in what is open of the keyring, and another part of it is still locked. It may be in there";
@@ -525,15 +527,17 @@ const UNSEEN: &str = "there is nothing in what is open of the keyring, and anoth
 impl Locked {
     fn open(&self) -> Result<(), String> {
         if self.locked.load(Ordering::Relaxed) {
-            self.asked.fetch_add(1, Ordering::Relaxed);
-            // As long as a user takes to read the question.
-            std::thread::sleep(Duration::from_millis(600));
-            if !self.yes.load(Ordering::Relaxed) {
-                return Err("the keyring asked you, and the answer was no".into());
-            }
+            self.ask()?;
             self.locked.store(false, Ordering::Relaxed);
         }
         Ok(())
+    }
+    fn ask(&self) -> Result<(), String> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        // As long as a user takes to read the question.
+        std::thread::sleep(Duration::from_millis(600));
+        let yes = self.yes.load(Ordering::Relaxed);
+        yes.then_some(()).ok_or("the keyring asked you, and the answer was no".into())
     }
 }
 
@@ -551,12 +555,18 @@ impl Secrets for Locked {
         if lock(&self.unseen).contains(name) {
             return Err(UNSEEN.into());
         }
+        if self.confirms.load(Ordering::Relaxed) {
+            self.ask()?;
+        }
         self.open().and_then(|_| self.all.remove(owner, name))
     }
     fn names(&self, owner: &str) -> Result<Vec<String>, String> {
         let (mut names, unseen) = (self.all.names(owner)?, lock(&self.unseen));
         names.retain(|n| !unseen.contains(n));
         if names.is_empty() && !unseen.is_empty() { Err(UNSEEN.into()) } else { Ok(names) }
+    }
+    fn confirms(&self) -> bool {
+        self.confirms.load(Ordering::Relaxed)
     }
     fn locked(&self, owner: &str) -> Result<bool, String> {
         Ok(self.locked.load(Ordering::Relaxed) || self.names(owner).is_err())
@@ -645,6 +655,32 @@ fn a_locked_keyring_is_opened_only_by_the_user() {
     let page = t.wait(|event| if let Event::Page(page) = event { Some(page).filter(|p| p.press == 9) } else { None });
     assert!(page.buttons.is_empty() && all(&page.cards).contains("Behind a lock"));
     asked.recv().unwrap();
+}
+
+/// KeePassXC asks before it removes something, and the window is in the way of that question.
+#[test]
+fn a_calendar_stays_when_the_keyring_keeps_its_address() {
+    let (web, asked) = server(|_| answer("200 OK", "", &calendar(&at("Kept", 1, 10, ""))));
+    let secrets = Arc::new(Locked::default());
+    let t = Test::with("confirms", secrets.clone(), Http::with_server(web), "");
+    t.run(&format!("agenda add {ADDRESS}"));
+    asked.recv().unwrap();
+    secrets.confirms.store(true, Ordering::Relaxed);
+    let steps_aside = || {
+        t.engine.opened();
+        t.engine.submit("agenda remove 1").unwrap();
+        t.wait(|event| matches!(event, Event::Hide).then(|| t.engine.closed()));
+    };
+    steps_aside();
+    let text = t.wait(|event| if let Event::Notify { text, .. } = event { Some(text) } else { None });
+    assert!(text.contains("nothing has changed") && matches!(t.ended().state, Phase::Failed(_)));
+    assert!(t.run("agenda 2").text().contains("Kept"));
+    assert_eq!((t.agenda.0.sources.all().0.len(), secrets.names(sources::OWNER).unwrap().len()), (1, 1));
+    secrets.yes.store(true, Ordering::Relaxed);
+    steps_aside();
+    t.wait(|event| if let Event::Reveal(shown) = event { shown.send(9).ok() } else { None });
+    assert!(t.ended().text().contains("Its copy here is deleted"));
+    assert!(t.agenda.0.sources.all().0.is_empty() && secrets.names(sources::OWNER).unwrap().is_empty());
 }
 
 #[test]

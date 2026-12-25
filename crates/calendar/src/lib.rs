@@ -111,8 +111,8 @@ fn thread(work: impl FnOnce() + Send + 'static) -> bool {
 }
 
 /// The window is hidden then, and the log with it.
-fn still_locked(engine: &Engine) {
-    let text = "The keyring is still locked, so nothing has changed".into();
+fn refused(engine: &Engine) {
+    let text = "The keyring is still locked, or the answer was no. So nothing has changed".into();
     engine.send(Event::Notify { title: "Calendars".into(), text, buttons: vec![] });
 }
 
@@ -246,7 +246,7 @@ impl Inner {
         }
         let (_, press) = engine.with_keyring(&*self.sources.secrets, sources::OWNER, press, || self.sources.unlock());
         if press.is_none() {
-            still_locked(engine);
+            refused(engine);
         }
         press
     }

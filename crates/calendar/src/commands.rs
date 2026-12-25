@@ -4,7 +4,7 @@ use crate::show;
 use crate::soon::ago;
 use crate::sources::{self, Given, Source};
 use crate::words::{self, Days};
-use crate::{ID, Inner, Refresh, lock, now_ms, still_locked};
+use crate::{ID, Inner, Refresh, lock, now_ms, refused};
 use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 use launcher_core::{
@@ -272,7 +272,7 @@ impl Inner {
         let out = engine.private_entry(&format!("agenda add {}", url.domain().unwrap_or_default()), From::User);
         let (added, shown) = engine.with_keyring(&*self.sources.secrets, sources::OWNER, press, || self.sources.add(&url, in_file));
         if shown.is_none() {
-            still_locked(engine);
+            refused(engine);
         }
         let result = added.map(|source| {
             let Some(source) = source else { return self.ask_for_file(url, &out) };
@@ -381,10 +381,13 @@ impl Inner {
         };
         if source.settings {
             engine.set_setting("calendar.sources", self.sources.list(None, Some(source))?, By::Command(out))?;
+        } else if source.open {
+            self.sources.remove(source)?;
         } else {
-            let (gone, shown) = engine.with_keyring(&*self.sources.secrets, sources::OWNER, press, || self.sources.remove(source));
+            // Some keyrings ask before they remove anything.
+            let (gone, shown) = engine.out_of_keyring(&*self.sources.secrets, sources::OWNER, press, || self.sources.remove(source));
             if shown.is_none() {
-                still_locked(engine);
+                refused(engine);
             }
             gone?;
         }

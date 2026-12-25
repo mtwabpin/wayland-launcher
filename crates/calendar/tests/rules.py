@@ -7,12 +7,14 @@ RULES=more.txt cargo test -p launcher-calendar -- --ignored many_rules
 
 One line each: start|rule|from|to|how many|the first eight and the last one
 Rules that take too long are left out, so another computer may leave out others.
+A few in a thousand with BYWEEKNO differ from ours: dateutil has the week of the first days of a year wrong when the year before is a short one,
+such as 1 January 2022, which is in week 52 (date.isocalendar).
 """
 import random
 import signal
 import sys
 from datetime import datetime, timedelta
-from itertools import islice
+from itertools import islice, takewhile
 from dateutil.rrule import rrulestr
 
 # From the examples for RRULE in RFC 5545, and what Google, Outlook, Apple and Nextcloud write.
@@ -130,8 +132,8 @@ def line(start, text, most=3000):
         times = [t for t in islice(rule.xafter(start, count=count), count - 1) if t < limit] if count > 1 else []
         times = [t for t in times if after <= t < before]
     else:
-        times = list(islice((t for t in rule.xafter(after, inc=True)), 0, most))
-        times = [t for t in times if t < before and t > start]
+        times = list(islice(takewhile(lambda t: t < before, rule.xafter(after, inc=True)), most))
+        times = [t for t in times if t > start]
     if len(times) >= most:
         raise ValueError("too many")
     show = lambda t: t.strftime("%Y%m%dT%H%M%S")
