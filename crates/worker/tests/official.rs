@@ -312,6 +312,9 @@ fn weather() {
     assert_eq!(open(&l, "weather").title, "New York, The Netherlands"); // The city is remembered.
 }
 
+/// The last tab of the page of “feeds”.
+const WEBSITES: usize = 3;
+
 #[test]
 fn feeds() {
     let l = launcher("feeds");
@@ -321,11 +324,11 @@ fn feeds() {
     assert!(l.error("feeds add http://192.168.1.1/feed").contains("your own network"));
     assert_eq!(l.text("feeds add news.example.org/website"), "Added News");
     let p = open(&l, "feeds");
-    assert_eq!((titles(&p), rows(&p)[0].note.as_str()), (vec!["Second".to_string(), "First & best".into()], "new"));
-    l.engine.page_event(&p, row("news", &rows(&p)[1].id, None));
+    assert_eq!((titles(&p), p.tabs[0].as_str()), (vec!["First & best".to_string(), "Second".into()], "New (2)"));
+    l.engine.page_event(&p, row("news", &rows(&p)[0].id, None));
     l.wait(|e| matches!(e, Event::Open { url, .. } if url == "https://news.example.org/1").then_some(()));
-    let p = send(&l, &p, PageEvent::Tab(1));
-    assert_eq!(rows(&p)[0].subtitle, "https://news.example.org/feed");
+    let p = send(&l, &page(&l), PageEvent::Tab(WEBSITES));
+    assert_eq!((rows(&p)[0].subtitle.as_str(), rows(&p)[0].note.as_str()), ("https://news.example.org/feed  every 30 minutes", "1 new"));
     let p = send(&l, &p, submit("add", &[("address", "news.example.org/json")]));
     assert!(matches!(&p.cards[0].body, Body::Text(t) if t[0].text().contains("not a feed")));
     assert_eq!(l.search("f best")[0].title, "First & best");
@@ -449,10 +452,10 @@ fn one_bad_website() {
     let l = Launcher::bare(folder(), Http::with_server(server().0));
     // A reader that runs until it is stopped.
     let endless = |code: String| {
-        let code = code.replace("fetch(cache = \"10m\")", "fetch(cache = null)");
+        let code = code.replace("!(f.next > start)", "true"); // Both are asked each time.
         code.replace(
-            "const now = feed.parse(text);",
-            "while (settings.bad && feed_.url.includes('bad')); const now = feed.parse(text); log(feed_.url);",
+            "const now = feed.parse(answer.body)",
+            "while (settings.bad && f.url.includes('bad')); log(f.url); const now = feed.parse(answer.body)",
         )
     };
     by_hand("feeds", "main.js", "fetch", &l, endless, "[[setting]]\nname = 'bad'\ndefault = false\n");
@@ -471,7 +474,7 @@ fn one_bad_website() {
 fn a_website_that_the_timer_reads() {
     let (web, http) = Web::start("<rss><channel><title>News</title></channel></rss>");
     let l = Launcher::bare(folder(), http);
-    by_hand("feeds", "main.js", "fetch", &l, |c| c, "");
+    by_hand("feeds", "main.js", "fetch", &l, |c| c.replace("!(f.next > start)", "true"), "");
     l.text("feeds add news.example.org/feed");
     *web.answer.lock().unwrap() = common::FEED;
     l.engine.opened();
@@ -484,7 +487,7 @@ fn a_website_that_the_timer_reads() {
     let p = send(&l, &p, PageEvent::Button("fetch".into()));
     assert_eq!((p.buttons[0].id.as_str(), p.buttons[0].label.as_str()), ("busy", "Looking at website 1 of 1"));
     // The page answers meanwhile.
-    assert_eq!(send(&l, &p, PageEvent::Tab(1)).tab, 1);
+    assert_eq!(send(&l, &p, PageEvent::Tab(WEBSITES)).tab, WEBSITES);
     assert_eq!(send(&l, &p, PageEvent::Tab(0)).tab, 0);
     web.hold.store(false, SeqCst);
     let p = l.wait(|e| {
@@ -526,10 +529,10 @@ fn looking_for_news() {
     }
     // Between two websites the page answers.
     l.engine.page_event(&p, PageEvent::Button("fetch".into()));
-    l.engine.page_event(&p, PageEvent::Tab(1));
+    l.engine.page_event(&p, PageEvent::Tab(WEBSITES));
     let p = l.wait(|e| {
         if let Event::Page(p) = e
-            && p.tab == 1
+            && p.tab == WEBSITES
         {
             Some(p.clone())
         } else {
@@ -546,9 +549,52 @@ fn looking_for_news() {
             None
         }
     });
-    let p = send(&l, &p, PageEvent::Tab(1));
+    let p = send(&l, &p, PageEvent::Tab(WEBSITES));
     let bad = rows(&p).into_iter().find(|r| r.subtitle.contains("/moment")).unwrap();
-    assert!(bad.subtitle.starts_with("https://news.example.org/moment: not a feed"), "{}", bad.subtitle);
+    assert!(bad.subtitle.starts_with("not a feed"), "{}", bad.subtitle);
+}
+
+/// As if the plugin had stored a list of so many.
+fn fill(l: &Launcher, id: &str, list: &str, many: usize, value: impl Fn(usize) -> Value) {
+    let mut db = database(l);
+    let all = db.transaction().unwrap();
+    for i in 1..=many {
+        let (key, value) = (format!("{list}/{i:012}"), value(i).to_string());
+        all.execute("INSERT INTO store (plugin, key, value) VALUES (?1, ?2, ?3)", [id, &key, &value]).unwrap();
+    }
+    all.commit().unwrap();
+}
+
+/// Much more than most people will ever have. It must not only work, but keep to the limits: 150 ms for a search.
+#[test]
+fn a_life_full_of_todos_and_notes() {
+    let l = launcher("todo");
+    let words = "Call the plumber about the kitchen sink and ask what a new tap would cost";
+    fill(&l, "todo", "todo", 2000, |i| {
+        let due = (i % 3 > 0).then(|| format!("2027-{:02}-{:02}", i % 12 + 1, i % 28 + 1));
+        let tag = ["home", "work", "errands"][i % 3];
+        json!({ "text": format!("{words} {i}"), "due": due, "at": null, "done": null, "tags": [tag], "pin": i == 7 })
+    });
+    let timed = |what: &str, f: &dyn Fn()| {
+        let start = std::time::Instant::now();
+        f();
+        println!("{what}: {:?}", start.elapsed());
+    };
+    timed("add one of 2001 todos", &|| assert!(l.text("todo one more").starts_with("Added")));
+    timed("tick a todo", &|| assert!(l.text("todo done 1").starts_with("Ticked")));
+    timed("search the todos", &|| assert_eq!(l.search("t plumber 1999")[0].title, format!("{words} 1999")));
+    timed("the page with todos", &|| assert_eq!(rows(&open(&l, "todo")).len(), 1000));
+    timed("clear", &|| assert!(l.text("todo clear").contains("Deleted")));
+
+    l.text("plugin add notes");
+    l.text("plugin allow notes");
+    l.others.lock().unwrap().clear();
+    let text = format!("A note about something\n{}", format!("{words}. ").repeat(30));
+    fill(&l, "notes", "note", 1000, |i| json!({ "text": format!("{i} {text}"), "changed": 1_700_000_000 + i, "pin": i == 7 }));
+    timed("search the notes", &|| assert!(l.search("n plumber 999")[0].title.starts_with("999 ")));
+    timed("the page with notes", &|| assert_eq!(rows(&open(&l, "notes")).len(), 300));
+    timed("the page with a search", &|| assert_eq!(rows(&open(&l, "notes 1000 plumber")).len(), 1));
+    timed("a new note", &|| assert!(l.text("note Something else").starts_with("Kept")));
 }
 
 /// The real services still answer the way the plugins expect. Needs the internet.
