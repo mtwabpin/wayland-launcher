@@ -12,6 +12,7 @@ mod files;
 mod icons;
 mod kinds;
 mod memory;
+mod saved;
 mod scope;
 mod search;
 mod start;
@@ -32,6 +33,7 @@ use launcher_core::matching::{Search, Texts};
 use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, Output, Provider, Query, complain, lock};
 use memory::Memory;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -59,6 +61,8 @@ struct Inner {
     terminal: Mutex<Vec<String>>,
     /// The address of a web search, empty when the user doesn't want any.
     web: Mutex<String>,
+    /// Searches with a command of their own, by its name.
+    searches: Mutex<BTreeMap<String, String>>,
     engine: OnceLock<Weak<Engine>>,
 }
 
@@ -104,6 +108,7 @@ impl Apps {
             saving: Mutex::default(),
             terminal: Mutex::default(),
             web: Mutex::default(),
+            searches: Mutex::default(),
             engine: OnceLock::new(),
         }))
     }
@@ -249,8 +254,8 @@ impl Inner {
         engine.is_some_and(|e| e.config().aliases.contains_key(word) || e.commands().iter().any(|c| c.name == word))
     }
 
-    fn search_web(&self, text: &str, activation: &Activation) -> Result<(), String> {
-        let address = web::address(&lock(&self.web), text)?;
+    fn search_web(&self, command: &str, template: &str, text: &str, activation: &Activation) -> Result<(), String> {
+        let address = web::address(command, template, text)?;
         let terminal = lock(&self.terminal).clone();
         url::open(&self.env, &terminal, activation.token.as_deref(), &address)
     }
@@ -385,6 +390,7 @@ impl Provider for Apps {
     fn configure(&self, config: &Arc<Config>) {
         *lock(&self.0.terminal) = config.terminal.clone();
         *lock(&self.0.web) = config.web_search.clone();
+        *lock(&self.0.searches) = config.searches.clone();
     }
 
     fn opened(&self) {
@@ -402,17 +408,30 @@ impl Provider for Apps {
     }
 
     fn commands(&self) -> Vec<CommandInfo> {
-        commands::list()
+        let mut all = commands::list();
+        all.extend(web::commands(&lock(&self.0.searches)));
+        all
     }
 
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
         self.0.command(call, out)
     }
 
+    fn save(&self, folder: &Path) -> Result<Option<String>, String> {
+        self.save_in(folder).map(|()| None)
+    }
+    fn look(&self, folder: &Path) -> Result<Vec<launcher_core::Found>, String> {
+        self.look_in(folder)
+    }
+    fn restore(&self, folder: &Path) -> Result<Option<String>, String> {
+        self.restore_from(folder).map(Some)
+    }
+
     /// The data only names an app and one of its actions, or the words of a web search. What to run always comes from the desktop file.
     fn activate(&self, data: &Value, activation: &Activation) -> Result<After, String> {
         if let Some(text) = data["web"].as_str() {
-            self.0.search_web(text, activation)?;
+            let template = lock(&self.0.web).clone();
+            self.0.search_web("web", &template, text, activation)?;
             return Ok(After::Hide);
         }
         let id = data["app"].as_str().unwrap_or_default();

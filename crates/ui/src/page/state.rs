@@ -4,6 +4,7 @@ use super::fit;
 use jiff::{ToSpan, civil::Date};
 use launcher_core::Tone;
 use launcher_core::page::{Body, Card, ChartKind, Field as FormField, Input, Page, PageEvent};
+use launcher_core::secrets::Secret;
 use serde_json::Value;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
@@ -69,6 +70,8 @@ pub struct State {
     pub sort: HashMap<String, (usize, bool)>,
     /// What the plugin sent for each field. Another value than last time replaces the user's.
     sent: HashMap<(String, String), Value>,
+    /// What was typed into fields for passwords and keys, by card and field. It is in no version of the page, and leaves with `Submit`.
+    secrets: HashMap<(String, String), Secret>,
     /// For each gallery how many pictures are side by side.
     pub across: HashMap<String, usize>,
     /// When the user first saw it in this window.
@@ -96,7 +99,7 @@ pub fn value(input: &Input) -> Value {
             (Some(rest), Ok(home)) => format!("{home}/{rest}").into(),
             _ => path.trim().into(),
         },
-        Input::Secret { .. } => Value::Null,
+        Input::Secret { .. } => Value::Null, // Only `Submit` has it.
     }
 }
 
@@ -126,6 +129,7 @@ impl State {
             search: HashMap::new(),
             sort: HashMap::new(),
             sent: HashMap::new(),
+            secrets: HashMap::new(),
             across: HashMap::new(),
             seen: None,
         };
@@ -150,7 +154,15 @@ impl State {
         self.page.by == PERMISSIONS && self.seen.is_none_or(|s| s.elapsed() < GUARD)
     }
 
+    /// Every key is for the page. Only somebody who has clicked on a field for typing types there.
+    pub fn takes_all(&self) -> bool {
+        self.page.all_keys && self.page.by != PERMISSIONS && self.focus.is_none_or(|s| self.typing(s).is_none())
+    }
+
     fn first(&self) -> Option<Stop> {
+        if self.page.all_keys {
+            return None;
+        }
         let good = |p: &&Place| match p.stop {
             Head(..) => false,
             Button(b) => self.page.buttons[b].tone == Tone::Accent,
@@ -242,6 +254,10 @@ impl State {
     fn settle(&mut self, before: Option<(Stop, Vec<String>, usize)>) {
         self.shown = self.page.cards.iter().map(|c| self.rows(c)).collect();
         self.place();
+        if !self.secrets.is_empty() {
+            let there: Vec<_> = self.places.iter().filter_map(|p| self.secret(p.stop)).collect();
+            self.secrets.retain(|name, _| there.contains(name));
+        }
         let Some((old, names, at)) = before else { return };
         let same = |p: &&Place| std::mem::discriminant(&p.stop) == std::mem::discriminant(&old) && self.names(p.stop) == names;
         let near = || {
@@ -340,13 +356,24 @@ impl State {
         }
     }
 
+    /// A field for a password or a key: its card and its name.
+    pub fn secret(&self, stop: Stop) -> Option<(String, String)> {
+        let Field(c, f) = stop else { return None };
+        let field = self.field(c, f).filter(|f| matches!(f.input, Input::Secret { .. }))?;
+        Some((self.page.cards[c].id.clone(), field.id.clone()))
+    }
+    /// The window hides, and whoever opens it next shall not find half a password in it.
+    pub fn forget_secrets(&mut self) {
+        self.secrets.clear();
+    }
+
     /// None when this isn't a field for typing, else whether it has several lines.
     pub fn typing(&self, stop: Stop) -> Option<bool> {
         match stop {
             Search(_) => Some(false),
             Field(c, f) => match self.field(c, f)?.input {
                 Input::Text { lines, .. } => Some(lines > 1),
-                Input::Folder(_) | Input::File(_) => Some(false),
+                Input::Folder(_) | Input::File(_) | Input::Secret { .. } => Some(false),
                 _ => None,
             },
             _ => None,
@@ -366,6 +393,10 @@ impl State {
             Search(c) => self.search.get(&self.page.cards[c].id).cloned().unwrap_or_default(),
             Field(c, f) => match self.field(c, f).map(|f| &f.input) {
                 Some(Input::Text { value, .. } | Input::Folder(value) | Input::File(value)) => value.clone(),
+                Some(Input::Secret { .. }) => match self.secret(stop).and_then(|name| self.secrets.get(&name)) {
+                    Some(secret) => secret.reveal().into(),
+                    None => String::new(),
+                },
                 _ => String::new(),
             },
             _ => String::new(),
@@ -378,6 +409,8 @@ impl State {
                 Some(Input::Text { hint, .. }) => hint.clone(),
                 Some(Input::Folder(_)) => "~/Documents".into(),
                 Some(Input::File(_)) => "~/Documents/file.txt".into(),
+                Some(Input::Secret { set: true }) => "Saved. What you type here replaces it".into(),
+                Some(Input::Secret { set: false }) => "Nothing saved yet".into(),
                 _ => String::new(),
             },
             _ => String::new(),
@@ -422,8 +455,12 @@ impl State {
         self.places.iter().map(|p| p.stop).filter(|s| self.typing(*s).is_some()).collect()
     }
 
-    /// Text was typed. True when it changed a field, which the plugin wants to know.
+    /// Text was typed. True when it changed a field, which the plugin wants to know. A secret stays here until it is sent.
     pub fn typed(&mut self, stop: Stop, text: &str) -> bool {
+        if let Some(name) = self.secret(stop) {
+            self.secrets.insert(name, Secret::new(text.into()));
+            return false;
+        }
         match stop {
             Search(c) => {
                 let before = self.whereabouts();
@@ -511,13 +548,25 @@ impl State {
                 Some(Input::Choice { .. }) => self.step(c, f, 1),
                 Some(Input::Folder(path) | Input::File(path)) if path.is_empty() => Did::Pick(c, f),
                 // Only its own button says yes to a plugin.
-                Some(Input::Text { .. } | Input::Folder(_) | Input::File(_)) if self.page.by == PERMISSIONS => self.next_group(true),
-                Some(Input::Text { .. } | Input::Folder(_) | Input::File(_)) => self.activate(Submit(c)),
+                Some(Input::Text { .. } | Input::Folder(_) | Input::File(_) | Input::Secret { .. }) => match self.page.by == PERMISSIONS {
+                    true => self.next_group(true),
+                    false => self.activate(Submit(c)),
+                },
                 _ => Did::Nothing,
             },
             Submit(c) => {
                 let Card { id, body: Body::Form { fields, .. }, .. } = &self.page.cards[c] else { return Did::Nothing };
-                let values: BTreeMap<_, _> = fields.iter().map(|f| (f.id.clone(), value(&f.input))).collect();
+                // Null when nothing was typed into the field for a secret: the one that is there stays.
+                let secrets = &mut self.secrets;
+                let mut secret = |field: &str| {
+                    let typed = secrets.remove(&(id.clone(), field.into()))?;
+                    (!typed.reveal().is_empty()).then(|| Value::from(typed.reveal()))
+                };
+                let all = fields.iter().map(|f| match f.input {
+                    Input::Secret { .. } => (f.id.clone(), secret(&f.id).unwrap_or_default()),
+                    _ => (f.id.clone(), value(&f.input)),
+                });
+                let values: BTreeMap<_, _> = all.collect();
                 // The next form counts in full, so that a plugin can empty the fields.
                 self.sent.retain(|(card, _), _| card != id);
                 Did::Send(PageEvent::Submit { card: id.clone(), values })
@@ -713,6 +762,9 @@ impl State {
 
     /// The key that does the most for what has the focus.
     pub fn hint(&self) -> Option<(&'static str, &'static str)> {
+        if self.takes_all() {
+            return None;
+        }
         let hint = match self.focus? {
             Row(c, r) => match &self.page.cards[c].body {
                 Body::List { rows, .. } if rows[r].check.is_some() => ("Space", "tick"),
@@ -1009,6 +1061,50 @@ mod tests {
         assert_eq!(value(&s.field(0, 3).unwrap().input), "/tmp/x");
         assert!(matches!(press(&mut s, "enter"), Did::Send(PageEvent::Submit { .. })));
         assert_eq!((s.set(0, 0, "z".into()), s.set(0, 1, "z".into())), (Did::Nothing, Did::Nothing));
+    }
+
+    /// It is in no `Change` and in no version of the page, comes with `Submit`, and is gone then.
+    #[test]
+    fn a_secret_leaves_only_when_it_is_sent() {
+        let version = |set| page(vec![form(vec![("name", text("")), ("key", Input::Secret { set })])]);
+        let sent = |s: &mut State| match s.activate(Submit(0)) {
+            Did::Send(PageEvent::Submit { values, .. }) => values["key"].clone(),
+            other => panic!("{other:?}"),
+        };
+        let (key, mut s) = (Field(0, 1), State::new(version(true)));
+        assert_eq!((s.typing(key), s.secret(Field(0, 0))), (Some(false), None));
+        assert!(!s.typed(key, "hunter2"), "the plugin doesn't hear of it");
+        assert_eq!(s.text(key), "hunter2", "the field keeps it");
+        assert!(!format!("{:?} {:?}", s.page, s.change(0, 1)).contains("hunter2"));
+        s.replace(version(true));
+        assert_eq!(s.text(key), "hunter2", "a new version of the page takes nothing away");
+        assert_eq!((sent(&mut s), s.text(key)), (json!("hunter2"), String::new()));
+        assert_eq!((sent(&mut s), s.secrets.len()), (Value::Null, 0), "nothing new was typed");
+
+        s.typed(key, "");
+        assert_eq!(sent(&mut s), Value::Null, "nor is emptying the field a new one");
+        s.typed(key, "hunter3");
+        s.forget_secrets();
+        assert_eq!(sent(&mut s), Value::Null);
+        // Another kind of field with its name must not show it.
+        s.typed(key, "hunter4");
+        s.replace(page(vec![form(vec![("name", text("")), ("key", text(""))])]));
+        s.replace(version(false));
+        assert_eq!((s.text(key), sent(&mut s)), (String::new(), Value::Null));
+    }
+
+    #[test]
+    fn a_page_that_wants_every_key() {
+        let mut p = page(vec![form(vec![("name", text("")), ("on", Input::Switch(true))])]);
+        (p.all_keys, p.buttons) = (true, vec![button("again")]);
+        let mut s = State::new(p.clone());
+        assert_eq!((s.focus, s.takes_all(), s.hint()), (None, true, None), "nothing of it has the focus");
+        s.focus = Some(Button(0));
+        assert!(s.takes_all(), "nor does a click on a button change that");
+        s.focus = Some(Field(0, 0));
+        assert!(!s.takes_all(), "but a field for typing is one");
+        p.by = PERMISSIONS.into();
+        assert!(!State::new(p).takes_all(), "the launcher's own question isn't a game");
     }
 
     #[test]

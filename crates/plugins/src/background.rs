@@ -1,4 +1,5 @@
 //! What plugins do without being asked: timers, events, and reading a plugin again when somebody saved it.
+use crate::db::Plan;
 use crate::host::{Host, Plugin, Status};
 use crate::manifest::When;
 use crate::places::For;
@@ -25,7 +26,7 @@ const NAP: i64 = 60;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Job {
     plugin: String,
-    /// "timer", "event", or "check": see whether the plugin still loads.
+    /// "timer", "event", "schedule": the planned run that is due, or "check": see whether the plugin still loads.
     kind: &'static str,
     name: String,
 }
@@ -70,19 +71,23 @@ impl Background {
 
     /// Tell the plugins that asked for this event.
     pub fn event(&self, name: &str) {
-        for p in self.host.plugins() {
-            if p.ready().is_ok_and(|m| m.events.iter().any(|e| e == name)) {
-                self.jobs.lock().unwrap().add(Job { plugin: p.id.clone(), kind: "event", name: name.into() });
-            }
-        }
+        self.host.plugins().iter().for_each(|p| self.tell(p, name));
         self.wake.ring();
+    }
+    fn tell(&self, p: &Plugin, name: &str) {
+        if p.ready().is_ok_and(|m| m.events.iter().any(|e| e == name)) {
+            self.jobs.lock().unwrap().add(Job { plugin: p.id.clone(), kind: "event", name: name.into() });
+        }
     }
 
     fn work(self: Arc<Self>, mut watch: Watch) {
         loop {
             watch.follow(&self.host);
             let now = time::now() as i64;
-            let mut next = self.timers(now);
+            for id in std::mem::take(&mut *self.host.changed.lock().unwrap()) {
+                self.host.plugin(&id).iter().for_each(|p| self.tell(p, "changed"));
+            }
+            let mut next = [self.timers(now), self.plans(now)].into_iter().flatten().min();
             if !self.run_jobs() {
                 // Perhaps nothing else wakes this thread for them.
                 next = Some(next.map_or(now + SHORTAGE, |n| n.min(now + SHORTAGE)));
@@ -144,6 +149,29 @@ impl Background {
         next
     }
 
+    /// The same with the runs that plugins have planned.
+    fn plans(&self, now: i64) -> Option<i64> {
+        let mut next: Option<i64> = None;
+        for (id, due) in self.host.db.next_plans() {
+            if self.host.plugin(&id).is_none_or(|p| p.ready().is_err()) {
+                continue; // It comes when the plugin is on again.
+            }
+            let job = Job { plugin: id, kind: "schedule", name: String::new() };
+            let mut jobs = self.jobs.lock().unwrap();
+            if jobs.running.contains(&job) {
+                continue;
+            }
+            let again = jobs.retry.get(&job).filter(|a| **a <= now + RETRY).copied();
+            let due = due.max(again.unwrap_or(0));
+            if due <= now {
+                jobs.add(job);
+            } else {
+                next = Some(next.map_or(due, |n| n.min(due)));
+            }
+        }
+        next
+    }
+
     /// False: some still wait, because the system has no room for another thread.
     fn run_jobs(self: &Arc<Self>) -> bool {
         let mut jobs = self.jobs.lock().unwrap();
@@ -181,12 +209,13 @@ impl Background {
         };
         if host.unfit(&plugin).is_some() {
             host.reload(); // The log says it once, and it doesn't count as a failure of the plugin.
-            return self.ended(job, began, false);
+            return self.ended(job, began, job.kind == "schedule"); // A planned run waits until the user has done something about it.
         }
         let Ok(manifest) = plugin.ready() else { return };
         let (Ok(wake), Ok(place)) = (Wake::new(), host.place(For::Later)) else { return self.ended(job, began, true) };
         let why = match job.kind {
             "timer" => manifest.timers.iter().find(|t| t.name == job.name).map(|t| t.when.to_string()).unwrap_or_default(),
+            "schedule" => "it was planned".into(),
             "event" => crate::manifest::EVENTS.iter().find(|e| e.0 == job.name).map(|e| e.1.to_string()).unwrap_or_default(),
             _ => "it was saved".into(),
         };
@@ -194,6 +223,15 @@ impl Background {
         let target = match job.kind {
             "check" => Target::Nowhere,
             _ => Target::Later { engine: host.engine(), input: plugin.name().into(), source, private: false, made: None },
+        };
+        // Only one launcher gets it.
+        let plan = match job.kind {
+            "schedule" => match host.keep(&plugin, true, |db| db.take_plan(&plugin.id)) {
+                Ok(Some(plan)) => Some(plan),
+                Ok(None) => return self.ended(job, began, false),
+                Err(_) => return self.ended(job, began, true),
+            },
+            _ => None,
         };
         let limits = Limits { total: Limits::LATER, ..host.limits() };
         let mut run = match Run::new(host, &plugin, target, wake, place, limits) {
@@ -203,6 +241,7 @@ impl Background {
             }
             Err(stop) => {
                 self.ended(job, began, stop == Stop::Slow);
+                self.plan_ended(&plugin, plan.as_ref(), stop == Stop::Slow);
                 return unattended(host, &plugin, &why, &Err(stop), false, false)
                     .into_iter()
                     .for_each(|line| tell(host, &plugin, &why, line));
@@ -211,20 +250,43 @@ impl Background {
         if job.kind == "check" {
             return;
         }
-        let result = run.event(job.kind, &job.name, vec![], limits).map(drop);
+        let result = match &plan {
+            Some(p) => {
+                let data: serde_json::Value = serde_json::from_str(&p.data).unwrap_or_default();
+                run.event("event", "schedule", vec![serde_json::json!({ "name": p.name, "at": p.at, "data": data })], limits)
+            }
+            None => run.event(job.kind, &job.name, vec![], limits),
+        };
+        let result = result.map(drop);
         self.ended(job, began, result.is_err() && run.used.offline);
+        self.plan_ended(&plugin, plan.as_ref(), result.is_err() && run.used.offline);
         let told = unattended(host, &plugin, &why, &result, run.used.offline, false);
         // In the entry that it made itself every error is shown.
         let line = result.err().and_then(|stop| stop.describe(plugin.name())).filter(|_| run.screen.made());
         run.screen.finish(told.or(line));
     }
 
+    /// The planned run is over, or comes again. When the launcher ends in the middle, nobody says so, and the next one starts it once more.
+    fn plan_ended(&self, plugin: &Plugin, plan: Option<&Plan>, soon: bool) {
+        let ending = self.host.engine().upgrade().is_none_or(|e| e.ending());
+        if let Some(plan) = plan.filter(|_| !ending) {
+            let again = soon.then(|| time::now() as i64 + RETRY);
+            let _ = self.host.keep(plugin, true, |db| db.plan_ended(&plugin.id, plan, again));
+        }
+    }
+
     /// `soon`: it wasn't a real run, and is worth another try.
     fn ended(&self, job: &Job, began: i64, soon: bool) {
-        if job.kind != "timer" {
-            return;
-        }
         let mut jobs = self.jobs.lock().unwrap();
+        match job.kind {
+            "timer" => {}
+            // The time when it is due again is with the plan. This is for when nobody could look at it.
+            "schedule" => {
+                let _ = if soon { jobs.retry.insert(job.clone(), began + RETRY) } else { jobs.retry.remove(job) };
+                return;
+            }
+            _ => return,
+        }
         if soon {
             jobs.retry.insert(job.clone(), began + RETRY);
         } else {

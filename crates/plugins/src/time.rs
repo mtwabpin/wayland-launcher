@@ -96,6 +96,27 @@ pub fn parse(text: &str, name: Option<&str>) -> Result<f64, String> {
     }
 }
 
+// ---------- days, for what has a date ----------
+
+/// "2026-12-24", and written in no other way.
+pub fn is_day(text: &str) -> bool {
+    text.parse::<Date>().is_ok_and(|d| d.to_string() == text && text.len() == 10)
+}
+/// The day of this moment by the clock of the user. In milliseconds since 1970.
+pub fn day_of(ms: i64) -> Option<String> {
+    zoned(ms as f64 / 1000.0, None).ok().map(|t| t.date().to_string())
+}
+/// The first moment of a day, in milliseconds.
+pub fn day_start(day: &str) -> Option<i64> {
+    Some(day.parse::<Date>().ok()?.to_zoned_datetime(TimeZone::system()).ok()?.timestamp().as_millisecond())
+}
+/// "2026-12-24" and "18:30" in milliseconds.
+pub fn moment(day: &str, at: &str) -> Option<i64> {
+    let minutes = crate::manifest::time_of_day(at)?;
+    let at = day.parse::<Date>().ok()?.at((minutes / 60) as i8, (minutes % 60) as i8, 0, 0);
+    Some(at.to_zoned_datetime(TimeZone::system()).ok()?.timestamp().as_millisecond())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -174,9 +174,12 @@ fn seccomp() -> Result<(), String> {
         (libc::SYS_mremap, vec![]),
         (libc::SYS_madvise, vec![]),
         (libc::SYS_brk, vec![]),
-        // Rust's hash maps, and the clock on machines where it needs a system call.
+        // Rust's hash maps.
         (libc::SYS_getrandom, vec![]),
+        // The time. Both are system calls only on a computer without the fast clock, for example with `hpet`: Rust asks with the first,
+        // QuickJS with the second (`Date.now()`). They only read, and take neither a path nor a descriptor.
         (libc::SYS_clock_gettime, vec![]),
+        (libc::SYS_gettimeofday, vec![]),
         (libc::SYS_futex, vec![]),
         (libc::SYS_exit_group, vec![]),
     ];

@@ -37,7 +37,7 @@ pub fn holds_key(text: &str) -> bool {
 /// `owner` is the part of the launcher that a secret belongs to: "codes", "assistant", "calendar", or "plugin:weather". Nobody passes on an
 /// owner that comes from a plugin or from the user. All of these may take long, because the user may have to unlock the keyring: never call
 /// them on the window's thread, or while holding a lock that others need. The question for that is a window of the keyring, and the launcher
-/// has the keyboard: hide it first (`Event::Hide`).
+/// has the keyboard: `Engine::with_keyring` hides it first.
 pub trait Secrets: Send + Sync + 'static {
     fn get(&self, owner: &str, name: &str) -> Result<Option<Secret>, String>;
     fn set(&self, owner: &str, name: &str, secret: &Secret) -> Result<(), String>;
@@ -45,15 +45,28 @@ pub trait Secrets: Send + Sync + 'static {
     fn remove(&self, owner: &str, name: &str) -> Result<(), String>;
     /// The names of all that this owner has, without unlocking anything if possible.
     fn names(&self, owner: &str) -> Result<Vec<String>, String>;
-    /// Whether the user would have to unlock something, or say yes, before this owner's secrets can be read. Never asks them. What runs by itself,
-    /// such as a plugin on a timer, looks here first and gives up: a question that comes out of nowhere is no good.
+    /// Whether the user would have to unlock something, or say yes, before this owner's secrets can be read, or a first one kept. Never asks them.
+    /// What runs by itself, such as a plugin on a timer, looks here first and gives up: a question that comes out of nowhere is no good.
     fn locked(&self, _owner: &str) -> Result<bool, String> {
         Ok(false)
+    }
+    /// Whether the user is asked before something is removed, also when nothing is locked, as KeePassXC does. Never asks them.
+    fn confirms(&self) -> bool {
+        false
     }
     /// Everything this owner has, with one question to the user at most.
     fn all(&self, owner: &str) -> Result<Vec<(String, Secret)>, String> {
         let one = |name: String| Some(self.get(owner, &name).transpose()?.map(|secret| (name, secret)));
         self.names(owner)?.into_iter().filter_map(one).collect()
+    }
+    /// The names of the parts of the keyring that are locked while others are open, such as a second database in KeePassXC. What is in them is
+    /// missing in `names` and `all`, and `locked` doesn't say so. Empty when everything is locked. Never asks the user.
+    fn unseen(&self) -> Result<Vec<String>, String> {
+        Ok(vec![])
+    }
+    /// Asks the user to unlock those parts. Fine when there are none.
+    fn unlock(&self) -> Result<(), String> {
+        Ok(())
     }
 }
 

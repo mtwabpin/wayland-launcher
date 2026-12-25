@@ -3177,6 +3177,7 @@ dependencies = [
  "launcher-shader",
  "launcher-system",
  "launcher-tools",
+ "zbus 6.6.0",
 ]
 
 [[package]]
@@ -3190,7 +3191,14 @@ dependencies = [
 name = "launcher-backup"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "flate2",
+ "jiff",
  "launcher-core",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -3221,6 +3229,7 @@ name = "launcher-core"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "jiff",
  "nucleo-matcher",
  "rusqlite",
  "rustix",
@@ -3286,13 +3295,24 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 1.2.3+spec-1.1.0",
+ "url",
 ]
 
 [[package]]
 name = "launcher-secrets"
 version = "0.1.0"
 dependencies = [
+ "aes",
+ "cbc",
+ "getrandom 0.4.3",
+ "hkdf",
  "launcher-core",
+ "num-bigint-dig",
+ "serde",
+ "sha2",
+ "zbus 6.6.0",
+ "zeroize",
+ "zruntime",
 ]
 
 [[package]]
@@ -3400,6 +3420,7 @@ dependencies = [
  "mlua",
  "roxmltree",
  "rquickjs",
+ "rusqlite",
  "seccompiler",
  "serde_json",
 ]

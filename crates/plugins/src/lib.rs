@@ -3,15 +3,22 @@
 mod api;
 mod ask;
 mod background;
+mod base;
 mod db;
 mod exec;
 mod files;
 mod hint;
 mod host;
+mod keys;
+pub mod kolahal;
+mod later;
+mod lists;
 mod manage;
 mod manifest;
+mod outside;
 mod page;
 mod permissions;
+mod pictures;
 mod places;
 mod plugins;
 #[cfg(feature = "testing")]
@@ -19,6 +26,7 @@ pub mod process;
 #[cfg(not(feature = "testing"))]
 mod process;
 mod run;
+mod saved;
 mod screen;
 mod templates;
 #[cfg(feature = "testing")]

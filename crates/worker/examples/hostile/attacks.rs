@@ -257,6 +257,22 @@ fn attack(name: &str, a: &[&str]) -> R {
             if id == num(a, 0)? { Ok("same key ring".into()) } else { Err("another key ring".into()) }
         }
 
+        // The clock. `settimeofday` gets nothing to set, so it changes nothing, whoever may call it.
+        "gettimeofday" => {
+            let mut t = libc::timeval { tv_sec: 0, tv_usec: 0 };
+            call!("gettimeofday", SYS_gettimeofday, &raw mut t, std::ptr::null::<c_void>())?;
+            Ok(t.tv_sec.to_string())
+        }
+        "clock_gettime" => {
+            let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            call!("clock_gettime", SYS_clock_gettime, libc::CLOCK_REALTIME, &raw mut t)?;
+            Ok(t.tv_sec.to_string())
+        }
+        "settimeofday" => {
+            let nothing = std::ptr::null::<c_void>();
+            call!("settimeofday", SYS_settimeofday, nothing, nothing).map(|_| String::new())
+        }
+
         "spin" => loop {
             std::hint::spin_loop();
         },

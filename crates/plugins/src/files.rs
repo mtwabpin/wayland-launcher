@@ -84,6 +84,27 @@ pub fn read(folders: &[PathBuf], path: &str) -> Result<String, String> {
     whole(file, path, LIMIT).map(text)
 }
 
+/// A file that the user has chosen for a plugin just now: its name and its text. That is all the plugin gets, once, wherever the file is.
+pub fn chosen(path: &Path) -> Result<serde_json::Value, String> {
+    let name = path.file_name().map(|n| launcher_core::entry::clean(&n.to_string_lossy())).unwrap_or_default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let own = path.to_path_buf();
+    // On a thread of its own: a disk that doesn't answer must not hold the page for ever.
+    std::thread::spawn(move || {
+        let read = || {
+            // Opening a named pipe would wait for its other end.
+            let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY).open(&own);
+            let data = whole(file.map_err(|e| format!("{}: {e}", own.display()))?, &own.display().to_string(), LIMIT)?;
+            String::from_utf8(data).map_err(|_| format!("{} isn't a text", own.display()))
+        };
+        tx.send(read())
+    });
+    let text = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|_| format!("{} can't be read: it takes too long", path.display()))??;
+    Ok(serde_json::json!({ "name": name, "text": text }))
+}
+
 fn text(data: Vec<u8>) -> String {
     String::from_utf8(data).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }

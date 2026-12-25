@@ -1,9 +1,13 @@
 //! JavaScript, with QuickJS: runs the plugin's file and calls its handlers, within limits for memory and time. What a script finds is made
 //! in prelude.js.
 use super::{Fault, check_time, request};
+use crate::base::Values;
 use rquickjs::context::EvalOptions;
 use rquickjs::{CatchResultExt, CaughtError, Coerced, Context, Ctx, Exception, Function, Persistent, Runtime};
 use serde_json::Value as Json;
+
+/// Number.MAX_SAFE_INTEGER: larger whole numbers lose their last digits.
+const SAFE: i64 = (1 << 53) - 1;
 
 pub struct Engine {
     // It must not outlive the runtime (see `Persistent`), so `drop` below takes it out and frees it first. For that it is an `Option`.
@@ -12,13 +16,13 @@ pub struct Engine {
     _runtime: Runtime,
 }
 
-fn eval<'js, T: rquickjs::FromJs<'js>>(ctx: &Ctx<'js>, source: &str, file: &str) -> rquickjs::Result<T> {
+pub fn eval<'js, T: rquickjs::FromJs<'js>>(ctx: &Ctx<'js>, source: &str, file: &str) -> rquickjs::Result<T> {
     let mut options = EvalOptions::default();
     options.filename = Some(file.into());
     ctx.eval_with_options(source, options)
 }
 
-fn fault(e: CaughtError) -> Fault {
+pub fn fault(e: CaughtError) -> Fault {
     match e {
         CaughtError::Exception(e) => {
             let (text, stack) = (e.message().unwrap_or_default(), e.stack().unwrap_or_default());
@@ -43,16 +47,22 @@ fn fault(e: CaughtError) -> Fault {
     }
 }
 
+/// A JavaScript with all limits. Whatever runs scripts starts from this, so there is one place for them.
+pub fn bare(mem: usize) -> rquickjs::Result<(Runtime, Context)> {
+    let runtime = Runtime::new()?;
+    runtime.set_memory_limit(mem);
+    runtime.set_max_stack_size(512 * 1024);
+    runtime.set_interrupt_handler(Some(Box::new(|| {
+        check_time();
+        false
+    })));
+    let context = Context::full(&runtime)?;
+    Ok((runtime, context))
+}
+
 impl Engine {
     pub fn new(mem: usize) -> rquickjs::Result<Engine> {
-        let runtime = Runtime::new()?;
-        runtime.set_memory_limit(mem);
-        runtime.set_max_stack_size(512 * 1024);
-        runtime.set_interrupt_handler(Some(Box::new(|| {
-            check_time();
-            false
-        })));
-        let context = Context::full(&runtime)?;
+        let (runtime, context) = bare(mem)?;
         let dispatch = context.with(|ctx| {
             let ask = Function::new(ctx.clone(), |ctx: Ctx, body: String| {
                 let answer = request(body.as_bytes()).map_err(|e| Exception::throw_message(&ctx, &e))?;
@@ -62,8 +72,14 @@ impl Engine {
             let feed = Function::new(ctx.clone(), |ctx: Ctx, text: String| {
                 crate::feed::parse(&text).map(|v| v.to_string()).map_err(|e| Exception::throw_message(&ctx, &e))
             })?;
+            let base = Function::new(ctx.clone(), |ctx: Ctx, what: String, sql: String, lists: String| {
+                let lists = serde_json::from_str::<Vec<Vec<Json>>>(&lists).map_err(|_| "the values must be a list".to_string());
+                let lists = lists.map(|all| all.into_iter().map(|list| Values { list, open: false }).collect::<Vec<_>>());
+                let done = lists.and_then(|l| crate::base::call(&what, &sql, &l, SAFE));
+                done.map(|v| v.to_string()).map_err(|e| Exception::throw_message(&ctx, &e))
+            })?;
             let prelude: Function = eval(&ctx, include_str!("prelude.js"), "launcher")?;
-            let dispatch: Function = prelude.call((ask, evaluate, feed, crate::names::ALL.to_vec()))?;
+            let dispatch: Function = prelude.call((ask, evaluate, feed, base, crate::names::ALL.to_vec()))?;
             rquickjs::Result::Ok(Persistent::save(&ctx, dispatch))
         })?;
         Ok(Engine { dispatch: Some(dispatch), context, _runtime: runtime })

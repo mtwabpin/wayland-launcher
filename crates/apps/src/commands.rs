@@ -1,11 +1,12 @@
 //! The commands for apps: open, web, apps, pin, unpin, hide, unhide, rename.
 use crate::{Inner, Ready, lock, url};
 use launcher_core::entry::clean;
-use launcher_core::{Block, Call, CommandInfo, Event, Output};
+use launcher_core::{Block, Call, CommandInfo, Event, Output, Source};
 use std::sync::{Arc, Weak};
 
 const LONGEST_NAME: usize = 100;
 
+/// Without the searches that the user has in the settings.
 pub fn list() -> Vec<CommandInfo> {
     [
         ("open", "<app or web address>", "Open an app, or a link in your browser"),
@@ -29,11 +30,23 @@ pub fn quoted(id: &str) -> String {
     format!("\"{}\"", id.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// For what the browser sends somewhere: a plugin could give anything away with it.
+fn only_the_user(out: &Output) -> Result<(), String> {
+    match out.source() {
+        Source::User => Ok(()),
+        _ => Err("only you can open the browser, not a plugin or a timer".into()),
+    }
+}
+
 impl Inner {
     pub fn command(self: &Arc<Self>, call: &Call, out: &Output) -> Result<(), String> {
-        if call.name == "web" {
+        let search = lock(&self.searches).get(&call.name).cloned().filter(|_| list().iter().all(|c| c.name != call.name));
+        if call.name == "web" || search.is_some() {
+            // Only Enter sends something, never a line that a plugin or a timer runs.
+            only_the_user(out)?;
             // As it was typed: quotes mean something to search engines.
-            self.search_web(&call.rest, &call.activation)?;
+            let address = search.unwrap_or_else(|| lock(&self.web).clone());
+            self.search_web(&call.name, &address, &call.rest, &call.activation)?;
             self.hide_window();
             return Ok(());
         }
@@ -44,6 +57,7 @@ impl Inner {
         let app = |hidden: bool| if text.is_empty() { Err(missing()) } else { self.named(&apps, &text, hidden) };
         match call.name.as_str() {
             "open" if text.contains("://") => {
+                only_the_user(out)?;
                 url::open(&self.env, &lock(&self.terminal).clone(), call.activation.token.as_deref(), &text)?;
                 self.hide_window();
             }

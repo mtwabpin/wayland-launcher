@@ -1,6 +1,6 @@
 id = "notes"
 name = "Notes"
-version = "1.0.0"
+version = "1.1.0"
 api = 1
 main = "main.lua"
 about = "Write things down and find them again"
@@ -12,7 +12,8 @@ about = "Keep a text, also from a pipe"
 
 [[command]]
 name = "notes"
-about = "Read and change your notes"
+usage = "[<words>]"
+about = "Read, find and change your notes"
 
 [search]
 prefix = "n"

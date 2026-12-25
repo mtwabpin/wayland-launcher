@@ -29,11 +29,11 @@ pub struct Request {
 }
 
 #[derive(Debug)]
-pub struct Answer {
+pub struct Answer<Body = String> {
     pub status: u16,
     /// Names in small letters.
     pub headers: BTreeMap<String, String>,
-    pub body: String,
+    pub body: Body,
 }
 
 #[derive(Default)]
@@ -157,6 +157,13 @@ impl Http {
 
     /// Ask one question. Blocks for `timeout` at most, redirects included. An error names the host and never the address: there may be a key in it.
     pub fn fetch(&self, rules: &[String], r: &Request) -> Result<Answer, String> {
+        let Answer { status, headers, body } = self.fetch_bytes(rules, r)?;
+        let body = String::from_utf8(body).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        Ok(Answer { status, headers, body })
+    }
+
+    /// The same for what isn't text, such as a picture.
+    pub fn fetch_bytes(&self, rules: &[String], r: &Request) -> Result<Answer<Vec<u8>>, String> {
         let end = Instant::now() + r.timeout;
         let mut url = Url::parse(&r.url).map_err(|e| format!("this isn't an address: {e}"))?;
         let mut method = r.method.to_ascii_uppercase();
@@ -197,7 +204,7 @@ impl Http {
         headers: &[(String, String)],
         body: Option<&[u8]>,
         end: Instant,
-    ) -> Result<Answer, String> {
+    ) -> Result<Answer<Vec<u8>>, String> {
         let host = url.host_str().unwrap_or_default();
         let uri: Uri = url.as_str().parse().map_err(|e| format!("{host}: {e}"))?;
         // Two readers of addresses have to agree on the host, or the check would be worth nothing.
@@ -249,8 +256,7 @@ impl Http {
         if names.get("content-encoding").is_some_and(|e| e != "identity") && !answer.body.is_empty() {
             return Err(format!("{host} sent a compressed answer, which wasn't asked for"));
         }
-        let body = String::from_utf8(answer.body).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-        Ok(Answer { status: answer.status, headers: names, body })
+        Ok(Answer { status: answer.status, headers: names, body: answer.body })
     }
 }
 

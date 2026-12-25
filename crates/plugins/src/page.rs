@@ -2,6 +2,7 @@
 use crate::api;
 use crate::background::tell_as;
 use crate::host::{Host, Plugin};
+use crate::pictures::{self, Pictures};
 use crate::process::End;
 use crate::run::{Run, Stop};
 use crate::screen::Target;
@@ -23,6 +24,9 @@ const FIELDS: usize = 50;
 /// The pictures of a page together, in bytes, and its shaders. The window gets a new copy of those with each version of the page.
 const PICTURES: usize = 16 << 20;
 const SHADERS: usize = 256 << 10;
+/// Before the id of a field with a file, only between the window and here. So a path that the user chose can't be confused with a text that a plugin
+/// has put into another field, however often it changes its page meanwhile.
+const FILE: &str = "file!";
 /// The card that shows what went wrong. No plugin can have one with this id.
 const ERROR: &str = "error!";
 
@@ -47,6 +51,9 @@ struct PageIn {
     keys: Value,
     /// Seconds between two ticks.
     every: Option<f64>,
+    /// It gets every key, for games and the like.
+    #[serde(default)]
+    screen: bool,
 }
 
 fn one() -> u8 {
@@ -84,8 +91,8 @@ struct CardIn {
     empty: String,
     #[serde(deserialize_with = "any_text")]
     unit: String,
-    #[serde(deserialize_with = "any_text")]
-    submit: String,
+    /// The text on the button, or false for none.
+    submit: Option<Value>,
     search: bool,
     sort: bool,
     head: Value,
@@ -144,12 +151,16 @@ struct FieldIn {
     label: String,
     #[serde(deserialize_with = "any_text")]
     help: String,
+    #[serde(deserialize_with = "any_text")]
+    warn: String,
     // One of these says what kind of field it is, and holds its value.
     text: Option<Value>,
     choice: Option<Value>,
     switch: Option<bool>,
     date: Option<String>,
     slider: Option<f32>,
+    /// Only true: which file it is only the user says.
+    file: Option<bool>,
     // And these belong to some kinds.
     #[serde(deserialize_with = "any_text")]
     hint: String,
@@ -200,12 +211,12 @@ fn row(v: &Value) -> Result<Row, String> {
 
 fn field(v: &Value) -> Result<Field, String> {
     let f: FieldIn = object(v)?;
-    if f.id.is_empty() {
-        return Err("a field needs an id".into());
+    if f.id.is_empty() || f.id.starts_with(FILE) {
+        return Err("a field needs an id of its own".into());
     }
-    let kinds = [f.text.is_some(), f.choice.is_some(), f.switch.is_some(), f.date.is_some(), f.slider.is_some()];
+    let kinds = [f.text.is_some(), f.choice.is_some(), f.switch.is_some(), f.date.is_some(), f.slider.is_some(), f.file == Some(true)];
     if kinds.iter().filter(|k| **k).count() != 1 {
-        return Err(format!("“{}” needs its value in one of: text, choice, switch, date, slider", clean(&f.id)));
+        return Err(format!("“{}” needs its value in one of: text, choice, switch, date, slider, or file = true", clean(&f.id)));
     }
     let keep = |t: &str| t.lines().map(clean).collect::<Vec<_>>().join("\n");
     let input = if let Some(v) = &f.text {
@@ -224,6 +235,8 @@ fn field(v: &Value) -> Result<Field, String> {
             return Err(format!("“{}” isn't a date. Write “2026-12-24”", clean(date)));
         }
         Input::Date(clean(date))
+    } else if f.file == Some(true) {
+        Input::File(String::new())
     } else {
         let (min, max) = (f.min.unwrap_or(0.0), f.max.unwrap_or(1.0));
         let step = f.step.unwrap_or((max - min) / 100.0);
@@ -235,9 +248,9 @@ fn field(v: &Value) -> Result<Field, String> {
     };
     Ok(Field {
         label: clean(if f.label.is_empty() { &f.id } else { &f.label }),
-        id: f.id,
+        id: if matches!(input, Input::File(_)) { format!("{FILE}{}", f.id) } else { f.id },
         help: clean(&f.help),
-        warn: String::new(),
+        warn: clean(&f.warn),
         input,
     })
 }
@@ -252,7 +265,7 @@ fn weight(cards: &[Card]) -> (usize, usize) {
 }
 
 /// `old`: the cards that are there, without the one that this one replaces.
-fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card]) -> Result<Card, String> {
+fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card], web: &Pictures) -> Result<Card, String> {
     let c: CardIn = object(v)?;
     let kinds = [
         ("text", c.text.is_some()),
@@ -289,11 +302,15 @@ fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card]) -> Result<Card,
             Body::Progress { value: value.clamp(0.0, 1.0), label: clean(&c.label) }
         }
         "image" => {
-            let new = plugin.held()?.picture(c.image.as_deref().unwrap_or_default())?;
-            if weight(old).0 + new.len() > PICTURES {
+            let name = c.image.as_deref().unwrap_or_default();
+            let new = if pictures::is_address(name) { web.find(name) } else { Ok(plugin.held()?.picture(name)?.into()) };
+            if new.as_ref().is_ok_and(|n| weight(old).0 + n.len() > PICTURES) {
                 return Err(format!("the pictures of a page can have {} MB together", PICTURES >> 20));
             }
-            Body::Image(Picture(new.into()))
+            match new {
+                Ok(new) => Body::Image(Picture(new)),
+                Err(why) => Body::Text(vec![Line::toned(&format!("There is no picture here: {why}"), Tone::Dim)]),
+            }
         }
         "code" => {
             let text = c.code.as_deref().unwrap_or_default();
@@ -330,7 +347,12 @@ fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card]) -> Result<Card,
         }
         "form" => {
             let fields = all(c.form.as_ref().unwrap_or(&nothing), "the form", FIELDS, field)?;
-            Body::Form { fields, submit: if c.submit.is_empty() { "Save".into() } else { clean(&c.submit) } }
+            let submit = match &c.submit {
+                Some(Value::Bool(false)) => String::new(), // No button. Enter in a field still sends it.
+                None | Some(Value::Bool(true)) => "Save".into(),
+                Some(v) => clean(&plain(v).ok_or("submit must be text, or false for no button")?),
+            };
+            Body::Form { fields, submit }
         }
         "grid" => {
             let grid = content(&c.grid)?;
@@ -364,7 +386,7 @@ fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card]) -> Result<Card,
 }
 
 /// The page, and the time between two ticks.
-fn page(v: &Value, plugin: &Plugin) -> Result<(Page, Option<Duration>), String> {
+fn page(v: &Value, plugin: &Plugin, web: &Pictures) -> Result<(Page, Option<Duration>), String> {
     let p: PageIn = object(v)?;
     let cards = list(&p.cards).unwrap_or_default();
     if cards.len() > CARDS {
@@ -372,7 +394,7 @@ fn page(v: &Value, plugin: &Plugin) -> Result<(Page, Option<Duration>), String> 
     }
     let mut new = vec![];
     for (i, v) in cards.iter().enumerate() {
-        new.push(card(v, i + 1, plugin, &new).map_err(|e| format!("card {}: {e}", i + 1))?);
+        new.push(card(v, i + 1, plugin, &new, web).map_err(|e| format!("card {}: {e}", i + 1))?);
     }
     let cards = new;
     let mut ids = BTreeSet::new();
@@ -387,7 +409,11 @@ fn page(v: &Value, plugin: &Plugin) -> Result<(Page, Option<Duration>), String> 
         Some(s) if s.is_finite() && s >= 0.03 => Some(Duration::from_secs_f64(s.min(86400.0))),
         Some(_) => return Err("every is a number of seconds, 0.03 at least".into()),
     };
+    if p.screen && !cards.iter().any(|c| matches!(c.body, Body::Grid(_))) {
+        return Err("screen = true is for a page with a grid, which then gets every key".into());
+    }
     let page = Page {
+        all_keys: p.screen,
         // The window trusts this line. The id and not the name: only one plugin has it, and nobody can write a sentence into it.
         by: format!("{} plugin: {}", if main.ends_with(".js") { "JavaScript" } else { "Lua" }, plugin.id),
         title: clean(&p.title),
@@ -454,7 +480,21 @@ impl Open {
 }
 
 /// `page.open`, `page.card` and `page.close`.
-pub fn call(run: &mut Run, name: &str, args: &[Value]) -> Result<Value, String> {
+pub fn call(run: &mut Run, name: &str, args: &[Value]) -> Result<Result<Value, String>, Stop> {
+    let nothing = Value::Null;
+    // What is wrong with a page that may not open is said before anybody goes to the web for it.
+    let cards = match name {
+        "page.open" if run.asked => args.first().and_then(|p| p.get("cards")).and_then(list).unwrap_or_default(),
+        "page.card" if run.screen.page.is_some() => std::slice::from_ref(args.get(1).unwrap_or(&nothing)),
+        _ => &[],
+    };
+    if let Err(e) = pictures::get(run, &cards[..cards.len().min(CARDS)])? {
+        return Ok(Err(format!("{name}: {e}")));
+    }
+    Ok(change(run, name, args))
+}
+
+fn change(run: &mut Run, name: &str, args: &[Value]) -> Result<Value, String> {
     let plugin = run.plugin.clone();
     let first = args.first().unwrap_or(&Value::Null);
     match name {
@@ -462,7 +502,7 @@ pub fn call(run: &mut Run, name: &str, args: &[Value]) -> Result<Value, String> 
             if !run.asked {
                 return Err("a page opens only when the user asked for it: from a command, a result or another page".into());
             }
-            let (page, every) = page(first, &plugin).map_err(|e| format!("page.open: {e}"))?;
+            let (page, every) = page(first, &plugin, &run.pictures).map_err(|e| format!("page.open: {e}"))?;
             loaded(run, &page.cards)?;
             let open = match &mut run.screen.page {
                 Some(open) => open,
@@ -491,7 +531,7 @@ pub fn call(run: &mut Run, name: &str, args: &[Value]) -> Result<Value, String> 
                 open.page.cards.iter().position(|c| c.id == id).ok_or_else(|| format!("page.card: there is no card “{}”", clean(&id)))?;
             let mut old = open.page.cards.clone();
             let column = old.remove(i).column;
-            let new = card(args.get(1).unwrap_or(&Value::Null), 0, &plugin, &old).map_err(|e| format!("page.card: {e}"))?;
+            let new = card(args.get(1).unwrap_or(&Value::Null), 0, &plugin, &old, &run.pictures).map_err(|e| format!("page.card: {e}"))?;
             let new = Card { id, column, ..new };
             let size = std::slice::from_ref(&new);
             loaded(run, size)?;
@@ -582,7 +622,19 @@ pub fn stay(mut run: Run) {
             continue;
         }
         let closed = event == Some(PageEvent::Closed);
-        let (name, args) = event.map_or(("tick", vec![]), arguments);
+        if matches!(&event, Some(PageEvent::Change { field, .. }) if field.starts_with(FILE)) {
+            continue; // The plugin gets the file when the user sends the form, and never where it is.
+        }
+        run.user = event.is_some() && !closed;
+        let (name, args) = match event.map_or(Ok(("tick", vec![])), |e| with_files(e).map(arguments)) {
+            Ok(all) => all,
+            Err(line) => {
+                if let Some(p) = run.screen.page.as_mut() {
+                    p.show(Some(&line));
+                }
+                continue;
+            }
+        };
         run.asked = !closed; // Closed means closed.
         let result = run.event("page", name, args, host.limits());
         run.screen.finish(None);
@@ -613,6 +665,20 @@ pub fn stay(mut run: Run) {
         run.note(&format!("page: {line}"));
         tell_as(&host, &plugin, "its page was open", line, run.private);
     }
+}
+
+/// The files that the user has chosen in a form, in place of their paths. The error is for the user.
+fn with_files(event: PageEvent) -> Result<PageEvent, String> {
+    let PageEvent::Submit { card, values } = event else { return Ok(event) };
+    let one = |(id, value): (String, Value)| match id.strip_prefix(FILE) {
+        None => Ok((id, value)),
+        Some(name) => {
+            let path = value.as_str().unwrap_or_default().trim();
+            let file = if path.is_empty() { Value::Null } else { crate::files::chosen(&crate::manage::home(path))? };
+            Ok((name.to_string(), file))
+        }
+    };
+    Ok(PageEvent::Submit { card, values: values.into_iter().map(one).collect::<Result<_, String>>()? })
 }
 
 /// The name of the handler, and what it gets.

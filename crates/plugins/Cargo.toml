@@ -21,6 +21,8 @@ libc.workspace = true
 toml = "=1.2.3"
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
 jiff = "=1.1.1"
+# The reader of addresses that launcher-http has: both must see the same host in them.
+url = "=2.5.9"
 
 [dev-dependencies]
 launcher-plugins = { path = ".", features = ["testing"] }
