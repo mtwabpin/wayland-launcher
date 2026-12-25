@@ -18,6 +18,7 @@ wallpapers. "Launcher" is a working title.
   it asks for
 
 - [docs/PLAN.md](docs/PLAN.md): what it will be, and the milestones
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it is built. [docs/LEARN-RUST.md](docs/LEARN-RUST.md): a path through the code for learning Rust
 - [docs/mockup/index.html](docs/mockup/index.html): the look, as an interactive page. Open it in a browser
 - `crates/`: the launcher. `spikes/`: prototypes from before, which showed that the risky parts work ([results](docs/MILESTONE-0.md))
 
