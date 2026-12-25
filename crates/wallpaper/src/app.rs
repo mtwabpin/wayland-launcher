@@ -36,8 +36,6 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1::ZwlrLa
 const SLOW: f64 = 15.0;
 /// The reason for standing still that the user gives.
 pub const USER: &str = "user";
-/// How long a shader has to run before it counts as harmless.
-const PROVEN: Ns = 2000 * MS;
 
 /// A monitor stays empty this long at the start, before it gets one of our wallpapers in place of one that isn't ready.
 const SOON: Ns = 1000 * MS;
@@ -109,8 +107,8 @@ pub struct App {
     pub idle: bool,
     watcher: Option<OwnedFd>,
     watched: BTreeSet<PathBuf>,
-    /// When the shaders in `saved.trying` were first shown.
-    trying_since: Option<Ns>,
+    /// Since when all shaders are ready and on: what `saved.trying` calls running well.
+    good_since: Option<Ns>,
     error: Option<String>,
     quit: bool,
 }
@@ -174,7 +172,7 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
         idle: false,
         watcher: inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK).ok(),
         watched: BTreeSet::new(),
-        trying_since: None,
+        good_since: None,
         error: None,
         quit: false,
         timing: VecDeque::new(),
@@ -231,10 +229,7 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
             match read.read() {
                 Ok(_) => {}
                 Err(wayland_client::backend::WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(e) => {
-                    app.end();
-                    return Err(format!("Lost the compositor: {e}"));
-                }
+                Err(e) => return Err(format!("Lost the compositor: {e}")),
             }
         } else {
             drop(read);
@@ -317,7 +312,7 @@ impl App {
                 continue;
             };
             let key = Key::from(&choice);
-            if self.saved.trying.get(&choice.shader).is_some_and(|n| *n >= 2) && !self.broken.contains_key(&key) {
+            if self.saved.trying.refuses(&choice.shader) && !self.broken.contains_key(&key) {
                 let e = format!("“{}” took the wallpaper down twice, so it stays off. Choose it again for another try", choice.shader);
                 self.fail(key.clone(), e);
             }
@@ -391,9 +386,10 @@ impl App {
         let pixels = |s: &Screen| (s.mode.0.max(64) as u32, s.mode.1.max(64) as u32);
         let size = self.screens.iter().map(pixels).max_by_key(|s| s.0 as u64 * s.1 as u64).unwrap_or((1920, 1080));
         // If this shader takes the process or the graphics card down, the next start knows.
-        *self.saved.trying.entry(key.shader.clone()).or_default() += 1;
-        self.trying_since = None;
-        self.save();
+        if self.saved.trying.count(&key.shader) {
+            self.save();
+        }
+        self.good_since = None;
         self.compiler.ask(Job { id: self.next_id, key: key.clone(), params: params.clone(), look: self.look.clone(), size });
         self.pending.push(Pending { id: self.next_id, key, reply, choice, since: now() });
     }
@@ -423,8 +419,11 @@ impl App {
             }
             Err(e) => {
                 say!("{e}");
-                self.saved.trying.remove(&key.shader);
-                self.save();
+                // The same shader may be at work with another photo, and that one hasn't shown yet what it does.
+                let same = |k: &Key| k.shader == key.shader;
+                if !self.pending.iter().any(|p| same(&p.key)) && !self.ready.keys().any(same) && self.saved.trying.answered(&key.shader) {
+                    self.save();
+                }
                 answer = failed(&e);
                 // What is on the monitors stays there. Only at the start there is nothing yet.
                 if choice.is_none() && !self.ready.contains_key(&key) {
@@ -533,7 +532,7 @@ impl App {
                     done("")
                 } else {
                     // The user wants to see it, whatever happened before.
-                    self.saved.trying.remove(&key.shader);
+                    self.saved.trying.afresh(&key.shader);
                     self.compile(key, &choice.params.clone(), Some(ask.reply), Some((output, choice)));
                     return;
                 }
@@ -694,16 +693,18 @@ impl App {
             }
         }
         // The first good seconds of a new shader are over.
-        if !self.saved.trying.is_empty() && self.pending.is_empty() {
+        if self.pending.is_empty() {
             let drawn = self.screens.iter().any(|s| s.view.as_ref().is_some_and(|v| v.seq() > 0));
-            let since = *self.trying_since.get_or_insert_with(now);
-            if drawn && now() - since > PROVEN {
-                self.saved.trying.retain(|_, n| *n >= 2);
-                if self.saved.trying.is_empty() {
-                    self.save();
-                }
-            } else {
-                soon(since + PROVEN + MS);
+            let since = *self.good_since.get_or_insert_with(now);
+            let scenes = || self.screens.iter().filter_map(|s| s.view.as_ref()?.scene.as_ref());
+            // Not one that `stand_in` is there for.
+            let on = |shader: &str| scenes().any(|s| s.key.shader == shader && !Rc::ptr_eq(&s.compiled, &self.stand_in));
+            let forgotten = drawn && self.saved.trying.ran(Duration::from_nanos((now() - since) as u64), on);
+            if let Some(time) = self.saved.trying.next(on) {
+                soon(since + time.as_nanos() as Ns + MS);
+            }
+            if forgotten {
+                self.save();
             }
         }
         Ok(soonest)
@@ -745,11 +746,8 @@ impl App {
             return result;
         }
         say!("The graphics card was reset, starting again");
-        for s in &self.screens {
-            if let Some(scene) = s.view.as_ref().and_then(|v| v.scene.as_ref()).filter(|s| !s.compiled.source.builtin) {
-                *self.saved.trying.entry(scene.key.shader.clone()).or_default() += 1;
-            }
-        }
+        let scenes = self.screens.iter().filter_map(|s| s.view.as_ref()?.scene.as_ref());
+        self.saved.trying.reset(scenes.filter(|s| !s.compiled.source.builtin).map(|s| s.key.shader.as_str()).collect());
         self.save();
         std::thread::sleep(Duration::from_secs(1));
         use std::os::unix::process::CommandExt;
@@ -771,10 +769,9 @@ impl App {
         }
     }
 
-    /// A clean end: whatever is on now did no harm.
+    /// A clean end is a signal or `quit`, and nothing else.
     fn end(&mut self) {
-        if !self.saved.trying.is_empty() {
-            self.saved.trying.retain(|_, n| *n >= 2);
+        if self.saved.trying.end() {
             self.save();
         }
     }

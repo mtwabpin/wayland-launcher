@@ -6,7 +6,7 @@ here=$(dirname "$(readlink -f "$0")") root=$(readlink -f "$here/../../..")
 bin=${BIN:-${CARGO_TARGET_DIR:-$root/target}/debug} wall=$bin/launcher-wallpaper
 if [[ -z ${INSIDE:-} ]]; then
   [[ -x $wall && -x $bin/examples/testwin ]] || { echo "build it first, see above"; exit 1; }
-  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore heavy change pointer provider page})
+  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes heavy change pointer provider page})
   tmp=$(mktemp -d) bad=0
   export BIN=$bin INSIDE=1 root here
   printf '%s\n' "${sections[@]}" | xargs -P "${AT_ONCE:-3}" -I{} bash -c '"$root/tools/nested" -t 60 -c "$here/nested.toml" -- "$here/nested.sh" {} > "'"$tmp"'/{}" 2>&1; echo $? > "'"$tmp"'/{}.code"'
@@ -91,7 +91,7 @@ mkdir -p "$(dirname "$state")"
 slow() { { cat "$root/crates/shader/shaders/earth.frag"; echo "float unused() { return $1.0; }"; } > "$shaders/mine.frag"; echo '{"all":{"shader":"mine"}}' > "$state"; }
 both='.screens|map("\(.output) \(.shader) instead: \(.instead)")|join(", ")'
 slow 1; start; umbriel output-create VIRT-1 1280x720@60
-until_is "one more while it compiles: ours on both" '[.screens[].instead]==[true,true]' "$both"; check "it is compiled once" "$(jq .trying.mine "$state") == 1" "$(jq -c .trying "$state")"
+until_is "one more while it compiles: ours on both" '[.screens[].instead]==[true,true]' "$both"; check "it counts once" "$(jq .trying.mine "$state") == 1" "$(jq -c .trying "$state")"
 until_is "then their own on both" '[.screens[]|[.shader,.instead]]==[["mine",false],["mine",false]] and .error==null' "$both"; sleep 0.7; picture own VIRT-1
 check "a picture on the new one" "$(magick "$HOME/own.png" -format '%k' info:) > 50" "$(magick "$HOME/own.png" -format '%k' info:) colours"; stop
 slow 2; start; until_is "ours on both again" '[.screens[].instead]==[true,true]' "$both"; umbriel output-destroy VIRT-1
@@ -183,6 +183,21 @@ launcher; sleep 1; echo open >&3; sleep 1; l=$(say log); check "the launcher say
 cp "$root/crates/shader/shaders/earth.frag" "$shaders/mine.frag"; echo '{"all":{"shader":"mine"}}' > "$state"
 start; until_is "a slow one: ours meanwhile" '.screens[0].instead and .error==null' '.screens[0]|[.shader,.instead]'; until_is "then their own" '.screens[0].instead==false' '.screens[0]|[.shader,.instead]'; stop
 echo '{"all"' > "$state"; start; yes "a broken file is no reason to fail" '.screens|length==1' '.screens|length'; stop ;;
+
+crashes)
+echo "== which wallpapers stay off after a crash"
+crash() { kill -9 $pid; wait $pid 2> /dev/null; }
+is_on='([.screens[].instead]|any|not) and .error==null' what='[.screens[].shader,.error]|tojson'
+trying() { check "$1" "$(jq "if .trying==$2 then 1 else 0 end" "$state")" "$(jq -c .trying "$state")"; }
+start; "$wall" power --idle 0 --max-fps 30; "$wall" set light; crash; trying "a crash in the first two seconds is counted" '{"light":1}'
+start; sleep 3; trying "a second start" '{"light":2}'; stop; trying "with a clean end: forgotten" '{}'; start; sleep 0.5; yes "so it is still on" "$is_on" "$what"
+crash; start; sleep 0.5; crash; start; sleep 0.5; yes "two crashes in a row: off" '.screens[0].instead and (.error|test("twice"))' "$what"
+stop; start; sleep 0.5; yes "a clean end doesn't change that" '.screens[0].instead' "$what"; "$wall" set light; sleep 0.5; yes "but the user can" "$is_on" "$what"
+magick -size 300x200 xc:orange "$HOME/a.png"; magick -size 300x200 xc:navy "$HOME/b.png"; umbriel output-create VIRT-1 1280x720@60; sleep 0.5
+"$wall" set rain --output $out --photo "$HOME/a.png"; "$wall" set rain --output VIRT-1 --photo "$HOME/b.png"; sleep 2.5
+for n in 1 2; do stop; start; sleep 2.5; yes "one shader, two photos, two monitors: start $n" "([.screens[].shader]==[\"rain\",\"rain\"]) and $is_on" "$what"; done
+f=$shaders/mine.frag; new() { printf 'void mainImage(out vec4 c, in vec2 p) { c = vec4(0, %s, 0, 1); }\n' "$1" > "$f"; }; new 0.1; "$wall" set mine
+for n in 2 3 4; do sleep 0.3; new 0.$n; done; sleep 0.5; umbriel output-destroy VIRT-1; sleep 2.5; yes "saved three times in a second" "$is_on" "$what"; stop; start; sleep 0.5; yes "and after a restart" "$is_on" "$what"; stop ;;
 
 heavy)
 echo "== a shader that is too much"
