@@ -1,7 +1,7 @@
 //! What is below an empty prompt: the most used apps, then the log.
 use crate::icons::Room;
 use crate::log::{Part, Row};
-use crate::look::{Look, MONO, icon};
+use crate::look::{Look, icon, mono, px, zoom};
 use crate::panel::{Panel, author};
 use gpui_kit::{prelude::*, *};
 use launcher_core::{Block, EntryId, Item, Line, State, Tone};
@@ -13,7 +13,7 @@ const MAX_LINE: usize = 20_000;
 impl Panel {
     pub fn home(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // Rows with a width of their own: the list also measures them without one, and wrapped text would count as one line.
-        let width = self.width() - px(2.);
+        let width = self.width() - gpui_kit::px(2.);
         let rows = cx.processor(move |this: &mut Self, row, window, cx| div().w(width).child(this.row(row, window, cx)).into_any_element());
         let me = cx.weak_entity();
         let after = canvas(
@@ -117,7 +117,7 @@ impl Panel {
             .py(px(4.))
             .rounded(px(10.))
             .when(chosen, |l| l.bg(look.surface))
-            .font_family(MONO)
+            .font_family(mono())
             .text_size(px(14.))
             .line_height(px(21.))
             .text_color(look.dim)
@@ -156,11 +156,11 @@ impl Panel {
         let e = &self.log.entries[at];
         let block = &e.blocks[part.block];
         let row = div().px(px(18.)).pl(px(36.)).when(part.last, |r| r.pb(px(12.)));
-        let mono = |r: Div| r.font_family(MONO).text_size(px(14.)).line_height(px(21.));
+        let code = |r: Div| r.font_family(mono()).text_size(px(14.)).line_height(px(21.));
         let row = match block {
             Block::Text(lines) => row.child(text(&lines[part.at], look)),
-            Block::Output(lines) => mono(row).child(text(&lines[part.at], look)),
-            Block::Big(big) => row.child(div().font_family(MONO).text_size(px(26.)).line_height(relative(1.2)).child(big.clone())),
+            Block::Output(lines) => code(row).child(text(&lines[part.at], look)),
+            Block::Big(big) => row.child(div().font_family(mono()).text_size(px(26.)).line_height(relative(1.2)).child(big.clone())),
             Block::Progress { value, label } => row.child(label.clone()).child(
                 div().mt(px(6.)).mb(px(4.)).h(px(8.)).max_w(px(360.)).rounded(px(4.)).bg(look.surface).child(
                     div().h_full().w(relative(if value.is_finite() { value.clamp(0., 1.) } else { 0. })).rounded(px(4.)).bg(look.accent),
@@ -208,9 +208,9 @@ impl Panel {
             }
             Block::Image(path) => {
                 let scale = window.scale_factor();
-                let image = self.icons.get(path, Room::Within((460. * scale) as u32, (320. * scale) as u32));
+                let image = self.icons.get(path, Room::Within((460. * zoom() * scale) as u32, (320. * zoom() * scale) as u32));
                 row.children(image.ready().map(|image| {
-                    let size = image.size(0).map(|v| px(v.0 as f32 / scale));
+                    let size = image.size(0).map(|v| gpui_kit::px(v.0 as f32 / scale));
                     img(image).w(size.width).h(size.height).rounded(px(10.)).my(px(4.))
                 }))
             }

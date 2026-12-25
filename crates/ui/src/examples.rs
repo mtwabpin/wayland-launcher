@@ -1,6 +1,6 @@
 //! What an empty log shows instead: a few lines to begin with. A click or Enter puts one into the prompt, where its results say what it does.
 use crate::log::Log;
-use crate::look::{Look, MONO};
+use crate::look::{Look, mono, px};
 use crate::panel::Panel;
 use gpui_kit::{prelude::*, *};
 use launcher_core::{CommandInfo, Item};
@@ -67,8 +67,8 @@ impl Panel {
                 .cursor_pointer()
                 .when(self.example == Some(i), |l| l.bg(look.surface))
                 .when(self.pointing(), |l| l.hover(|l| l.bg(look.hover)))
-                .child(div().font_family(MONO).text_size(px(14.)).text_color(look.accent).child("›"))
-                .child(div().flex_none().w(px(170.)).truncate().font_family(MONO).text_size(px(14.)).child(text))
+                .child(div().font_family(mono()).text_size(px(14.)).text_color(look.accent).child("›"))
+                .child(div().flex_none().w(px(170.)).truncate().font_family(mono()).text_size(px(14.)).child(text))
                 .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(look.dim).child(what))
                 .on_click(cx.listener(move |this, _, window, cx| this.take_example(&own, window, cx)))
         };

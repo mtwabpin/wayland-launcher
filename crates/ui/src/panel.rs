@@ -6,7 +6,7 @@ mod key;
 use crate::icons::{APPS, Icons};
 use crate::keys::{Found, Keys};
 use crate::log::Log;
-use crate::look::{MONO, SANS};
+use crate::look::{self, mono, sans, zoom};
 use crate::menu::Menu;
 use crate::status::Statuses;
 use crate::wanted::Wanted;
@@ -14,6 +14,7 @@ use crate::wayland::{Shape, Wayland};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::{prelude::*, *};
+use launcher_core::config::Config;
 use launcher_core::{Action, Activation, Choice, Engine, EntryId, Event, Item, Kind, NAME, Source};
 use std::{
     cell::RefCell,
@@ -170,6 +171,25 @@ fn hide(panel: &Entity<Panel>, turn: u32, cx: &mut App) {
     }
 }
 
+/// The most that the panel can fill: what the mockup has, but no more than fits on the smallest monitor, because the compositor decides where
+/// the window goes.
+fn room(keys: Option<&Keys>, cx: &App) -> Size<Pixels> {
+    let mut screens: Vec<_> = keys.iter().flat_map(|k| k.screens()).map(|(w, h)| size(px(w as f32), px(h as f32))).collect();
+    if screens.is_empty() {
+        // Too small when the scale isn't a whole number, because GPUI rounds it up.
+        screens = cx.displays().iter().map(|d| d.bounds().size).filter(|s| s.height > px(0.)).collect();
+    }
+    let fit = |most: f32, side: fn(&Size<Pixels>) -> Pixels| {
+        let least = screens.iter().map(|s| f32::from(side(s)) - 2. * MARGIN).fold(most * zoom(), f32::min);
+        px(least.max(200.).floor())
+    };
+    size(fit(WIDTH, |s| s.width), fit(HEIGHT, |s| s.height))
+}
+
+fn with_edge(panel: Size<Pixels>) -> Size<Pixels> {
+    panel.map(|side| side + look::px(2. * EDGE))
+}
+
 /// Opens the window, or puts the text into the one that is there.
 pub fn show(panel: &Entity<Panel>, turn: u32, text: Option<String>, cx: &mut App) {
     hide(panel, turn, cx); // It would lie below the new surface of `keys`.
@@ -194,22 +214,9 @@ pub fn show(panel: &Entity<Panel>, turn: u32, text: Option<String>, cx: &mut App
     if opening {
         return;
     }
-    // On the smallest monitor, because the compositor decides where the window goes.
-    let mut screens: Vec<_> = panel.read(cx).keys.iter().flat_map(|k| k.screens()).map(|(w, h)| size(px(w as f32), px(h as f32))).collect();
-    if screens.is_empty() {
-        // Too small when the scale isn't a whole number, because GPUI rounds it up.
-        screens = cx.displays().iter().map(|d| d.bounds().size).filter(|s| s.height > px(0.)).collect();
-    }
-    let fit = |most: f32, side: fn(&Size<Pixels>) -> Pixels| {
-        let least = screens.iter().map(|s| f32::from(side(s)) - 2. * MARGIN).fold(most, f32::min);
-        px(least.max(200.).floor())
-    };
-    let panel_size = size(fit(WIDTH, |s| s.width), fit(HEIGHT, |s| s.height));
+    let panel_size = room(panel.read(cx).keys.as_ref(), cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds {
-            origin: point(px(0.), px(0.)),
-            size: size(panel_size.width + px(2. * EDGE), panel_size.height + px(2. * EDGE)),
-        })),
+        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: with_edge(panel_size) })),
         titlebar: None,
         is_resizable: false,
         inactive_frame_interval: None,
@@ -263,7 +270,7 @@ pub fn warm_up(keys: Option<Keys>, cx: &mut App) {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let text = |font, weight| div().font_family(font).font_weight(weight).child("App ›");
             let weights = [FontWeight::NORMAL, FontWeight::MEDIUM, FontWeight::SEMIBOLD];
-            div().size_full().opacity(0.).children(weights.map(|w| text(SANS, w))).children(weights.map(|w| text(MONO, w)))
+            div().size_full().opacity(0.).children(weights.map(|w| text(sans(), w))).children(weights.map(|w| text(mono(), w)))
         }
     }
     let options = WindowOptions {
@@ -364,7 +371,7 @@ impl Panel {
         if self.wayland.is_none() {
             self.wayland = Wayland::new(window);
         }
-        window.set_rem_size(px(16.));
+        window.set_rem_size(look::px(16.));
         let shape = self.wayland.as_ref().and_then(|w| Shape::new(w, window)).map(|s| Rc::new(RefCell::new(s)));
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("App, command or sum"));
         input.update(cx, |input, cx| input.focus(window, cx));
@@ -537,10 +544,24 @@ impl Panel {
             Event::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Event::Page(_) | Event::Card { .. } | Event::ClosePage { .. } => self.page_changed(event, window, cx),
             Event::Status(all) => self.status.set(all),
-            Event::Config(config) => crate::look::apply(&config, cx),
+            Event::Config(config) => self.restyle(&config, window, cx),
             _ => return, // The others don't get here: `event` above or main.rs has dealt with them.
         }
         cx.notify();
+    }
+
+    /// New settings. Other letters also need another window, and the rows of the log have another height.
+    fn restyle(&mut self, config: &Config, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if !look::apply(config, cx) {
+            return;
+        }
+        self.log.list.remeasure();
+        let most = room(self.keys.as_ref(), cx);
+        if let (Some(open), Some(window)) = (&mut self.window, window) {
+            open.size = most;
+            window.set_rem_size(look::px(16.));
+            window.resize(with_edge(most));
+        }
     }
 
     // ---------- the prompt ----------

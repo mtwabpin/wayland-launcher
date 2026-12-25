@@ -3,7 +3,7 @@ use super::graphic::short;
 use super::state::{Did, State, Stop};
 use super::view::{name, reveal, ring, soft};
 use super::{Field, Open};
-use crate::look::{Look, MONO};
+use crate::look::{Look, mono, px};
 use crate::panel::Panel;
 use gpui_kit::component::input::{Input as TextInput, Textarea};
 use gpui_kit::{prelude::*, *};
@@ -101,7 +101,7 @@ impl Panel {
                 let track = track.child(bar().w(relative(part)).bg(look.accent)).child(knob);
                 let track = track.child(self.page_pointer(stop, move |s, x| s.slide(c, f, x), cx));
                 let head = div().flex().justify_between().child(field.label.clone());
-                let head = head.child(div().font_family(MONO).text_color(look.dim).child(short(value)));
+                let head = head.child(div().font_family(mono()).text_color(look.dim).child(short(value)));
                 let track = div().relative().mt(px(5.)).child(track).children(ring(open, stop, 8., &look));
                 return div().text_size(px(14.)).child(head).child(track).children(about()).into_any_element();
             }

@@ -195,6 +195,15 @@ impl Provider for Sample {
                     engine.status("sample", id, (i < shown).then(|| (Line::plain(text), action)));
                 }
             }
+            // Other letters: "$ letters 1.5", "$ letters 1 FreeSerif".
+            line if line.starts_with("$ letters ") => {
+                let mut words = line.splitn(4, ' ').skip(2);
+                let size = words.next().and_then(|w| w.parse().ok()).unwrap_or(1.);
+                let name = words.next().unwrap_or_default().to_string();
+                let engine = self.1.get().and_then(Weak::upgrade).ok_or("too late")?;
+                let font = launcher_core::config::Font { size, sans: name.clone(), mono: name };
+                engine.set_config(Config { font, ..(*engine.config()).clone() });
+            }
             "$ wait" => {
                 let (tx, rx) = std::sync::mpsc::channel();
                 out.on_stop(move || {

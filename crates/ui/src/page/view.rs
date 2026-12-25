@@ -2,7 +2,7 @@
 use super::Open;
 use super::state::{Did, LONG, PERMISSIONS, State, Stop};
 use crate::home::text;
-use crate::look::{Look, MONO, icon};
+use crate::look::{Look, icon, mono, px, zoom};
 use crate::panel::{Panel, hints};
 use gpui_kit::{prelude::*, *};
 use launcher_core::Tone;
@@ -20,7 +20,7 @@ const NARROW: f32 = 640.;
 impl Panel {
     /// Everything inside the panel while a page is open.
     pub fn page_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (look, wide) = (Look::of(cx), f32::from(self.room().width) - 38.);
+        let (look, wide) = (Look::of(cx), f32::from(self.room().width) / zoom() - 38.);
         let Some(open) = &mut self.page else { return div().into_any_element() };
         open.state.seen();
         let two = open.state.page.columns == 2 && wide >= NARROW;
@@ -154,7 +154,7 @@ impl Panel {
             Body::Stat { value, label, tone } => div()
                 .child(
                     div()
-                        .font_family(MONO)
+                        .font_family(mono())
                         .text_size(px(40.))
                         .line_height(relative(1.15))
                         .text_color(look.tone(*tone))
@@ -177,7 +177,7 @@ impl Panel {
                 let lines = text.replace('\t', "  ");
                 let lines = lines.lines().map(|l| div().child(if l.is_empty() { " ".to_string() } else { l.to_string() }));
                 let code =
-                    div().id(("code", c)).p(px(14.)).rounded(px(10.)).bg(bg).overflow_x_scroll().whitespace_nowrap().font_family(MONO);
+                    div().id(("code", c)).p(px(14.)).rounded(px(10.)).bg(bg).overflow_x_scroll().whitespace_nowrap().font_family(mono());
                 let code = code.text_size(px(14.)).line_height(relative(1.55)).children(lines);
                 let language = (!language.is_empty()).then(|| dim(language.clone()).mt(px(4.)).text_size(px(13.)));
                 div().child(code).children(language).into_any_element()
@@ -387,7 +387,7 @@ fn long(open: &Open, c: usize, list: UniformList, rows: usize, height: f32, look
 
 /// Over something that scrolls: a bar at its side, and a soft edge where it goes on.
 fn more(scroll: ScrollHandle, look: &Look) -> impl IntoElement + use<> {
-    const EDGE: Pixels = px(12.);
+    let deep = px(12.);
     // A shadow, because the colour of the glass isn't known.
     let (dark, bar) = (black().opacity(0.3), look.fg.opacity(0.3));
     let paint = move |area: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
@@ -397,13 +397,13 @@ fn more(scroll: ScrollHandle, look: &Look) -> impl IntoElement + use<> {
         }
         let edge = |top: Pixels, angle: f32| {
             let soft = linear_gradient(angle, linear_color_stop(dark.opacity(0.), 0.), linear_color_stop(dark, 1.));
-            fill(Bounds::new(point(area.left(), top), size(area.size.width, EDGE)), soft)
+            fill(Bounds::new(point(area.left(), top), size(area.size.width, deep)), soft)
         };
         if above > px(1.) {
             window.paint_quad(edge(area.top(), 0.));
         }
         if hidden - above > px(1.) {
-            window.paint_quad(edge(area.bottom() - EDGE, 180.));
+            window.paint_quad(edge(area.bottom() - deep, 180.));
         }
         let part = |v: Pixels| area.size.height * (v / (area.size.height + hidden));
         let place = Bounds::new(point(area.right() - px(6.), area.top() + part(above)), size(px(3.), part(area.size.height)));
@@ -430,7 +430,7 @@ fn line(state: &State, key: &str, what: &str, look: &Look) -> Div {
     let by = div().flex_1().min_w_0().truncate().text_color(look.dim).child(state.page.by.clone());
     let what = div().flex_none().text_color(look.dim).child(what.to_string());
     let line = div().flex().flex_none().items_baseline().gap(px(10.)).px(px(18.)).py(px(8.)).border_t_1().border_color(look.line);
-    let key = div().flex_none().font_family(MONO).font_weight(FontWeight::MEDIUM).child(key.to_string());
+    let key = div().flex_none().font_family(mono()).font_weight(FontWeight::MEDIUM).child(key.to_string());
     line.text_size(px(14.)).child(title).child(by).child(key).child(what)
 }
 

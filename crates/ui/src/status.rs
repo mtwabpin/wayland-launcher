@@ -1,6 +1,6 @@
 //! Lines above the log that stay until whoever sent them takes them back: "Backup is running", "2 updates". Only an empty prompt shows them.
 use crate::home;
-use crate::look::{Look, MONO};
+use crate::look::{Look, mono, px};
 use crate::panel::Panel;
 use gpui_kit::{prelude::*, *};
 use launcher_core::{Action, Icon, Item, Kind, Status};
@@ -106,7 +106,7 @@ impl Panel {
             let (provider, id) = (status.provider.clone(), status.id.clone());
             let line = quiet(&format!("status {provider} {id}"), look)
                 .child(div().flex_1().min_w_0().truncate().child(home::text(&status.line, look)))
-                .child(div().flex_none().font_family(MONO).text_size(px(13.)).child(status.id.clone()));
+                .child(div().flex_none().font_family(mono()).text_size(px(13.)).child(status.id.clone()));
             if status.action.is_none() {
                 return line;
             }
