@@ -32,10 +32,6 @@ pub trait Group: Send + Sync + 'static {
     fn closed(&self) {}
     /// Name, usage, and what it is for.
     fn commands(&self) -> &[(&str, &str, &str)];
-    /// Whether it runs this command. The first group that says yes does, so one can take a part of what another one offers.
-    fn wants(&self, call: &Call) -> bool {
-        self.commands().iter().any(|c| c.0 == call.name)
-    }
     fn run(&self, call: &Call, out: &Output) -> Result<(), String>;
 }
 
@@ -118,7 +114,7 @@ impl Provider for Controls {
         self.0.iter().for_each(|g| g.closed());
     }
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
-        let mine = |g: &dyn Group| if call.name.is_empty() { g.accepts(&call.line) } else { g.wants(call) };
+        let mine = |g: &dyn Group| if call.name.is_empty() { g.accepts(&call.line) } else { g.commands().iter().any(|c| c.0 == call.name) };
         let group = self.0.iter().map(|g| &**g).find(|g| mine(*g));
         group.ok_or_else(|| format!("“{}” isn't a command for the desktop", call.name))?.run(call, out)
     }
