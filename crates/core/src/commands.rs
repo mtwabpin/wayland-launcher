@@ -215,6 +215,8 @@ impl Provider for Commands {
             let written = value.to_string();
             own.set(&*own.engine()?, name, value, &written, false)
         });
+        let own = self.0.clone();
+        e.on_restored(move || own.restored());
         let (own, asked) = (self.0.clone(), self.0.clone());
         let changed = move || own.engine().map(|e| own.apply(&e, false)).is_ok();
         if let Err(e) = watch::folders("settings", move || asked.settings.watched(), changed) {

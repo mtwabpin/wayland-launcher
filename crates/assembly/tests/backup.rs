@@ -96,6 +96,7 @@ fn launcher(step: &str) {
         let (asked, said) = l.agree(&format!("backup restore {file}"));
         println!("{asked}{said}\nafter: {}\nplugin: {}", l.shown(), l.run("plugin info hello").replace('\n', " "));
         println!("log: {:?}", l.engine.log(None, 50).iter().map(|e| e.input.clone()).collect::<Vec<_>>());
+        println!("just undo: {}", l.run("undo"));
         let (asked, said) = l.agree("backup undo");
         println!("{asked}{said}\nundone: {}", l.shown());
     }
@@ -179,6 +180,7 @@ fn to_another_computer() {
         "[ ] core/aliases",
         "after: theme mine, aliases [\"ll\"], results 9, clipboard false",
         "\"alias ll = $ ls -l\"",
+        "just undo: The last change was a backup that was restored. “backup undo” takes it back",
         "undone: theme gruvbox, aliases [\"old\"]",
     ] {
         assert!(said.contains(part), "“{part}” is missing: {said}");

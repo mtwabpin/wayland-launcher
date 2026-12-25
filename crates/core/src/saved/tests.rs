@@ -275,6 +275,10 @@ fn the_log_comes_back_in_one_step() {
     }
     w.run("config three");
     while w.events.try_recv().is_ok() {}
+    // The log has a thread of its own, which still has much to write in this moment.
+    for n in 0..300 {
+        w.engine.finish(&w.engine.entry(&format!("config {n}"), Source::User), Ok(()));
+    }
     let said = w.restore(&["log", "history"]).unwrap();
     assert!(said.contains("2 entries of the log"), "{said}");
     let now = lines(&w);
@@ -328,6 +332,52 @@ fn keys_in_web_addresses() {
     assert!(!has_key(&"://".repeat(1 << 20)));
 }
 
+/// “undo” is for what the user changed since. Whichever part of the backup came back, it doesn't go behind that.
+#[test]
+fn undo_stops_at_a_restore() {
+    let w = World::new("");
+    let undo = || {
+        w.run("undo");
+        match &w.engine.log(None, 1)[0].state {
+            State::Failed(why) => Err(why.clone()),
+            _ => Ok(()),
+        }
+    };
+    w.engine.set_setting("results", 9, By::Page).unwrap();
+    w.commands.save(&w.folder()).unwrap();
+    w.engine.set_setting("results", 5, By::Page).unwrap();
+    let results = || w.engine.config().results;
+    let restore = |part: &str, piece: &str| {
+        let done = w.engine.restore(|id| (id == part).then(|| (w.folder(), vec![piece.to_string()])));
+        done.into_iter().all(|(_, result)| result.is_ok())
+    };
+    // Nothing came back, so nothing is different.
+    w.engine.restore(|_| None);
+    undo().unwrap();
+    assert_eq!(results(), 9);
+    w.engine.set_setting("results", 5, By::Page).unwrap();
+
+    assert!(restore(ID, "settings"));
+    assert_eq!(results(), 9);
+    assert!(undo().unwrap_err().contains("“backup undo” takes it back"));
+    assert_eq!(results(), 9);
+    // What the user changes after it can be taken back, also when there is more of it than “undo” remembers.
+    for n in 0..150 {
+        w.engine.set_setting("results", 5 + n % 2, By::Page).unwrap();
+    }
+    assert_eq!((0..200).take_while(|_| undo().is_ok()).count(), 99);
+    assert!(undo().unwrap_err().contains("“backup undo”"));
+}
+
+/// An error isn't as long as the file.
+#[test]
+fn errors_are_short() {
+    let e = serde_json::from_str::<u8>(&format!("\"{}\u{202e}\"", "x".repeat(10_000))).unwrap_err();
+    let text = short(&e);
+    assert!(text.len() < 310 && text.starts_with("invalid type: string") && text.ends_with('…'), "{text}");
+    assert_eq!(short(&"a\u{202e}b"), "ab");
+}
+
 /// An older launcher may have kept one, and a stranger's file can have one.
 #[test]
 fn keys_for_codes_stay_out_of_the_log_both_ways() {
@@ -365,10 +415,13 @@ fn an_entry_that_came_back_is_found() {
     let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
     let entry = |i: i64| {
         let input = if i % 2 == 0 { format!("parcel {i}") } else { format!("other {i}") };
-        let e = Entry { id: 1, at: now - (9 - i) * day, input, source: Source::User, state: State::Done, blocks: vec![] };
+        let source = if i == 5 { Source::Plugin { id: "feeds".into(), why: String::new() } } else { Source::User };
+        let e = Entry { id: 1, at: now - (9 - i) * day, input, source, state: State::Done, blocks: vec![] };
         format!("{}\n", serde_json::to_string(&e).unwrap())
     };
     w.foreign("log.jsonl", &(0..10).map(entry).collect::<String>());
+    // Somebody has searched before, so the names of all who have written something are known.
+    w.engine.filter("/@feeds").unwrap();
     w.restore(&["log"]).unwrap();
     w.run("alias parcel = calc 1");
     let find = |text: &str, limit| {
@@ -391,6 +444,7 @@ fn an_entry_that_came_back_is_found() {
         );
         assert_eq!(find("/@yesterday", limit), ["parcel 8"], "{limit}");
         assert_eq!(find("/parcel 2", limit), ["parcel 2"], "{limit}");
+        assert_eq!(find("/@feeds", limit), ["other 5"], "{limit}");
     }
 }
 
