@@ -18,13 +18,9 @@
       runtimeLibs = with pkgs; [ wayland libxkbcommon libglvnd vulkan-loader libgbm fontconfig freetype ];
 
       launcher = pkgs.callPackage ./nix/package.nix { inherit name newerRust runtimeLibs; };
-
-      # The prototypes of milestone 0. Each owns its folder: Cargo.toml, Cargo.lock and package.nix. Nothing is shared between them.
-      spikes = lib.genAttrs' [ "ui" "worker" "wallpaper" ] (dir: lib.nameValuePair "spike-${dir}" (pkgs.callPackage (./spikes + "/${dir}/package.nix")
-        ({ inherit runtimeLibs; } // lib.optionalAttrs (dir == "ui") { inherit newerRust; })));
     in
     {
-      packages.${system} = spikes // {
+      packages.${system} = {
         ${name} = launcher;
         default = launcher;
       };

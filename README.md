@@ -23,7 +23,8 @@ wallpapers. "Launcher" is a working title.
 - [docs/PLAN.md](docs/PLAN.md): what it will be, and the milestones
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it is built. [docs/LEARN-RUST.md](docs/LEARN-RUST.md): a path through the code for learning Rust
 - [docs/mockup/index.html](docs/mockup/index.html): the look, as an interactive page. Open it in a browser
-- `crates/`: the launcher. `spikes/`: prototypes from before, which showed that the risky parts work ([results](docs/MILESTONE-0.md))
+- `crates/`: the launcher. The prototypes from before, which showed that the risky parts work ([results](docs/MILESTONE-0.md)), are in the tag
+  [`drop-5`](https://github.com/mtwabpin/wayland-launcher/tree/drop-5/spikes)
 
 ## Use it on NixOS
 Only `x86_64-linux`, and a compositor with layer shell: Umbriel, where it is tested, and probably niri, Hyprland, Sway, KDE and COSMIC, but not GNOME.
@@ -114,7 +115,6 @@ Type `plugin add todo` in the launcher, read what it wants, switch off what you 
 To write your own, in Lua or JavaScript, see [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## Licence
-Our code is [GPL-3.0-or-later](LICENSE). The shaders in `crates/shader/shaders` (all but `photo.frag`),
-`docs/mockup/shaders.js`, `spikes/wallpaper/shaders` and `spikes/ui/shaders` are converted from
-Kolahal's shared shaders and stay under the MIT licence, with their notice in or next to each file.
+Our code is [GPL-3.0-or-later](LICENSE). The shaders in `crates/shader/shaders` (all but `photo.frag`) and
+`docs/mockup/shaders.js` are converted from Kolahal's shared shaders and stay under the MIT licence, with their notice in each file.
 The fonts in `crates/ui/fonts` are under the [SIL Open Font License](crates/ui/fonts/OFL.txt).

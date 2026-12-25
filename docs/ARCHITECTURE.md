@@ -100,7 +100,7 @@ in `tools` doesn't compile the window again. Whether each border is in the right
 [ARCHITECTURE-REVIEW.md](ARCHITECTURE-REVIEW.md).
 
 ## Why there are so many `.toml` files
-TOML is only a way of writing settings, like JSON or INI. Four different programs read the 31 files here:
+TOML is only a way of writing settings, like JSON or INI. Three different programs read the 22 files here:
 
 | Files | How many | Read by | What for |
 |---|---|---|---|
@@ -109,7 +109,6 @@ TOML is only a way of writing settings, like JSON or INI. Four different program
 | `nix/gpui/Cargo.toml` | 1 | Cargo, called by Nix | A crate without code. It names GPUI and the libraries that our code shares with it, so that Nix compiles them once (20 minutes) and keeps the result while our code changes |
 | `plugins/*/plugin.toml` | 5 | the launcher (`plugins/manifest.rs`) | What each plugin is called, adds and wants to be allowed. One for each plugin, also for those that you write |
 | `tools/nested.toml`, `crates/wallpaper/tests/nested.toml` | 2 | Umbriel, the compositor | Settings for the test compositor without a screen: size, scale, blur. Your own session never reads them |
-| `spikes/**` | 9 | Cargo, `rustfmt`, Umbriel | Prototypes from the first day, when the risky parts were tried out. The launcher doesn't use them |
 
 Two more kinds aren't in the repository, because they are yours: `~/.config/launcher/config.toml` and `themes/*.toml` beside it (`core/settings.rs`). The
 launcher only reads them. `Cargo.lock` is TOML too, without the ending: Cargo writes down there which version of each library was used.

@@ -1,6 +1,6 @@
 # Milestone 0: do the risky parts work?
-Yes. Measured on 2026-12-24 with the prototypes in `spikes/`: Ryzen 5 4600H, Renoir graphics, Mesa 26.3.2, kernel 6.18, 1920x1080 at 120 Hz and
-scale 1.25, in a **nested** Umbriel. Medians, 95th percentile in brackets.
+Yes. Measured on 2026-12-24 with the prototypes in [`spikes/`](https://github.com/mtwabpin/wayland-launcher/tree/drop-5/spikes): Ryzen 5 4600H,
+Renoir graphics, Mesa 26.3.2, kernel 6.18, 1920x1080 at 120 Hz and scale 1.25, in a **nested** Umbriel. Medians, 95th percentile in brackets.
 
 **Choices: GPUI Kit rather than GTK4, with GPUI Fast rather than standard GPUI.** No GTK4 prototype was built, because nothing in GPUI failed. GPUI Fast
 shows menus beyond the panel's edge whole, centres correctly at scale 1.25, and shows a shader card without copying pixels. Standard GPUI cuts menus off
@@ -40,4 +40,5 @@ A 4K export of earth takes about 40 ms on the GPU. Its first compile takes 1.2 s
 **Known flaws:** both backends report a screen size of 960x540 instead of 1536x864 at this scale. The Kit's window border draws darker squares in the corners.
 **Not tested:** real key press to picture, battery use, several real monitors, other compositors, fcitx5, a shader that never ends.
 
-Run them with `nix run .#ui`, `.#wallpaper` and `.#worker`; measure with `spikes/measure-all.sh`.
+The prototypes left the main branch after drop 5. Its tag has them: `nix run github:mtwabpin/wayland-launcher/drop-5#spike-ui`, `#spike-wallpaper` and
+`#spike-worker`. In a checkout of that tag, `spikes/measure-all.sh` measures.
