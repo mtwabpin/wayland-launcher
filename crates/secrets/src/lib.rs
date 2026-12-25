@@ -54,20 +54,6 @@ impl Keyring {
         }
         result.map_err(|trouble| trouble.to_string())
     }
-
-    /// Everything this owner has, with one question to the user at most.
-    fn all(&self, owner: &str) -> Result<Vec<(String, Secret)>, String> {
-        self.talk(async |talk| talk.all(owner).await)
-    }
-
-    /// Whether the user would have to unlock something, or say yes, before this owner's secrets can be read. Never asks them.
-    fn locked(&self, owner: &str) -> Result<bool, String> {
-        // Somebody else waits for the user right now, perhaps for minutes.
-        if self.asking.load(Ordering::Relaxed) {
-            return Ok(true);
-        }
-        self.talk(async |talk| talk.locked(owner).await)
-    }
 }
 
 impl Secrets for Keyring {
@@ -82,6 +68,16 @@ impl Secrets for Keyring {
     }
     fn names(&self, owner: &str) -> Result<Vec<String>, String> {
         self.talk(async |talk| talk.names(owner).await)
+    }
+    fn locked(&self, owner: &str) -> Result<bool, String> {
+        // Somebody else waits for the user right now, perhaps for minutes.
+        if self.asking.load(Ordering::Relaxed) {
+            return Ok(true);
+        }
+        self.talk(async |talk| talk.locked(owner).await)
+    }
+    fn all(&self, owner: &str) -> Result<Vec<(String, Secret)>, String> {
+        self.talk(async |talk| talk.all(owner).await)
     }
 }
 

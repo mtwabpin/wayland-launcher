@@ -114,6 +114,8 @@ impl From<zbus::Error> for Trouble {
                 "org.freedesktop.Secret.Error.NoSuchObject" => Trouble::Missing,
                 name => Trouble::Refused(last(name)),
             },
+            // zbus has a limit too, and it may be the first of the two.
+            zbus::Error::InputOutput(e) if e.kind() == std::io::ErrorKind::TimedOut => Trouble::Silent,
             zbus::Error::InputOutput(_) | zbus::Error::Connection(..) => Trouble::Gone,
             _ => Trouble::Strange,
         }
@@ -375,16 +377,25 @@ impl<'a> Talk<'a> {
         Ok(names)
     }
 
+    /// Also when there is nothing yet, and the user would be asked before the first one is kept.
     pub async fn locked(&self, owner: &str) -> Reply<bool> {
-        self.look(owner, None).await.map(|finds| !finds.shut.is_empty())
+        let finds = self.look(owner, None).await?;
+        if !finds.shut.is_empty() || !finds.open.is_empty() {
+            return Ok(!finds.shut.is_empty());
+        }
+        let home: OwnedObjectPath = self.service("ReadAlias", &"default").await?;
+        if home.as_str() == "/" { Ok(true) } else { self.shut(&home).await }
+    }
+    async fn shut(&self, collection: &OwnedObjectPath) -> Reply<bool> {
+        let locked: OwnedVariant = self.call(collection, PROPERTIES, "Get", &(COLLECTION, "Locked")).await?;
+        bool::try_from(locked).map_err(|_| Trouble::Strange)
     }
 
     /// Where new entries go. The user may be asked to make a first keyring.
     async fn home(&self) -> Reply<OwnedObjectPath> {
         let path: OwnedObjectPath = self.service("ReadAlias", &"default").await?;
         if path.as_str() != "/" {
-            let locked: OwnedVariant = self.call(&path, PROPERTIES, "Get", &(COLLECTION, "Locked")).await?;
-            if bool::try_from(locked).map_err(|_| Trouble::Strange)? {
+            if self.shut(&path).await? {
                 self.unlock(vec![path.clone()]).await?;
             }
             return Ok(path);

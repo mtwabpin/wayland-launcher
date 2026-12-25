@@ -98,7 +98,7 @@ fn a_locked_keyring() {
             (world.locked, world.hides_attributes, world.says, world.asked, world.dismissed) = (true, hides, says, 0, 0);
         };
         lock(Says::No);
-        assert_eq!((keyring.locked("codes"), keyring.locked("assistant")), (Ok(true), Ok(false)));
+        assert_eq!((keyring.locked("codes"), keyring.locked("assistant")), (Ok(true), Ok(true)));
         assert_eq!(service.world().asked, 0, "looking asks nobody");
         assert!(text(&keyring, "codes", "mail").unwrap_err().contains("the answer was no"));
         assert!(keyring.set("codes", "new", &secret("abc")).unwrap_err().contains("the answer was no"));
@@ -108,7 +108,7 @@ fn a_locked_keyring() {
         let began = Instant::now();
         assert!(text(&keyring, "codes", "mail").unwrap_err().contains("no answer"));
         assert!(began.elapsed() < Duration::from_secs(4));
-        assert_eq!((service.world().asked, service.world().dismissed), (1, 1), "the question doesn't stay on the screen");
+        assert_eq!(service.asked(), (1, 1), "the question doesn't stay on the screen");
         lock(Says::Yes);
         // GNOME Keyring doesn't know the names before it is unlocked.
         assert_eq!((keyring.names("codes"), service.world().asked), (Ok(vec!["mail".into()]), hides as usize));
@@ -117,7 +117,7 @@ fn a_locked_keyring() {
         assert_eq!(service.world().asked, 1);
         lock(Says::Yes);
         keyring.set("codes", "mail", &secret("abc")).unwrap();
-        assert_eq!((service.world().asked, service.world().items.len()), (1, 1));
+        assert_eq!((service.asked(), service.world().items.len()), ((1, 0), 1));
         lock(Says::Yes);
         assert_eq!((text(&keyring, "assistant", "key"), service.world().asked), (Ok(None), 0), "no question about nothing");
     }
@@ -128,10 +128,12 @@ fn the_first_keyring() {
     let bus = TestBus::start();
     let service = bus.serve(World { home: None, says: Says::No, ..World::default() });
     let keyring = bus.keyring();
+    assert_eq!((keyring.names("codes"), keyring.locked("codes")), (Ok(vec![]), Ok(true)), "the first one needs the user");
     assert!(keyring.set("codes", "mail", &secret("abc")).unwrap_err().contains("the answer was no"));
     service.world().says = Says::Yes;
     keyring.set("codes", "mail", &secret("abc")).unwrap();
-    assert_eq!((service.world().texts(), service.world().asked), (vec!["abc"], 2));
+    assert_eq!(keyring.locked("codes"), Ok(false));
+    assert_eq!((service.asked(), service.world().texts()), ((2, 0), vec!["abc"]));
 }
 
 #[test]
@@ -263,5 +265,41 @@ fn looking_while_the_user_is_asked() {
         assert!(began.elapsed() < Duration::from_millis(500));
         assert!(asked.join().unwrap().unwrap_err().contains("no answer"));
     });
+    service.world().locked = false;
     assert_eq!(keyring.locked("assistant"), Ok(false));
+}
+
+/// With a real keyring instead of ours, on the bus that `LAUNCHER_TEST_BUS` names. Never the one of the session: this writes and removes.
+/// `LAUNCHER_TEST_LOCKED`: it has the entry of a run before and is locked, and nobody is there to unlock it.
+#[test]
+#[ignore = "needs a keyring that was started for it"]
+fn a_real_one() {
+    let bus = std::env::var("LAUNCHER_TEST_BUS").unwrap();
+    assert_ne!(Some(&bus), std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_ref());
+    let patience = service::Patience { user: Duration::from_secs(5), ..Default::default() };
+    let keyring = Keyring::new(move || Some(bus.clone()), patience);
+    if std::env::var_os("LAUNCHER_TEST_LOCKED").is_some() {
+        eprintln!("locked: {:?}, names: {:?}", keyring.locked("codes"), keyring.names("codes"));
+        eprintln!("get: {:?}", text(&keyring, "codes", "mail"));
+        eprintln!("set: {:?}", keyring.set("codes", "new", &secret("abc")));
+        assert_eq!(keyring.locked("codes"), Ok(true));
+        assert!(text(&keyring, "codes", "mail").is_err());
+        return;
+    }
+    assert_eq!((keyring.locked("codes"), keyring.names("codes")), (Ok(false), Ok(vec![])));
+    for (owner, name, value) in
+        [("codes", "mail", "first"), ("codes", "mail", "ä 🔑\n"), ("codes", "bank", ""), ("plugin:codes", "mail", "other")]
+    {
+        keyring.set(owner, name, &secret(value)).unwrap();
+        assert_eq!(text(&keyring, owner, name), Ok(Some(value.into())));
+    }
+    assert_eq!(keyring.names("codes"), Ok(vec!["bank".into(), "mail".into()]));
+    assert_eq!(keyring.all("codes").unwrap().len(), 2);
+    let long = "x".repeat(service::LONGEST);
+    keyring.set("codes", "long", &secret(&long)).unwrap();
+    assert_eq!(text(&keyring, "codes", "long"), Ok(Some(long)));
+    for name in ["bank", "long", "nothing"] {
+        keyring.remove("codes", name).unwrap();
+    }
+    assert_eq!(keyring.names("codes"), Ok(vec!["mail".into()]));
 }

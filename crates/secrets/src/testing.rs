@@ -94,6 +94,11 @@ impl Pretended {
     pub fn world(&self) -> MutexGuard<'_, World> {
         self.world.lock().unwrap()
     }
+    /// How often the user was asked, and how often a question was taken back.
+    pub fn asked(&self) -> (usize, usize) {
+        let world = self.world();
+        (world.asked, world.dismissed)
+    }
     /// The keyring ends, as after a crash.
     pub fn end(self) {
         zbus::block_on(self.bus.close()).unwrap();
