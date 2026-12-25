@@ -8,6 +8,7 @@ use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -42,6 +43,8 @@ const WAITING: usize = 1000;
 pub struct Database {
     ops: Mutex<Option<Sender<Op>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// The highest number that an entry has, in the file or saved since.
+    last: AtomicI64,
 }
 
 enum Op {
@@ -67,10 +70,10 @@ impl Database {
     }
 
     fn with(folder: &Path, limits: Limits) -> (Database, Option<String>) {
-        let (work, problem) = Work::new(folder, limits);
+        let (work, last, problem) = Work::new(folder, limits);
         let (ops, inbox) = channel();
         let thread = std::thread::Builder::new().name("log".into()).spawn(move || work.run(&inbox)).expect("a thread");
-        (Database { ops: Mutex::new(Some(ops)), thread: Mutex::new(Some(thread)) }, problem)
+        (Database { ops: Mutex::new(Some(ops)), thread: Mutex::new(Some(thread)), last: AtomicI64::new(last) }, problem)
     }
 
     fn send(&self, op: Op) {
@@ -97,10 +100,14 @@ impl Drop for Database {
 
 impl Store for Database {
     fn save(&self, entry: &Entry) {
+        self.last.fetch_max(entry.id, Ordering::Relaxed);
         self.send(Op::Save(entry.clone()));
     }
     fn load(&self, before: Option<EntryId>, limit: usize) -> Vec<Entry> {
         self.ask(|answer| Op::Load(before, limit, answer), Duration::from_secs(5))
+    }
+    fn last_id(&self) -> EntryId {
+        self.last.load(Ordering::Relaxed)
     }
     fn remove(&self, id: EntryId) {
         self.send(Op::Remove(id));
@@ -163,16 +170,18 @@ impl From<io::Error> for Problem {
 }
 
 impl Work {
-    fn new(folder: &Path, limits: Limits) -> (Work, Option<String>) {
+    /// Also the highest number in the file. It is read here and not asked for later, because a disk that hangs gives no answer.
+    fn new(folder: &Path, limits: Limits) -> (Work, EntryId, Option<String>) {
         let mut work = Work { folder: folder.into(), limits, lock: None, db: memory(), replaced: 0, waiting: vec![], tried: Instant::now(), tell: None, told: None };
+        let mut last = 0;
         let problem = match lock(folder) {
             Err(e) => Some(work.give_up(&e.to_string())),
             Ok(None) => Some("A launcher in another session is using the log. This one starts empty and is lost at the end.".into()),
             Ok(lock) => {
                 work.lock = lock;
-                match open(&work.folder.join(FILE)) {
-                    Ok(db) => {
-                        work.db = db;
+                match open(&work.folder.join(FILE)).and_then(|db| Ok((last_id(&db)?, db))) {
+                    Ok(found) => {
+                        (last, work.db) = found;
                         None
                     }
                     Err(Damaged(e)) => Some(work.replace(&e)),
@@ -180,7 +189,7 @@ impl Work {
                 }
             }
         };
-        (work, problem)
+        (work, last, problem)
     }
 
     /// Go on without a file.
@@ -432,6 +441,7 @@ fn prepare(db: &Connection) -> Result<(), Problem> {
     Ok(())
 }
 
+/// Our own types. All of them can be written: serde would refuse some paths, but they go through `item::lossy`.
 fn json(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).expect("plain data")
 }
@@ -478,11 +488,17 @@ fn blocks(entry: &Entry) -> String {
     text
 }
 
+/// Of all entries, also of those that can't be read.
+fn last_id(db: &Connection) -> Result<EntryId, Problem> {
+    Ok(db.query_row("SELECT coalesce(max(id), 0) FROM entry", [], |r| r.get(0))?)
+}
+
 fn load(db: &Connection, before: Option<EntryId>, limit: usize) -> Result<Vec<Entry>, Problem> {
-    let mut find = db.prepare_cached("SELECT id, at, input, source, state, blocks FROM entry WHERE id < ?1 ORDER BY id DESC LIMIT ?2")?;
-    let mut rows = find.query(params![before.unwrap_or(EntryId::MAX), limit as i64])?;
+    // No LIMIT: it would count entries that can't be read too, and whoever gets fewer than `limit` takes that for the end of the log.
+    let mut find = db.prepare_cached("SELECT id, at, input, source, state, blocks FROM entry WHERE id < ?1 ORDER BY id DESC")?;
+    let mut rows = find.query([before.unwrap_or(EntryId::MAX)])?;
     let mut out = vec![];
-    while let Some(r) = rows.next()? {
+    while out.len() < limit && let Some(r) = rows.next()? {
         fn part<T: serde::de::DeserializeOwned>(r: &rusqlite::Row, i: usize) -> Option<T> {
             serde_json::from_str(r.get_ref(i).ok()?.as_str().ok()?).ok()
         }
@@ -579,6 +595,76 @@ mod tests {
             assert!(!bytes.windows(7).any(|w| w == b"line 0 "), "{f}");
         }
         assert_eq!((db.load(None, 9).len(), db.history(9).len()), (0, 0));
+    }
+
+    /// As if a newer version had written this entry.
+    fn spoil(folder: &Path, id: EntryId) {
+        let db = Connection::open(folder.join(FILE)).unwrap();
+        assert_eq!(db.execute("UPDATE entry SET blocks = '[{\"hologram\":1}]' WHERE id = ?1", [id]).unwrap(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_entry_is_not_overwritten() {
+        let dir = Folder::new();
+        let db = good(&dir.0);
+        // The number of the last one is higher than the time in milliseconds, so the clock can't help to find a new one.
+        let last = 1 << 50;
+        [1, 2, 3, last].iter().for_each(|i| db.save(&entry(*i, State::Done, 1)));
+        drop(db);
+        spoil(&dir.0, last);
+        for start in ["first", "second"] {
+            let store = std::sync::Arc::new(good(&dir.0));
+            let (engine, events) = crate::Engine::new(Default::default(), store.clone(), vec![]);
+            engine.notice(start, vec![]);
+            engine.notice(start, vec![]);
+            engine.end();
+            drop((engine, events));
+            // The threads of the engine still have it for a moment.
+            while std::sync::Arc::strong_count(&store) > 1 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let inputs: Vec<String> = good(&dir.0).load(None, 99).into_iter().map(|e| e.input).collect();
+        assert_eq!(inputs, ["second", "second", "first", "first", "run 3", "run 2", "run 1"]);
+        let db = Connection::open(dir.0.join(FILE)).unwrap();
+        let kept: String = db.query_row("SELECT blocks FROM entry WHERE id = ?1", [last], |r| r.get(0)).unwrap();
+        assert!(kept.contains("hologram"), "{kept}");
+    }
+
+    #[test]
+    fn an_unreadable_entry_hides_no_others() {
+        let dir = Folder::new();
+        let db = good(&dir.0);
+        (1..=130).for_each(|i| db.save(&entry(i, State::Done, 1)));
+        db.flush();
+        spoil(&dir.0, 100);
+        // As the window does it: a page that isn't full is the last one.
+        let mut seen: Vec<EntryId> = vec![];
+        loop {
+            let page = ids(&db.load(seen.last().copied(), 60));
+            seen.extend(&page);
+            if page.len() < 60 {
+                break;
+            }
+        }
+        assert_eq!(seen, (1..=130).rev().filter(|i| *i != 100).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_path_in_another_encoding() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = Folder::new();
+        let db = good(&dir.0);
+        let path = PathBuf::from(std::ffi::OsStr::from_bytes(b"/pictures/caf\xe9.png"));
+        let item = crate::Item {
+            id: String::new(), title: "row".into(), subtitle: String::new(), icon: crate::Icon::File(path.clone()), kind: crate::Kind::App,
+            matched: vec![], score: 0, action: crate::Action::Run("row".into()), more: vec![], choice: Default::default(), provider: String::new(),
+        };
+        db.save(&Entry { blocks: vec![Block::Image(path), Block::List(vec![item])], ..entry(1, State::Done, 0) });
+        db.save(&entry(2, State::Done, 1));
+        assert_eq!(ids(&db.load(None, 9)), [2, 1]);
+        drop(db);
+        assert_eq!(good(&dir.0).load(None, 9)[1].text(), "/pictures/caf\u{fffd}.png\nrow");
     }
 
     #[test]

@@ -145,7 +145,7 @@ impl Engine {
         providers: Vec<Arc<dyn Provider>>,
     ) -> (Arc<Engine>, async_channel::Receiver<Event>) {
         let (events, receiver) = async_channel::unbounded();
-        let last = store.load(None, 1).first().map_or(0, |e| e.id);
+        let last = store.last_id();
         let shared = Arc::new(Shared {
             events,
             store,

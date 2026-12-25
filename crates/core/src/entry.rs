@@ -45,7 +45,7 @@ pub enum Block {
     Progress { value: f32, label: String },
     Table { head: Vec<String>, rows: Vec<Vec<String>> },
     List(Vec<crate::Item>),
-    Image(std::path::PathBuf),
+    Image(#[serde(serialize_with = "crate::item::lossy")] std::path::PathBuf),
 }
 
 /// Text never holds control characters: `Line::plain` and `Line::ansi` take them out.

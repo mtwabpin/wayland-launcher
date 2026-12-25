@@ -7,6 +7,11 @@ pub trait Store: Send + Sync + 'static {
     fn save(&self, entry: &Entry);
     /// Up to `limit` entries older than `before` (all when None), newest first.
     fn load(&self, before: Option<EntryId>, limit: usize) -> Vec<Entry>;
+    /// The highest number of all entries, or 0. It counts those that `load` leaves out because they can't be read, or a new entry would get
+    /// the number of one of them and take its place.
+    fn last_id(&self) -> EntryId {
+        self.load(None, 1).first().map_or(0, |e| e.id)
+    }
     fn remove(&self, id: EntryId);
     fn clear(&self);
     /// Remember a line the user ran, for `history`.

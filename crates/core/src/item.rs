@@ -1,7 +1,7 @@
 //! What a search returns.
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
@@ -73,7 +73,13 @@ pub enum Icon {
     /// An empty name: its icon isn't looked for yet, so its place stays empty.
     Builtin(String),
     /// An SVG or PNG file. Whoever makes the item looks up theme icons, not the window.
-    File(PathBuf),
+    File(#[serde(serialize_with = "lossy")] PathBuf),
+}
+
+/// JSON is always UTF-8 but the name of a file isn't, and serde refuses such a path. The signs that don't fit are replaced: then only the
+/// picture is missing later, and not everything that was saved together with it.
+pub(crate) fn lossy<S: Serializer>(path: &Path, to: S) -> Result<S::Ok, S::Error> {
+    to.serialize_str(&path.to_string_lossy())
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
