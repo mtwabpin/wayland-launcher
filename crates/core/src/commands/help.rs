@@ -156,11 +156,8 @@ fn row(c: &CommandInfo) -> Item {
 
 /// For “help lou” while it is typed: the commands that it would show. By hand, because Enter runs the line that is there.
 pub fn while_typed(all: &[CommandInfo], text: &str, score: i32) -> Vec<Item> {
-    let (named, about): (Vec<_>, Vec<_>) = all.iter().chain(find(all, text)).partition(|c| c.name.starts_with(text));
-    let mut found: Vec<&CommandInfo> = vec![];
-    // The first are all commands with this beginning. Those in `about` are only the ones that `find` returned.
-    let sought: BTreeSet<&str> = find(all, text).iter().map(|c| c.name.as_str()).collect();
-    for c in named.into_iter().chain(about.into_iter().filter(|c| sought.contains(c.name.as_str()))) {
+    let mut found: Vec<&CommandInfo> = all.iter().filter(|c| c.name.starts_with(text)).collect();
+    for c in find(all, text) {
         if !found.iter().any(|f| f.name == c.name) {
             found.push(c);
         }
@@ -322,7 +319,7 @@ mod tests {
         assert!(find(&all, &"loud ".repeat(10_000)).len() <= 8);
         let typed =
             |text: &str| while_typed(&all, text, 9).iter().map(|i| i.title.split(' ').next().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!((typed("vol"), typed("loud")), (vec!["volume".to_string()], vec!["mic".into(), "volume".into()]));
+        assert_eq!((typed("vol"), typed("loud")), (vec!["volume".to_string(), "mute".into()], vec!["mic".into(), "volume".into()]));
     }
 
     #[test]

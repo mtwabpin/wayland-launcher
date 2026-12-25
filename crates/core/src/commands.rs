@@ -217,7 +217,7 @@ impl Provider for Commands {
             ("settings", "[<words>]", "All settings on a page"),
             ("font", "[<name> | sans <name> | size <0.8 to 1.5> | reset]", "Which fonts there are, and which one to use"),
             ("undo", "", "Take back the last change of a setting or an alias"),
-            ("echo", "<text>", "Say this again, for a line with | in it"),
+            ("echo", "<text>", "Show this text, or give it to the command after a |: echo hello | speak"),
         ]
         .map(|(name, usage, about)| CommandInfo { name: name.into(), usage: usage.into(), about: about.into() })
         .into()
