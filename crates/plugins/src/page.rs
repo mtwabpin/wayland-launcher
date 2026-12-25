@@ -194,6 +194,7 @@ fn row(v: &Value) -> Result<Row, String> {
         note: clean(&r.note),
         check: r.check,
         buttons: all(&r.buttons, "buttons", FEW, button)?,
+        ..Row::default()
     })
 }
 

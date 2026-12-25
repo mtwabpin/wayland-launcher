@@ -14,6 +14,8 @@ mod timers;
 mod units;
 mod zones;
 
+pub use dates::day;
+
 pub struct Tools {
     timers: Arc<Timers>,
     shell: Arc<Shell>,

@@ -6,6 +6,7 @@
 //! What happens to a typed line, from `submit` to its last command, is in `engine/lines.rs`.
 mod lines;
 
+use crate::config::ALWAYS_ON;
 use crate::entry::{Block, Entry, EntryId, Line, Source, State};
 use crate::page::{Card, Page, PageEvent};
 use crate::provider::{Activation, After, CommandInfo, Output, Provider, Query};
@@ -38,6 +39,11 @@ pub enum Event {
     /// Put this text into the prompt.
     Fill(String),
     Copy(String),
+    /// `Copy` for a code or a password: marked as a secret for clipboard managers, never in our own history, and gone after 30 seconds if it is still
+    /// there. The window hands it to `launcher_assembly::outside`.
+    CopySecret(crate::Secret),
+    /// The window answers with the names of all fonts that it can draw. Whoever asks waits only for a moment: there may be no window.
+    Fonts(std::sync::mpsc::SyncSender<Vec<String>>),
     Show { token: Option<String>, text: Option<String> },
     Hide,
     Toggle { token: Option<String> },
@@ -87,12 +93,14 @@ pub struct Engine {
     page_events: Vec<Arc<Mutex<PageEvents>>>,
     turn: Mutex<Turn>,
     on_reload: Mutex<Option<Arc<Reload>>>,
+    on_setting: Mutex<Option<Arc<Setting>>>,
     at_end: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     status: Mutex<Vec<Status>>,
     values: Mutex<BTreeMap<String, f32>>,
 }
 
 type Reload = dyn Fn() -> Result<(), String> + Send + Sync;
+type Setting = dyn Fn(&str, serde_json::Value) -> Result<(), String> + Send + Sync;
 
 /// All commands, and who runs them. (`crate::Commands` is a provider: the launcher's own ones.)
 #[derive(Default)]
@@ -215,6 +223,7 @@ impl Engine {
             page_events: providers.iter().map(|_| Arc::default()).collect(),
             turn: Mutex::default(),
             on_reload: Mutex::default(),
+            on_setting: Mutex::default(),
             at_end: Mutex::default(),
             status: Mutex::default(),
             values: Mutex::default(),
@@ -243,9 +252,12 @@ impl Engine {
     pub fn refresh_commands(&self) {
         let _one = self.refreshing.lock().unwrap();
         let mut commands = CommandTable::default();
+        // By name, whoever has it: no plugin can take the name of a command that was switched off.
+        let config = self.config();
+        let off = |name: &str| !ALWAYS_ON.contains(&name) && config.commands_off.iter().any(|n| n == name);
         for (i, p) in self.providers.iter().enumerate() {
             for c in guard(|| Ok(p.commands())).unwrap_or_default() {
-                if !commands.by_name.contains_key(&c.name) {
+                if !commands.by_name.contains_key(&c.name) && !off(&c.name) {
                     commands.by_name.insert(c.name.clone(), i);
                     commands.all.push(c);
                 }
@@ -343,6 +355,19 @@ impl Engine {
         out.0.finish(result);
     }
 
+    /// An entry that is complete from the start, such as a notification. With `instead` it takes the place of that one, which must be complete too.
+    /// A private one never reaches the disk.
+    pub fn post(&self, instead: Option<EntryId>, input: &str, source: Source, blocks: Vec<Block>, private: bool) -> EntryId {
+        let at = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as i64;
+        let id = instead.unwrap_or_else(|| self.shared.last_id.fetch_add(1, Ordering::Relaxed) + 1);
+        let entry = Entry { id, at, input: input.into(), source, state: State::Done, blocks };
+        if !private {
+            self.shared.store.save(&entry);
+        }
+        self.shared.send(Event::Entry(Arc::new(entry)));
+        id
+    }
+
     /// Something the launcher itself has to say, such as a mistake in the settings.
     pub fn notice(&self, about: &str, lines: Vec<Line>) -> EntryId {
         let out = self.entry(about, Source::Plugin { id: crate::NAME.into(), why: String::new() });
@@ -430,14 +455,31 @@ impl Engine {
     pub fn set_config(&self, config: crate::config::Config) {
         let _one = self.configuring.lock().unwrap();
         let config = Arc::new(config);
-        *self.shared.config.lock().unwrap() = config.clone();
+        let old = std::mem::replace(&mut *self.shared.config.lock().unwrap(), config.clone());
         self.providers.iter().for_each(|p| configure(&**p, &config));
+        if (&old.commands_off, &old.searches) != (&config.commands_off, &config.searches) {
+            self.refresh_commands();
+        }
         self.shared.send(Event::Config(config));
     }
     /// Read the settings again. The text says what is wrong with them; everything else applies.
     pub fn reload(&self) -> Result<(), String> {
         let reload = self.on_reload.lock().unwrap().clone().ok_or("there are no settings to read")?;
         reload()
+    }
+    /// Change a setting as `config` does. `key` as in config.toml: "clipboard", "backup.folder". `value` is what the file would have: true, 5, "text",
+    /// ["a", "b"]. `Value::Null` takes the change back. It is saved and applied when this returns, and the error is a sentence for the user. Never call it
+    /// in `configure`.
+    ///
+    /// `out`: of the command that does it, or None when the user did it on a page of the launcher. Only the user changes settings: it is refused when a
+    /// plugin or a timer runs the line. The plugin host never calls this for a plugin.
+    pub fn set_setting(&self, key: &str, value: impl Into<serde_json::Value>, out: Option<&Output>) -> Result<(), String> {
+        out.map_or(Ok(()), only_the_user)?;
+        let set = self.on_setting.lock().unwrap().clone().ok_or("there are no settings to change")?;
+        set(key, value.into())
+    }
+    pub(crate) fn on_setting(&self, action: impl Fn(&str, serde_json::Value) -> Result<(), String> + Send + Sync + 'static) {
+        *self.on_setting.lock().unwrap() = Some(Arc::new(action));
     }
     pub fn on_reload(&self, action: impl Fn() -> Result<(), String> + Send + Sync + 'static) {
         *self.on_reload.lock().unwrap() = Some(Arc::new(action));
@@ -487,6 +529,12 @@ impl Engine {
         self.send(Event::Status(Arc::new(all.clone())));
     }
 
+    /// Ask the other parts for something that only one of them has, see `Provider::answer`.
+    pub fn request(&self, what: &str, data: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let one = |p: &Arc<dyn Provider>| guard(|| Ok(p.answer(what, data))).unwrap_or_else(|why| Some(Err(why)));
+        self.providers.iter().find_map(one).unwrap_or_else(|| Err(format!("nobody here has {what}")))
+    }
+
     /// Give a number away under this name, or take it back. All providers hear of it.
     pub fn give(&self, name: &str, value: Option<f32>) {
         let mut all = self.values.lock().unwrap();
@@ -507,7 +555,11 @@ impl Engine {
 
     /// What all providers have between these two times, the earliest first. It may take a moment, so not on the window's thread.
     pub fn due(&self, from: i64, to: i64) -> Vec<crate::Due> {
-        let mut all: Vec<_> = self.providers.iter().flat_map(|p| guard(|| Ok(p.due(from, to))).unwrap_or_default()).collect();
+        let of = |p: &Arc<dyn Provider>| {
+            let all = guard(|| Ok(p.due(from, to))).unwrap_or_default().into_iter();
+            all.map(|due| crate::Due { provider: p.id().into(), ..due }).collect::<Vec<_>>()
+        };
+        let mut all: Vec<_> = self.providers.iter().flat_map(of).collect();
         all.sort_by(|a, b| (a.from, !a.whole_day, a.kind, &a.title).cmp(&(b.from, !b.whole_day, b.kind, &b.title)));
         all
     }
@@ -517,9 +569,17 @@ impl Engine {
         let one = |p: &Arc<dyn Provider>| (p.id().to_string(), folder(p.id()).and_then(|f| guard(|| p.save(&f))));
         self.providers.iter().map(one).collect()
     }
-    /// The way back, for those that `folder` has something of.
-    pub fn restore(&self, folder: impl Fn(&str) -> Option<std::path::PathBuf>) -> Vec<(String, Result<Option<String>, String>)> {
-        let one = |p: &Arc<dyn Provider>| Some((p.id().to_string(), folder(p.id()).map(|f| guard(|| p.restore(&f)))?));
+    /// What one provider would find in its part of a backup. Changes nothing.
+    pub fn look(&self, provider: &str, folder: &std::path::Path) -> Result<Vec<crate::Found>, String> {
+        let provider = self.providers.iter().find(|p| p.id() == provider).ok_or("nobody here knows this part")?;
+        guard(|| provider.look(folder))
+    }
+    /// The way back, for those that `folder` has something of, with the ids of the pieces that the user wants.
+    pub fn restore(
+        &self,
+        folder: impl Fn(&str) -> Option<(std::path::PathBuf, Vec<String>)>,
+    ) -> Vec<(String, Result<Option<String>, String>)> {
+        let one = |p: &Arc<dyn Provider>| Some((p.id().to_string(), folder(p.id()).map(|(f, ids)| guard(|| p.restore_only(&f, &ids)))?));
         self.providers.iter().filter_map(one).collect()
     }
 
@@ -606,6 +666,14 @@ impl Engine {
         let actions = std::mem::take(&mut *self.at_end.lock().unwrap());
         actions.into_iter().for_each(|a| a());
         self.shared.store.flush();
+    }
+}
+
+/// For commands that change settings.
+pub(crate) fn only_the_user(out: &Output) -> Result<(), String> {
+    match out.source() {
+        Source::User if &*out.1 != crate::PLUGINS => Ok(()),
+        _ => Err("only you can change settings, not a plugin or a timer".into()),
     }
 }
 

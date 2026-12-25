@@ -3,7 +3,7 @@ mod pages;
 
 use launcher_core::{
     Action, Activation, After, Block, Call, Choice, Engine, Event, Icon, Item, Kind, Line, Output, Page, PageEvent, Provider, Query, Span,
-    Tone, config::Config, store::Memory, theme::Theme,
+    Tone, config::Config, page::Body, store::Memory, theme::Theme,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock, Weak};
@@ -155,6 +155,13 @@ impl Provider for Sample {
             }
             engine.page("sample", page);
             engine.send(Event::Show { token: None, text: None });
+            if busy && name == "screen" {
+                for step in 0..300 {
+                    std::thread::sleep(Duration::from_micros(33_333));
+                    engine.card("sample", id, launcher_core::page::Card { body: Body::Grid(pages::rain(step)), ..cards[0].clone() });
+                }
+                return Ok(());
+            }
             for _ in 0..if busy { 40 } else { 0 } {
                 std::thread::sleep(Duration::from_millis(100));
                 cards.iter().for_each(|c| engine.card("sample", id, c.clone()));

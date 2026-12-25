@@ -99,6 +99,20 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
             ];
             page("Every field", 1, vec![card("form", "", 0, Body::Form { fields, submit: "Save".into() })])
         }
+        "secret" => {
+            let fields = vec![
+                field("name", "Name", "", "", text("Ada", "", 1)),
+                field("key", "Key", "It goes into the keyring, and only there.", "", Input::Secret { set: false }),
+                field("other", "Another one", "", "", Input::Secret { set: true }),
+            ];
+            page("Accounts", 1, vec![card("form", "", 0, Body::Form { fields, submit: "Save".into() })])
+        }
+        // A game that gets every key, 80 cells wide. "screen" is one that is the whole page.
+        "screen" => {
+            let mut screen = page("Rain", 1, vec![card("screen", "", 0, Body::Grid(rain(0)))]);
+            (screen.all_keys, screen.keys) = (true, vec![("space".into(), "Pause".into())]);
+            screen
+        }
         "charts" => {
             let series = |name: &str, values: Vec<Option<f32>>| Series { name: name.into(), values };
             let wave = |by: f32, n: usize| (0..n).map(|i| Some(((i as f32 * by).sin() * 9. + 12.).round())).collect::<Vec<_>>();
@@ -245,6 +259,18 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
         }
         _ => return None,
     })
+}
+
+/// Characters that all change with each step, 80 by 25.
+pub fn rain(step: usize) -> Vec<Line> {
+    let edge = |l: &str, r: &str| Line::toned(&format!("{l}{}{r}", "─".repeat(78)), Tone::Dim);
+    let line = |y: usize| {
+        let cell = |x: usize| ['0', '1', 'a', 'Z', '█', '·', ' ', ' '][(x * 7 + (y + 200 - step % 200) * (x % 5 + 1)) % 8];
+        let part = |from: usize, tone, bold| Span { text: (from..from + 26).map(cell).collect(), tone, bold };
+        let edge = || Span { text: "│".into(), tone: Tone::Dim, bold: false };
+        Line(vec![edge(), part(0, Tone::Good, false), part(26, Tone::Normal, true), part(52, Tone::Accent, false), edge()])
+    };
+    std::iter::once(edge("┌", "┐")).chain((0..23).map(line)).chain([edge("└", "┘")]).collect()
 }
 
 /// What a plugin would do: a new version of the page, or of one card.
