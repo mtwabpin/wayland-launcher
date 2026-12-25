@@ -8,3 +8,15 @@ publish.workspace = true
 
 [dependencies]
 launcher-core.workspace = true
+launcher-http.workspace = true
+launcher-tools.workspace = true
+# The version and features that tools has. Time zones are those of the system.
+jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-zoneinfo"] }
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url = "=2.5.9"
+
+[dev-dependencies]
+async-channel.workspace = true
+launcher-http = { workspace = true, features = ["testing"] }

@@ -3205,7 +3205,15 @@ dependencies = [
 name = "launcher-calendar"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "jiff",
  "launcher-core",
+ "launcher-http",
+ "launcher-tools",
+ "rustix",
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]
