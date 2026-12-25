@@ -652,6 +652,67 @@ fn a_todo_reminds_when_its_time_comes() {
     assert_eq!((title.as_str(), text.as_str()), ("Todo: Pay rent", "Overdue since 31 Jan 2020 18:30  #home"));
 }
 
+/// Whoever goes back to drop 7 finds everything that it knows, and what it doesn't know is still there after the next update.
+#[test]
+fn back_to_drop_7_and_forth() {
+    let (web, http) = Web::start(common::FEED);
+    let l = Launcher::bare(folder(), http);
+    let old = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/drop-7");
+    let put = |from: &Path| ["todo", "notes", "feeds"].iter().for_each(|id| place(&from.join(id), id, &l, |c| c, ""));
+    put(&common::shipped());
+    l.text("todo Pay rent 2040-01-31 18:30 #home");
+    for line in ["todo Call mom later", "todo Milk", "todo pin 3", "todo done 2", "note Wifi code is 1234", "note Second"] {
+        l.text(line);
+    }
+    let p = open(&l, "notes wifi");
+    send(&l, &p, PageEvent::Button("pin".into()));
+    l.text("feeds add news.example.org/feed #tech");
+    let p = open(&l, "feeds");
+    let p = send(&l, &p, row("news", &rows(&p)[0].id, Some("mark")));
+    assert_eq!(p.tabs[0], "New (1)");
+    let before = |key: &str| stored(&l, "todo", key);
+    let rent = before("todo/000000000001");
+    assert_eq!(rent["at"], "18:30");
+
+    put(&old);
+    let p = open(&l, "todo");
+    let all: Vec<_> = rows(&p).into_iter().map(|r| (r.title, r.note, r.check)).collect();
+    let open_ = |title: &str, note: &str| (title.to_string(), note.to_string(), Some(false));
+    assert_eq!(all, [open_("Pay rent", "31 Jan"), open_("Call mom", "Later")]);
+    l.engine.page_event(&p, PageEvent::Check { card: "list".into(), row: rows(&p)[0].id.clone(), on: true });
+    let p = send(&l, &page(&l), PageEvent::Tab(1));
+    assert_eq!(titles(&p), ["Pay rent", "Milk"]);
+    let p = open(&l, "notes");
+    assert_eq!(titles(&p).len(), 2);
+    let wifi = rows(&p).into_iter().find(|r| r.title == "Wifi code is 1234").unwrap();
+    send(&l, &p, row("list", &wifi.id, None));
+    let p = open(&l, "feeds");
+    assert_eq!(titles(&p), ["First & best", "Second"]);
+    assert!(rows(&p).iter().all(|r| r.note != "new"), "{p:?}"); // They were there at the last visit.
+    let p = send(&l, &p, PageEvent::Tab(1));
+    assert_eq!((rows(&p)[0].title.as_str(), rows(&p)[0].subtitle.as_str()), ("News", "https://news.example.org/feed"));
+    let third = "<item><title>Third</title><link>https://news.example.org/3</link></item></channel>";
+    *web.answer.lock().unwrap() = common::FEED.replace("</channel>", third).leak();
+    l.text("fetch");
+    let p = open(&l, "feeds");
+    assert!(rows(&p).iter().any(|r| r.title == "Third" && r.note == "new"), "{p:?}");
+    // Its last word, or the next version could take over before the visit is stored.
+    wait("drop 7 forgets the visit", || stored(&l, "feeds", "visited") != stored(&l, "feeds", "marked"));
+
+    put(&common::shipped());
+    let mut now = before("todo/000000000001");
+    assert!(now["done"].is_number());
+    now["done"] = Value::Null;
+    assert_eq!(now, rent);
+    let p = open(&l, "notes");
+    assert_eq!((titles(&p)[0].as_str(), rows(&p)[0].note.starts_with("Pinned")), ("Wifi code is 1234", true));
+    let p = open(&l, "feeds");
+    assert_eq!((p.tabs[0].as_str(), rows(&p).len()), ("New (1)", 1)); // The third one was seen.
+    assert_eq!(l.search("f third")[0].title, "Third");
+    let feed = stored(&l, "feeds", "feed/000000000001");
+    assert_eq!(feed["tags"], json!(["tech"]));
+}
+
 /// As if the plugin had stored a list of so many.
 fn fill(l: &Launcher, id: &str, list: &str, many: usize, value: impl Fn(usize) -> Value) {
     let mut db = database(l);
