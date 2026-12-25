@@ -1,6 +1,6 @@
-//! The command `plugin`: see what is installed, agree to permissions, switch on and off, make a new one.
+//! The command `plugin`: see what is installed, agree to permissions, switch on and off, get another one or make a new one.
 use crate::host::{Host, Plugin, Status};
-use crate::{ask, files, manifest, templates};
+use crate::{ask, catalogue, files, manifest, templates};
 use launcher_core::entry::clean;
 use launcher_core::{Block, Call, CommandInfo, Line, Output, Span, Tone};
 use serde_json::Value;
@@ -12,8 +12,10 @@ pub const COMMAND: &str = "plugin";
 pub fn info() -> CommandInfo {
     CommandInfo {
         name: COMMAND.into(),
-        usage: "[list | info | allow | deny | enable | disable | set | log | new | add | remove | forget | reload] [<plugin>]".into(),
-        about: "Installed plugins and what they may do".into(),
+        usage:
+            "[list | get | update | info | allow | deny | enable | disable | set | log | new | add | remove | forget | reload] [<plugin>]"
+                .into(),
+        about: "Plugins: what they may do, and getting more".into(),
     }
 }
 
@@ -22,15 +24,23 @@ pub fn run(host: &Arc<Host>, call: &Call, out: &Output) -> Result<(), String> {
     let (what, rest) = args.split_first().map_or(("list", &[][..]), |(w, r)| (*w, r));
     let find = || {
         let id = rest.first().ok_or_else(|| format!("which plugin? Type “plugin {what} <plugin>”"))?;
-        host.fresh(id)?.ok_or_else(|| format!("there is no plugin “{id}”. “plugin” shows what is installed"))
+        host.fresh(id)?.ok_or_else(|| match catalogue::knows(id) {
+            true => format!("“{id}” isn't installed. Type “plugin get {id}” first"),
+            false => format!("there is no plugin “{id}”. “plugin” shows what is installed"),
+        })
     };
     let more = rest.get(1..).unwrap_or_default();
     match what {
         "list" => list(host, out),
         "info" => match rest.first().and_then(|id| host.offer(id)) {
             Some(p) => show(host, &p, out),
-            None => show(host, &*find()?, out),
+            None => match rest.first().filter(|id| host.plugin(id).is_none()).and_then(|id| catalogue::about(host, id, out)) {
+                Some(done) => done,
+                None => show(host, &*find()?, out),
+            },
         },
+        "get" => catalogue::get(host, rest, call.activation.press, out),
+        "update" => catalogue::update(host, rest, call.activation.press, out),
         "allow" => allow(host, &*find()?, more, out),
         "deny" => deny(host, &*find()?, more, out),
         "enable" | "disable" => {
@@ -114,6 +124,7 @@ fn list(host: &Host, out: &Output) -> Result<(), String> {
     } else if all.is_empty() {
         out.text("No plugins yet. “plugin new hello” makes one to start from.");
     }
+    out.dim("“plugin get” shows more that you can have");
     Ok(())
 }
 
@@ -170,6 +181,7 @@ fn show(host: &Host, p: &Plugin, out: &Output) -> Result<(), String> {
             span(format!("  {}{choices} {}", s.label, s.about), Tone::Dim),
         ]));
     }
+    l.extend(catalogue::origin(host, p));
     l.push(Line::toned(&p.folder.display().to_string(), Tone::Dim));
     match p.status() {
         Status::Asks(_) if host.plugin(&p.id).is_none() => {
@@ -423,15 +435,19 @@ fn add(host: &Host, args: &[&str], press: u64, out: &Output) -> Result<(), Strin
     host.db.link(&link, &m.id)?;
     host.reload();
     refresh(host);
-    let p = host.plugin(&m.id).ok_or("the plugin can't be read")?;
+    added(host, &*host.plugin(&m.id).ok_or("the plugin can't be read")?, after, press, out)
+}
+
+/// A new plugin is there: what it is, and the question whether it may do what it wants. `after`: the line to run after a yes.
+pub fn added(host: &Host, p: &Plugin, after: Option<&str>, press: u64, out: &Output) -> Result<(), String> {
     let asks = matches!(p.status(), Status::Asks(_));
-    if asks && host.engine().upgrade().is_some_and(|e| e.visible()) {
-        out.block(Block::Text(vec![title(&p, &m)])); // The page says the rest.
-    } else {
-        show(host, &p, out)?;
+    match &p.manifest {
+        // The page says the rest.
+        Some(m) if asks && host.engine().upgrade().is_some_and(|e| e.visible()) => drop(out.block(Block::Text(vec![title(p, m)]))),
+        _ => show(host, p, out)?,
     }
     if asks {
-        ask::show(host, &p, after, press, out);
+        ask::show(host, p, after, press, out);
     }
     Ok(())
 }
@@ -455,6 +471,7 @@ fn forget(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
         );
     }
     host.forget(id)?;
+    catalogue::forget(host, id)?;
     host.reload();
     refresh(host);
     out.text(&format!("Nothing is left of what “{}” stored", clean(id)));
@@ -478,7 +495,7 @@ fn remove(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), St
         // Its own folder and nothing else, even if somebody put a link there.
         let link = p.folder.is_symlink();
         let gone = if link { std::fs::remove_file(&p.folder) } else { std::fs::remove_dir_all(&p.folder) };
-        gone.map_err(|e| format!("{}: {e}", p.folder.display()))
+        gone.map_err(|e| format!("{}: {e}", p.folder.display())).and_then(|()| catalogue::forget(host, &p.id))
     };
     host.reload();
     refresh(host);

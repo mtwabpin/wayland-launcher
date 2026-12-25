@@ -18,9 +18,13 @@ launcher-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true
+rustix.workspace = true
 toml = "=1.2.3"
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
 jiff = "=1.1.1"
+# For `plugin get`: checksums, and what an update changes. Both are in the window already, in these versions.
+sha2 = "=0.11.3"
+similar = "=2.7.0"
 
 [dev-dependencies]
 launcher-plugins = { path = ".", features = ["testing"] }
