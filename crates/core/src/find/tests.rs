@@ -369,3 +369,40 @@ fn the_quick_look() {
     }
     assert!(yes > 30 && no > 30, "{yes} found, {no} left out at once");
 }
+
+/// What stays in memory only has a limit, the oldest go first, and a key is nowhere in it.
+#[test]
+fn not_all_private_entries_are_held() {
+    let ids = |store: &Memory, words: &str| -> Vec<EntryId> {
+        let (mut found, filter) = (Hits::default(), read(words));
+        loop {
+            let some = store.find(&filter, found.next, 500);
+            found.entries.extend(some.entries);
+            found.next = some.next;
+            if found.next.is_none() {
+                return found.entries.iter().map(|e| e.id).collect();
+            }
+        }
+    };
+    let app = Source::App { id: "org.example.Mail".into(), name: "Mail".into() };
+    let store = Memory::default();
+    (1..=1200).for_each(|id| store.hold(&entry(id, "news", app.clone(), vec![text(&["parcel"])])));
+    assert_eq!(ids(&store, "parcel"), (201..=1200).rev().collect::<Vec<_>>());
+    // Saved again and again, one of them counts once.
+    (0..3000).for_each(|_| store.hold(&entry(1200, "news", app.clone(), vec![text(&["letter"])])));
+    assert_eq!((ids(&store, "parcel").len(), ids(&store, "letter")), (999, vec![1200]));
+
+    // Few large ones push out all of the others.
+    let large = "x".repeat(900 << 10);
+    (2001..=2009).for_each(|id| store.hold(&entry(id, "news", app.clone(), vec![text(&[&large])])));
+    assert_eq!(ids(&store, ""), [2009, 2008]);
+    store.remove(2009);
+    store.hold(&entry(2010, "news", app.clone(), vec![text(&["back", "otpauth://totp/a?secret=MADEUP"])]));
+    store.hold(&entry(2011, "OTPAUTH-MIGRATION://offline?data=MADEUP", app.clone(), vec![]));
+    assert_eq!((ids(&store, ""), ids(&store, "madeup")), (vec![2008], vec![]));
+    // There is room again after one was removed.
+    store.hold(&entry(2012, "news", app, vec![text(&["parcel"])]));
+    assert_eq!(ids(&store, ""), [2012, 2008]);
+    store.clear();
+    assert!(ids(&store, "").is_empty());
+}

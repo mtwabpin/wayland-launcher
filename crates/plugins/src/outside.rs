@@ -1,7 +1,7 @@
 //! What a plugin does outside of its log entries and pages: the line above the log, numbers for shaders, dates for `agenda`, and a few commands
 //! of the launcher.
 use crate::api::{allowed, once_more};
-use crate::db::Date;
+use crate::db::{Date, WORDS};
 use crate::host::{Host, Plugin};
 use crate::manifest::{is_word, time_of_day};
 use crate::run::Run;
@@ -124,7 +124,7 @@ fn give(run: &mut Run, a: &Args) -> Result<Value, String> {
 
 /// What `run` may start, and whether something may stand behind it. Only what does no harm, whoever wants it and with whatever words. Not here on
 /// purpose: all that runs a program or opens an app or an address (a plugin that writes files could have written what is opened, and an address can
-/// carry anything out), answers a question, changes settings, deletes, shows a text without saying whose it is, or deals with what is private. A
+/// carry anything out), moves the keyboard to another window while the user goes on typing, answers a question, changes settings, deletes, shows a text without saying whose it is, or deals with what is private. A
 /// new command isn't here either until somebody thinks about it.
 const HARMLESS: &[(&str, bool)] = &[
     ("volume", true),
@@ -137,8 +137,6 @@ const HARMLESS: &[(&str, bool)] = &[
     ("previous", true),
     ("stopwatch", false),
     ("windows", true),
-    ("focus", true),
-    ("workspace", true),
     ("battery", false),
     ("apps", true),
     ("calc", true),
@@ -216,27 +214,35 @@ struct DateIn {
 
 fn date(v: &Value, id: Option<String>) -> Result<Date, String> {
     let d: DateIn = object(v)?;
-    let id = id.unwrap_or(d.id);
-    if id.is_empty() || id.len() > 200 {
-        return Err("each date needs an id, 200 bytes at most".into());
-    }
-    let cut = |text: &str, most: usize| clean(text).chars().take(most).collect::<String>();
-    if !time::is_day(&d.day) {
-        return Err(format!("“{}” isn't a day. Write “2026-12-24”", cut(&d.day, 40)));
-    }
-    if !d.at.is_empty() && time_of_day(&d.at).is_none() {
-        return Err(format!("“{}” isn't a time. Write “18:30”, or leave it out for the whole day", cut(&d.at, 40)));
-    }
     let todo = match d.kind.as_str() {
         "" | "event" => false,
         "todo" => true,
         other => return Err(format!("a date is an “event” or a “todo”, not “{}”", cut(other, 40))),
     };
     let run = d.run.map(|r| values::words(&r)).transpose()?.unwrap_or_default();
-    if run.iter().map(String::len).sum::<usize>() > 1000 {
+    checked(Date { id: id.unwrap_or(d.id), title: d.title, day: d.day, at: d.at, note: d.note, todo, run })
+}
+
+fn cut(text: &str, most: usize) -> String {
+    clean(text).chars().take(most).collect()
+}
+
+/// A date as a plugin may keep it. Also for one out of a backup, which anybody can have written.
+pub fn checked(d: Date) -> Result<Date, String> {
+    if d.id.is_empty() || d.id.len() > 200 {
+        return Err("each date needs an id, 200 bytes at most".into());
+    }
+    if !time::is_day(&d.day) {
+        return Err(format!("“{}” isn't a day. Write “2026-12-24”", cut(&d.day, 40)));
+    }
+    if !d.at.is_empty() && time_of_day(&d.at).is_none() {
+        return Err(format!("“{}” isn't a time. Write “18:30”, or leave it out for the whole day", cut(&d.at, 40)));
+    }
+    if d.run.len() > WORDS || d.run.iter().map(String::len).sum::<usize>() > 1000 {
         return Err("run is too long".into());
     }
-    Ok(Date { id, title: cut(&d.title, 200), day: d.day, at: d.at, note: cut(&d.note, 500), todo, run })
+    let run = d.run.iter().map(|word| clean(word)).collect();
+    Ok(Date { title: cut(&d.title, 200), note: cut(&d.note, 500), run, ..d })
 }
 
 /// `agenda.set(id, { … })`, or a list of them, each with its id.
@@ -301,17 +307,17 @@ mod tests {
 
     #[test]
     fn what_a_plugin_may_run() {
-        for good in ["volume 30", "volume +5", "pause", "time tokyo", "calc 2 * (3 + 4)", "stopwatch", "stopwatch ", "focus “Mail”"] {
+        for good in ["volume 30", "volume +5", "pause", "time tokyo", "calc 2 * (3 + 4)", "stopwatch", "stopwatch ", "help “volume”"] {
             assert!(harmless(good).is_ok(), "{good}: {:?}", harmless(good));
         }
         for bad in [
-            "", " volume 30", "$ ls", "$ls", "volume 30 && $ ls", "volume 30&&config", "volume 30 | $ cat", "volume \"|\"", "calc `ls`",
-            "calc $(ls)", "volume\t30", "volume\u{a0}30", "volume\n$ ls", "volume 30\r$ ls", "Volume 30", "vol", "plugin allow x exec",
-            "plugin", "exec", "config", "config reload", "settings", "alias x = $ ls", "undo", "theme dark", "backup", "codes", "ask x",
-            "notifs", "mute", "unmute", "usage", "speak hi", "lock", "suspend", "logout", "reboot", "poweroff", "profile fast",
-            "open kitty", "open https://example.org/?all", "web x", "clear", "history", "history clear", "clipboard", "wifi off", "vpn x",
-            "bluetooth off", "close Mail", "mic mute", "input x", "find x", "wallpaper x", "shader x", "remind me", "timer 5",
-            "stopwatch Your password is needed", "battery x", "volume;ls", "calc \\", "18 * 2", "\u{200b}volume 3",
+            "", "focus Mail", "workspace 2", " volume 30", "$ ls", "$ls", "volume 30 && $ ls", "volume 30&&config", "volume 30 | $ cat",
+            "volume \"|\"", "calc `ls`", "calc $(ls)", "volume\t30", "volume\u{a0}30", "volume\n$ ls", "volume 30\r$ ls", "Volume 30",
+            "vol", "plugin allow x exec", "plugin", "exec", "config", "config reload", "settings", "alias x = $ ls", "undo", "theme dark",
+            "backup", "codes", "ask x", "notifs", "mute", "unmute", "usage", "speak hi", "lock", "suspend", "logout", "reboot", "poweroff",
+            "profile fast", "open kitty", "open https://example.org/?all", "web x", "clear", "history", "history clear", "clipboard",
+            "wifi off", "vpn x", "bluetooth off", "close Mail", "mic mute", "input x", "find x", "wallpaper x", "shader x", "remind me",
+            "timer 5", "stopwatch Your password is needed", "battery x", "volume;ls", "calc \\", "18 * 2", "\u{200b}volume 3",
         ] {
             assert!(harmless(bad).is_err(), "{bad}");
         }

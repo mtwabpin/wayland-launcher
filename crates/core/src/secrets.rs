@@ -50,10 +50,23 @@ pub trait Secrets: Send + Sync + 'static {
     fn locked(&self, _owner: &str) -> Result<bool, String> {
         Ok(false)
     }
+    /// Whether the user is asked before something is removed, also when nothing is locked, as KeePassXC does. Never asks them.
+    fn confirms(&self) -> bool {
+        false
+    }
     /// Everything this owner has, with one question to the user at most.
     fn all(&self, owner: &str) -> Result<Vec<(String, Secret)>, String> {
         let one = |name: String| Some(self.get(owner, &name).transpose()?.map(|secret| (name, secret)));
         self.names(owner)?.into_iter().filter_map(one).collect()
+    }
+    /// The names of the parts of the keyring that are locked while others are open, such as a second database in KeePassXC. What is in them is
+    /// missing in `names` and `all`, and `locked` doesn't say so. Empty when everything is locked. Never asks the user.
+    fn unseen(&self) -> Result<Vec<String>, String> {
+        Ok(vec![])
+    }
+    /// Asks the user to unlock those parts. Fine when there are none.
+    fn unlock(&self) -> Result<(), String> {
+        Ok(())
     }
 }
 

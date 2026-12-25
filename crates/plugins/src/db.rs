@@ -9,6 +9,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// How much a plugin may store, and how much of the web is kept for it.
 pub const STORE_LIMIT: usize = 5 << 20;
@@ -17,10 +18,12 @@ const CACHE_LIMIT: usize = 5 << 20;
 const BRIEF_LIMIT: usize = 1 << 20;
 const LOG_LINES: usize = 500;
 /// The dates that a plugin has in `agenda`, and their bytes.
-const DATES: usize = 4000;
-const DATES_SIZE: usize = 4 << 20;
+pub const DATES: usize = 4000;
+pub const DATES_SIZE: usize = 4 << 20;
 /// Runs that a plugin has planned, and the seconds between two of them.
-const PLANS: usize = 50;
+pub const PLANS: usize = 50;
+/// The words of a command that a date can start.
+pub const WORDS: usize = 100;
 pub const APART: i64 = 60;
 /// So long a planned run belongs to the launcher that has started it. After that it was killed, and somebody starts it again.
 const LEASE: i64 = 300;
@@ -64,6 +67,7 @@ pub struct Date {
     pub note: String,
     pub todo: bool,
     /// The command of the plugin that Enter starts. Empty: nothing.
+    #[serde(deserialize_with = "crate::saved::few::<_, _, WORDS>")]
     pub run: Vec<String>,
 }
 
@@ -81,10 +85,13 @@ pub struct Plan {
 
 pub struct Db(Mutex<Connection>);
 /// The same in the middle of a step. What a plugin has stored is only here, so that whoever wants it sees first whose it is: `Host::keep`.
-pub struct Step<'a>(&'a Connection);
+pub struct Step<'a>(pub(crate) &'a Connection);
 
 fn text(e: rusqlite::Error) -> String {
-    format!("the plugin database: {e}")
+    match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseBusy) => "the plugins of another session are storing something all the time. Try again".into(),
+        _ => format!("the plugin database: {e}"),
+    }
 }
 
 fn now() -> i64 {
@@ -110,8 +117,18 @@ impl Db {
             }
             None => Connection::open_in_memory(),
         };
-        let db = db.map_err(text)?;
-        db.busy_timeout(std::time::Duration::from_secs(2)).map_err(text)?;
+        let mut db = db.map_err(text)?;
+        // Nobody has a turn in SQLite: whoever looks at the right moment is next. Its own way of waiting looks a few times and then every 100 ms, so
+        // next to a launcher that writes without a pause this one could wait in vain.
+        let mut since = Instant::now();
+        let wait = move |tries: i32| {
+            if tries == 0 {
+                since = Instant::now();
+            }
+            std::thread::sleep(Duration::from_micros(300 + tries as u64 * 397 % 1000)); // Not in step with the other one.
+            since.elapsed() < Duration::from_secs(2)
+        };
+        db.busy_handler(Some(wait)).map_err(text)?;
         db.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY;
              CREATE TABLE IF NOT EXISTS choice (plugin TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -121,9 +138,10 @@ impl Db {
              CREATE TABLE IF NOT EXISTS cache (plugin TEXT, key TEXT, at INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (plugin, key));
              CREATE TABLE IF NOT EXISTS timer (plugin TEXT, name TEXT, last INTEGER NOT NULL, PRIMARY KEY (plugin, name)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS log (n INTEGER PRIMARY KEY, plugin TEXT NOT NULL, at INTEGER NOT NULL, line TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS told (plugin TEXT PRIMARY KEY, entry INTEGER NOT NULL) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS notice (n INTEGER PRIMARY KEY, plugin TEXT NOT NULL, entry INTEGER NOT NULL, UNIQUE (plugin, entry));
              CREATE TABLE IF NOT EXISTS base (plugin TEXT PRIMARY KEY, version INTEGER NOT NULL, pages INTEGER NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS page (plugin TEXT, n INTEGER, version INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (plugin, n));
+             CREATE TABLE IF NOT EXISTS turn (plugin TEXT PRIMARY KEY, who INTEGER NOT NULL, until INTEGER NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS agenda (plugin TEXT, id TEXT, day TEXT NOT NULL, todo INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (plugin, id)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS later (plugin TEXT, name TEXT, at INTEGER NOT NULL, data TEXT NOT NULL, due INTEGER NOT NULL, taken INTEGER NOT NULL, PRIMARY KEY (plugin, name)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS keyring (plugin TEXT, name TEXT, PRIMARY KEY (plugin, name)) WITHOUT ROWID;
@@ -132,6 +150,16 @@ impl Db {
         .map_err(text)?;
         if db.prepare("SELECT id FROM linked").is_err() {
             db.execute_batch("ALTER TABLE linked ADD COLUMN id TEXT NOT NULL DEFAULT ''").map_err(text)?;
+        }
+        // An older launcher had one for each plugin.
+        let old = |db: &Connection| db.prepare("SELECT entry FROM told").is_ok();
+        if old(&db) {
+            let step = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(text)?;
+            if old(&step) {
+                let sql = "INSERT OR IGNORE INTO notice (plugin, entry) SELECT plugin, entry FROM told; DROP TABLE told";
+                step.execute_batch(sql).map_err(text)?;
+            }
+            step.commit().map_err(text)?;
         }
         // For what must not reach the disk. It ends with the launcher.
         db.execute_batch("ATTACH DATABASE ':memory:' AS brief; CREATE TABLE brief.cache (plugin TEXT, key TEXT, at INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (plugin, key))")
@@ -194,19 +222,32 @@ impl Db {
         self.step(true, |db| change(db.choice(plugin)?).map_or(Ok(()), |new| Self::write_choice(db.0, plugin, &new)))
     }
 
-    /// The entry of the launcher's log that says why a plugin doesn't work.
+    // ---------- what the log says about plugins with trouble ----------
+
+    // By the number of the entry. A second session has a log of its own, where the number means something else or nothing, so each launcher takes
+    // out only what it finds in its log.
     pub fn told(&self) -> Vec<(String, EntryId)> {
         let db = self.lock();
-        let Ok(mut q) = db.prepare("SELECT plugin, entry FROM told") else { return vec![] };
+        let Ok(mut q) = db.prepare("SELECT plugin, entry FROM notice") else { return vec![] };
         let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)));
         rows.map(|r| r.flatten().collect()).unwrap_or_default()
     }
-    /// Lost, it only means that the log says it twice.
-    pub fn tell(&self, plugin: &str, entry: Option<EntryId>) {
-        let _ = match entry {
-            Some(e) => self.lock().execute("INSERT OR REPLACE INTO told VALUES (?1, ?2)", params![plugin, e]),
-            None => self.lock().execute("DELETE FROM told WHERE plugin = ?1", [plugin]),
+    /// Returns the others about this plugin: somebody may have written one since `told`. Of two that do this at the same time, the second one sees
+    /// the first.
+    pub fn tell(&self, plugin: &str, entry: EntryId) -> Vec<EntryId> {
+        let tell = |db: &Step| {
+            db.0.execute("INSERT OR IGNORE INTO notice (plugin, entry) VALUES (?1, ?2)", params![plugin, entry]).map_err(text)?;
+            // Nobody comes back for those of a second session, or of a log that was cleared.
+            let old = "DELETE FROM notice WHERE plugin = ?1 AND entry <> ?2 AND n NOT IN (SELECT n FROM notice WHERE plugin = ?1 ORDER BY n DESC LIMIT 8)";
+            db.0.execute(old, params![plugin, entry]).map_err(text)?;
+            let mut q = db.0.prepare("SELECT entry FROM notice WHERE plugin = ?1 AND entry <> ?2").map_err(text)?;
+            let rows = q.query_map(params![plugin, entry], |r| r.get(0)).map_err(text)?;
+            Ok(rows.flatten().collect())
         };
+        self.step(true, tell).unwrap_or_default()
+    }
+    pub fn untell(&self, plugin: &str, entry: EntryId) {
+        let _ = self.lock().execute("DELETE FROM notice WHERE plugin = ?1 AND entry = ?2", params![plugin, entry]);
     }
 
     /// The places of all plugins that the user agreed to, by id.
@@ -417,6 +458,21 @@ impl Step<'_> {
         }
         Ok((all, false))
     }
+    /// Is the next change ours? Not while a launcher in another session has asked for it. If we ask, it stays ours until `end_turn`, or for `most`
+    /// milliseconds: a launcher that was killed meanwhile keeps nobody waiting, and neither does a clock that was set back.
+    pub fn our_turn(&self, plugin: &str, me: u32, asks: bool, now: i64, most: i64) -> Result<bool, String> {
+        let sql = "SELECT 1 FROM turn WHERE plugin = ?1 AND who <> ?2 AND until > ?3 AND until <= ?3 + ?4";
+        if self.0.prepare_cached(sql).and_then(|mut q| q.exists(params![plugin, me, now, most])).map_err(text)? {
+            return Ok(false);
+        }
+        if asks {
+            self.0.execute("INSERT OR REPLACE INTO turn VALUES (?1, ?2, ?3)", params![plugin, me, now + most]).map_err(text)?;
+        }
+        Ok(true)
+    }
+    pub fn end_turn(&self, plugin: &str, me: u32) -> Result<(), String> {
+        self.0.execute("DELETE FROM turn WHERE plugin = ?1 AND who = ?2", params![plugin, me]).map_err(text).map(drop)
+    }
     /// The new version, or 0 if `version` isn't the newest any more. `count`: how many pages there are now.
     pub fn keep_pages(&self, plugin: &str, version: u64, count: u32, new: &BTreeMap<u32, Box<[u8]>>) -> Result<u64, String> {
         let db = self.0;
@@ -501,7 +557,7 @@ impl Db {
     pub fn to_keyring(&self, plugin: &str, name: &str) -> Result<(), String> {
         self.lock().execute("INSERT OR REPLACE INTO keyring VALUES (?1, ?2)", [plugin, name]).map_err(text).map(drop)
     }
-    pub fn from_keyring(&self, plugin: &str, name: &str) -> Result<(), String> {
+    pub fn gone_from_keyring(&self, plugin: &str, name: &str) -> Result<(), String> {
         self.lock().execute("DELETE FROM keyring WHERE plugin = ?1 AND name = ?2", [plugin, name]).map_err(text).map(drop)
     }
     /// Answers that came with a key.
@@ -540,7 +596,9 @@ impl Db {
     /// Forget a plugin, its data included. Never by half: without its choice nobody would know any more whose data the rest is.
     pub fn forget(&self, plugin: &str) -> Result<(), String> {
         self.step(true, |db| {
-            for table in ["choice", "setting", "store", "base", "page", "agenda", "later", "main.cache", "brief.cache", "timer", "log"] {
+            for table in
+                ["choice", "setting", "store", "base", "page", "turn", "agenda", "later", "main.cache", "brief.cache", "timer", "log"]
+            {
                 db.0.execute(&format!("DELETE FROM {table} WHERE plugin = ?1"), [plugin]).map_err(text)?;
             }
             Ok(())
@@ -729,5 +787,97 @@ mod tests {
         }
         let lines = whole.notes("a", 1000);
         assert_eq!((lines.len(), lines[499].1.as_str()), (500, "line 599[31m"));
+    }
+
+    /// A launcher in another session writes without a pause, and has the file nearly all the time. This one gets its turn mostly at once, and if not,
+    /// the user reads that within seconds. What it says is stored is there.
+    #[test]
+    fn beside_one_that_never_stops() {
+        let dir = std::env::temp_dir().join(format!("never-stops-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("plugins.sqlite");
+        let (db, other) = (Db::open(Some(&file)).unwrap(), Db::open(Some(&file)).unwrap());
+        let over = std::sync::atomic::AtomicBool::new(false);
+        let order = std::sync::atomic::Ordering::Relaxed;
+        let done: Vec<_> = std::thread::scope(|s| {
+            let over = &over;
+            s.spawn(move || {
+                while !over.load(order) {
+                    let slow = |db: &Step| db.set("a", "x", "1").inspect(|()| std::thread::sleep(Duration::from_millis(2)));
+                    let _ = other.step(true, slow);
+                }
+            });
+            let store = |n: i32| {
+                let start = Instant::now();
+                (n, db.step(true, |db| db.set("b", &n.to_string(), "1")), start.elapsed())
+            };
+            let done = (0..20).map(store).collect();
+            over.store(true, order);
+            done
+        });
+        for (n, said, took) in &done {
+            let there = db.step(false, |db| db.get("b", &n.to_string())).unwrap().is_some();
+            let told = said.as_ref().is_err_and(|e| e.starts_with("the plugins of another session are storing something all the time"));
+            assert!((there && said.is_ok() || !there && told) && *took < Duration::from_secs(4), "{n} {there} {said:?} {took:?}");
+        }
+        assert!(done.iter().any(|d| d.1.is_ok()), "{done:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Launchers in two sessions ask at the same moment, again and again. One goes after the other, and none is forgotten.
+    #[test]
+    fn two_ask_for_the_next_change() {
+        let dir = std::env::temp_dir().join(format!("two-ask-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("plugins.sqlite");
+        let inside = std::sync::atomic::AtomicUsize::new(0);
+        let order = std::sync::atomic::Ordering::SeqCst;
+        std::thread::scope(|s| {
+            for me in [1, 2] {
+                let (inside, db) = (&inside, Db::open(Some(&file)).unwrap());
+                s.spawn(move || {
+                    for _ in 0..50 {
+                        let start = Instant::now();
+                        while !db.step(true, |db| db.our_turn("a", me, true, 1000, 2000)).unwrap() {
+                            assert!(start.elapsed().as_secs() < 5);
+                            std::thread::sleep(Duration::from_micros(100));
+                        }
+                        assert_eq!(inside.fetch_add(1, order), 0);
+                        std::thread::yield_now();
+                        inside.fetch_sub(1, order);
+                        db.step(true, |db| db.end_turn("a", me)).unwrap();
+                    }
+                });
+            }
+        });
+        let db = Db::open(Some(&file)).unwrap();
+        let turn = |me, asks, now| db.step(true, |db| db.our_turn("a", me, asks, now, 2000)).unwrap();
+        assert!(turn(1, true, 1000));
+        // Whoever doesn't ask waits too, but only for its own plugin, and not for ever. A clock that was set back ends it as well.
+        assert!(!turn(2, false, 1000) && !turn(2, true, 2999) && turn(1, false, 1000));
+        assert!(db.step(true, |db| db.our_turn("b", 2, false, 1000, 2000)).unwrap());
+        assert!(turn(2, false, 3000) && turn(2, false, 999));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// It kept one entry of the log for each plugin.
+    #[test]
+    fn notices_of_an_older_launcher() {
+        let dir = std::env::temp_dir().join(format!("old-notices-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("plugins.sqlite");
+        let old = "CREATE TABLE told (plugin TEXT PRIMARY KEY, entry INTEGER NOT NULL) WITHOUT ROWID; INSERT INTO told VALUES ('a', 7)";
+        Connection::open(&file).unwrap().execute_batch(old).unwrap();
+        for _ in 0..2 {
+            assert_eq!(Db::open(Some(&file)).unwrap().told(), [("a".to_string(), 7)]);
+        }
+        let db = Db::open(Some(&file)).unwrap();
+        assert_eq!((db.tell("a", 9), db.tell("a", 9), db.tell("b", 9)), (vec![7], vec![7], vec![]));
+        db.untell("a", 7);
+        assert!(db.tell("a", 9).is_empty());
+        // Those that nobody takes out don't become more and more.
+        (10..40).for_each(|n| drop(db.tell("a", n)));
+        assert_eq!(db.tell("a", 9).len(), 7);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

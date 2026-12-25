@@ -108,6 +108,7 @@ pub struct Engine {
     turn: Mutex<Turn>,
     on_reload: Mutex<Option<Arc<Reload>>>,
     on_setting: Mutex<Option<Arc<Setting>>>,
+    on_restored: Mutex<Option<Arc<Restored>>>,
     at_end: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     status: Mutex<Vec<Status>>,
     values: Mutex<BTreeMap<String, f32>>,
@@ -115,6 +116,7 @@ pub struct Engine {
 
 type Reload = dyn Fn() -> Result<(), String> + Send + Sync;
 type Setting = dyn Fn(&str, serde_json::Value) -> Result<(), String> + Send + Sync;
+type Restored = dyn Fn() + Send + Sync;
 
 /// All commands, and who runs them. (`crate::Commands` is a provider: the launcher's own ones.)
 #[derive(Default)]
@@ -239,6 +241,7 @@ impl Engine {
             turn: Mutex::default(),
             on_reload: Mutex::default(),
             on_setting: Mutex::default(),
+            on_restored: Mutex::default(),
             at_end: Mutex::default(),
             status: Mutex::default(),
             values: Mutex::default(),
@@ -501,6 +504,10 @@ impl Engine {
     pub(crate) fn on_setting(&self, action: impl Fn(&str, serde_json::Value) -> Result<(), String> + Send + Sync + 'static) {
         *self.on_setting.lock().unwrap() = Some(Arc::new(action));
     }
+    /// After something of a backup came back, whichever part of the launcher it belongs to.
+    pub(crate) fn on_restored(&self, action: impl Fn() + Send + Sync + 'static) {
+        *self.on_restored.lock().unwrap() = Some(Arc::new(action));
+    }
     pub fn on_reload(&self, action: impl Fn() -> Result<(), String> + Send + Sync + 'static) {
         *self.on_reload.lock().unwrap() = Some(Arc::new(action));
     }
@@ -600,7 +607,12 @@ impl Engine {
         folder: impl Fn(&str) -> Option<(std::path::PathBuf, Vec<String>)>,
     ) -> Vec<(String, Result<Option<String>, String>)> {
         let one = |p: &Arc<dyn Provider>| Some((p.id().to_string(), folder(p.id()).map(|(f, ids)| guard(|| p.restore_only(&f, &ids)))?));
-        self.providers.iter().filter_map(one).collect()
+        let done: Vec<(String, Result<Option<String>, String>)> = self.providers.iter().filter_map(one).collect();
+        let hears = self.on_restored.lock().unwrap().clone();
+        if let Some(action) = hears.filter(|_| done.iter().any(|(_, result)| result.is_ok())) {
+            action();
+        }
+        done
     }
 
     pub fn page(&self, provider: &str, page: Page) {
