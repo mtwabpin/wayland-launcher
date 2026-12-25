@@ -2,7 +2,7 @@
 use super::Open;
 use super::state::{Did, LONG, PERMISSIONS, State, Stop};
 use crate::home::text;
-use crate::look::{Look, MONO, icon};
+use crate::look::{Look, icon, mono, px, zoom};
 use crate::panel::{Panel, hints};
 use gpui_kit::{prelude::*, *};
 use launcher_core::Tone;
@@ -20,9 +20,12 @@ const NARROW: f32 = 640.;
 impl Panel {
     /// Everything inside the panel while a page is open.
     pub fn page_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (look, wide) = (Look::of(cx), f32::from(self.room().width) - 38.);
+        let (look, wide) = (Look::of(cx), f32::from(self.room().width) / zoom() - 38.);
         let Some(open) = &mut self.page else { return div().into_any_element() };
         open.state.seen();
+        if open.tabs.1.replace(open.state.page.tab) != Some(open.state.page.tab) {
+            open.tabs.0.scroll_to_item(open.state.page.tab);
+        }
         let two = open.state.page.columns == 2 && wide >= NARROW;
         let width = if two { (wide - 18.) / 2. } else { wide };
         for (card, shown) in open.state.page.cards.iter().zip(&open.state.shown) {
@@ -97,6 +100,7 @@ impl Panel {
                 .flex()
                 .flex_none()
                 .items_center()
+                .when(i == 0, |t| t.ml_auto()) // At the right side, but only while there is room: what doesn't fit is there to be scrolled to.
                 .rounded(px(10.))
                 .cursor_pointer()
                 .text_color(if on { look.fg } else { look.dim })
@@ -142,7 +146,7 @@ impl Panel {
             .child(back)
             .child(div().min_w_0().truncate().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(page.title.clone()))
             .child(by)
-            .child(div().id("tabs").flex().flex_1().min_w_0().justify_end().gap(px(4.)).overflow_x_scroll().children(tabs))
+            .child(div().id("tabs").flex().flex_1().min_w_0().gap(px(4.)).overflow_x_scroll().track_scroll(&open.tabs.0).children(tabs))
     }
 
     /// `width` is what the card has, for things that have to fit.
@@ -154,7 +158,7 @@ impl Panel {
             Body::Stat { value, label, tone } => div()
                 .child(
                     div()
-                        .font_family(MONO)
+                        .font_family(mono())
                         .text_size(px(40.))
                         .line_height(relative(1.15))
                         .text_color(look.tone(*tone))
@@ -177,7 +181,7 @@ impl Panel {
                 let lines = text.replace('\t', "  ");
                 let lines = lines.lines().map(|l| div().child(if l.is_empty() { " ".to_string() } else { l.to_string() }));
                 let code =
-                    div().id(("code", c)).p(px(14.)).rounded(px(10.)).bg(bg).overflow_x_scroll().whitespace_nowrap().font_family(MONO);
+                    div().id(("code", c)).p(px(14.)).rounded(px(10.)).bg(bg).overflow_x_scroll().whitespace_nowrap().font_family(mono());
                 let code = code.text_size(px(14.)).line_height(relative(1.55)).children(lines);
                 let language = (!language.is_empty()).then(|| dim(language.clone()).mt(px(4.)).text_size(px(13.)));
                 div().child(code).children(language).into_any_element()
@@ -255,14 +259,16 @@ impl Panel {
         let (open, look) = (self.page.as_ref()?, Look::of(cx));
         let (Body::List { rows, .. }, r) = (&open.state.page.cards.get(c)?.body, *open.state.shown.get(c)?.get(at)?) else { return None };
         let (row, stop) = (rows.get(r)?, Stop::Row(c, r));
-        let (chosen, done, hover) = (open.state.focus == Some(stop), row.check == Some(true), look.hover);
+        // A row is one or the other. If it says both, it is a switch.
+        let check = row.check.filter(|_| row.on.is_none());
+        let (chosen, done, hover) = (open.state.focus == Some(stop), check == Some(true), look.hover);
         let buttons = row.buttons.iter().enumerate();
         let buttons =
             buttons.map(|(b, button)| self.page_button(open, Stop::RowButton(c, r, b), &button.label, button.tone, true, &look, cx));
         let buttons: Vec<_> = buttons.collect();
         let title = div().min_w_0().truncate().child(row.title.clone()).map(|t| match done {
             true => t.line_through().text_color(look.dim),
-            false => t.font_weight(if row.check.is_some() { FontWeight::NORMAL } else { FontWeight::MEDIUM }),
+            false => t.font_weight(if check.is_some() { FontWeight::NORMAL } else { FontWeight::MEDIUM }),
         });
         let subtitle = div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(look.dim).child(row.subtitle.clone());
         let element = div()
@@ -277,11 +283,22 @@ impl Panel {
             .rounded(px(10.))
             .cursor_pointer()
             .map(|r| if chosen { r.bg(soft(&look)).child(reveal(open)) } else { r.hover(move |r| r.bg(hover)) })
-            .children(row.check.map(|on| tick(on, &look)))
+            .children(check.map(|on| tick(on, &look)))
+            .children(row.on.map(|on| super::form::switch(on, &look)))
             .child(div().flex_1().min_w_0().flex().items_baseline().gap(px(10.)).child(title).child(subtitle))
             .child(div().flex_none().text_size(px(13.)).text_color(look.dim).child(row.note.clone()))
+            .children((!row.value.is_empty()).then(|| {
+                let value =
+                    div().flex_none().max_w(relative(0.5)).truncate().font_family(mono()).text_size(px(22.)).line_height(relative(1.2));
+                value.text_color(look.fg).child(row.value.clone())
+            }))
             .children(buttons)
-            // On a row with a box, a click means the box.
+            .children(row.left.map(|left| {
+                let part = if left.is_finite() { left.clamp(0., 1.) } else { 0. };
+                let bar = div().h_full().w(relative(part)).rounded(px(1.)).bg(look.accent);
+                div().absolute().left(px(10.)).right(px(10.)).bottom(px(2.)).h(px(2.)).rounded(px(1.)).bg(soft(&look)).child(bar)
+            }))
+            // On a row with a box or a switch, a click means that.
             .on_click(cx.listener(move |this, _, window, cx| {
                 let act = |s: &mut State| match s.check(c, r) {
                     Did::Nothing => s.activate(stop),
@@ -387,7 +404,7 @@ fn long(open: &Open, c: usize, list: UniformList, rows: usize, height: f32, look
 
 /// Over something that scrolls: a bar at its side, and a soft edge where it goes on.
 fn more(scroll: ScrollHandle, look: &Look) -> impl IntoElement + use<> {
-    const EDGE: Pixels = px(12.);
+    let deep = px(12.);
     // A shadow, because the colour of the glass isn't known.
     let (dark, bar) = (black().opacity(0.3), look.fg.opacity(0.3));
     let paint = move |area: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
@@ -397,13 +414,13 @@ fn more(scroll: ScrollHandle, look: &Look) -> impl IntoElement + use<> {
         }
         let edge = |top: Pixels, angle: f32| {
             let soft = linear_gradient(angle, linear_color_stop(dark.opacity(0.), 0.), linear_color_stop(dark, 1.));
-            fill(Bounds::new(point(area.left(), top), size(area.size.width, EDGE)), soft)
+            fill(Bounds::new(point(area.left(), top), size(area.size.width, deep)), soft)
         };
         if above > px(1.) {
             window.paint_quad(edge(area.top(), 0.));
         }
         if hidden - above > px(1.) {
-            window.paint_quad(edge(area.bottom() - EDGE, 180.));
+            window.paint_quad(edge(area.bottom() - deep, 180.));
         }
         let part = |v: Pixels| area.size.height * (v / (area.size.height + hidden));
         let place = Bounds::new(point(area.right() - px(6.), area.top() + part(above)), size(px(3.), part(area.size.height)));
@@ -430,7 +447,7 @@ fn line(state: &State, key: &str, what: &str, look: &Look) -> Div {
     let by = div().flex_1().min_w_0().truncate().text_color(look.dim).child(state.page.by.clone());
     let what = div().flex_none().text_color(look.dim).child(what.to_string());
     let line = div().flex().flex_none().items_baseline().gap(px(10.)).px(px(18.)).py(px(8.)).border_t_1().border_color(look.line);
-    let key = div().flex_none().font_family(MONO).font_weight(FontWeight::MEDIUM).child(key.to_string());
+    let key = div().flex_none().font_family(mono()).font_weight(FontWeight::MEDIUM).child(key.to_string());
     line.text_size(px(14.)).child(title).child(by).child(key).child(what)
 }
 

@@ -497,10 +497,13 @@ impl State {
         Did::Send(PageEvent::Tab(to))
     }
 
+    /// The box of a row, or its switch.
     pub fn check(&mut self, c: usize, r: usize) -> Did {
         let Some(Card { id, body: Body::List { rows, .. }, .. }) = self.page.cards.get_mut(c) else { return Did::Nothing };
-        let Some((row, on)) = rows.get_mut(r).and_then(|r| r.check.map(|on| (r, !on))) else { return Did::Nothing };
-        row.check = Some(on);
+        let Some(row) = rows.get_mut(r) else { return Did::Nothing };
+        let Some(now) = row.on.as_mut().or(row.check.as_mut()) else { return Did::Nothing };
+        *now = !*now;
+        let on = *now;
         Did::Send(PageEvent::Check { card: id.clone(), row: row.id.clone(), on })
     }
 
@@ -767,6 +770,7 @@ impl State {
         }
         let hint = match self.focus? {
             Row(c, r) => match &self.page.cards[c].body {
+                Body::List { rows, .. } if rows[r].on.is_some() => ("Space", "switch"),
                 Body::List { rows, .. } if rows[r].check.is_some() => ("Space", "tick"),
                 _ => ("Enter", "choose"),
             },
@@ -856,6 +860,17 @@ mod tests {
             };
         }
         last
+    }
+
+    #[test]
+    fn a_switch_sends_what_a_tick_does_and_wins_over_it() {
+        let rows = vec![ListRow { on: Some(true), ..row("a", None) }, ListRow { on: Some(false), ..row("b", Some(true)) }, row("c", None)];
+        let mut s = State::new(page(vec![card("list", 0, Body::List { rows, search: false, empty: String::new() })]));
+        let said = |row: &str, on| Did::Send(PageEvent::Check { card: "list".into(), row: row.into(), on });
+        assert_eq!((s.check(0, 0), s.check(0, 1), s.check(0, 2)), (said("a", false), said("b", true), Did::Nothing));
+        assert_eq!((s.check(0, 0), s.check(0, 1)), (said("a", true), said("b", false)));
+        let Body::List { rows, .. } = &s.page.cards[0].body else { panic!() };
+        assert_eq!(rows.iter().map(|r| (r.on, r.check)).collect::<Vec<_>>(), [(Some(true), None), (Some(false), Some(true)), (None, None)]);
     }
 
     #[test]

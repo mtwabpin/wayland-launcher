@@ -3,7 +3,7 @@
 # thread gets only what is left of a busy processor, so that the wrong order, if there is one, comes each time and not one time in twenty.
 #   crates/ui/clicks.sh [folder for screenshots]      after `tools/build`, about a minute
 # UI_BIN: a folder with other programs to test. ROUNDS: how often each, 10 if it isn't set. KINDS: only these of "key text quick again page".
-# SLOW=no: without the busy processor. TRACE=yes: log-real says what the launcher does and when, and with
+# SLOW=no: without the busy processor. TRACE=yes: log-real says what the launcher does and who hears which key, and with
 # TRACE=all also what it and the compositor say to each other, which takes time and so changes what happens.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
@@ -17,9 +17,12 @@ inside() {
   cpu=$(taskset -cp $$ | sed 's/.*[-,: ]//')
   for _ in 1 2 3; do taskset -c "$cpu" timeout 280 bash -c 'while :; do :; done' & done
 
+  # The program below, which must not get what is typed here.
+  foot -c /dev/null sh -c "cat > $shots/below" 2>/dev/null & until_yes 10 eval 'umbriel windows | grep -q foot'
+
   mkdir -p "$XDG_DATA_HOME/applications"; export XDG_DATA_DIRS="$shots/none"
   printf '[Desktop Entry]\nType=Application\nName=Zebra test\nExec=touch %s/started\n' "$shots" > "$XDG_DATA_HOME/applications/zebra.desktop"
-  local trace=(env); [[ -z ${TRACE:-} ]] || trace+=(LAUNCHER_TRACE=1); [[ ${TRACE:-} != all ]] || trace+=(WAYLAND_DEBUG=1 WAYLAND_DEBUG_THREAD_ID=1)
+  local trace=(env); [[ -z ${TRACE:-} ]] || trace+=(LAUNCHER_TRACE=keys); [[ ${TRACE:-} != all ]] || trace+=(WAYLAND_DEBUG=1 WAYLAND_DEBUG_THREAD_ID=1)
   "${trace[@]}" "$bin/launcher-ui" --seconds 250 >> "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
   "$bin/launcher" show; await 3 mapped; sleep 0.3; click 300 700; say "a click beside it hides it" until_yes 2 not mapped
   slow
@@ -27,6 +30,9 @@ inside() {
   many text "opened with a text" row launcher show ze
   many quick "shown, hidden and shown at once" row thrice
   many again "hidden and shown at once, sooner or later after it was opened" row again
+  # The word shows that the program below is there and listens. Without it, an empty file would say nothing.
+  wtype end -k Return; until_yes 5 grep -qa 'end$' "$shots/below" || true
+  say "nothing that was typed went to the program below" test "$(tr -d '\0\n' < "$shots/below")" = end
   # Its thread is starved, so it may not answer in time. That is no fault of the launcher, and the next part must run anyway.
   "$bin/launcher" quit >/dev/null 2>&1 || true
   until_yes 2 not kill -0 $pid 2>/dev/null || kill -KILL $pid; wait $pid 2>/dev/null || true

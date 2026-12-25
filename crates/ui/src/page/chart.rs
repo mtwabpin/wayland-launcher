@@ -1,6 +1,6 @@
 //! Bars, lines and dots.
 use super::state::range;
-use crate::look::Look;
+use crate::look::{Look, px, zoom};
 use gpui_kit::{prelude::*, *};
 use launcher_core::Tone;
 use launcher_core::page::{ChartKind, Series};
@@ -57,15 +57,17 @@ fn paint(bounds: Bounds<Pixels>, kind: ChartKind, series: &[Series], selected: O
         return;
     }
     let (low, high) = range(kind, series.iter().flat_map(|s| s.values.iter().flatten().copied()));
+    // In the pixels of the mockup, which `px` turns into those of the window.
+    let of = |v: Pixels| f32::from(v) / zoom();
     // Room for the thickness of a line and for dots.
     let pad = if kind == ChartKind::Bars { 0. } else { 5. };
-    let (left, slot) = (f32::from(bounds.left()), f32::from(bounds.size.width) / count as f32);
-    let (top, room) = (f32::from(bounds.top()) + pad, f32::from(bounds.size.height) - 2. * pad);
+    let (left, slot) = (of(bounds.left()), of(bounds.size.width) / count as f32);
+    let (top, room) = (of(bounds.top()) + pad, of(bounds.size.height) - 2. * pad);
     // Halved first, because the difference of two values can be more than fits.
     let height = |v: f32| top + room * (1. - (v / 2. - low / 2.) / (high / 2. - low / 2.));
     let area = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
     if let Some(i) = selected.filter(|i| *i < count) {
-        let slot = area(left + i as f32 * slot, f32::from(bounds.top()), slot, f32::from(bounds.size.height));
+        let slot = area(left + i as f32 * slot, of(bounds.top()), slot, of(bounds.size.height));
         window.paint_quad(fill(slot, look.surface).corner_radii(px(4.)));
     }
     for (n, s) in series.iter().enumerate() {
@@ -93,10 +95,10 @@ fn paint(bounds: Bounds<Pixels>, kind: ChartKind, series: &[Series], selected: O
                         path.move_to(to);
                     } else {
                         // A value without neighbours would be a line without length.
-                        window.paint_quad(fill(area(f32::from(to.x) - 1.5, f32::from(to.y) - 1.5, 3., 3.), colour).corner_radii(px(1.5)));
+                        window.paint_quad(fill(area(of(to.x) - 1.5, of(to.y) - 1.5, 3., 3.), colour).corner_radii(px(1.5)));
                     }
                     if selected == Some(i) {
-                        window.paint_quad(fill(area(f32::from(to.x) - 4., f32::from(to.y) - 4., 8., 8.), colour).corner_radii(px(4.)));
+                        window.paint_quad(fill(area(of(to.x) - 4., of(to.y) - 4., 8., 8.), colour).corner_radii(px(4.)));
                     }
                 }
                 if let Ok(path) = path.build() {

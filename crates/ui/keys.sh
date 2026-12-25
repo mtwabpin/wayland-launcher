@@ -5,6 +5,7 @@
 # of what is typed earlier only the first letters may be missing, which the program below then has.
 # GAPS="0 10 20 40": only counts, in ROUNDS rounds for each number, how often a letter so many milliseconds after a real launcher key (Super+D)
 # goes to the program below. That is the time the compositor needs to start the command.
+# ONLY=replaced or ONLY=held: just this part.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
@@ -15,6 +16,8 @@ not() { ! "$@"; }
 gone() { not there launcher && not there launcher-keys; }
 say() { local text=$1; shift; if "$@" >/dev/null 2>&1; then echo "  ok    $text"; else echo "  FAIL  $text"; fi; }
 arrived() { grep -qxF -- "$1-abcdefghijklmnopqrstuvwxyz" "$out/arrived"; }
+# The word shows that the program below is still there and listens. Without it, an empty file would say nothing.
+untouched() { wtype -d 2 end -k Return; until_yes 5 grep -qa 'end$' "$out/below"; [[ $(tr -d '\0\n' < "$out/below") == end ]]; }
 line() { echo "\$ echo $1-abcdefghijklmnopqrstuvwxyz >> $out/arrived"; }
 
 inside() {
@@ -25,6 +28,7 @@ inside() {
   until_yes 10 eval 'umbriel windows | grep -q foot'; sleep 0.5
 
   if [[ -n $GAPS ]]; then gaps; return; fi
+  if [[ -n $ONLY ]]; then "$ONLY"; return; fi
 
   # Not running yet: the command starts it. Every line runs in the shell, so what it writes is what was in the prompt.
   "$bin/launcher" toggle; wtype -d 3 "$(line first)" -k Return
@@ -69,13 +73,13 @@ inside() {
   say "and takes keys" until_yes 3 arrived after
   "$bin/launcher" hide; until_yes 3 gone
 
-  sleep 0.3; wtype -d 2 end -k Return; wtype -M ctrl d -m ctrl; sleep 0.3
-  say "nothing else reached the program below" test "$(tr -d '\0\n' < "$out/below")" = end
+  sleep 0.3; say "nothing else reached the program below" untouched
   "$bin/launcher" quit; sleep 0.5
 
   held
+  replaced
 
-  if ! made_for_tests; then
+  if ! made_for_tests hang; then
     echo "  skipped  a launcher that hangs: only a development build can be told to"
     return
   fi
@@ -99,7 +103,7 @@ held() {
   fresh; wtype -M logo -k d -m logo -s 300 -M logo -k d -m logo
   say "and with Super up in between" until_yes 3 gone
   "$bin/launcher" quit; until_yes 10 ended $pid || true
-  made_for_tests || return 0
+  made_for_tests hang || return 0
 
   # A window that hangs must not keep the keyboard, nor keep the next launcher from starting.
   "$bin/launcher-ui" --seconds 60 --hang 3 2>/dev/null & pid=$!; sleep 6; wtype -M logo -k d -m logo; sleep 0.5
@@ -111,8 +115,28 @@ held() {
   "$bin/launcher-ui" --seconds 60 --hang 3 2>/dev/null & pid=$!; sleep 6; "$bin/launcher" quit 2>/dev/null || true
   say "quit ends one that hangs" until_yes 12 ended $pid
 }
-# Not so in a package. There --hang ends the program at once, and everything about one that hangs would seem to work.
-made_for_tests() { ("$bin/launcher-ui" --hang 2>&1 || true) | grep -q 'needs a value'; }
+# Hidden and shown again when the first window is just about to take the keyboard over. It is out of date then, and must not let go of the keyboard for
+# the next one, which isn't there yet. Each window waits at that point here, so that this happens every time, and the keys are typed all through it.
+replaced() {
+  local i whole=0 stopped=0 before
+  made_for_tests slow || { echo "  skipped  a window that is replaced while it opens: only a development build can be slow on purpose"; return 0; }
+  LAUNCHER_TRACE=keys "$bin/launcher-ui" --seconds 90 --slow 600 2> "$out/replaced" & local pid=$!; sleep 3; : > "$out/below"
+  for i in 1 2 3 4 5; do
+    before=$(held_back); "$bin/launcher" toggle; if until_yes 5 eval '(($(held_back) > before))'; then stopped=$((stopped + 1)); fi
+    "$bin/launcher" toggle; "$bin/launcher" toggle
+    wtype -d 20 "$(line "replaced$i")" -k Return
+    if until_yes 5 arrived "replaced$i"; then whole=$((whole + 1)); fi
+    "$bin/launcher" hide; until_yes 3 gone; sleep 0.5
+  done
+  say "each window was stopped just before it takes the keyboard over: $stopped of 5" test $stopped = 5
+  say "a window that is replaced while it opens: $whole of 5 lines arrive whole" test $whole = 5
+  say "and nothing goes to the program below" untouched
+  "$bin/launcher" quit; until_yes 10 ended $pid || true
+}
+held_back() { grep -c "held back" "$out/replaced" || true; }
+# Does it know this option? A package doesn't, nor does a version from before the option. It ends at once then, the next command starts one without it,
+# and everything would seem to work.
+made_for_tests() { ("$bin/launcher-ui" "--$1" 2>&1 || true) | grep -q 'needs a value'; }
 ended() { ! kill -0 "$1"; }
 
 gaps() {
@@ -134,7 +158,7 @@ if [[ ${1:-} == inside ]]; then
   [[ ${XDG_RUNTIME_DIR:-} == */nested.*/run ]] || { echo "only inside tools/nested" >&2; exit 2; }
   inside; echo "the end"; exit
 fi
-export rounds=${1:-50} GAPS=${GAPS:-} out; out=$(mktemp -d "$TMPDIR/keys.XXXXXX")
+export rounds=${1:-50} GAPS=${GAPS:-} ONLY=${ONLY:-} out; out=$(mktemp -d "$TMPDIR/keys.XXXXXX")
 printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n[keybinds]\n' > "$out/nested.toml"
 echo "\"Mod+D\" = { action = \"spawn $bin/launcher toggle\", repeat = false }" >> "$out/nested.toml"
 echo "\"Mod+F\" = { action = \"spawn touch $out/taken\", repeat = false }" >> "$out/nested.toml"

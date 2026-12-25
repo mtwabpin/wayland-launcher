@@ -3,10 +3,10 @@
 use super::{EDGE, HEIGHT, Panel, RADIUS, ROW, WIDTH, careful};
 use crate::icons::{Picture, Room};
 use crate::log::items;
-use crate::look::{Look, MONO, SANS, icon};
+use crate::look::{Look, icon, mono, px, sans, zoom};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::{prelude::*, *};
-use launcher_core::{Icon, Item, Kind, State};
+use launcher_core::{Icon, Item, Kind, Source, State};
 use std::ops::Range;
 use std::time::Instant;
 
@@ -17,7 +17,7 @@ impl Panel {
 
     /// How many results fit.
     pub(super) fn shown(&self) -> usize {
-        let most = self.window.as_ref().map_or(HEIGHT, |w| f32::from(w.size.height));
+        let most = self.window.as_ref().map_or(HEIGHT, |w| f32::from(w.size.height) / zoom());
         let page = if self.page.is_some() { 38. } else { 0. }; // The line about it.
         let room = ((most - 65. - 38. - 28. - page) / ROW) as usize;
         self.engine.config().results.clamp(1, room.max(1))
@@ -33,7 +33,7 @@ impl Panel {
             .py(px(8.))
             .border_b_1()
             .border_color(look.line)
-            .font_family(MONO)
+            .font_family(mono())
             .child(div().text_size(px(24.)).font_weight(FontWeight::MEDIUM).text_color(look.accent).child("›"))
             .child(div().flex_1().min_w_0().child(Input::new(input).appearance(false).px_0().h(px(48.)).text_size(px(21.))))
     }
@@ -87,7 +87,7 @@ impl Panel {
             .min_w_0()
             .truncate()
             .font_weight(FontWeight::MEDIUM)
-            .when(answer, |t| t.font_family(MONO).font_weight(FontWeight::NORMAL).text_size(px(26.)).line_height(relative(1.2)))
+            .when(answer, |t| t.font_family(mono()).font_weight(FontWeight::NORMAL).text_size(px(26.)).line_height(relative(1.2)))
             .child(highlighted(&item, &look));
         let row = div()
             // Not its number: a click that began on one result must not end on another.
@@ -166,7 +166,7 @@ impl Panel {
         let empty = || div().size(px(side)).flex_none().into_any_element();
         let name = match &item.icon {
             // A picture that is on its way comes into an empty place. Another one in between would only flash.
-            Icon::File(path) => match self.icons.get(path, Room::Square((side * window.scale_factor()).round() as u32)) {
+            Icon::File(path) => match self.icons.get(path, Room::Square((side * zoom() * window.scale_factor()).round() as u32)) {
                 Picture::Ready(image) => return img(image).size(px(side)).flex_none().into_any_element(),
                 Picture::Reading => return empty(),
                 Picture::None => "app",
@@ -184,7 +184,7 @@ impl Panel {
                 Kind::Plugin => "plugin",
                 Kind::Web => "search",
                 Kind::Wallpaper => "app",
-                Kind::Event => "history",
+                Kind::Event => "calendar",
             },
         };
         let line = if side > 36. { 24. } else { 20. };
@@ -211,9 +211,9 @@ impl Panel {
             return hints(&[("↑ ↓", "choose"), ("Enter", "do it"), ("←", "back")], look);
         }
         if let Some((id, item)) = self.entry
-            && let Ok(at) = self.log.find(id)
+            && let Ok(at) = self.listed().find(id)
         {
-            let entry = &self.log.entries[at];
+            let entry = &self.listed().entries[at];
             let enter = if item.is_some() { "open" } else { "use it again" };
             let copy = match self.copied == Some(id) {
                 _ if entry.state == State::Running => "stop",
@@ -222,14 +222,28 @@ impl Panel {
             };
             let some =
                 [("↑ ↓", "choose"), ("Enter", enter), ("Tab", "what is in it"), ("Ctrl+C", copy), ("Del", "remove"), ("Esc", "back")];
-            let some: Vec<_> = some.into_iter().filter(|(key, _)| *key != "Tab" || items(entry).next().is_some()).collect();
+            let does = |key: &str| match key {
+                "Tab" => items(entry).next().is_some(),
+                "Enter" => item.is_some() || !matches!(entry.source, Source::App { .. }),
+                _ => true,
+            };
+            let some: Vec<_> = some.into_iter().filter(|(key, _)| does(key)).collect();
             return hints(&some, look);
+        }
+        if self.status.is_chosen() {
+            return hints(&[("↑ ↓", "choose"), ("Enter", "do it"), ("Esc", "back")], look);
         }
         if self.example.is_some() {
             return hints(&[("↑ ↓", "choose"), ("Enter", "into the prompt"), ("Esc", "back")], look);
         }
         if self.pin.is_some() {
             return hints(&[("← →", "choose"), ("Enter", "open"), ("Esc", "back")], look);
+        }
+        let filtered = self.found().is_some();
+        if self.searching() || (filtered && self.text.trim().is_empty()) {
+            let found = (filtered && !self.listed().entries.is_empty()).then_some(("↓", "what was found"));
+            let back = ("Esc", if self.searching() { "clear" } else { "the whole log" });
+            return hints(&found.into_iter().chain([back]).collect::<Vec<_>>(), look);
         }
         if self.text.trim().is_empty() {
             let last = (!self.history.is_empty()).then_some(("↑", "last command"));
@@ -265,7 +279,7 @@ impl Panel {
 /// The last line of the panel: keys, and what they do.
 pub(crate) fn hints(keys: &[(&str, &str)], look: &Look) -> Div {
     let hint = |(key, text): &(&str, &str)| {
-        let key = div().font_family(MONO).font_weight(FontWeight::MEDIUM).text_color(look.fg).child(key.to_string());
+        let key = div().font_family(mono()).font_weight(FontWeight::MEDIUM).text_color(look.fg).child(key.to_string());
         div().flex().items_baseline().gap(px(5.)).child(key).child(text.to_string())
     };
     div()
@@ -317,7 +331,7 @@ impl Render for Panel {
             .border_color(look.border)
             .bg(look.glass);
         let late = self.page_late(cx);
-        let content = match (self.awake(), self.text.trim().is_empty()) {
+        let content = match (self.awake(), self.text.trim().is_empty() || self.searching()) {
             (true, _) => content.child(self.page_view(window, cx)),
             _ if self.page_below() => content.child(self.bar(&input, &look)).child(self.page_view(window, cx)),
             _ if let Some(menu) = self.menu.take() => {
@@ -325,7 +339,12 @@ impl Render for Panel {
                 self.menu = Some(menu);
                 content.child(self.bar(&input, &look)).child(view).children(late).child(self.foot(&look))
             }
-            (_, true) => content.child(self.bar(&input, &look)).child(self.home(cx)).children(late).child(self.foot(&look)),
+            (_, true) => content
+                .child(self.bar(&input, &look))
+                .children(self.search_title(&look))
+                .child(self.home(cx))
+                .children(late)
+                .child(self.foot(&look)),
             (_, false) => content.child(self.bar(&input, &look)).child(self.list(&results, cx)).children(late).child(self.foot(&look)),
         };
         div()
@@ -334,7 +353,7 @@ impl Render for Panel {
             .flex_col()
             .items_center()
             .p(px(EDGE))
-            .font_family(SANS)
+            .font_family(sans())
             .text_size(px(15.))
             .line_height(relative(1.45))
             .text_color(look.fg)
@@ -350,7 +369,7 @@ impl Render for Panel {
                         canvas(
                             move |panel, _, _| {
                                 if let Some(shape) = &shape {
-                                    shape.borrow_mut().set(panel, RADIUS);
+                                    shape.borrow_mut().set(panel, RADIUS * zoom());
                                 }
                             },
                             |panel, _, window, _| shadow(panel, window),
@@ -377,13 +396,13 @@ fn shadow(panel: Bounds<Pixels>, window: &mut Window) {
     let scale = window.scale_factor();
     let whole = |v: Pixels| (f32::from(v) * scale).round();
     let mut part = |left: f32, top: f32, right: f32, bottom: f32| {
-        let at = |v: f32| px(v / scale);
+        let at = |v: f32| gpui_kit::px(v / scale);
         let bounds = Bounds::from_corners(point(at(left + 0.1), at(top + 0.1)), point(at(right - 0.1), at(bottom - 0.1)));
         window.with_content_mask(Some(ContentMask { bounds }), |w| w.paint_drop_shadows(panel, Corners::all(px(RADIUS)), &cast));
     };
     let (width, height) = (whole(size.width), whole(size.height));
     let (left, top, right, bottom) = (whole(panel.left()), whole(panel.top()), whole(panel.right()), whole(panel.bottom()));
-    let radius = (RADIUS * scale).ceil();
+    let radius = (RADIUS * zoom() * scale).ceil();
     part(0., 0., width, top);
     part(0., bottom, width, height);
     part(0., top + radius, left, bottom - radius);

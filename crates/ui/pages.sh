@@ -6,7 +6,7 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
-parts=(question late todo form secret screen charts pictures load shaders themes wallpaper outside unknown)
+parts=(question late todo form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters search tabs)
 limit=70 # Seconds for one part.
 
 question() {
@@ -98,6 +98,62 @@ form() {
   say "all values" told 'Submit .*"loud": Bool(true), "name": String("Ada"), .*"photo": String("/tmp/x")'
   wtype -k Escape; sleep 0.3; wtype fi; sleep 0.3; shot after; say "typing goes to the prompt again" mapped
 }
+status() {
+  start status; wtype '$ status 5'; sleep 0.2; wtype -k Return; sleep 0.5; shot status
+  wtype -k Down; sleep 0.2; shot status-chosen; wtype -k Return; sleep 0.4
+  say "Enter on a line above the log does what it is for" test "$(grep -cx 'ran \$ mail' "$log")" = 1
+  wtype -k Down -k Down -k Down; sleep 0.2; shot status-log;
+  wtype -k Up; sleep 0.2; wtype -k Return; sleep 0.4; say "and Up leads back" test "$(grep -cx 'ran \$ updates' "$log")" = 1
+  click 560 470; sleep 0.3; shot status-all
+  wtype fi; sleep 0.3; shot status-typed; wtype -k Escape; wtype '$ status 0'; sleep 0.2; wtype -k Return; sleep 0.4; shot status-none
+}
+codes() {
+  start codes; page codes; shot codes
+  wtype -k Down -k Return; sleep 0.2; say "Enter on a row with a value" told 'Row { card: "codes", row: "mail", button: None }'
+  wtype -k Down -k Right -k Return; sleep 0.2; say "and on its button" told 'Row { card: "codes", row: "forge", button: Some("copy") }'
+}
+strangers() {
+  # The text of a notification never gets into the prompt.
+  start strangers; wtype '$ notify'; sleep 0.2; wtype -k Return; sleep 0.5; wtype -k Down; sleep 0.2; shot strangers
+  wtype -k Return; sleep 0.3; shot strangers-enter; click 640 387; click 560 446; sleep 0.3; shot strangers-click; wtype -k Return; sleep 0.3
+  wtype -k Escape; sleep 0.1; wtype '$ x'; sleep 0.2; wtype -k Return; sleep 0.4
+  say "nothing of a notification gets into the prompt" test "$(grep '^ran' "$log" | paste -sd'|')" = 'ran $ notify|ran $ x'
+}
+tabs() {
+  # Nine of them don't fit beside the title.
+  start tabs; page tabs; shot tabs; wtype -M ctrl -M shift -k Tab -m shift -m ctrl; sleep 0.4; shot tabs-last
+  wtype -M ctrl -k Tab -m ctrl; sleep 0.4; shot tabs-first; say "back at the first one, it is where it was" tabbar tabs tabs-first
+  click 921 191; sleep 0.4; shot tabs-second; say "a click on the second one" told 'Tab(1)'
+  wtype -k Down -k Down -k space; sleep 0.3; shot tabs-switch; say "space switches a row" told 'Check { card: "commands", row: "bluetooth", on: true }'
+  wtype -k Down -k space; sleep 0.2; say "one that is a tick too is a switch" told 'Check { card: "commands", row: "both", on: false }'
+}
+search() {
+  local l
+  start search; for l in everything one 'parcel has come' two; do wtype "\$ $l"; sleep 0.2; wtype -k Return; sleep 0.4; done
+  wtype /PARCEL; sleep 0.5; shot search; wtype -k Return; sleep 0.2; shot search-chosen
+  say "Enter in a search runs nothing" test "$(grep -c '^ran' "$log")" = 4
+  wtype -k Return; sleep 0.3; wtype -k Return; sleep 0.4
+  say "it chooses what was found, and the second one takes it" test "$(grep -cx 'ran $ parcel has come' "$log")" = 2
+  wtype '/umbrella it'; sleep 0.5; shot search-output; wtype ' nowhere'; sleep 0.5; shot search-nothing; wtype -k Escape; sleep 0.3; shot search-over
+  wtype '/@to'; sleep 0.5; shot search-names; wtype -k Return; sleep 0.5; shot search-today; wtype -k Escape
+  wtype 'log only commands'; sleep 0.3; wtype -k Return; sleep 0.5; shot search-only
+  wtype '$ notify'; sleep 0.3; wtype -k Return; sleep 0.5; shot search-hides; wtype -k Escape; sleep 0.3; shot search-whole
+  say "Esc leaves the filter first, and not the window" mapped
+}
+letters() {
+  local size
+  for size in 0.8 1.5; do
+    start "letters-$size"; wtype '$ everything'; sleep 0.2; wtype -k Return; sleep 0.5
+    wtype "\$ letters $size"; sleep 0.2; wtype -k Return; sleep 0.8; shot "letters-$size"
+    touch "$shots/files/toggle"; await 3 not mapped; touch "$shots/files/toggle"; await 3 mapped; sleep 0.4; shot "letters-$size-again"
+    wtype o; sleep 0.4; shot "letters-$size-list"; wtype -k Escape
+    for p in form charts pictures screen codes; do page $p; shot "letters-$size-$p"; wtype -k Escape; sleep 0.3; done
+  done
+  start letters-other; wtype '$ letters 1 freeserif'; sleep 0.2; wtype -k Return; sleep 0.8; shot letters-other
+  say "a font of the system is found, whatever its capitals" not grep -q 'there is no font' "$log"
+  for i in 1 2; do wtype '$ letters 1.1 Nonsense'; sleep 0.2; wtype -k Return; sleep 0.3; wtype '$ letters 1'; sleep 0.2; wtype -k Return; sleep 0.3; done
+  say "one that isn't there is named once" test "$(grep -c 'there is no font “Nonsense”' "$log")" = 1
+}
 secret() {
   # Not in the page's log, not in the clipboard, and only once in what is sent.
   start secret; page secret; shot secret; wtype -k Tab; sleep 0.1; wtype 'xyzzy1'; sleep 0.6; shot secret-typed
@@ -111,6 +167,11 @@ secret() {
   wtype half; sleep 0.2; touch "$shots/files/toggle"; await 3 not mapped; touch "$shots/files/toggle"; await 3 mapped; sleep 0.4; shot secret-again
   wtype -k Tab; wtype -k Return; sleep 0.4; say "and a window that was hidden has forgotten it" test "$(grep -c '"key": Null' "$log")" = 2
   say "it is in no other line" test "$(grep -c xyzzy1 "$log")" = 1
+  # What the window tells the input method, on the wire.
+  listens() { grep -oE 'zwp_text_input_v3[@#][0-9]+\.(enable|disable)' "$log" | tail -1 | cut -d. -f2; }
+  local a b c; wire=1 start secret-wire; page secret; a=$(listens); wtype -k Tab; sleep 0.3; b=$(listens); wtype -M shift -k Tab -m shift; sleep 0.3; c=$(listens)
+  if [[ -z $a ]]; then echo "  skipped  input methods: this compositor has none"
+  else say "an input method hears nothing of it ($a, $b, $c)" test "$a $b $c" = "enable disable enable"; fi
 }
 screen() {
   start screen; page screen; shot screen
@@ -212,7 +273,7 @@ ours() {
 
 start() {
   stop
-  log="$shots/$1.log"; "$bin/launcher-ui" --seconds 40 --show --sample "$shots/files" > "$log" 2>&1 & pid=$!
+  log="$shots/$1.log"; WAYLAND_DEBUG=${wire:-0} "$bin/launcher-ui" --seconds 40 --show --sample "$shots/files" > "$log" 2>&1 & pid=$!
   await 10 mapped; sleep 0.5
 }
 stop() { if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; }
@@ -271,6 +332,7 @@ unknown() {
   "$bin/launcher" quit; wait $pid 2>/dev/null || true
 }
 
+tabbar() { cmp -s <(magick "$shots/$1.png" -crop 1048x64+436+154 rgba:-) <(magick "$shots/$2.png" -crop 1048x64+436+154 rgba:-); } # The same title and tabs?
 body() { cmp -s <(middle "$1") <(middle "$2"); } # The same below the prompt and above the line of keys?
 middle() { magick "$shots/$1.png" -crop 900x500+460+260 +repage rgb:-; }
 top() { cmp -s <(line "$1") <(line "$2"); } # The same first line: the title of a page with the keyboard, or the prompt?

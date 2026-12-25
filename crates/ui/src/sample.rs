@@ -2,10 +2,11 @@
 mod pages;
 
 use launcher_core::{
-    Action, Activation, After, Block, Call, Choice, Engine, Event, Icon, Item, Kind, Line, Output, Page, PageEvent, Provider, Query, Span,
-    Tone, config::Config, page::Body, store::Memory, theme::Theme,
+    Action, Activation, After, Block, Call, Choice, Engine, Event, Icon, Item, Kind, Line, Output, Page, PageEvent, Provider, Query,
+    Source, Span, Tone, config::Config, page::Body, store::Memory, theme::Theme,
 };
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::{path::PathBuf, time::Duration};
 
@@ -13,8 +14,9 @@ pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
     let wanted = std::env::var("SAMPLE_THEME").unwrap_or_default();
     let theme = Theme::built_in().into_iter().find(|t| t.name == wanted).unwrap_or_default();
     let key = icons.join("toggle");
-    let started =
-        Engine::new(Config { theme, ..Config::default() }, Arc::new(Memory::default()), vec![Arc::new(Sample(icons, OnceLock::new()))]);
+    let providers: Vec<Arc<dyn Provider>> =
+        vec![Arc::new(Sample(icons, OnceLock::new(), AtomicBool::new(false))), Arc::new(launcher_core::find::Find::default())];
+    let started = Engine::new(Config { theme, ..Config::default() }, Arc::new(Memory::default()), providers);
     // There is no socket. Whoever makes this file presses the launcher's key.
     let engine = Arc::downgrade(&started.0);
     std::thread::spawn(move || {
@@ -29,7 +31,8 @@ pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
     started
 }
 
-struct Sample(PathBuf, OnceLock<Weak<Engine>>);
+/// The last one: the window has hidden, and with it ended the page `once`.
+struct Sample(PathBuf, OnceLock<Weak<Engine>>, AtomicBool);
 
 const APPS: [(&str, &str); 12] = [
     ("Firefox", "Web browser"),
@@ -72,7 +75,14 @@ impl Provider for Sample {
     fn start(&self, engine: Weak<Engine>) {
         let _ = self.1.set(engine);
     }
+    fn closed(&self) {
+        println!("closed");
+        self.2.store(true, Ordering::Relaxed);
+    }
     fn page_event(&self, page: u64, event: PageEvent, _: &Activation) {
+        if page == pages::id("once") && self.2.load(Ordering::Relaxed) {
+            return println!("nobody knows this page any more: {event:?}");
+        }
         println!("page {event:?}");
         if let (Some(card), Some(engine)) = (pages::answer(&event), self.1.get().and_then(Weak::upgrade)) {
             engine.card("sample", page, card);
@@ -137,6 +147,7 @@ impl Provider for Sample {
         let name = line.strip_prefix("page ").unwrap_or_default();
         let (busy, name) = name.strip_prefix("busy ").map_or((false, name), |name| (true, name));
         if let Some(page) = pages::page(name, &self.0) {
+            self.2.store(false, Ordering::Relaxed);
             let engine = self.1.get().and_then(Weak::upgrade).ok_or("too late")?;
             if later {
                 engine.send(Event::Hide);
@@ -178,6 +189,38 @@ impl Provider for Sample {
                     out.append(b, vec![Line(vec![span(&format!("{i:>4} "), Tone::Dim), span("some output of a program", Tone::Normal)])]);
                     std::thread::sleep(Duration::from_millis(1));
                 }
+            }
+            // So many lines above the log. Two of them do something.
+            line if line.strip_prefix("$ status ").is_some_and(|n| n.parse::<usize>().is_ok()) => {
+                let engine = self.1.get().and_then(Weak::upgrade).ok_or("too late")?;
+                let all = [
+                    ("backup", "Backup is running, 3 of 12 GB", false),
+                    ("mail", "4 new messages", true),
+                    ("updates", "12 updates, one of them for the kernel", true),
+                    ("weather", "Rain from 14:00", false),
+                    ("battery", "The mouse needs a new battery", false),
+                ];
+                let shown = line.trim_start_matches("$ status ").parse().unwrap_or(0);
+                for (i, (id, text, does)) in all.into_iter().enumerate() {
+                    let action = does.then(|| Action::Run(format!("$ {id}")));
+                    engine.status("sample", id, (i < shown).then(|| (Line::plain(text), action)));
+                }
+            }
+            // Other letters: "$ letters 1.5", "$ letters 1 FreeSerif".
+            line if line.starts_with("$ letters ") => {
+                let mut words = line.splitn(4, ' ').skip(2);
+                let size = words.next().and_then(|w| w.parse().ok()).unwrap_or(1.);
+                let name = words.next().unwrap_or_default().to_string();
+                let engine = self.1.get().and_then(Weak::upgrade).ok_or("too late")?;
+                let font = launcher_core::config::Font { size, sans: name.clone(), mono: name };
+                engine.set_config(Config { font, ..(*engine.config()).clone() });
+            }
+            // A notification of another app. Its text looks like a command, and must never get into the prompt.
+            "$ notify" => {
+                let engine = self.1.get().and_then(Weak::upgrade).ok_or("too late")?;
+                let source = Source::App { id: "mail".into(), name: "Mail".into() };
+                let text = ["Ada: lunch at one?", "$ echo from strangers"].map(Line::plain).to_vec();
+                engine.post(None, "", source, vec![Block::Text(text)], false);
             }
             "$ wait" => {
                 let (tx, rx) = std::sync::mpsc::channel();

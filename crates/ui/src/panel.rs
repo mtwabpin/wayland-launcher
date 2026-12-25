@@ -3,17 +3,21 @@
 mod draw;
 mod key;
 
+use crate::dialog::Dialog;
 use crate::icons::{APPS, Icons};
 use crate::keys::{Found, Keys};
 use crate::log::Log;
-use crate::look::{MONO, SANS};
+use crate::look::{self, mono, sans, zoom};
 use crate::menu::Menu;
+use crate::search::Searches;
+use crate::status::Statuses;
+use crate::wanted::Wanted;
 use crate::wayland::{Shape, Wayland};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::{prelude::*, *};
+use launcher_core::config::Config;
 use launcher_core::{Action, Activation, Choice, Engine, EntryId, Event, Item, Kind, NAME, Source};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -42,14 +46,14 @@ pub struct Panel {
     pub wayland: Option<Arc<Wayland>>,
     pub icons: Icons,
     /// Whether the window should be there. It opens with a delay, and may be wanted no more by then.
-    wanted: Arc<AtomicBool>,
+    wanted: Arc<Wanted>,
     keys: Option<Keys>,
     finds: async_channel::Receiver<Found>,
-    /// Keys from before the window was there.
-    early: Vec<Keystroke>,
+    /// Keys from before the window was there, with the time they belong to.
+    early: Vec<(u32, Keystroke)>,
     opening: bool,
-    /// The count of `Keys::grabs` when it opened.
-    grab: u32,
+    /// What was asked for while it was opening: another one for a newer time, or only a text for this one.
+    next: Option<(u32, Option<String>)>,
     window: Option<Open>,
 
     pub text: String,
@@ -58,7 +62,7 @@ pub struct Panel {
     answered: u64,
     /// All quick providers have answered, or have had their time. Until then the first result may still change.
     whole: bool,
-    items: Vec<Item>,
+    pub items: Vec<Item>,
     /// The highlighted result. None when there is only a search of the web, which nobody asked for yet.
     selected: Option<usize>,
     /// The user has chosen it, so it stays when more results come.
@@ -82,6 +86,8 @@ pub struct Panel {
     history: Vec<String>,
     recalled: Option<usize>,
     pub log: Log,
+    pub status: Statuses,
+    pub searches: Searches,
     /// The entry of the log that the keys are about, and perhaps one of the items in it.
     pub entry: Option<(EntryId, Option<usize>)>,
     /// The chosen one of the examples that an empty log shows.
@@ -93,11 +99,16 @@ pub struct Panel {
     pub page: Option<crate::page::Open>,
     /// Another one, which came while the user was busy with the first.
     pub behind: Option<crate::page::Open>,
+    pub dialog: Dialog,
     loading: bool,
+    #[cfg(debug_assertions)]
+    pub slow: Duration,
 }
 
 struct Open {
     handle: AnyWindowHandle,
+    /// Which time this is, see `wanted.rs`.
+    turn: u32,
     input: Entity<InputState>,
     shape: Option<Rc<RefCell<Shape>>>,
     results: UniformListScrollHandle,
@@ -113,13 +124,21 @@ struct Open {
 }
 
 /// Everything the engine reports. With the window, when there is one.
-pub fn event(panel: &Entity<Panel>, event: Event, cx: &mut App) {
+pub fn event(panel: &Entity<Panel>, turn: u32, event: Event, cx: &mut App) {
     match event {
         Event::Show { text, .. } => {
             if text.is_some() && panel.read(cx).awake() {
                 panel.update(cx, |p, cx| p.page_close(true, None, cx)); // It is for the prompt.
             }
-            return show(panel, text, cx);
+            return show(panel, turn, text, cx);
+        }
+        // Only what is older: it may be wanted again since then.
+        Event::Hide => {
+            let there = panel.read(cx).window_there();
+            hide(panel, turn, cx);
+            return if !there {
+                panel.update(cx, |p, _| p.left())
+            };
         }
         // The names are read now, and only when somebody asks.
         Event::Fonts(answer) => return drop(answer.try_send(cx.text_system().all_font_names())),
@@ -143,56 +162,71 @@ pub fn found(panel: &Entity<Panel>, found: Found, cx: &mut App) {
     if let Found::StillThere = found {
         return panel.read(cx).keys.iter().for_each(Keys::answer);
     }
-    let handle = panel.read(cx).window.as_ref().map(|w| w.handle);
-    match (handle, found) {
-        (_, Found::StillThere) => {}
-        (None, Found::Key(key)) => panel.update(cx, |p, _| p.early.push(key)),
-        (None, Found::Outside) => panel.update(cx, |p, cx| p.hide(None, cx)),
-        (Some(handle), found) => {
-            let _ = handle.update(cx, |_, window, cx| {
-                panel.update(cx, |p, cx| match found {
-                    Found::Key(key) => p.caught(&key, window, cx),
-                    Found::Outside => p.hide(Some(window), cx),
-                    Found::StillThere => {}
-                })
-            });
+    match panel.read(cx).window.as_ref().map(|w| w.handle) {
+        Some(handle) => {
+            let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.heard(found, Some(window), cx)));
         }
+        None => panel.update(cx, |p, cx| p.heard(found, None, cx)),
     }
 }
 
-pub fn show(panel: &Entity<Panel>, text: Option<String>, cx: &mut App) {
-    let text = text.or(renew(panel, cx));
-    let (opening, handle, keyboard) = panel.update(cx, |p, _| {
-        let opening = p.opening || p.window.is_some();
-        p.opening = true;
-        if !opening {
-            p.grab = p.keys.as_ref().map_or(0, Keys::grabs);
-        }
-        (opening, p.window.as_ref().map(|w| w.handle), p.keyboard)
+/// Closes a window from before this time.
+fn hide(panel: &Entity<Panel>, turn: u32, cx: &mut App) {
+    let old = panel.update(cx, |p, _| {
+        p.early.retain(|(t, _)| *t >= turn);
+        p.window.as_ref().filter(|w| w.turn < turn).map(|w| w.handle)
     });
-    if opening {
-        panel.update(cx, |p, _| p.opening = p.window.is_none());
-        if let (Some(handle), Some(text)) = (handle, text) {
-            let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.refill(&text, window, cx)));
-        }
-        return;
+    if let Some(handle) = old {
+        let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.close(window, cx)));
     }
-    // On the smallest monitor, because the compositor decides where the window goes.
-    let mut screens: Vec<_> = panel.read(cx).keys.iter().flat_map(|k| k.screens()).map(|(w, h)| size(px(w as f32), px(h as f32))).collect();
+}
+
+/// The most that the panel can fill: what the mockup has, but no more than fits on the smallest monitor, because the compositor decides where
+/// the window goes.
+fn room(keys: Option<&Keys>, cx: &App) -> Size<Pixels> {
+    let mut screens: Vec<_> = keys.iter().flat_map(|k| k.screens()).map(|(w, h)| size(px(w as f32), px(h as f32))).collect();
     if screens.is_empty() {
         // Too small when the scale isn't a whole number, because GPUI rounds it up.
         screens = cx.displays().iter().map(|d| d.bounds().size).filter(|s| s.height > px(0.)).collect();
     }
     let fit = |most: f32, side: fn(&Size<Pixels>) -> Pixels| {
-        let least = screens.iter().map(|s| f32::from(side(s)) - 2. * MARGIN).fold(most, f32::min);
+        let least = screens.iter().map(|s| f32::from(side(s)) - 2. * MARGIN).fold(most * zoom(), f32::min);
         px(least.max(200.).floor())
     };
-    let panel_size = size(fit(WIDTH, |s| s.width), fit(HEIGHT, |s| s.height));
+    size(fit(WIDTH, |s| s.width), fit(HEIGHT, |s| s.height))
+}
+
+fn with_edge(panel: Size<Pixels>) -> Size<Pixels> {
+    panel.map(|side| side + look::px(2. * EDGE))
+}
+
+/// Opens the window, or puts the text into the one that is there.
+pub fn show(panel: &Entity<Panel>, turn: u32, text: Option<String>, cx: &mut App) {
+    hide(panel, turn, cx); // It would lie below the new surface of `keys`.
+    let (handle, wanted) = (panel.read(cx).window.as_ref().map(|w| w.handle), panel.read(cx).wanted.now() == turn);
+    if let Some(handle) = handle {
+        if let Some(text) = text {
+            let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.refill(&text, window, cx)));
+        }
+        return;
+    }
+    // It is hidden again, or even shown again, and the event that says so is on its way.
+    if !wanted {
+        return panel.update(cx, |p, _| p.left());
+    }
+    let (opening, keyboard) = panel.update(cx, |p, _| {
+        if p.opening {
+            let before = p.next.take().filter(|n| n.0 == turn).and_then(|n| n.1);
+            p.next = Some((turn, text.clone().or(before)));
+        }
+        (std::mem::replace(&mut p.opening, true), p.keyboard)
+    });
+    if opening {
+        return;
+    }
+    let panel_size = room(panel.read(cx).keys.as_ref(), cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds {
-            origin: point(px(0.), px(0.)),
-            size: size(panel_size.width + px(2. * EDGE), panel_size.height + px(2. * EDGE)),
-        })),
+        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: with_edge(panel_size) })),
         titlebar: None,
         is_resizable: false,
         inactive_frame_interval: None,
@@ -209,44 +243,34 @@ pub fn show(panel: &Entity<Panel>, text: Option<String>, cx: &mut App) {
         ..Default::default()
     };
     let view = panel.clone();
-    crate::trace("opening");
+    crate::trace(&format!("opening {turn}"));
     let task = cx.open_window(options, move |window, cx| {
-        view.update(cx, |p, cx| p.opened(panel_size, text, window, cx));
+        view.update(cx, |p, cx| p.opened(turn, panel_size, text, window, cx));
         view
     });
     let panel = panel.clone();
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
-            let handle = panel.update(cx, |p, _| {
+            let (old, next) = panel.update(cx, |p, _| {
                 p.opening = false;
                 if let Err(e) = &result {
                     launcher_core::complain(format!("can't open the window: {e:#}"));
                     p.window = None;
-                    p.unwanted();
+                    p.unwanted(turn);
+                    p.left();
                 }
-                p.window.as_ref().map(|w| w.handle).filter(|_| !p.wanted.load(Relaxed))
+                (p.window.as_ref().filter(|w| w.turn != p.wanted.now()).map(|w| w.handle), p.next.take())
             });
-            if let Some(handle) = handle {
-                let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.hide(Some(window), cx)));
+            if let Some(handle) = old {
+                let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.close(window, cx)));
             }
-            if let Some(text) = renew(&panel, cx) {
-                show(&panel, Some(text), cx);
+            if let Some((turn, text)) = next {
+                show(&panel, turn, text, cx);
             }
         });
     })
     .detach();
-}
-
-/// Closes a window that was hidden and shown again before it was there: it lies below the new surface of `keys`. Its text goes to the next one.
-fn renew(panel: &Entity<Panel>, cx: &mut App) -> Option<String> {
-    let p = panel.read(cx);
-    let (handle, text) = (p.window.as_ref()?.handle, p.text.clone());
-    if p.keys.as_ref()?.grabs() == p.grab {
-        return None;
-    }
-    let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.close(Some(window), cx)));
-    Some(text)
 }
 
 /// The first window of a program loads the graphics driver, the fonts and the shaders, which can take seconds. So this one, a pixel
@@ -257,7 +281,7 @@ pub fn warm_up(keys: Option<Keys>, cx: &mut App) {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let text = |font, weight| div().font_family(font).font_weight(weight).child("App ›");
             let weights = [FontWeight::NORMAL, FontWeight::MEDIUM, FontWeight::SEMIBOLD];
-            div().size_full().opacity(0.).children(weights.map(|w| text(SANS, w))).children(weights.map(|w| text(MONO, w)))
+            div().size_full().opacity(0.).children(weights.map(|w| text(sans(), w))).children(weights.map(|w| text(mono(), w)))
         }
     }
     let options = WindowOptions {
@@ -291,7 +315,7 @@ impl Panel {
         keyboard: KeyboardInteractivity,
         keys: Option<Keys>,
         finds: async_channel::Receiver<Found>,
-        wanted: Arc<AtomicBool>,
+        wanted: Arc<Wanted>,
         icons: Icons,
         cx: &mut Context<Self>,
     ) -> Panel {
@@ -314,7 +338,7 @@ impl Panel {
             finds,
             early: vec![],
             opening: false,
-            grab: 0,
+            next: None,
             window: None,
             text: String::new(),
             search: 0,
@@ -330,6 +354,8 @@ impl Panel {
             sent: false,
             emptying: None,
             pins: vec![],
+            status: Statuses::default(),
+            searches: Searches::default(),
             pin: None,
             history: vec![],
             recalled: None,
@@ -340,7 +366,10 @@ impl Panel {
             menu: None,
             page: None,
             behind: None,
+            dialog: Dialog::default(),
             loading: false,
+            #[cfg(debug_assertions)]
+            slow: Duration::ZERO,
         };
         panel.load_older(cx);
         panel.load_history(cx);
@@ -350,12 +379,12 @@ impl Panel {
 
     // ---------- the window ----------
 
-    fn opened(&mut self, size: Size<Pixels>, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        crate::trace("opened");
+    fn opened(&mut self, turn: u32, size: Size<Pixels>, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        crate::trace(&format!("opened {turn}"));
         if self.wayland.is_none() {
             self.wayland = Wayland::new(window);
         }
-        window.set_rem_size(px(16.));
+        window.set_rem_size(look::px(16.));
         let shape = self.wayland.as_ref().and_then(|w| Shape::new(w, window)).map(|s| Rc::new(RefCell::new(s)));
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("App, command or sum"));
         input.update(cx, |input, cx| input.focus(window, cx));
@@ -371,16 +400,17 @@ impl Panel {
                 let active = window.is_window_active();
                 let Some(open) = &mut this.window else { return };
                 if active {
-                    crate::trace("active");
+                    crate::trace(&format!("active {}", open.turn));
                     open.had_focus = true;
                     this.settle(window, cx);
                 } else if open.had_focus {
-                    this.hide(Some(window), cx);
+                    this.hide(window, cx);
                 }
             }),
         ];
         self.window = Some(Open {
             handle: window.window_handle(),
+            turn,
             input,
             shape,
             results: UniformListScrollHandle::new(),
@@ -392,15 +422,17 @@ impl Panel {
             _subscriptions: subscriptions,
         });
         self.log.fresh();
-        self.watch_scrolling(cx);
+        self.watch_scrolling(&self.log.list, cx);
         if let Some(apps) = self.icons.prepared(self.search) {
             self.pins = apps; // The first window has them in its first picture.
         }
-        self.engine.opened();
+        if self.dialog.tell_shown() {
+            self.engine.opened();
+        }
         self.fill(&text.unwrap_or_default(), window, cx);
         self.page_focus(window, cx);
-        for key in std::mem::take(&mut self.early) {
-            self.caught(&key, window, cx);
+        for (of, key) in std::mem::take(&mut self.early) {
+            self.heard(Found::Key(of, key), Some(window), cx);
         }
         self.take_found(window, cx);
         if let (Some(wayland), Some(open)) = (&self.wayland, &self.window)
@@ -430,40 +462,78 @@ impl Panel {
     /// Lets go of the keyboard for the window, after taking what was typed before.
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.window else { return };
+        #[cfg(debug_assertions)]
+        if !open.settled && !self.slow.is_zero() {
+            crate::trace("held back");
+            std::thread::sleep(self.slow);
+        }
+        // One that is out of date gets no keyboard: the next one needs it.
         if let Some(keys) = &self.keys
+            && self.wanted.now() == open.turn
             && !std::mem::replace(&mut open.settled, true)
         {
-            keys.settle();
-            crate::trace("settled");
+            keys.settle(open.turn);
+            crate::trace(&format!("settled {}", open.turn));
             self.take_found(window, cx);
         }
     }
 
-    fn take_found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn take_found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while let Ok(found) = self.finds.try_recv() {
-            match found {
-                Found::Key(key) => self.caught(&key, window, cx),
-                Found::Outside => return self.hide(Some(window), cx),
-                Found::StillThere => self.keys.iter().for_each(Keys::answer),
-            }
+            self.heard(found, Some(window), cx);
         }
     }
 
-    fn unwanted(&mut self) {
-        self.wanted.store(false, Relaxed);
+    fn heard(&mut self, found: Found, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let own = self.window.as_ref().map(|w| w.turn);
+        match (found, window) {
+            (Found::StillThere, _) => self.keys.iter().for_each(Keys::answer),
+            (Found::Key(turn, key), Some(window)) if own == Some(turn) => self.caught(&key, window, cx),
+            // For a window that is still to come. If it has been there already, nobody wants the key any more.
+            (Found::Key(turn, key), _) if own.is_none_or(|own| own < turn) => self.early.push((turn, key)),
+            (Found::Key(..), _) => {}
+            (Found::Outside(turn), Some(window)) if own == Some(turn) => self.hide(window, cx),
+            (Found::Outside(turn), _) => self.unwanted(turn),
+        }
+    }
+
+    /// The window, if there is one now.
+    pub fn handle(&self) -> Option<AnyWindowHandle> {
+        self.window.as_ref().map(|w| w.handle)
+    }
+
+    pub fn window_there(&self) -> bool {
+        self.window.is_some()
+    }
+    /// The window was hidden for a dialog, and may not come back.
+    pub fn left(&mut self) {
+        if self.dialog.left(self.window.is_some()) {
+            self.engine.closed();
+        }
+    }
+    /// The program ends, perhaps with a dialog still open.
+    pub fn over(&mut self) {
+        if self.dialog.over(self.window.is_some()) {
+            self.engine.closed();
+        }
+    }
+
+    fn unwanted(&mut self, turn: u32) {
+        self.wanted.end(turn);
+        self.early.retain(|(t, _)| *t > turn);
         if let Some(keys) = &self.keys {
-            keys.release();
+            keys.release(turn);
         }
     }
 
-    fn hide(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        self.unwanted();
+    fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(turn) = self.window.as_ref().map(|w| w.turn) {
+            self.unwanted(turn);
+        }
         self.close(window, cx);
     }
 
-    fn close(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        self.early.clear();
-        let Some(window) = window else { return };
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.window.take().is_some() {
             window.remove_window();
             self.text.clear();
@@ -471,8 +541,12 @@ impl Panel {
             self.waiting.clear();
             (self.pin, self.entry, self.example, self.copied, self.menu) = (None, None, None, None, None);
             (self.emptying, self.sent) = (None, false);
+            self.status.fresh();
+            self.search_end();
             self.page_hidden();
-            self.engine.closed();
+            if self.dialog.tell_hidden() {
+                self.engine.closed();
+            }
             if let Some(w) = &self.wayland {
                 w.drain();
             }
@@ -485,21 +559,25 @@ impl Panel {
             Event::Results { search, items, whole } => self.results(search, items, whole, window, cx),
             Event::Entry(entry) => {
                 self.sent = false;
+                self.search_entry(&entry);
                 self.log.entry(Arc::unwrap_or_clone(entry))
             }
-            Event::Lines { id, block, lines, dropped, replaced } => self.log.lines(id, block, lines, dropped, replaced),
+            Event::Lines { id, block, lines, dropped, replaced } => {
+                self.logs().for_each(|l| l.lines(id, block, lines.clone(), dropped, replaced))
+            }
             Event::Removed(id) => {
-                let next = self.entry.filter(|e| e.0 == id).and_then(|_| self.log.find(id).ok());
-                self.log.remove(id);
+                let next = self.entry.filter(|e| e.0 == id).and_then(|_| self.listed().find(id).ok());
+                self.logs().for_each(|l| l.remove(id));
                 if let Some(next) = next {
                     self.entry = None;
-                    self.choose_entry(next.min(self.log.entries.len().saturating_sub(1)), cx);
+                    self.choose_entry(next.min(self.listed().entries.len().saturating_sub(1)), cx);
                 }
             }
             Event::Cleared => {
                 self.entry = None;
-                self.log.clear()
+                self.logs().for_each(Log::clear)
             }
+            Event::Filter(filter) => self.search_kept(filter, cx),
             Event::Fill(text) => {
                 if let Some(window) = window {
                     self.refill(&text, window, cx);
@@ -507,13 +585,26 @@ impl Panel {
                 }
             }
             Event::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
-            // Not `hide`: it may be wanted again since then.
-            Event::Hide => self.close(window, cx),
             Event::Page(_) | Event::Card { .. } | Event::ClosePage { .. } => self.page_changed(event, window, cx),
-            Event::Config(config) => crate::look::apply(&config, cx),
+            Event::Status(all) => self.status.set(all),
+            Event::Config(config) => self.restyle(&config, window, cx),
             _ => return, // The others don't get here: `event` above or main.rs has dealt with them.
         }
         cx.notify();
+    }
+
+    /// New settings. Other letters also need another window, and the rows of the log have another height.
+    fn restyle(&mut self, config: &Config, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if !look::apply(config, cx) {
+            return;
+        }
+        self.logs().for_each(|l| l.list.remeasure());
+        let most = room(self.keys.as_ref(), cx);
+        if let (Some(open), Some(window)) = (&mut self.window, window) {
+            open.size = most;
+            window.set_rem_size(look::px(16.));
+            window.resize(with_edge(most));
+        }
     }
 
     // ---------- the prompt ----------
@@ -532,6 +623,7 @@ impl Panel {
         }
         self.ask(&text);
         self.text = text;
+        self.search_typed(cx);
         self.picked = false;
         self.selected = first(&self.items);
         self.pin = None;
@@ -676,12 +768,12 @@ impl Panel {
     // ---------- the log ----------
 
     fn choose_entry(&mut self, at: usize, cx: &mut Context<Self>) {
-        if let Some(e) = self.log.entries.get(at) {
+        if let Some(e) = self.listed().entries.get(at) {
             self.entry = Some((e.id, None));
             (self.pin, self.copied) = (None, None);
-            self.log.reveal(at, None);
+            self.listed_mut().reveal(at, None);
         }
-        if at + 5 > self.log.entries.len() {
+        if at + 5 > self.listed().entries.len() {
             self.load_older(cx);
         }
     }
@@ -701,7 +793,7 @@ impl Panel {
     }
 
     fn load_older(&mut self, cx: &mut Context<Self>) {
-        if self.loading || !self.log.more {
+        if self.search_on(cx) || self.loading || !self.log.more {
             return;
         }
         self.loading = true;
@@ -719,12 +811,12 @@ impl Panel {
         .detach();
     }
 
-    fn watch_scrolling(&mut self, cx: &mut Context<Self>) {
+    pub fn watch_scrolling(&self, list: &ListState, cx: &mut Context<Self>) {
         let me = cx.weak_entity();
-        self.log.list.set_scroll_handler(move |event, _, cx| {
+        list.set_scroll_handler(move |event, _, cx| {
             let near_end = event.visible_range.end + 30 > event.count;
             let _ = me.update(cx, |this, cx| {
-                this.log.follow = None;
+                this.listed_mut().follow = None;
                 if near_end {
                     this.load_older(cx);
                 }

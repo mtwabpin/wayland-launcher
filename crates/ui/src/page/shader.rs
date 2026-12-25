@@ -61,7 +61,7 @@ impl Panel {
                 Ok((shader, text)) => (shader, text, None),
                 Err(e) => (String::new(), None, Some(e)),
             };
-            let pixels = |v: f32| (v * scale).round().max(1.) as u32;
+            let pixels = |v: f32| (v * crate::look::zoom() * scale).round().max(1.) as u32;
             let scene = Scene {
                 shader,
                 text,

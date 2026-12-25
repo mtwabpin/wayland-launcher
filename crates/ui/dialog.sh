@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Does a field for a file ask for one, and does the launcher survive it? With real keys in a throwaway compositor, and a pretended program for file
 # dialogs on a bus of its own (samples/dialogs.py). Says ok or FAIL for each point.
-#   crates/ui/dialog.sh [folder for screenshots]      after `tools/build`, about 35 s
+#   crates/ui/dialog.sh [folder for screenshots]      after `tools/build`, about 45 s
 # UI_BIN: a folder with other programs to test.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
@@ -29,6 +29,13 @@ X
   say "it comes back with the answer" until_yes 4 mapped; sleep 0.6; shot chosen
   say "the page gets the path" told '"/tmp/a b.png"'
 
+  # Its provider forgets this page when the window hides. For the dialog it doesn't hear of that, but for the user it does.
+  field once; wtype -k Return; await 2 not mapped; await 4 mapped; sleep 0.6
+  say "the path also gets to a page that ends when the window hides" told '"/tmp/a b.png"'; say "which hears nothing of the dialog" not grep -qx closed log
+  touch files/toggle; await 3 not mapped; sleep 0.3; say "but it does when the user hides the window" test "$(grep -cx closed log)" = 1
+  echo never > mode; field once; wtype -k Return; await 2 not mapped; touch files/toggle; await 3 mapped; sleep 0.4; touch files/toggle; await 3 not mapped; sleep 0.3
+  say "also with a dialog that never ends" test "$(grep -cx closed log)" = 1
+
   echo cancel > mode; field; wtype -k Return; await 2 not mapped
   say "it comes back after a cancel" until_yes 4 mapped; sleep 0.4; say "with nothing for the page" not told
   wtype /tmp/typed; sleep 0.6; say "and the path can be typed" told '"/tmp/typed"'
@@ -40,7 +47,7 @@ X
 
   echo late > mode; field; wtype -k Return; await 2 not mapped; touch files/toggle; await 3 mapped; sleep 0.4
   wtype -k Escape; sleep 0.3; say "the page is closed meanwhile" grep -q '^page Closed' log
-  wtype fi; sleep 0.2; touch now; await 3 answered 3; sleep 0.7; shot late
+  wtype fi; sleep 0.2; touch now; await 3 answered 4; sleep 0.7; shot late
   say "then a late answer goes nowhere" not grep -q 'late.png' log; say "and nothing breaks" kill -0 "$pid"
 
   kill $service; wait $service 2>/dev/null || true
@@ -53,7 +60,7 @@ X
 field() {
   if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   "$bin/launcher-ui" --seconds 40 --show --sample "$shots/files" > log 2>&1 & pid=$!; await 10 mapped; sleep 0.5
-  wtype 'page form'; sleep 0.2; wtype -k Return; sleep 0.8
+  wtype "page ${1:-form}"; sleep 0.2; wtype -k Return; sleep 0.8
   local i; for i in {1..7}; do wtype -k Tab; done; sleep 0.3
 }
 told() { grep -q "^page Change .*\"photo\".*${1:-}" log; }

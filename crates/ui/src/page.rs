@@ -29,6 +29,8 @@ pub struct Open {
     /// Has the keyboard when no text field has it.
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// The row of tabs, and the one that was brought into view last.
+    tabs: (ScrollHandle, Option<usize>),
     /// Lists and tables that are long enough to scroll by themselves, by the id of their card.
     lists: HashMap<String, UniformListScrollHandle>,
     texts: HashMap<Name, Text>,
@@ -145,6 +147,7 @@ impl Panel {
             state: State::new(page),
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            tabs: (ScrollHandle::new(), None),
             lists: HashMap::new(),
             texts: HashMap::new(),
             unsent: HashMap::new(),
@@ -174,6 +177,7 @@ impl Panel {
         for open in [&mut self.page, &mut self.behind].into_iter().flatten() {
             open.state.forget_secrets();
             open.texts.clear();
+            open.tabs.1 = None; // The next window may be narrower.
         }
     }
 
@@ -423,30 +427,57 @@ impl Panel {
         let Some(name) = open.state.name(Stop::Field(card, field)) else { return };
         let folder = open.state.field(card, field).is_some_and(|f| matches!(f.input, Input::Folder(_)));
         let id = (open.state.page.provider.clone(), open.state.page.id);
-        let engine = self.engine.clone();
-        let answer = cx.background_executor().spawn(async move { choose(folder, || engine.send(Event::Hide)).await });
+        let there = cx.background_executor().spawn(there());
         cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            let _ = this.update(cx, |this, cx| {
-                let Some(open) = this.page.as_mut().filter(|o| o.is(&id.0, id.1)) else { return };
-                let Some(stop) = open.state.find(&name) else { return };
-                match answer {
-                    Ok(Some(path)) => {
-                        this.page_typed(&name, &path, cx);
-                        this.page_text_done(&name);
+            let answer = match there.await {
+                Ok(()) => {
+                    let hidden = this.update(cx, |this, _| {
+                        this.dialog.opens(this.window_there());
+                        this.engine.send(Event::Hide);
+                    });
+                    if hidden.is_err() {
+                        return;
                     }
-                    Ok(None) => {}
-                    Err(e) => {
-                        launcher_core::complain(format!("no dialog for files: {e}"));
-                        open.state.warn(stop, "Type the path here. No program that shows files has answered.");
-                        open.reveal.set(true);
-                    }
+                    let answer = cx.background_executor().spawn(choose(folder)).await;
+                    let _ = this.update(cx, |this, _| this.dialog.ends());
+                    answer
                 }
-                this.engine.send(Event::Show { token: None, text: None });
-                cx.notify();
+                Err(e) => Err(e),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if !this.page_picked(&id, &name, answer, cx) {
+                    this.left();
+                }
             });
         })
         .detach();
+    }
+
+    /// The dialog has ended. False if its page is gone, and nobody waits for the answer.
+    fn page_picked(
+        &mut self,
+        id: &(String, u64),
+        name: &Name,
+        answer: Result<Option<String>, ashpd::Error>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(open) = self.page.as_mut().filter(|o| o.is(&id.0, id.1)) else { return false };
+        let Some(stop) = open.state.find(name) else { return false };
+        match answer {
+            Ok(Some(path)) => {
+                self.page_typed(name, &path, cx);
+                self.page_text_done(name);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                launcher_core::complain(format!("no dialog for files: {e}"));
+                open.state.warn(stop, "Type the path here. No program that shows files has answered.");
+                open.reveal.set(true);
+            }
+        }
+        self.engine.send(Event::Show { token: None, text: None });
+        cx.notify();
+        true
     }
 }
 
@@ -471,11 +502,13 @@ fn named(key: &Keystroke) -> Option<String> {
     Some(before.iter().filter(|b| b.0).map(|b| b.1).chain([name]).collect())
 }
 
+/// Without a program that shows dialogs, this is what fails.
+async fn there() -> Result<(), ashpd::Error> {
+    FileChooserProxy::new().await?.get_property::<u32>("version").await.map(drop).map_err(Into::into)
+}
+
 /// GPUI's own way makes our window the parent of the dialog. Only a normal window may be one, and for ours the compositor ends the connection.
-async fn choose(folder: bool, hide: impl FnOnce()) -> Result<Option<String>, ashpd::Error> {
-    // Without a program that shows dialogs, this is what fails.
-    FileChooserProxy::new().await?.get_property::<u32>("version").await?;
-    hide();
+async fn choose(folder: bool) -> Result<Option<String>, ashpd::Error> {
     let title = if folder { "Choose a folder" } else { "Choose a file" };
     let request = SelectedFiles::open_file().title(title).directory(folder).multiple(false).send().await?;
     Ok(request.response().ok().and_then(|files| path(files.uris().first()?.as_str())))

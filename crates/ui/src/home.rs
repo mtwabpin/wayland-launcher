@@ -1,10 +1,11 @@
 //! What is below an empty prompt: the most used apps, then the log.
 use crate::icons::Room;
 use crate::log::{Part, Row};
-use crate::look::{Look, MONO, icon};
+use crate::look::{Look, icon, mono, px, zoom};
 use crate::panel::{Panel, author};
 use gpui_kit::{prelude::*, *};
-use launcher_core::{Block, EntryId, Item, Line, State, Tone};
+use launcher_core::find::Filter;
+use launcher_core::{Block, EntryId, Item, Line, Source, State, Tone};
 use std::time::SystemTime;
 
 /// Longer lines are cut on screen. The store keeps them whole, and so does copying.
@@ -13,13 +14,13 @@ const MAX_LINE: usize = 20_000;
 impl Panel {
     pub fn home(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // Rows with a width of their own: the list also measures them without one, and wrapped text would count as one line.
-        let width = self.width() - px(2.);
+        let width = self.width() - gpui_kit::px(2.);
         let rows = cx.processor(move |this: &mut Self, row, window, cx| div().w(width).child(this.row(row, window, cx)).into_any_element());
         let me = cx.weak_entity();
         let after = canvas(
             move |_, _, cx| {
                 let _ = me.update(cx, |this, cx| {
-                    if this.log.keep_up() {
+                    if this.listed_mut().keep_up() {
                         let me = cx.weak_entity();
                         cx.defer(move |cx| drop(me.update(cx, |_, cx| cx.notify())));
                     }
@@ -33,15 +34,21 @@ impl Panel {
             .flex_shrink(1.)
             .min_h_0()
             .w_full()
-            .child(list(self.log.list.clone(), rows).with_sizing_behavior(ListSizingBehavior::Infer).flex_shrink(1.).min_h_0().w_full())
+            .child(
+                list(self.listed().list.clone(), rows).with_sizing_behavior(ListSizingBehavior::Infer).flex_shrink(1.).min_h_0().w_full(),
+            )
             .child(after.absolute().size_0())
     }
 
     fn row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::of(cx);
-        match self.log.row(row) {
+        match self.listed().row(row) {
+            Row::Pins if self.found().is_some() => div().h(px(8.)).into_any_element(),
             Row::Pins => self.pinned(&look, window, cx),
-            Row::Empty => self.empty(&look, cx),
+            Row::Empty => match self.search_silence() {
+                Some(text) => div().px(px(18.)).pb(px(18.)).text_color(look.dim).child(text).into_any_element(),
+                None => self.empty(&look, cx),
+            },
             Row::Head(e) => self.head(e, &look, cx),
             Row::Body(e, part) => self.body(e, part, &look, window, cx),
         }
@@ -81,12 +88,21 @@ impl Panel {
         };
         let buttons: Vec<_> = pins.iter().enumerate().map(button).collect();
         let row = div().flex().gap(px(6.)).px(px(18.)).pt(px(if pins.is_empty() { 10. } else { 14. }));
-        row.when(!pins.is_empty(), |r| r.pb(px(12.))).children(buttons).into_any_element()
+        let row = row.when(!pins.is_empty(), |r| r.pb(px(12.))).children(buttons);
+        div().child(row).children(self.status_lines(look, cx)).into_any_element()
     }
 
     fn head(&self, at: usize, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let e = &self.log.entries[at];
+        let e = &self.listed().entries[at];
         let (id, input, fg) = (e.id, e.input.clone(), look.fg);
+        // A text of strangers, a notification: who it is from stands in place of the line, and nothing of it goes into the prompt, where it would be
+        // one Enter away from running.
+        let app = if let Source::App { name, .. } = &e.source { Some(name.clone()) } else { None };
+        let (typed, title) = (app.is_none(), app.unwrap_or_else(|| e.input.clone()));
+        let sign = match typed {
+            true => div().text_color(look.accent).child("›"),
+            false => div().h(px(21.)).flex().items_center().child(svg().path(icon("bell")).size(px(14.)).text_color(look.dim)),
+        };
         let chosen = self.entry.is_some_and(|(i, _)| i == id);
         let note = match e.state {
             State::Running => Some("running"),
@@ -116,29 +132,31 @@ impl Panel {
             .py(px(4.))
             .rounded(px(10.))
             .when(chosen, |l| l.bg(look.surface))
-            .font_family(MONO)
+            .font_family(mono())
             .text_size(px(14.))
             .line_height(px(21.))
             .text_color(look.dim)
-            .child(div().text_color(look.accent).child("›"))
+            .child(sign)
             .child(
                 div()
                     .id("again")
-                    .role(Role::Button)
-                    .aria_label(e.input.clone())
-                    .aria_description(note.unwrap_or("Use it again"))
+                    .aria_label(title.clone())
                     .flex_1()
                     .min_w_0()
                     .line_clamp(5)
                     .text_ellipsis()
-                    .cursor_pointer()
                     .when(chosen, |t| t.text_color(fg))
-                    .when(self.pointing(), |t| t.hover(move |t| t.text_color(fg)))
-                    .child(e.input.clone())
-                    .on_click(cx.listener(move |this, _, window, cx| this.fill(&input, window, cx))),
+                    .child(marked(&Line::plain(&title), self.found().map(|s| &*s.filter), look))
+                    .when(typed, |t| {
+                        t.role(Role::Button)
+                            .aria_description(note.unwrap_or("Use it again"))
+                            .cursor_pointer()
+                            .when(self.pointing(), |t| t.hover(move |t| t.text_color(fg)))
+                            .on_click(cx.listener(move |this, _, window, cx| this.fill(&input, window, cx)))
+                    }),
             )
             .child(copy)
-            .children(author(&e.source))
+            .children(author(&e.source).filter(|_| typed))
             .children(note)
             .child(time(e.at));
         // The line keeps its place, whether it is chosen or not.
@@ -148,18 +166,20 @@ impl Panel {
 
     /// Room below the very last row.
     fn end(&self, entry: usize, last: bool, row: Div) -> AnyElement {
-        row.when(last && entry + 1 == self.log.entries.len(), |r| r.pb(px(18.))).into_any_element()
+        row.when(last && entry + 1 == self.listed().entries.len(), |r| r.pb(px(18.))).into_any_element()
     }
 
     fn body(&mut self, at: usize, part: Part, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let e = &self.log.entries[at];
+        let found = self.found().map(|s| s.filter.clone());
+        let found = found.as_deref();
+        let e = &self.listed().entries[at];
         let block = &e.blocks[part.block];
         let row = div().px(px(18.)).pl(px(36.)).when(part.last, |r| r.pb(px(12.)));
-        let mono = |r: Div| r.font_family(MONO).text_size(px(14.)).line_height(px(21.));
+        let code = |r: Div| r.font_family(mono()).text_size(px(14.)).line_height(px(21.));
         let row = match block {
-            Block::Text(lines) => row.child(text(&lines[part.at], look)),
-            Block::Output(lines) => mono(row).child(text(&lines[part.at], look)),
-            Block::Big(big) => row.child(div().font_family(MONO).text_size(px(26.)).line_height(relative(1.2)).child(big.clone())),
+            Block::Text(lines) => row.child(marked(&lines[part.at], found, look)),
+            Block::Output(lines) => code(row).child(marked(&lines[part.at], found, look)),
+            Block::Big(big) => row.child(div().font_family(mono()).text_size(px(26.)).line_height(relative(1.2)).child(big.clone())),
             Block::Progress { value, label } => row.child(label.clone()).child(
                 div().mt(px(6.)).mb(px(4.)).h(px(8.)).max_w(px(360.)).rounded(px(4.)).bg(look.surface).child(
                     div().h_full().w(relative(if value.is_finite() { value.clamp(0., 1.) } else { 0. })).rounded(px(4.)).bg(look.accent),
@@ -207,9 +227,9 @@ impl Panel {
             }
             Block::Image(path) => {
                 let scale = window.scale_factor();
-                let image = self.icons.get(path, Room::Within((460. * scale) as u32, (320. * scale) as u32));
+                let image = self.icons.get(path, Room::Within((460. * zoom() * scale) as u32, (320. * zoom() * scale) as u32));
                 row.children(image.ready().map(|image| {
-                    let size = image.size(0).map(|v| px(v.0 as f32 / scale));
+                    let size = image.size(0).map(|v| gpui_kit::px(v.0 as f32 / scale));
                     img(image).w(size.width).h(size.height).rounded(px(10.)).my(px(4.))
                 }))
             }
@@ -218,11 +238,11 @@ impl Panel {
     }
 
     pub fn copy_entry(&mut self, id: EntryId, cx: &mut Context<Self>) {
-        if let Some(e) = self.log.entries.iter().find(|e| e.id == id) {
-            let text = e.text();
+        if let Some(e) = self.listed().entries.iter().find(|e| e.id == id) {
+            let text = Some(e.text()).filter(|t| !t.is_empty()).unwrap_or_else(|| e.input.clone());
             self.copied = Some(id);
             cx.notify();
-            cx.write_to_clipboard(ClipboardItem::new_string(if text.is_empty() { e.input.clone() } else { text }));
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 }
@@ -232,6 +252,11 @@ fn empty(block: &Block) -> bool {
 }
 
 pub(crate) fn text(line: &Line, look: &Look) -> StyledText {
+    marked(line, None, look)
+}
+
+/// With what a search was for behind the words.
+fn marked(line: &Line, found: Option<&Filter>, look: &Look) -> StyledText {
     let mut all = String::new();
     let mut marks = vec![];
     for span in &line.0 {
@@ -247,7 +272,13 @@ pub(crate) fn text(line: &Line, look: &Look) -> StyledText {
         all.push(' ');
         marks.clear();
     }
-    StyledText::new(all).with_highlights(marks)
+    let words = found.map(|f| f.marks(&all)).unwrap_or_default();
+    if words.is_empty() {
+        return StyledText::new(all).with_highlights(marks);
+    }
+    let mark = HighlightStyle { background_color: Some(look.accent.opacity(0.3)), ..Default::default() };
+    let both: Vec<_> = combine_highlights(marks, words.into_iter().map(|w| (w, mark))).collect();
+    StyledText::new(all).with_highlights(both)
 }
 
 /// "14:05" today, "3 Dec 14:05" on another day.
