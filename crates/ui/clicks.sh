@@ -30,7 +30,9 @@ inside() {
   many text "opened with a text" row launcher show ze
   many quick "shown, hidden and shown at once" row thrice
   many again "hidden and shown at once, sooner or later after it was opened" row again
-  wtype -k Return; sleep 0.3; say "nothing that was typed went to the program below" test "$(tr -d '\0\n' < "$shots/below")" = ""
+  # The word shows that the program below is there and listens. Without it, an empty file would say nothing.
+  wtype end -k Return; until_yes 5 grep -qa 'end$' "$shots/below" || true
+  say "nothing that was typed went to the program below" test "$(tr -d '\0\n' < "$shots/below")" = end
   # Its thread is starved, so it may not answer in time. That is no fault of the launcher, and the next part must run anyway.
   "$bin/launcher" quit >/dev/null 2>&1 || true
   until_yes 2 not kill -0 $pid 2>/dev/null || kill -KILL $pid; wait $pid 2>/dev/null || true
