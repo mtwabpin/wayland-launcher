@@ -2,7 +2,7 @@
 //! the page `settings` all read this table, so a new setting is a field in config.rs and a line here.
 //!
 //! Not in it: `aliases`, which have rules of their own, and the names in `searches`, which the user makes up.
-use crate::config::Config;
+use crate::config::{ALWAYS_ON, Config};
 use crate::parse;
 use crate::theme::Theme;
 use serde::Serialize;
@@ -46,7 +46,12 @@ pub struct Key {
 pub enum Kind {
     Switch,
     /// `slider`: its first, last and step on the page, where the whole range would be too much.
-    Number { min: f64, max: f64, whole: bool, slider: (f64, f64, f64) },
+    Number {
+        min: f64,
+        max: f64,
+        whole: bool,
+        slider: (f64, f64, f64),
+    },
     Choice(&'static [&'static str]),
     Theme,
     /// The name of a font, empty for the launcher's own.
@@ -137,8 +142,8 @@ pub static KEYS: &[Key] = &[
         User, |c| &mut c.web_search),
     key("files.folders", Search, "Where “find” looks", "Empty: your own folders, such as Documents and Downloads",
         List(rule("a list of folders such as [\"~/Documents\", \"/data/photos\"]", folder)), Free, |c| &mut c.files.folders),
-    key("commands_off", Search, "Commands that are off", "Their names. Nobody runs them then, so that an app or a plugin can have the name",
-        List(rule("a list of commands such as [\"maps\", \"wiki\"]", command)), Free, |c| &mut c.commands_off),
+    key("commands_off", Search, "Commands that are off", "Their names, with a space between them. An app or an alias can have the name then",
+        List(rule("a list of commands such as [\"maps\", \"wiki\"], without help, config, settings and plugin", command)), Free, |c| &mut c.commands_off),
 
     key("wallpaper.max_fps", Wallpaper, "Frames a second", "At most, for every shader", whole(1., 1000.).slider(10., 240., 5.), Free, |c| &mut c.wallpaper.max_fps),
     key("wallpaper.battery", Wallpaper, "On battery", "Still: a picture that doesn't move", Choice(&["still", "slow", "full"]), Free, |c| &mut c.wallpaper.battery),
@@ -185,7 +190,8 @@ pub static KEYS: &[Key] = &[
 /// For the backup: what comes back only when the user chooses it there, because it says what runs, or where something is sent or written. The names
 /// are those in `Chosen`, with "aliases" for all of them together.
 pub(crate) fn careful(name: &str) -> bool {
-    ["terminal", "web_search", "aliases", "calendar.sources", "backup.folder", "backup.every"].contains(&name) || name.starts_with("searches.")
+    ["terminal", "web_search", "aliases", "calendar.sources", "backup.folder", "backup.every"].contains(&name)
+        || name.starts_with("searches.")
 }
 
 /// For the backup: what never comes back, because only the user switches it on, or it costs money. The backup says which ones they were.
@@ -228,7 +234,7 @@ fn source(text: &str) -> bool {
     folder(text) || https(text, 4000)
 }
 fn command(text: &str) -> bool {
-    word(text) && plain(text, 100)
+    word(text) && plain(text, 100) && !ALWAYS_ON.contains(&text)
 }
 /// One word that the prompt takes as it is.
 pub fn word(text: &str) -> bool {

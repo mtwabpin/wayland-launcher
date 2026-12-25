@@ -303,6 +303,33 @@ fn searches_the_web_last_and_only_when_asked() {
     assert_eq!(opened(), "https://duckduckgo.com/?q=%22two%20words%22%20more");
     engine.submit("gs");
     assert_eq!(opened(), "https://duckduckgo.com/?q=git%20status");
+    // The searches with a name: those that come with the launcher, and the user's own.
+    let own = [("gh", "https://a.example/?q=%s"), ("wiki", "https://b.example/%s"), ("open", "https://never.example/%s")];
+    let searches = own.map(|(name, address)| (name.to_string(), address.to_string())).into();
+    engine.set_config(Config { searches, commands_off: vec!["apps".into()], ..Config::default() });
+    let about = |name: &str| engine.commands().into_iter().find(|c| c.name == name).map(|c| c.about);
+    assert_eq!((about("gh").as_deref(), about("yt"), about("apps")), (Some("Search a.example in your browser"), None, None));
+    assert!(about("open").unwrap().contains("Open an app"), "a search can't take the name of a command");
+    engine.submit("gh a & b");
+    assert_eq!(opened(), "https://a.example/?q=a%20%26%20b");
+    // Typed is not sent: no row for it while it is only typed, and nothing without words, or by somebody else than the user.
+    assert!(!list("wiki cats").contains(&"web".into()));
+    for (line, source, part) in [
+        ("wiki", launcher_core::Source::User, "hat to search for: wiki"),
+        ("wiki cats", launcher_core::Source::Timer, "not a plugin"),
+        ("web cats", launcher_core::Source::Plugin { id: "x".into(), why: String::new() }, "not a plugin"),
+    ] {
+        let id = engine.submit_from(line, source).unwrap();
+        let end = loop {
+            if let launcher_core::Event::Entry(e) = events.recv_blocking().unwrap()
+                && e.id == id
+                && e.state != launcher_core::State::Running
+            {
+                break e;
+            }
+        };
+        assert!(matches!(&end.state, launcher_core::State::Failed(e) if e.contains(part)) && !out.exists(), "{end:?}");
+    }
     // Switched off.
     engine.set_config(Config { web_search: String::new(), ..Config::default() });
     assert_eq!(list("what's new?"), Vec::<String>::new());

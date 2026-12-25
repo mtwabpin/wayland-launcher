@@ -1,7 +1,9 @@
 //! The launcher's own commands, and all command names as search results.
+use crate::engine::only_the_user;
 use crate::provider::{Call, CommandInfo, Output, Provider, Query};
 use crate::settings::{self, Choice as Chosen, Loaded, Settings, keys};
 use crate::{Action, Block, Choice, Engine, Entry, Icon, Item, Kind, Line, NAME, Source, Tone, config::Config, parse, paths, watch};
+use serde_json::Value;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Scores in the groups the apps use. An app that starts with the text comes before a command that does.
@@ -83,12 +85,40 @@ impl Own {
         }
     }
 
+    /// Change one setting, or let the files decide again with Null. `written` is how the user wrote the value, for the message when it doesn't fit.
+    fn set(&self, engine: &Engine, name: &str, value: Value, written: &str) -> Result<(), String> {
+        let choice = {
+            let loaded = &self.state.lock().unwrap().loaded;
+            let in_file = loaded.in_file.get(name);
+            if keys::find(name).is_none() && !name.starts_with("searches.") {
+                return Err(no_setting(name));
+            }
+            if value.is_null() {
+                None
+            } else {
+                let value = settings::check(name, value, &loaded.themes, written)?;
+                if loaded.doubtful.contains(name) {
+                    return Err(format!(
+                        "“{name}” stays off, because there is a mistake about it in {}. “config” shows it",
+                        settings::FILE
+                    ));
+                }
+                // What it is anyway needn't be remembered.
+                let without = in_file.cloned().or_else(|| settings::default(name));
+                (!keys::same(without.as_ref(), Some(&value))).then(|| Chosen { value, instead_of: in_file.cloned() })
+            }
+        };
+        self.settings.choose_settings(vec![(name.into(), choice)])?;
+        self.apply(engine, false);
+        Ok(())
+    }
+
     fn themes(&self) -> Vec<String> {
         self.state.lock().unwrap().loaded.themes.iter().map(|t| t.name.clone()).collect()
     }
 
     fn theme(&self, engine: &Engine, what: &str, out: &Output) -> Result<(), String> {
-        let Loaded { themes, in_file, config, .. } = self.state.lock().unwrap().loaded.clone();
+        let Loaded { themes, config, .. } = self.state.lock().unwrap().loaded.clone();
         if what.is_empty() {
             let items = themes.iter().map(|t| {
                 let note = if t.name == config.theme.name {
@@ -113,10 +143,8 @@ impl Own {
                 None => format!("There is no theme “{name}”. There are: {}", names.join(", ")),
             });
         }
-        let instead_of = in_file.get("theme").cloned();
-        let choice = (instead_of.as_ref() != Some(&name.as_str().into())).then(|| Chosen { value: name.as_str().into(), instead_of });
-        self.settings.choose_settings(vec![("theme".into(), choice)])?;
-        self.apply(engine, false);
+        only_the_user(out)?;
+        self.set(engine, "theme", name.as_str().into(), &name)?;
         out.text(&format!("Theme is now {name}."));
         Ok(())
     }
@@ -143,6 +171,7 @@ impl Own {
             out.text(&format!("{what} = {line}"));
             return Ok(());
         };
+        only_the_user(out)?;
         let (name, line) = (name.trim(), line.trim());
         if line.is_empty() {
             if !own.contains_key(name) {
@@ -206,6 +235,11 @@ impl Provider for Commands {
             let problems = own.apply(&*own.engine()?, true);
             if problems.is_empty() { Ok(()) } else { Err(format!("{}\nEverything else applies.", problems.join("\n"))) }
         });
+        let own = self.0.clone();
+        e.on_setting(move |name, value| {
+            let written = value.to_string();
+            own.set(&*own.engine()?, name, value, &written)
+        });
         let (own, asked) = (self.0.clone(), self.0.clone());
         let changed = move || own.engine().map(|e| own.apply(&e, false)).is_ok();
         if let Err(e) = watch::folders("settings", move || asked.settings.watched(), changed) {
@@ -260,6 +294,16 @@ impl Provider for Commands {
             "config" => self.0.config(&engine, rest, out),
             other => Err(format!("“{other}” isn't ready yet")),
         }
+    }
+}
+
+fn no_setting(name: &str) -> String {
+    let all = || keys::KEYS.iter().map(|k| k.name);
+    // “idle” is enough to find “wallpaper.idle”.
+    let last = all().filter(|n| n.rsplit('.').next() == Some(name)).collect::<Vec<_>>();
+    match if last.is_empty() { parse::closest(name, all()).into_iter().collect() } else { last }.as_slice() {
+        [] => format!("There is no setting “{}”. “config” shows them all", keys::short(name)),
+        near => format!("There is no setting “{}”. Did you mean “{}”?", keys::short(name), near.join("” or “")),
     }
 }
 
@@ -565,6 +609,94 @@ mod tests {
         assert_eq!(titles("theme gruvbox"), ["theme gruvbox", "theme gruvbox-light"]);
         // Short words are in too many descriptions.
         assert_eq!((titles("the"), titles("colo")), (vec!["theme".to_string()], vec!["theme".to_string()]));
+    }
+
+    /// A part of the launcher with a command that changes a setting: “switch clipboard on”.
+    struct Switch(&'static str, OnceLock<Weak<Engine>>, Mutex<Vec<bool>>);
+    impl Provider for Switch {
+        fn id(&self) -> &str {
+            self.0
+        }
+        fn start(&self, engine: Weak<Engine>) {
+            let _ = self.1.set(engine);
+        }
+        fn configure(&self, config: &Arc<Config>) {
+            self.2.lock().unwrap().push(config.clipboard);
+        }
+        fn commands(&self) -> Vec<CommandInfo> {
+            vec![CommandInfo { name: format!("{}-switch", self.0), usage: "<setting>".into(), about: String::new() }]
+        }
+        fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
+            self.1.get().unwrap().upgrade().unwrap().set_setting(&call.args[0], call.args[1] == "on", Some(out))
+        }
+    }
+
+    #[test]
+    fn other_parts_change_settings() {
+        let dir = Folder::new();
+        fs::create_dir(dir.0.join("config")).unwrap();
+        write(&dir, "");
+        let commands = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
+        let (own, plugins) =
+            (Arc::new(Switch("own", OnceLock::new(), Mutex::default())), Arc::new(Switch("plugins", OnceLock::new(), Mutex::default())));
+        let providers: Vec<Arc<dyn Provider>> = vec![Arc::new(commands.clone()), own.clone(), plugins, Arc::new(Other)];
+        let (engine, _events) = Engine::new(commands.config(), Arc::new(Memory::default()), providers);
+        let from = |line: &str, source: crate::Source| {
+            engine.launch(line, source, Default::default()).unwrap().0.wait(Duration::from_secs(5)).unwrap().state.clone()
+        };
+        // Only the user, whatever the setting is, and whoever runs the command.
+        let plugin = || crate::Source::Plugin { id: "x".into(), why: String::new() };
+        for (line, source) in [
+            ("own-switch clipboard on", plugin()),
+            ("own-switch clipboard on", crate::Source::Timer),
+            ("plugins-switch clipboard on", crate::Source::User),
+            ("theme nord", plugin()),
+            ("alias x = $ y", plugin()),
+        ] {
+            assert!(matches!(from(line, source), State::Failed(e) if e.contains("not a plugin")), "{line}");
+        }
+        assert_eq!((engine.config(), dir.0.join("state/chosen.json").exists()), (Arc::new(Config::default()), false));
+        assert_eq!(from("own-switch clipboard on", crate::Source::User), State::Done);
+        assert_eq!((engine.config().clipboard, own.2.lock().unwrap().last()), (true, Some(&true)), "everybody knows when it returns");
+
+        // From a page, and the way back.
+        engine.set_setting("wallpaper.idle", 60, None).unwrap();
+        engine.set_setting("searches.gh", "https://a.example/%s", None).unwrap();
+        engine.set_setting("calendar.sources", vec!["~/a.ics"], None).unwrap();
+        let c = engine.config();
+        assert_eq!((c.wallpaper.idle, c.searches.len(), c.calendar.sources.len()), (60, 4, 1));
+        for name in ["wallpaper.idle", "searches.gh", "calendar.sources"] {
+            engine.set_setting(name, Value::Null, None).unwrap();
+        }
+        let c = engine.config();
+        assert_eq!((c.wallpaper.idle, c.searches.len(), c.calendar.sources.len()), (300, 3, 0));
+        for (name, value, part) in [
+            ("idle", Value::from(5), "Did you mean “wallpaper.idle”?"),
+            ("clipbord", true.into(), "no setting “clipbord”"),
+            ("clipbord", Value::Null, "Did you mean “clipboard”?"),
+            ("clipboard", 1.into(), "“clipboard” must be true or false, not 1"),
+            ("searches.a b", "https://a.example/%s".into(), "can't be the name"),
+            ("commands_off", vec!["config"].into(), "without help, config"),
+        ] {
+            let e = engine.set_setting(name, value, None).unwrap_err();
+            assert!(e.contains(part), "{name}: {e}");
+        }
+
+        // The file has the last word, and nothing is switched on that it may have meant to be off.
+        write(&dir, "clipboard = false");
+        until("off", || !engine.config().clipboard);
+        write(&dir, "clipboard = fasle");
+        until("a mistake", || commands.0.state.lock().unwrap().loaded.problems.len() == 1);
+        assert!(engine.set_setting("clipboard", true, None).unwrap_err().contains("stays off, because there is a mistake"));
+
+        // A command that is off is nobody's, not even another one's with the same name.
+        let known = |name: &str| engine.commands().iter().any(|c| c.name == name);
+        assert!(known("timer") && known("theme"));
+        engine.set_setting("commands_off", vec!["timer", "theme"], None).unwrap();
+        assert!(!known("timer") && !known("theme") && known("config"));
+        assert!(matches!(from("timer 5m", crate::Source::User), State::Failed(_)));
+        engine.set_setting("commands_off", Value::Null, None).unwrap();
+        assert!(known("timer"));
     }
 
     #[test]

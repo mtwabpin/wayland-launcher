@@ -47,7 +47,25 @@ pub struct Loaded {
     pub doubtful: BTreeSet<&'static str>,
 }
 
-/// What was chosen with a command or on the page.
+/// What was chosen with a command or on the page, as it is kept in `chosen.json`:
+///
+/// ```json
+/// {
+///   "settings": {
+///     "theme": { "value": "nord", "instead_of": null },
+///     "wallpaper.idle": { "value": 60, "instead_of": 300 },
+///     "searches.gh": { "value": "https://github.com/search?q=%s", "instead_of": null }
+///   },
+///   "aliases": { "gs": "$ git status" },
+///   "notice": 1234
+/// }
+/// ```
+/// - `settings`: by the names in `keys::KEYS`, and "searches." with the user's name for it. `value` is what config.toml would have, as `check` returned
+///   it: true, 5, 0.5, "text" or ["a", "b"]. `instead_of` is what config.toml said then, null if nothing.
+/// - `aliases`: only those that were made with the command. They come before those in config.toml.
+/// - `notice`: an entry in the log of this computer, so it means nothing anywhere else.
+///
+/// Whatever is missing or unknown does no harm, and a value that doesn't fit is left out when it is read.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Chosen {
@@ -85,6 +103,12 @@ impl Default for Settings {
 impl Settings {
     pub fn new(folders: Vec<PathBuf>, state: PathBuf) -> Settings {
         Settings { folders, state, saving: Mutex::default() }
+    }
+
+    /// Where `chosen.json` is.
+    #[allow(dead_code)] // For the backup, saved.rs.
+    pub(crate) fn state(&self) -> &Path {
+        &self.state
     }
 
     /// The user's own folder.
@@ -226,7 +250,16 @@ pub fn check(name: &str, value: Value, themes: &[Theme], written: &str) -> Resul
     if let Some(search) = name.strip_prefix("searches.") {
         return check_search(search, value, search, written);
     }
-    keys::find(name).ok_or_else(|| format!("there is no setting “{name}”"))?.check(value, themes, name, written)
+    keys::find(name).ok_or_else(|| format!("there is no setting “{}”", short(name)))?.check(value, themes, name, written)
+}
+
+/// What it is as long as nobody says anything else.
+pub fn default(name: &str) -> Option<Value> {
+    match name.strip_prefix("searches.") {
+        // Without an address it isn't there.
+        Some(search) => Some(crate::config::SEARCHES.iter().find(|s| s.0 == search).map_or("", |s| s.1).into()),
+        None => keys::find(name).map(Key::default),
+    }
 }
 
 fn check_search(search: &str, value: Value, called: &str, written: &str) -> Result<Value, String> {
@@ -593,7 +626,11 @@ mod tests {
             ("wallpaper.max_fps", "30", &["0", "2e3"]),
             ("wallpaper.battery", "'slow'", &["'Slow'", "false"]),
             ("wallpaper.idle", "60", &["-1"]),
-            ("calendar.sources", "['~/a.ics', 'https://a.example/x.ics']", &["['a.ics']", "['http://a.example/x']", "['https://a b']", "'~/a.ics'"]),
+            (
+                "calendar.sources",
+                "['~/a.ics', 'https://a.example/x.ics']",
+                &["['a.ics']", "['http://a.example/x']", "['https://a b']", "'~/a.ics'"],
+            ),
             ("calendar.days", "7", &["0", "1000"]),
             ("plugins", "false", &["'true'", "1"]),
             ("catalogues", "['https://a.example/list']", &["['~/list']", "true"]),
@@ -640,7 +677,10 @@ mod tests {
     #[test]
     fn off_until_switched_on() {
         let p = Place::new();
-        p.write("system/config.toml", "clipboard = true\ncodes = true\n[notifications]\nlog = true\ndisk = true\n[calendar]\nsources = ['/a']");
+        p.write(
+            "system/config.toml",
+            "clipboard = true\ncodes = true\n[notifications]\nlog = true\ndisk = true\n[calendar]\nsources = ['/a']",
+        );
         let all = |l: &Loaded| {
             let c = &l.config;
             [c.clipboard, c.codes, c.notifications.log, c.notifications.disk, !c.calendar.sources.is_empty()]
@@ -652,7 +692,9 @@ mod tests {
         fs::write(p.0.0.join("user/config.toml"), b"\xff").unwrap();
         assert_eq!(all(&p.settings().read()), [false; 5]);
         // A calendar's address may have a key in it, and problems go into the log.
-        for text in ["calendar = 'https://a.example/key'", "[calendar]\nsources = 'https://a.example/key'", "calendar.sources = ['https://k ey']"] {
+        for text in
+            ["calendar = 'https://a.example/key'", "[calendar]\nsources = 'https://a.example/key'", "calendar.sources = ['https://k ey']"]
+        {
             let l = p.read(text);
             assert!(l.problems.len() == 1 && !l.problems[0].contains("//a.") && !l.problems[0].contains("k ey"), "{:?}", l.problems);
         }
@@ -668,7 +710,10 @@ mod tests {
         );
         assert_eq!(l.config.searches.keys().collect::<Vec<_>>(), ["gh", "maps", "wiki"]);
         assert_eq!((l.config.web_search.as_str(), l.problems.len()), ("https://search.brave.com/search?q=%s", 3), "{:?}", l.problems);
-        assert!(l.problems[0].contains("line 5: “a b” can't be the name of a search") && l.problems[1].contains("line 6: “x” must be an address"));
+        assert!(
+            l.problems[0].contains("line 5: “a b” can't be the name of a search")
+                && l.problems[1].contains("line 6: “x” must be an address")
+        );
         assert!(crate::config::SEARCHES.iter().all(|(name, address)| keys::word(name) && keys::web(address)));
     }
 
@@ -760,7 +805,10 @@ mod tests {
         choose("theme", "rose-pine".into(), Some("nord".into()));
         s.choose_alias("a", Some("own")).unwrap();
         let l = s.read();
-        assert_eq!((l.config.theme.name.as_str(), l.in_file["theme"].as_str(), l.config.aliases["a"].as_str()), ("rose-pine", Some("nord"), "own"));
+        assert_eq!(
+            (l.config.theme.name.as_str(), l.in_file["theme"].as_str(), l.config.aliases["a"].as_str()),
+            ("rose-pine", Some("nord"), "own")
+        );
         // The user writes another theme into the file: that is newer than the choice.
         assert_eq!(p.read("theme = 'gruvbox-light'").config.theme.name, "gruvbox-light");
         // The same when there was none, even if they write the one that is there without any settings.

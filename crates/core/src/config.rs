@@ -27,7 +27,7 @@ pub struct Config {
     /// More searches of the web, each a command: yt = "https://www.youtube.com/results?search_query=%s". Those that come with the launcher are
     /// in there from the start, and an empty address takes one away.
     pub searches: BTreeMap<String, String>,
-    /// Commands that nobody runs. “help”, “config” and “settings” always stay.
+    /// Commands that nobody runs, by name, but for `ALWAYS_ON`.
     pub commands_off: Vec<String>,
     pub calendar: Calendar,
     pub backup: Backup,
@@ -142,6 +142,9 @@ pub enum OnBattery {
     Slow,
     Full,
 }
+
+/// Commands that can't be switched off: without them nobody finds the way back.
+pub const ALWAYS_ON: [&str; 4] = ["help", "config", "settings", "plugin"];
 
 /// Those that come with the launcher.
 pub const SEARCHES: [(&str, &str); 3] = [

@@ -201,6 +201,10 @@ impl Output {
     pub fn private(&self) -> bool {
         self.0.private()
     }
+    /// Who ran the line that writes here. A plugin or a timer isn't the user: some commands are only for `Source::User`.
+    pub fn source(&self) -> crate::Source {
+        self.0.source()
+    }
     /// The user asked to stop.
     pub fn stopped(&self) -> bool {
         self.0.stopped()
