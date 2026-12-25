@@ -245,6 +245,11 @@ pub fn hash(text: &str) -> u64 {
     text.trim().bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
+enum End {
+    At(Stamp),
+    After(Length),
+}
+
 /// An event as it stands in the file.
 #[derive(Default)]
 struct Raw {
@@ -257,6 +262,8 @@ struct Raw {
     length: Option<Length>,
     rule: Option<String>,
     also: Vec<Stamp>,
+    /// Those of `also` that have a length of their own.
+    periods: Vec<(Stamp, End)>,
     except: Vec<Stamp>,
     /// It stands in for this one of an event that repeats.
     instead: Option<Stamp>,
@@ -266,7 +273,8 @@ struct Raw {
 impl Raw {
     fn size(&self) -> usize {
         let rule = self.rule.as_ref().map_or(0, |r| r.len());
-        size_of::<Raw>() + self.title.len() + self.place.len() + rule + (self.also.len() + self.except.len()) * size_of::<Stamp>()
+        let dates = (self.also.len() + self.except.len()) * size_of::<Stamp>() + self.periods.len() * size_of::<(Stamp, End)>();
+        size_of::<Raw>() + self.title.len() + self.place.len() + rule + dates
     }
 }
 
@@ -446,11 +454,18 @@ fn event(raw: &mut Raw, p: &Property, zones: &mut Zones) {
         // A second one shouldn't be there.
         "RRULE" if raw.rule.is_none() => raw.rule = Some(p.value.chars().take(4000).collect()),
         "RECURRENCE-ID" => raw.instead = stamp(p.value),
+        "RDATE" if p.value.contains('/') => {
+            let mut period = |text: &str| {
+                let (from, to) = text.split_once('/')?;
+                Some((stamp(from)?, length(to).map(End::After).or_else(|| stamp(to).map(End::At))?))
+            };
+            let room = DATES - raw.periods.len().min(DATES);
+            raw.periods.extend(p.value.split(',').filter_map(&mut period).take(room));
+        }
         "RDATE" | "EXDATE" => {
             let list = if p.name == "RDATE" { &mut raw.also } else { &mut raw.except };
             let room = DATES - list.len().min(DATES);
-            // Of a period only its start.
-            list.extend(p.value.split(',').filter_map(|d| stamp(d.split('/').next()?)).take(room));
+            list.extend(p.value.split(',').filter_map(stamp).take(room));
         }
         _ => {}
     }
@@ -525,18 +540,37 @@ fn settle(found: &mut Found, raws: Vec<Raw>, zones: &[Option<TimeZone>], here: &
         except.sort();
         except.dedup();
         let id = raw.id.unwrap_or_else(|| hash(&format!("{} {}", raw.title, start.time)));
-        found.events.push(Event {
+        let one = |start: DateTime, whole_day: bool, length: Length| Event {
             id,
-            title: raw.title.into(),
-            place: raw.place.into(),
+            title: raw.title.as_str().into(),
+            place: raw.place.as_str().into(),
             begins: raw.begins,
-            start: start.time,
-            whole_day: start.dated,
-            zone: own,
+            start,
+            whole_day,
+            zone: own.clone(),
             length,
-            rule,
-            also: also.into(),
-            except: except.into(),
-        });
+            rule: None,
+            also: Box::default(),
+            except: Box::default(),
+        };
+        // Something longer or shorter than the others is an event of its own.
+        for (from, end) in raw.periods.iter().filter(|_| repeats && !start.dated) {
+            let (Some(time), Some(begins)) = (local(from), moment(from)) else { continue };
+            let length = match end {
+                End::After(length) => *length,
+                End::At(end) => Length { days: 0, seconds: (moment(end).unwrap_or(begins) - begins).max(0) },
+            };
+            if time == start.time || except.binary_search(&time).is_ok() {
+                continue;
+            }
+            if !budget.left() {
+                found.whole = false;
+                break;
+            }
+            let period = one(time, false, length);
+            (budget.events, budget.memory) = (budget.events - 1, budget.memory.saturating_sub(period.size()));
+            found.events.push(period);
+        }
+        found.events.push(Event { rule, also: also.into(), except: except.into(), ..one(start.time, start.dated, length) });
     }
 }

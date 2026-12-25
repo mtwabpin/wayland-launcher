@@ -73,8 +73,8 @@ WRITTEN = """
 19700105T090000 FREQ=WEEKLY;BYDAY=MO;INTERVAL=3
 20210131T230000 FREQ=MONTHLY;BYDAY=-1SU
 20210101T000000 FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYSETPOS=1,-1
-20210301T100000 FREQ=MONTHLY;BYDAY=1MO,3MO;BYHOUR=10,15
-20210101T100000 FREQ=DAILY;COUNT=5000
+20210301T200000 FREQ=MONTHLY;BYDAY=1MO,3MO;BYHOUR=10,15
+20210101T200000 FREQ=DAILY;COUNT=5000
 """.split("\n")
 DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
 
@@ -110,7 +110,7 @@ def chance(r):
     return start, ";".join(parts)
 
 
-def line(start, text):
+def line(start, text, most=3000):
     rule = rrulestr(text, dtstart=start)
     if "FREQ=YEARLY" in text or "FREQ=MONTHLY" in text:
         after, days = start + timedelta(days=400), 3000
@@ -130,10 +130,10 @@ def line(start, text):
         times = [t for t in islice(rule.xafter(start, count=count), count - 1) if t < limit] if count > 1 else []
         times = [t for t in times if after <= t < before]
     else:
-        times = list(islice((t for t in rule.xafter(after, inc=True)), 0, 3000))
+        times = list(islice((t for t in rule.xafter(after, inc=True)), 0, most))
         times = [t for t in times if t < before and t > start]
-    if len(times) >= 3000:
-        return None
+    if len(times) >= most:
+        raise ValueError("too many")
     show = lambda t: t.strftime("%Y%m%dT%H%M%S")
     some = times[:8] + times[-1:]
     return "|".join([show(start), text, show(after), show(before), str(len(times)), ",".join(map(show, some))])
@@ -147,7 +147,7 @@ def main():
     print("# Made by rules.py with python-dateutil. Don't change it by hand.")
     for written in filter(None, WRITTEN):
         start, text = written.split(" ")
-        print(line(datetime.strptime(start, "%Y%m%dT%H%M%S"), text))
+        print(line(datetime.strptime(start, "%Y%m%dT%H%M%S"), text, 20000))
     r = random.Random(5545)
     signal.signal(signal.SIGALRM, too_long)
     left = int(sys.argv[1]) if len(sys.argv) > 1 else 150

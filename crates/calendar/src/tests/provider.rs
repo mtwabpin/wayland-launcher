@@ -90,6 +90,14 @@ impl Test {
         self.wait(|event| if let Event::Page(page) = event { Some((*page).clone()) } else { None })
     }
 
+    /// `agenda page`, whose entry ends after the page is there.
+    fn show(&self) -> Page {
+        self.engine.submit("agenda page").unwrap();
+        let page = self.page();
+        self.ended();
+        page
+    }
+
     fn card(&self, id: &str) -> Card {
         self.wait(|event| match event {
             Event::Card { card, .. } if card.id == id => Some(card),
@@ -137,7 +145,7 @@ fn nothing_is_there_yet() {
     // Nobody wrote anything, not even a folder.
     assert!(!t.folder.0.join("state").exists());
     let Phase::Failed(why) = t.run("agenda blah").state else { panic!() };
-    assert!(why.contains("which day"), "{why}");
+    assert!(why.contains("Which day"), "{why}");
 }
 
 #[test]
@@ -392,8 +400,7 @@ fn a_calendar_from_the_web() {
     assert_eq!(secrets.get(sources::OWNER, "c1").unwrap().unwrap().reveal(), ADDRESS);
     // Within the hour nobody asks again.
     assert!(t.run("agenda 2").text().contains("From the web"));
-    t.engine.submit("agenda page");
-    t.page();
+    t.show();
     assert!(asked.try_recv().is_err());
     // After it, only whether there is something new.
     let copy = |change: fn(&mut Copy)| {
@@ -493,8 +500,7 @@ fn what_it_costs_while_hidden() {
     t.run(&format!("agenda add {ADDRESS}"));
     asked.recv().unwrap();
     t.engine.opened();
-    t.engine.submit("agenda page");
-    t.page();
+    t.show();
     t.engine.closed();
     std::thread::sleep(Duration::from_secs(2));
     let before = worked();
@@ -580,8 +586,7 @@ fn a_part_of_the_keyring_is_locked() {
     // The calendar is there, and why it is old, in the words of the keyring.
     let text = t.run("agenda update").text();
     assert!(text.contains("Two parts") && text.contains("It may be in there") && !text.contains("no calendar yet"), "{text}");
-    t.engine.submit("agenda page");
-    assert!(all(&t.page().cards).contains("It may be in there"));
+    assert!(all(&t.show().cards).contains("It may be in there"));
     assert!(asked.try_recv().is_err());
     // It can't say what it has, but it takes a new one.
     let entry = t.run(&format!("agenda add {ADDRESS}2"));
@@ -617,8 +622,7 @@ fn a_locked_keyring_is_opened_only_by_the_user() {
     // A plugin gets the same, and no question.
     t.engine.submit_from("agenda update", launcher_core::Source::Plugin { id: "x".into(), why: String::new() });
     assert!(t.ended().text().contains("25 hours ago"));
-    t.engine.submit("agenda page");
-    let page = t.page();
+    let page = t.show();
     assert_eq!(page.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["unlock"]);
     assert_eq!((secrets.asked.load(Ordering::Relaxed), asked.try_recv().is_err()), (0, true));
     // The user says no: nothing changes, and an address that comes now isn't written into a file instead.
@@ -715,7 +719,7 @@ fn only_the_user_chooses_calendars() {
         for line in [format!("agenda add {ADDRESS}"), "agenda add /tmp".into(), "agenda remove 1".into()] {
             t.engine.submit_from(&line, source.clone());
             let end = t.ended();
-            assert!(matches!(&end.state, Phase::Failed(why) if why.contains("only you can")), "{line}: {end:?}");
+            assert!(matches!(&end.state, Phase::Failed(why) if why.contains("Only you can")), "{line}: {end:?}");
         }
     }
     assert!(t.run("agenda 2").text().contains("Mine"));
