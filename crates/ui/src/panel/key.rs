@@ -10,6 +10,35 @@ use std::time::Duration;
 /// A key that is about the results waits for them this long.
 const LONGEST: Duration = Duration::from_millis(500);
 
+/// What is known about the text in the prompt when a key comes.
+#[derive(Clone, Copy, Default)]
+struct Prompt {
+    /// It begins with `$`, so it is run as it stands.
+    shell: bool,
+    /// Results for it have come. Until `all` is true, the first one may still give way to a better one.
+    some: bool,
+    /// All quick providers have answered, or have had their time.
+    all: bool,
+    /// The user has chosen one of the results, so that one stays.
+    picked: bool,
+    /// It came from the history, where the arrow keys go on.
+    recalled: bool,
+}
+
+/// Whether enough providers have answered for this key, or it has to wait (`Panel::wait`). They answer one after the other, and each may bring a
+/// better first result: Enter would start something else now than a moment later. Which result comes first by itself, `first` in panel.rs decides.
+fn answered_enough(key: &str, control: bool, prompt: Prompt) -> bool {
+    let Prompt { shell, some, all, picked, recalled } = prompt;
+    match key {
+        "enter" => shell || all || some && picked,
+        "tab" => all || some && picked,
+        "up" | "down" => some || recalled,
+        "n" | "p" if control => some || recalled,
+        "pageup" | "pagedown" => some,
+        _ => true,
+    }
+}
+
 impl Panel {
     /// True when the key was ours.
     pub(super) fn key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -39,18 +68,15 @@ impl Panel {
             return false;
         }
         let text = self.text.trim();
-        let any = self.whole || self.answered == self.search;
-        let results = match key.key.as_str() {
-            // What was chosen with the arrows stays. The first one may still give way to a better one.
-            "enter" => text.starts_with('$') || self.whole || any && self.picked,
-            "tab" => self.whole || any && self.picked,
-            // Through the history they need no results.
-            "up" | "down" => any || self.recalled.is_some(),
-            "n" | "p" if m.control => any || self.recalled.is_some(),
-            "pageup" | "pagedown" => any,
-            _ => true,
+        let prompt = Prompt {
+            shell: text.starts_with('$'),
+            some: self.whole || self.answered == self.search,
+            all: self.whole,
+            picked: self.picked,
+            recalled: self.recalled.is_some(),
         };
-        if (!results && !text.is_empty() || !self.waiting.is_empty()) && key.key != "escape" {
+        let enough = text.is_empty() || answered_enough(&key.key, m.control, prompt);
+        if (!enough || !self.waiting.is_empty()) && key.key != "escape" {
             self.wait(key, window, cx);
             return true;
         }
@@ -346,5 +372,46 @@ impl Panel {
             None => Some(if right { 0 } else { n - 1 }),
             Some(i) => Some((i + if right { 1 } else { n - 1 }) % n),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Prompt, answered_enough}; // Not everything: the toolkit has a `test` of its own.
+
+    #[test]
+    fn enter_waits_until_the_first_result_stays_the_first() {
+        let nothing = Prompt::default();
+        let some = Prompt { some: true, ..nothing };
+        let all = Prompt { all: true, ..some };
+        for key in ["enter", "tab"] {
+            assert!(!answered_enough(key, false, nothing), "{key}");
+            assert!(!answered_enough(key, false, some), "{key}: a better one may come");
+            assert!(answered_enough(key, false, all), "{key}");
+            assert!(answered_enough(key, false, Prompt { picked: true, ..some }), "{key}: what the user has chosen stays");
+            assert!(!answered_enough(key, false, Prompt { picked: true, ..nothing }), "{key}: that was a result of the text before");
+        }
+        let shell = Prompt { shell: true, ..nothing };
+        assert!(answered_enough("enter", false, shell), "it runs as it stands");
+        assert!(!answered_enough("tab", false, shell), "but there is nothing yet to complete it with");
+    }
+
+    #[test]
+    fn keys_that_move_need_something_to_move_in() {
+        let nothing = Prompt::default();
+        let (some, recalled) = (Prompt { some: true, ..nothing }, Prompt { recalled: true, ..nothing });
+        for (key, control) in [("up", false), ("down", false), ("n", true), ("p", true)] {
+            assert_eq!([nothing, some, recalled].map(|p| answered_enough(key, control, p)), [false, true, true], "{key}");
+        }
+        for key in ["pageup", "pagedown"] {
+            assert_eq!([nothing, some, recalled].map(|p| answered_enough(key, false, p)), [false, true, false], "{key}");
+        }
+    }
+
+    #[test]
+    fn letters_never_wait() {
+        for key in ["n", "p", "a", "left", "backspace", "escape"] {
+            assert!(answered_enough(key, false, Prompt::default()), "{key}");
+        }
     }
 }

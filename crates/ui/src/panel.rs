@@ -527,7 +527,7 @@ impl Panel {
         self.ask(&text);
         self.text = text;
         self.picked = false;
-        self.selected = self.first();
+        self.selected = first(&self.items);
         self.pin = None;
         self.entry = None;
         self.example = None;
@@ -580,7 +580,7 @@ impl Panel {
         self.items = items;
         let kept = chosen.and_then(|id| self.items.iter().position(|i| i.id == id));
         self.picked = kept.is_some();
-        self.selected = kept.or_else(|| self.first());
+        self.selected = kept.or_else(|| first(&self.items));
         if self.answered != search
             && let Some(open) = &self.window
         {
@@ -649,11 +649,6 @@ impl Panel {
             }
             Action::Fill(_) | Action::Copy(_) => {}
         }
-    }
-
-    /// The result to begin with. None when the best one waits to be chosen by hand: Enter then runs the line, and nothing further down.
-    fn first(&self) -> Option<usize> {
-        self.items.first().filter(|i| i.kind != Kind::Web && i.choice != Choice::ByHand).map(|_| 0)
     }
 
     /// Since when this row has been on the screen.
@@ -732,6 +727,11 @@ impl Panel {
     }
 }
 
+/// The result to begin with. None when the best one waits to be chosen by hand: Enter then runs the line, and nothing further down.
+fn first(items: &[Item]) -> Option<usize> {
+    items.first().filter(|i| i.kind != Kind::Web && i.choice != Choice::ByHand).map(|_| 0)
+}
+
 /// Counts only when it can have been read: it sends something away, or does what can't be undone.
 fn careful(item: &Item) -> bool {
     item.kind == Kind::Web || item.choice == Choice::Careful
@@ -744,5 +744,38 @@ pub fn author(source: &Source) -> Option<String> {
         Source::Timer => Some("timer".into()),
         Source::Plugin { id, why } if why.is_empty() => Some(id.clone()),
         Source::Plugin { id, why } => Some(format!("{id}, {why}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first; // Not everything: the toolkit has a `test` of its own.
+    use launcher_core::{Action, Choice, Icon, Item, Kind};
+
+    fn item(kind: Kind, choice: Choice) -> Item {
+        Item {
+            id: String::new(),
+            title: String::new(),
+            subtitle: String::new(),
+            icon: Icon::None,
+            kind,
+            matched: vec![],
+            score: 0,
+            action: Action::Fill(String::new()),
+            more: vec![],
+            choice,
+            provider: String::new(),
+        }
+    }
+
+    /// What was typed may be a password, so it goes to a search engine only when the user has chosen that row.
+    #[test]
+    fn a_search_of_the_web_is_never_chosen_by_itself() {
+        let (web, app) = (item(Kind::Web, Choice::default()), item(Kind::App, Choice::default()));
+        assert_eq!(first(std::slice::from_ref(&web)), None);
+        assert_eq!(first(&[web.clone(), app.clone()]), None, "nor is what lies below it");
+        assert_eq!(first(&[app, web]), Some(0));
+        assert_eq!(first(&[item(Kind::App, Choice::ByHand)]), None);
+        assert_eq!(first(&[]), None);
     }
 }
