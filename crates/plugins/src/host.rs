@@ -2,7 +2,6 @@
 use crate::ask::{self, Question};
 use crate::db::{Choice, Db, Step};
 use crate::files::{self, Held, User};
-use crate::http::Http;
 use crate::manage;
 use crate::manifest::{self, Manifest};
 use crate::page::Message;
@@ -10,6 +9,7 @@ use crate::places::{For, Place, Places};
 use crate::process::{Spawner, Wake};
 use crate::run::{Limits, Run, Stop};
 use launcher_core::{Activation, Engine, Entry, Event, Line, PageEvent, Source, Tone};
+use launcher_http::Http;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

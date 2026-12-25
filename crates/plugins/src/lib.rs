@@ -8,7 +8,6 @@ mod exec;
 mod files;
 mod hint;
 mod host;
-mod http;
 mod manage;
 mod manifest;
 mod page;
@@ -26,10 +25,9 @@ mod templates;
 pub mod testing;
 mod time;
 mod values;
-mod web;
 
 pub use files::User;
-pub use http::Http;
+pub use launcher_http::Http;
 pub use plugins::{OFF, Off, Options, Plugins};
 
 /// The provider's name in the engine.

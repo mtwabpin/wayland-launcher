@@ -1,6 +1,7 @@
-//! The web, for plugins: https only, only the hosts the user agreed to, never a computer in the home network. Without anything of the
-//! user's: no cookies, passwords or proxy settings.
-use crate::web;
+//! The web, for all parts of the launcher: https only, only the hosts that the caller names, never a computer in the home network. Without
+//! anything of the user's: no cookies, passwords or proxy settings.
+mod web;
+
 use launcher_core::NAME;
 use std::collections::BTreeMap;
 use std::io::ErrorKind;

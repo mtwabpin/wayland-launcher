@@ -220,7 +220,7 @@ pub fn ask(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Limit, alone};
+    use launcher_plugins::testing::{Limit, alone};
 
     #[test]
     fn a_plugin_with_names_that_never_answer() {

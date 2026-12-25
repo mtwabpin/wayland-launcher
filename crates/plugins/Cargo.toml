@@ -9,22 +9,17 @@ publish.workspace = true
 [features]
 # Only for the tests in crates/worker: a web server on this computer in place of the internet, and workers started wrongly on purpose.
 # A normal build doesn't contain any of it.
-testing = []
+testing = ["launcher-http/testing"]
 
-# The window is compiled with these too. A feature that changes a library under GPUI means compiling GPUI again; that is why there is no
-# complete web client here.
 [dependencies]
 launcher-core.workspace = true
+launcher-http.workspace = true
 launcher-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true
 toml = "=1.2.3"
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
-ureq-proto = { version = "=0.7.2", default-features = false, features = ["client"] }
-rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
-webpki-roots = "=1.0.12"
-url = "=2.5.9"
 jiff = "=1.1.1"
 
 [dev-dependencies]

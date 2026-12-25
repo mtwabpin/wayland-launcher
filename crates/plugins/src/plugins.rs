@@ -3,7 +3,6 @@ use crate::background::{Background, tell_as, unattended};
 use crate::db::Db;
 use crate::files::User;
 use crate::host::{Host, Plugin, Status};
-use crate::http::Http;
 use crate::places::For;
 use crate::process::{End, Wake};
 use crate::run::{Limits, Run, Stop};
@@ -13,6 +12,7 @@ use launcher_core::config::Config;
 use launcher_core::{
     Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, PageEvent, Provider, Query, Source, paths,
 };
+use launcher_http::Http;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -434,7 +434,7 @@ impl Plugins {
         }
         if let Some(link) = todo["open"].as_str() {
             permissions.check(&choice, "open")?;
-            self.host.send(launcher_core::Event::Open { url: crate::http::check_link(link)?, activation: activation.clone() });
+            self.host.send(launcher_core::Event::Open { url: launcher_http::check_link(link)?, activation: activation.clone() });
             return Ok(After::Hide);
         }
         let target = Target::Later { engine: self.host.engine(), input: plugin.name().into(), source: Source::User, private, made: None };

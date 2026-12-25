@@ -2,9 +2,10 @@
 use crate::db::Step;
 use crate::run::{Run, Stop};
 use crate::values::{Args, any_text, block, list, object, tone};
-use crate::{exec, files, http, manifest, page, time};
+use crate::{exec, files, manifest, page, time};
 use launcher_core::Event;
 use launcher_core::entry::clean;
+use launcher_http as http;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
