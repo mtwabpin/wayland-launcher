@@ -259,6 +259,10 @@ fn private_entries_are_found_and_stay_off_the_disk() {
     }
     assert!(all.len() == 4 && all.is_sorted_by(|a, b| a > b), "{all:?}");
 
+    // A key isn't held, whoever pasted it into the prompt.
+    run(&engine, "say otpauth://totp/parcel?secret=MADEUP");
+    assert!(found(&engine, "/madeup").is_empty() && found(&engine, "/otpauth").is_empty());
+
     engine.remove(secret.id);
     assert_eq!(found(&engine, "/xyzzy"), ["Your parcel"]);
     engine.shared.store.flush();

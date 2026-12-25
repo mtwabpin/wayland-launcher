@@ -50,6 +50,7 @@ pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::
     providers.push(Arc::new(launcher_files::Files::default()));
     providers.push(Arc::new(launcher_shader::Shaders::default()));
     let secrets = launcher_secrets::keyring();
+    providers.push(Arc::new(launcher_core::Find::default()));
     providers.push(Arc::new(launcher_calendar::Agenda::default()));
     providers.push(Arc::new(launcher_backup::Backup::default()));
     providers.push(Arc::new(launcher_codes::Codes::new(secrets.clone())));

@@ -56,6 +56,9 @@ const HELD: (usize, usize) = (1000, 16 << 20);
 impl Held {
     pub fn put(&mut self, entry: &Entry) {
         self.remove(entry.id);
+        if crate::secrets::holds_key(&entry.input) {
+            return; // It is on the screen until the window forgets it, and nobody finds it again.
+        }
         let size = entry.input.len() + entry.text().len();
         self.size += size;
         self.all.insert(entry.id, (entry.clone(), size));
