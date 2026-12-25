@@ -1,0 +1,350 @@
+//! What a key does: `Panel::key` gets each one before the prompt does, and says which are ours. Those that need results wait here for them.
+//! What a click does is where the thing to click on is drawn. The keys of a plugin's page are in `page.rs`, those of the menu in `menu.rs`.
+use super::{Panel, READ, careful};
+use crate::examples::{self, Did};
+use crate::log::items;
+use gpui_kit::{prelude::*, *};
+use launcher_core::{Action, Activation, Item, Kind, State};
+use std::time::Duration;
+
+/// A key that is about the results waits for them this long.
+const LONGEST: Duration = Duration::from_millis(500);
+
+impl Panel {
+    /// True when the key was ours.
+    pub(super) fn key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(open) = &mut self.window {
+            open.pointing = false;
+        }
+        let Some(open) = self.window.as_ref().filter(|w| w.handle == window.window_handle()) else { return false };
+        // An Enter held down counts once, and none counts for a text that nobody can have read yet.
+        if key.key == "enter" && !self.blind {
+            let held = self.wayland.as_ref().is_some_and(|w| !w.entered());
+            if held || self.filled.is_some_and(|at| at.elapsed() < READ) {
+                return true;
+            }
+        }
+        if self.awake() {
+            return self.page_key(key, window, cx);
+        }
+        let field = open.input.clone();
+        let input = field.read(cx);
+        if input.is_composing() {
+            return false;
+        }
+        let selection = !input.selected_value().is_empty();
+        let at_end = !selection && input.cursor() == input.value().len();
+        let mut m = key.modifiers;
+        if m.alt || m.function {
+            return false;
+        }
+        let text = self.text.trim();
+        let any = self.whole || self.answered == self.search;
+        let results = match key.key.as_str() {
+            // What was chosen with the arrows stays. The first one may still give way to a better one.
+            "enter" => text.starts_with('$') || self.whole || any && self.picked,
+            "tab" => self.whole || any && self.picked,
+            // Through the history they need no results.
+            "up" | "down" => any || self.recalled.is_some(),
+            "n" | "p" if m.control => any || self.recalled.is_some(),
+            "pageup" | "pagedown" => any,
+            _ => true,
+        };
+        if (!results && !text.is_empty() || !self.waiting.is_empty()) && key.key != "escape" {
+            self.wait(key, window, cx);
+            return true;
+        }
+        self.waiting.clear();
+        if self.page_late_key(key, window, cx) {
+            return true;
+        }
+        // The key that opens the launcher may still be held. We have no shortcuts with it, so a letter is a letter.
+        let letter = (key.key.chars().count() == 1).then(|| if m.shift { key.key.to_uppercase() } else { key.key.clone() });
+        if std::mem::take(&mut m.platform)
+            && !m.control
+            && let Some(typed) = key.key_char.clone().or(letter)
+        {
+            let text = field.update(cx, |input, cx| {
+                input.insert(typed, window, cx);
+                input.value().to_string()
+            });
+            self.recalled = None;
+            self.changed(text, cx);
+            return true;
+        }
+        if self.menu_key(m, &key.key, window, cx) {
+            cx.notify();
+            return true;
+        }
+        if self.entry.is_some() && !matches!(key.key.as_str(), "pageup" | "pagedown") {
+            if self.entry_key(m, &key.key, window, cx) {
+                cx.notify();
+                return true;
+            }
+            self.entry = None;
+        }
+        if let Some(at) = self.example.filter(|_| !m.control && !m.shift) {
+            let all = self.examples();
+            match examples::key(at, all.len(), &key.key) {
+                Did::Pass => {}
+                Did::Choose(to) => {
+                    self.example = to;
+                    cx.notify();
+                    return true;
+                }
+                Did::Take => {
+                    self.take_example(&all[at].0, window, cx);
+                    return true;
+                }
+            }
+        }
+        self.example = None;
+        let list = !self.text.trim().is_empty() && self.recalled.is_none();
+        match (m.control, m.shift, key.key.as_str()) {
+            (false, _, "enter") => self.enter(window, cx),
+            (false, false, "escape") if self.pin.is_some() => self.pin = None,
+            (false, false, "escape") if !self.text.is_empty() => {
+                self.recalled = None;
+                self.fill("", window, cx)
+            }
+            (false, false, "escape") => self.hide(Some(window), cx),
+            (false, false, "up") | (true, false, "p") if list => self.step(false, !m.control, cx),
+            (false, false, "down") | (true, false, "n") if list => self.step(true, !m.control, cx),
+            (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && !self.log.entries.is_empty() => {
+                self.choose_entry(0, cx)
+            }
+            (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && !self.examples().is_empty() => {
+                (self.pin, self.example) = (None, Some(0));
+            }
+            (false, false, "up") | (true, false, "p") => self.recall(true, window, cx),
+            (false, false, "down") | (true, false, "n") => self.recall(false, window, cx),
+            (false, false, "pageup" | "pagedown") if !self.text.is_empty() => self.page(key.key == "pagedown", cx),
+            (false, false, "pageup" | "pagedown") => {
+                let page = self.log.list.viewport_bounds().size.height * 0.85;
+                self.log.follow = None;
+                self.log.list.scroll_by(if key.key == "pageup" { -page } else { page });
+            }
+            (false, _, "tab") if self.text.trim().is_empty() => self.next_pin(!m.shift),
+            (false, false, "left" | "right") if self.pin.is_some() => self.next_pin(key.key == "right"),
+            (false, false, "right") if list && at_end => {
+                let chosen = self.selected.and_then(|i| self.items.get(i)).cloned();
+                return chosen.is_some_and(|item| self.open_menu(item, cx));
+            }
+            (false, false, "tab") => {
+                let chosen = self.selected.and_then(|i| self.items.get(i));
+                if let Some(item) = chosen.filter(|item| self.answered == self.search && item.kind != Kind::Web) {
+                    let text = match &item.action {
+                        Action::Run(line) | Action::Fill(line) => line.clone(),
+                        _ => item.title.clone(),
+                    };
+                    self.recalled = None;
+                    self.fill(&text, window, cx);
+                }
+            }
+            (true, false, "c") if !selection => {
+                if let Some(id) = self.log.running() {
+                    let engine = self.engine.clone();
+                    cx.background_executor().spawn(async move { engine.stop(id) }).detach();
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// Keys while an entry is chosen. False: back to the prompt, which the key is for.
+    fn entry_key(&mut self, m: Modifiers, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((id, item)) = self.entry else { return false };
+        let Ok(at) = self.log.find(id) else { return false };
+        let entry = &self.log.entries[at];
+        match (m.control, m.shift, key) {
+            (false, false, "down") => self.choose_entry(at + 1, cx),
+            (false, false, "up") if at > 0 => self.choose_entry(at - 1, cx),
+            (false, false, "up" | "escape") => self.entry = None,
+            (false, _, "enter") => match item.and_then(|n| items(entry).nth(n)).cloned() {
+                Some(item) => self.activate(item, 0, window, cx),
+                None => self.fill(&entry.input.clone(), window, cx),
+            },
+            (false, _, "tab") => {
+                let n = items(entry).count();
+                if n > 0 {
+                    let to = match item {
+                        Some(i) => (i + if m.shift { n - 1 } else { 1 }) % n,
+                        None if m.shift => n - 1,
+                        None => 0,
+                    };
+                    self.entry = Some((id, Some(to)));
+                    self.log.reveal(at, Some(to));
+                }
+            }
+            (false, false, "delete") => {
+                let engine = self.engine.clone();
+                cx.background_executor().spawn(async move { engine.remove(id) }).detach();
+            }
+            (true, false, "c") if entry.state == State::Running => {
+                let engine = self.engine.clone();
+                cx.background_executor().spawn(async move { engine.stop(id) }).detach();
+            }
+            (true, false, "c") => self.copy_entry(id, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Keeps a key until the results it is about have come, but not for ever.
+    fn wait(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        self.waiting.push(key.clone());
+        if self.waiting.len() > 1 {
+            return;
+        }
+        let search = self.search;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(LONGEST).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.search == search && !this.whole {
+                    this.whole = true;
+                    this.go_on(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The keys that waited for results.
+    pub(super) fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for key in std::mem::take(&mut self.waiting) {
+            self.caught(&key, window, cx);
+        }
+    }
+
+    /// A key that didn't come through the window.
+    pub(super) fn caught(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        self.blind = true;
+        self.catch(key, window, cx);
+        self.blind = false;
+    }
+
+    fn catch(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        if self.awake() {
+            // As if it had been typed into the window, once this one is drawn and can take it.
+            let key = key.clone();
+            return window.defer(cx, move |window, cx| {
+                window.dispatch_keystroke(key, cx);
+            });
+        }
+        if self.window.is_none() || self.key(key, window, cx) {
+            return;
+        }
+        let mut text = self.text.clone();
+        match &key.key_char {
+            _ if key.key == "backspace" => drop(text.pop()),
+            Some(typed) if !key.modifiers.control && !key.modifiers.alt => text.push_str(typed),
+            _ => return,
+        }
+        self.recalled = None;
+        self.fill(&text, window, cx);
+    }
+
+    fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text.trim().is_empty() {
+            if let Some(item) = self.pin.and_then(|i| self.pins.get(i)).cloned() {
+                self.activate(item, 0, window, cx);
+            }
+            return;
+        }
+        // The launcher has put this text here, perhaps a question. Without its results nobody knows what it would do.
+        if self.filled.is_some() && self.answered != self.search {
+            return;
+        }
+        if let Some(row) = self.selected.filter(|_| self.answered == self.search)
+            && self.items.get(row).is_some_and(careful)
+            && !self.read(row)
+        {
+            return;
+        }
+        // Results of another text say nothing about this one. And a line that is run as it stands keeps the space it may start with, which
+        // leaves it out of the history.
+        let itself = |item: &Item| matches!(&item.action, Action::Run(line) if line.trim() == self.text.trim());
+        // What was typed is sent to a search engine only by those who have chosen that row.
+        let meant = |item: &Item| item.kind != Kind::Web || self.picked;
+        let chosen = self.selected.and_then(|i| self.items.get(i));
+        match chosen.filter(|item| self.answered == self.search && meant(item) && !itself(item)).cloned() {
+            Some(item) if !self.text.trim_start().starts_with('$') => self.activate(item, 0, window, cx),
+            _ => {
+                let (engine, line, token) = (self.engine.clone(), self.text.clone(), self.token());
+                let (own, press) = (line.clone(), engine.press());
+                let run = move || {
+                    engine.submit_with(&own, Activation { token: token.and_then(|t| t()), press });
+                };
+                cx.background_executor().spawn(async move { run() }).detach();
+                self.ran(line, window, cx);
+            }
+        }
+    }
+
+    /// The next or the previous result, around the end. `arrow`: only the arrow keys get to the search of the web.
+    fn step(&mut self, down: bool, arrow: bool, cx: &mut Context<Self>) {
+        let row = self.items.iter().position(|i| i.kind == Kind::Web);
+        // Until it can have been read, it is as if it weren't there.
+        let web = arrow && row.is_some_and(|row| self.read(row));
+        let open: Vec<usize> = (0..self.items.len()).filter(|i| web || self.items[*i].kind != Kind::Web).collect();
+        let at = open.iter().position(|i| Some(*i) == self.selected);
+        // It may also lie below what is shown. Then this key shows it, and the next one can choose it.
+        let edge = if down { at.is_none_or(|at| at + 1 == open.len()) } else { at.is_none_or(|at| at == 0) };
+        if arrow
+            && edge
+            && let Some(row) = row
+            && self.drawn(row).is_none()
+            && let Some(open) = &self.window
+        {
+            open.results.scroll_to_item(row, ScrollStrategy::Nearest);
+            return cx.notify();
+        }
+        let to = match (at, down) {
+            (Some(at), true) => (at + 1) % open.len(),
+            (Some(at), false) => (at + open.len() - 1) % open.len(),
+            (None, true) => 0,
+            (None, false) => open.len().saturating_sub(1),
+        };
+        if let Some(to) = open.get(to) {
+            self.choose(*to, cx);
+        }
+    }
+
+    fn page(&mut self, down: bool, cx: &mut Context<Self>) {
+        let Some(last) = self.items.iter().rposition(|i| i.kind != Kind::Web) else { return };
+        let (at, page) = (self.selected.unwrap_or(0), self.shown());
+        self.choose(if down { (at + page).min(last) } else { at.saturating_sub(page) }, cx);
+    }
+
+    fn choose(&mut self, to: usize, cx: &mut Context<Self>) {
+        (self.selected, self.picked) = (Some(to), true);
+        if let Some(open) = &self.window {
+            open.results.scroll_to_item(to, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    fn recall(&mut self, older: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let to = match (self.recalled, older) {
+            (None, true) => Some(0),
+            (None, false) | (Some(0), false) => None,
+            (Some(i), true) => Some(i + 1),
+            (Some(i), false) => Some(i - 1),
+        };
+        let to = to.map(|i| i.min(self.history.len().saturating_sub(1))).filter(|_| !self.history.is_empty());
+        let text = to.map(|i| self.history[i].clone()).unwrap_or_default();
+        self.fill(&text, window, cx);
+        self.recalled = to;
+    }
+
+    fn next_pin(&mut self, right: bool) {
+        let n = self.pins.len();
+        self.pin = match self.pin {
+            _ if n == 0 => None,
+            None => Some(if right { 0 } else { n - 1 }),
+            Some(i) => Some((i + if right { 1 } else { n - 1 }) % n),
+        };
+    }
+}
