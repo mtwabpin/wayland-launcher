@@ -1,7 +1,9 @@
 //! Colours by role, as 0xRRGGBB. The same roles go to GLSL shaders.
 use serde::{Deserialize, Serialize};
 
+/// A theme that was saved before there was a certain colour gets the one of the default theme for it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Theme {
     pub name: String,
     pub light: bool,

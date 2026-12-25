@@ -148,7 +148,10 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
     let compiler = Compiler::start(&egl, gallery.clone(), wake.clone())?;
     let source = Source { name: "plain".into(), text: "void mainImage(out vec4 color, in vec2 p) { color = bg; }".into(), path: None, builtin: true };
     let stand_in = Rc::new(Compiled { shader: renderer.compile(&source)?, source, photo: None, cost: 0.1 });
-    let saved = Saved::load(&options.state);
+    let (saved, damaged) = Saved::open(&options.state);
+    if let Some(e) = &damaged {
+        say!("{e}");
+    }
     let (tell, battery) = channel();
     battery::watch(options.power_supply.clone(), tell, wake.clone());
     let mut app = App {
@@ -173,7 +176,7 @@ fn main_loop(options: &Options, wake: &Wake, asks: &std::sync::mpsc::Receiver<As
         watcher: inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK).ok(),
         watched: BTreeSet::new(),
         good_since: None,
-        error: None,
+        error: damaged,
         quit: false,
         timing: VecDeque::new(),
         next_id: 0,

@@ -1,9 +1,9 @@
 //! What the wallpaper process remembers between two starts, in the state folder.
-use launcher_core::{config::Power, paths, theme::Theme};
+use launcher_core::{config::Power, entry::clean, paths, theme::Theme};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Choice {
@@ -43,6 +43,26 @@ impl Saved {
     /// Nothing saved yet and an unreadable file both give the defaults.
     pub fn load(path: &Path) -> Saved {
         std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    /// For the wallpaper process, the only one that writes this file. One that can't be read is put aside, because the next `save` would
+    /// replace it and with it everything the user has chosen. Then there is a text that says so.
+    pub fn open(path: &Path) -> (Saved, Option<String>) {
+        let why = match std::fs::read(path) {
+            Ok(text) => match serde_json::from_slice(&text) {
+                Ok(saved) => return (saved, None),
+                Err(e) => clean(&e.to_string()),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Saved::default(), None),
+            Err(e) => crate::why(&e),
+        };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let aside = path.with_file_name(format!("wallpaper-damaged-{now}.json"));
+        let where_to = match std::fs::rename(path, &aside) {
+            Ok(()) => format!("The old file is {}.", aside.display()),
+            Err(e) => format!("The old file can't be put aside: {}.", crate::why(&e)),
+        };
+        (Saved::default(), Some(format!("The settings of the wallpaper can't be read ({why}), so they start afresh. {where_to}")))
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -360,8 +380,19 @@ mod tests {
         assert_eq!((s.wanted("eDP-1").unwrap().params["speed"], s.wanted("DP-1"), s.any()), (0.5, None, true));
         std::fs::write(&path, "{\"all\": 5").unwrap();
         assert_eq!(Saved::load(&path), Saved::default());
+        // The process that writes to it puts such a file aside first.
+        let (s, why) = Saved::open(&path);
+        let why = why.unwrap();
+        let aside = std::fs::read_dir(path.parent().unwrap()).unwrap().next().unwrap().unwrap().path();
+        assert!(s == Saved::default() && !path.exists() && why.contains(&aside.display().to_string()), "{why}");
+        assert_eq!(std::fs::read_to_string(aside).unwrap(), "{\"all\": 5");
+        assert_eq!(Saved::open(&path), (Saved::default(), None), "no file is no mistake");
         std::fs::write(&path, "{\"new\": 5}").unwrap(); // from a later version
         assert_eq!(Saved::load(&path), Saved::default());
+        // From an earlier one, whose themes had fewer colours. A missing one isn't black.
+        std::fs::write(&path, r#"{"all":{"shader":"koi"},"theme":{"name":"old","light":false,"bg":1118481}}"#).unwrap();
+        let s = Saved::load(&path);
+        assert_eq!((s.all.map(|c| c.shader), s.theme), (Some("koi".into()), Some(Theme { name: "old".into(), bg: 0x111111, ..Theme::default() })));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

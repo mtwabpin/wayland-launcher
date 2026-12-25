@@ -182,7 +182,9 @@ check "the choice is kept" "$(jq -r 'if .all.shader=="mine" then 1 else 0 end' "
 launcher; sleep 1; echo open >&3; sleep 1; l=$(say log); check "the launcher says so" "$(grep -c 'another one is on for now.*mine:1:' <<< "$l")" "$l"; exec 3>&-; stop
 cp "$root/crates/shader/shaders/earth.frag" "$shaders/mine.frag"; echo '{"all":{"shader":"mine"}}' > "$state"
 start; until_is "a slow one: ours meanwhile" '.screens[0].instead and .error==null' '.screens[0]|[.shader,.instead]'; until_is "then their own" '.screens[0].instead==false' '.screens[0]|[.shader,.instead]'; stop
-echo '{"all"' > "$state"; start; yes "a broken file is no reason to fail" '.screens|length==1' '.screens|length'; stop ;;
+echo '{"all"' > "$state"; start; yes "a broken file is no reason to fail, and it says so" '(.screens|length==1) and (.error|test("wallpaper-damaged"))' .error; "$wall" set light; stop
+check "and it is still there" "$(cat "$(dirname "$state")"/wallpaper-damaged-*.json 2>&1 | grep -c '^{"all"$')" "$(ls "$(dirname "$state")" | tr '\n' ' ')"
+echo '{"all":{"shader":"light"},"theme":{"name":"old","light":false,"bg":1118481}}' > "$state"; start; sleep 0.5; yes "a theme with fewer colours is no broken file" '.screens[0].shader=="light" and .error==null' '[.screens[0].shader,.error]|tojson'; stop ;;
 
 crashes)
 echo "== which wallpapers stay off after a crash"
