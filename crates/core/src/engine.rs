@@ -4,6 +4,7 @@
 //! `submit` and `activate` ask the providers first, and `end` waits for the commands that still run.
 //!
 //! What happens to a typed line, from `submit` to its last command, is in `engine/lines.rs`.
+mod aside;
 mod lines;
 
 use crate::config::ALWAYS_ON;
@@ -92,6 +93,8 @@ pub struct Engine {
     providers: Vec<Arc<dyn Provider>>,
     commands: Mutex<CommandTable>,
     visible: AtomicBool,
+    /// How many providers are still busy with `closed`.
+    closing: Arc<AtomicUsize>,
     boxes: Vec<Arc<Mailbox>>,
     latest: Arc<AtomicU64>,
     shared: Arc<Shared>,
@@ -223,6 +226,7 @@ impl Engine {
         let engine = Arc::new(Engine {
             commands: Mutex::default(),
             visible: AtomicBool::new(false),
+            closing: Arc::default(),
             boxes,
             latest: Arc::default(),
             shared,
@@ -636,11 +640,17 @@ impl Engine {
     }
     /// The window has hidden itself.
     pub fn closed(&self) {
-        self.visible.store(false, Ordering::Relaxed);
+        // One more until all have been started, and before it counts as hidden: whoever sees that it is hidden sees that they are busy, too.
+        let _all = Busy::one(&self.closing);
+        self.visible.store(false, Ordering::SeqCst);
         self.typed(); // Whoever opens it again may want something else.
         for p in &self.providers {
-            let p = p.clone();
-            if let Err(e) = thread(move || p.closed()) {
+            let (p, busy) = (p.clone(), Busy::one(&self.closing));
+            let closed = move || {
+                p.closed();
+                drop(busy);
+            };
+            if let Err(e) = thread(closed) {
                 crate::complain(e);
             }
         }
@@ -688,6 +698,20 @@ pub(crate) fn only_the_user(out: &Output) -> Result<(), String> {
 }
 
 /// `std::thread::spawn` panics when the system has no room for another thread, and that would take the window with it.
+/// Counts as one while it lives, also when the thread it belongs to panics or never starts.
+struct Busy(Arc<AtomicUsize>);
+impl Busy {
+    fn one(count: &Arc<AtomicUsize>) -> Busy {
+        count.fetch_add(1, Ordering::SeqCst);
+        Busy(count.clone())
+    }
+}
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn thread(work: impl FnOnce() + Send + 'static) -> Result<(), String> {
     let started = std::thread::Builder::new().spawn(work);
     started.map(drop).map_err(|e| format!("there is no room for another thread: {e}"))
