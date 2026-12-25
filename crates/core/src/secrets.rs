@@ -28,10 +28,31 @@ impl Drop for Secret {
     }
 }
 
-/// Whether there is an address with the key for 2FA codes in this text, as sites show it. Such a text is never kept, wherever it was typed.
+/// Whether there is an address with the key for 2FA codes in this text, as sites show it, or the whole text is such a key. It is never kept then,
+/// wherever it was typed or copied.
 pub fn holds_key(text: &str) -> bool {
-    let text = text.to_ascii_lowercase();
-    text.contains("otpauth://") || text.contains("otpauth-migration://")
+    let small = text.to_ascii_lowercase();
+    small.contains("otpauth://") || small.contains("otpauth-migration://") || small.contains("otpauth%3a") || is_key(text.trim())
+}
+
+/// Whether a part of this line could be a key, or an address that has one. Only for a line that is private anyway, since a long name can look like it.
+pub fn could_hold_key(line: &str) -> bool {
+    let ends = line.char_indices().filter(|(i, _)| line[..*i].ends_with(' ')).map(|(i, _)| &line[i..]);
+    line.contains("://") || line.split_whitespace().chain(ends).any(is_key)
+}
+
+/// A key alone, as sites show it: 16 or more letters and digits of Base32, all in one case, in one piece or in groups of 4. Small letters count only
+/// with a digit among them, or long words would, too.
+fn is_key(text: &str) -> bool {
+    let groups: Vec<&str> = text.trim_end_matches('=').split(' ').collect();
+    let last = groups.last().map_or(0, |g| g.len());
+    if groups.len() > 1 && (groups[..groups.len() - 1].iter().any(|g| g.len() != 4) || !(1..=4).contains(&last)) {
+        return false;
+    }
+    let all = || groups.iter().flat_map(|g| g.bytes());
+    let any = |what: fn(&u8) -> bool| all().any(|b| what(&b));
+    let (big, small, digit) = (any(u8::is_ascii_uppercase), any(u8::is_ascii_lowercase), any(u8::is_ascii_digit));
+    all().count() >= 16 && all().all(|b| b.is_ascii_alphabetic() || (b'2'..=b'7').contains(&b)) && big != small && (big || digit)
 }
 
 /// `owner` is the part of the launcher that a secret belongs to: "codes", "assistant", "calendar", or "plugin:weather". Nobody passes on an
@@ -117,6 +138,28 @@ impl Secrets for InMemory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_is_known_without_its_address() {
+        for key in [
+            "HXDMVJECJJWSRB3H", " hxdm vjec jjws rb3h\n", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "GEZDGNBVGY3TQOJQGEZDGNBVGY======",
+            "OTPAUTH://totp/a?secret=b", "https://a.example/qr?data=otpauth%3A%2F%2Ftotp",
+        ] {
+            assert!(holds_key(key), "{key}");
+        }
+        for text in [
+            "", " ", "internationalization", "Internationalization", "4539 5787 6362 1486", "a5de9448bf57bf87cb0732a875321a189701bc31",
+            "HXDMVJECJJWSRB", "note HXDMVJECJJWSRB3H", "sign here with your name", "2234567223456722",
+        ] {
+            assert!(!holds_key(text), "{text}");
+        }
+        for line in [
+            "codes add HXDMVJECJJWSRB3H mail", "codes add mail hxdm vjec jjws rb3h", "agenda add https://a.example/b", "é HXDMVJECJJWSRB3H",
+        ] {
+            assert!(could_hold_key(line), "{line}");
+        }
+        assert!(["codes add", "find tax", "", "ask sum this up in three words"].iter().all(|line| !could_hold_key(line)));
+    }
 
     #[test]
     fn a_secret_stays_one() {
