@@ -3292,7 +3292,17 @@ dependencies = [
 name = "launcher-secrets"
 version = "0.1.0"
 dependencies = [
+ "aes",
+ "cbc",
+ "getrandom 0.4.3",
+ "hkdf",
  "launcher-core",
+ "num-bigint-dig",
+ "serde",
+ "sha2",
+ "zbus 6.6.0",
+ "zeroize",
+ "zruntime",
 ]
 
 [[package]]
