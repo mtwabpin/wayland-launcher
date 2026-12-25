@@ -18,10 +18,12 @@ const CACHE_LIMIT: usize = 5 << 20;
 const BRIEF_LIMIT: usize = 1 << 20;
 const LOG_LINES: usize = 500;
 /// The dates that a plugin has in `agenda`, and their bytes.
-const DATES: usize = 4000;
-const DATES_SIZE: usize = 4 << 20;
+pub const DATES: usize = 4000;
+pub const DATES_SIZE: usize = 4 << 20;
 /// Runs that a plugin has planned, and the seconds between two of them.
-const PLANS: usize = 50;
+pub const PLANS: usize = 50;
+/// The words of a command that a date can start.
+pub const WORDS: usize = 100;
 pub const APART: i64 = 60;
 /// So long a planned run belongs to the launcher that has started it. After that it was killed, and somebody starts it again.
 const LEASE: i64 = 300;
@@ -65,6 +67,7 @@ pub struct Date {
     pub note: String,
     pub todo: bool,
     /// The command of the plugin that Enter starts. Empty: nothing.
+    #[serde(deserialize_with = "crate::saved::few::<_, _, WORDS>")]
     pub run: Vec<String>,
 }
 
@@ -82,7 +85,7 @@ pub struct Plan {
 
 pub struct Db(Mutex<Connection>);
 /// The same in the middle of a step. What a plugin has stored is only here, so that whoever wants it sees first whose it is: `Host::keep`.
-pub struct Step<'a>(&'a Connection);
+pub struct Step<'a>(pub(crate) &'a Connection);
 
 fn text(e: rusqlite::Error) -> String {
     match e.sqlite_error_code() {

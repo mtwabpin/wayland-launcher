@@ -1,7 +1,7 @@
 //! What a plugin does outside of its log entries and pages: the line above the log, numbers for shaders, dates for `agenda`, and a few commands
 //! of the launcher.
 use crate::api::{allowed, once_more};
-use crate::db::Date;
+use crate::db::{Date, WORDS};
 use crate::host::{Host, Plugin};
 use crate::manifest::{is_word, time_of_day};
 use crate::run::Run;
@@ -214,27 +214,35 @@ struct DateIn {
 
 fn date(v: &Value, id: Option<String>) -> Result<Date, String> {
     let d: DateIn = object(v)?;
-    let id = id.unwrap_or(d.id);
-    if id.is_empty() || id.len() > 200 {
-        return Err("each date needs an id, 200 bytes at most".into());
-    }
-    let cut = |text: &str, most: usize| clean(text).chars().take(most).collect::<String>();
-    if !time::is_day(&d.day) {
-        return Err(format!("“{}” isn't a day. Write “2026-12-24”", cut(&d.day, 40)));
-    }
-    if !d.at.is_empty() && time_of_day(&d.at).is_none() {
-        return Err(format!("“{}” isn't a time. Write “18:30”, or leave it out for the whole day", cut(&d.at, 40)));
-    }
     let todo = match d.kind.as_str() {
         "" | "event" => false,
         "todo" => true,
         other => return Err(format!("a date is an “event” or a “todo”, not “{}”", cut(other, 40))),
     };
     let run = d.run.map(|r| values::words(&r)).transpose()?.unwrap_or_default();
-    if run.iter().map(String::len).sum::<usize>() > 1000 {
+    checked(Date { id: id.unwrap_or(d.id), title: d.title, day: d.day, at: d.at, note: d.note, todo, run })
+}
+
+fn cut(text: &str, most: usize) -> String {
+    clean(text).chars().take(most).collect()
+}
+
+/// A date as a plugin may keep it. Also for one out of a backup, which anybody can have written.
+pub fn checked(d: Date) -> Result<Date, String> {
+    if d.id.is_empty() || d.id.len() > 200 {
+        return Err("each date needs an id, 200 bytes at most".into());
+    }
+    if !time::is_day(&d.day) {
+        return Err(format!("“{}” isn't a day. Write “2026-12-24”", cut(&d.day, 40)));
+    }
+    if !d.at.is_empty() && time_of_day(&d.at).is_none() {
+        return Err(format!("“{}” isn't a time. Write “18:30”, or leave it out for the whole day", cut(&d.at, 40)));
+    }
+    if d.run.len() > WORDS || d.run.iter().map(String::len).sum::<usize>() > 1000 {
         return Err("run is too long".into());
     }
-    Ok(Date { id, title: cut(&d.title, 200), day: d.day, at: d.at, note: cut(&d.note, 500), todo, run })
+    let run = d.run.iter().map(|word| clean(word)).collect();
+    Ok(Date { title: cut(&d.title, 200), note: cut(&d.note, 500), run, ..d })
 }
 
 /// `agenda.set(id, { … })`, or a list of them, each with its id.

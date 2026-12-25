@@ -18,6 +18,20 @@ struct Options {
     data: Value,
 }
 
+/// Whether a plugin may plan this. Also for one out of a backup, which anybody can have written.
+pub fn check(at: f64, name: Option<&str>, data: &str) -> Result<(), String> {
+    if at.is_nan() || at > time::now() + AHEAD {
+        return Err("the time is in seconds since 1970, as from time.now(), and a year ahead at most".into());
+    }
+    if name.is_some_and(|n| n.is_empty() || n.len() > 100) {
+        return Err("a name has 1 to 100 bytes".into());
+    }
+    if data.len() > DATA {
+        return Err(format!("the data can have {} KB at most. Keep more than that in the store", DATA >> 10));
+    }
+    Ok(())
+}
+
 pub fn call(run: &mut Run, a: &Args) -> Result<Value, String> {
     let id = run.plugin.id.clone();
     if a.name == "schedule.list" {
@@ -31,17 +45,8 @@ pub fn call(run: &mut Run, a: &Args) -> Result<Value, String> {
         return run.host.keep(&run.plugin, true, |db| db.unplan(&id, &name)).map(Value::from);
     }
     let (at, o): (f64, Options) = (a.number(0, "time")?, a.options(1)?);
-    let now = time::now();
-    if at.is_nan() || at > now + AHEAD {
-        return Err("schedule.at: the time is in seconds since 1970, as from time.now(), and a year ahead at most".into());
-    }
-    if o.name.as_ref().is_some_and(|n| n.is_empty() || n.len() > 100) {
-        return Err("schedule.at: a name has 1 to 100 bytes".into());
-    }
-    let data = o.data.to_string();
-    if data.len() > DATA {
-        return Err(format!("schedule.at: the data can have {} KB at most. Keep more than that in the store", DATA >> 10));
-    }
+    let (now, data) = (time::now(), o.data.to_string());
+    check(at, o.name.as_deref(), &data).map_err(|e| format!("schedule.at: {e}"))?;
     // One in the past comes at once. Not a moment too early: the plugin may look at the clock.
     let at = at.max(now).ceil() as i64;
     let name = run.host.keep(&run.plugin, true, |db| db.plan(&id, o.name, at, &data))?;
