@@ -283,10 +283,12 @@ struct Watch {
 
 impl Watch {
     fn new() -> Result<Watch, String> {
+        // SAFETY: two flags go in, and a new descriptor or -1 comes out.
         let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
         if fd < 0 {
             return Err(format!("the plugin folders can't be followed: {}", std::io::Error::last_os_error()));
         }
+        // SAFETY: not below 0, so it is an open descriptor. It is new, and nobody else knows it.
         Ok(Watch { fd: unsafe { OwnedFd::from_raw_fd(fd) }, folders: BTreeMap::new() })
     }
 
@@ -298,6 +300,7 @@ impl Watch {
         self.folders.retain(|path, number| {
             let stays = now.contains(path);
             if !stays {
+                // SAFETY: two numbers go in. One that is no watch any more, because its folder is gone, is only an error.
                 unsafe { libc::inotify_rm_watch(fd, *number) };
             }
             stays
@@ -306,6 +309,7 @@ impl Watch {
             let Ok(name) = CString::new(path.as_os_str().as_bytes()) else { continue };
             let mask = libc::IN_CLOSE_WRITE | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO | libc::IN_ONLYDIR | ITSELF;
             // Again for those we know: a folder that was deleted and made again needs a new one.
+            // SAFETY: the name ends with a zero and lives until the call is done.
             let number = unsafe { libc::inotify_add_watch(fd, name.as_ptr(), mask) };
             if number >= 0 {
                 self.folders.insert(path, number);
@@ -316,6 +320,7 @@ impl Watch {
     /// Wait for the bell, the time or a change. Returns the folders with changes that matter.
     fn wait(&mut self, wake: &Wake, ms: c_int) -> Vec<PathBuf> {
         let mut polls = [wake.fd(), self.fd.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+        // SAFETY: there are two entries, as the 2 says. Both descriptors stay open: one is in `wake`, the other in `self`.
         unsafe { libc::poll(polls.as_mut_ptr(), 2, ms) };
         wake.calm();
         let mut changed = self.read();
@@ -333,14 +338,19 @@ impl Watch {
 
     fn read(&self) -> Vec<PathBuf> {
         let mut changed = vec![];
-        let mut buffer = [0u64; 1024]; // u64: the records need to be aligned.
+        let mut buffer = [0u64; 1024]; // 8 KB: room for many events.
         loop {
+            // SAFETY: the kernel writes at most as many bytes as `buffer` has, and any bytes are valid numbers.
             let n = unsafe { libc::read(self.fd.as_raw_fd(), buffer.as_mut_ptr().cast(), size_of_val(&buffer)) };
             if n <= 0 {
                 return changed;
             }
+            // SAFETY: the call has written `n` bytes to the start of `buffer`: more than 0, and not more than it has. Nobody writes there while
+            // `rest` is used.
             let mut rest = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), n as usize) };
             while rest.len() >= size_of::<libc::inotify_event>() {
+                // SAFETY: `rest` is long enough, as the loop has checked. An event holds only numbers, so any bytes are a valid one, at any
+                // address.
                 let event = unsafe { rest.as_ptr().cast::<libc::inotify_event>().read_unaligned() };
                 let (record, more) = rest.split_at(size_of::<libc::inotify_event>() + event.len as usize);
                 rest = more;

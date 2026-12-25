@@ -1,20 +1,27 @@
 //! GLSL shaders without a window: the gallery, their settings, compiling, drawing, images. No Wayland and no GPUI.
 //! Everything that draws runs in the `launcher-wallpaper` program, so that a crash in the graphics driver can't take the launcher down.
-pub mod agsl;
+
+// In the launcher: search results, commands and the page. `launcher-wallpaper` takes only `provider::Monitor` from here.
+mod page;
+pub mod provider;
+
+// What draws. It runs only in `launcher-wallpaper`, also when the launcher starts that for a preview or small pictures. The window gets only
+// `dmabuf::Buffer`.
 pub mod check;
-pub mod client;
 pub mod dmabuf;
 pub mod egl;
 pub mod export;
-pub mod gallery;
 pub mod guard;
-pub mod header;
-mod page;
-pub mod photo;
 mod preprocess;
-pub mod preview;
-pub mod provider;
 pub mod renderer;
+
+// Both use these: where shaders come from, what their text says, what was chosen, and how the two programs talk to each other.
+pub mod agsl;
+pub mod client;
+pub mod gallery;
+pub mod header;
+pub mod photo;
+pub mod preview;
 pub mod saved;
 pub mod thumbs;
 pub mod tokens;
