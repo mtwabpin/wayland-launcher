@@ -12,6 +12,8 @@ wallpapers. "Launcher" is a working title.
   `yt`, `wiki`, `maps` and your own searches open in the browser, and only when you press Enter on them
 - **Reminders** can repeat (`remind every mon and thu 18:00 bins`), and the notification lets you put one off or mark it done. `alarm 7:00` rings each
   minute until you stop it, 10 minutes at most. `reminders` lists what will come, `reminders past` what went off. A sleeping computer isn't woken
+- **Calendar:** `agenda` shows what comes next from the calendar files, folders and https addresses that you add with `agenda add`, with your todos and
+  reminders. `cal` shows a month. Calendars are only read, never changed
 - **Settings:** each can be changed from the prompt (`config glass 0.2`) or on the page `settings`, and `undo` takes it back. The launcher never writes
   `config.toml`: your change counts until that file says something else
 - **Backup:** `backup now` puts settings, aliases, log, reminders and plugins with their data into one file, daily or weekly if you like. `backup restore`
