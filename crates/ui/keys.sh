@@ -75,6 +75,10 @@ inside() {
 
   held
 
+  if ! made_for_tests; then
+    echo "  skipped  a launcher that hangs: only a development build can be told to"
+    return
+  fi
   # The same with its window on the screen.
   "$bin/launcher-ui" --seconds 60 --show --hang 8 2> "$out/hang" &
   say "a window that will hang is shown" until_yes 8 there launcher
@@ -95,6 +99,7 @@ held() {
   fresh; wtype -M logo -k d -m logo -s 300 -M logo -k d -m logo
   say "and with Super up in between" until_yes 3 gone
   "$bin/launcher" quit; until_yes 10 ended $pid || true
+  made_for_tests || return 0
 
   # A window that hangs must not keep the keyboard, nor keep the next launcher from starting.
   "$bin/launcher-ui" --seconds 60 --hang 3 2>/dev/null & pid=$!; sleep 6; wtype -M logo -k d -m logo; sleep 0.5
@@ -106,6 +111,8 @@ held() {
   "$bin/launcher-ui" --seconds 60 --hang 3 2>/dev/null & pid=$!; sleep 6; "$bin/launcher" quit 2>/dev/null || true
   say "quit ends one that hangs" until_yes 12 ended $pid
 }
+# Not so in a package. There --hang ends the program at once, and everything about one that hangs would seem to work.
+made_for_tests() { ("$bin/launcher-ui" --hang 2>&1 || true) | grep -q 'needs a value'; }
 ended() { ! kill -0 "$1"; }
 
 gaps() {
@@ -132,6 +139,6 @@ printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode =
 echo "\"Mod+D\" = { action = \"spawn $bin/launcher toggle\", repeat = false }" >> "$out/nested.toml"
 echo "\"Mod+F\" = { action = \"spawn touch $out/taken\", repeat = false }" >> "$out/nested.toml"
 "$root/tools/nested" -t $((300 + rounds * 16)) -o "${OUTPUTS:-1}" -c "$out/nested.toml" -- bash "$self" inside > "$out/said" 2>&1 || true
-grep -E '^  (ok|FAIL|round)' "$out/said" || true
+grep -E '^  (ok|FAIL|round|skipped)' "$out/said" || true
 grep -q '^the end$' "$out/said" || { echo "  FAIL  it stopped before the end: $out/said"; exit 1; }
 ! grep -q FAIL "$out/said"
