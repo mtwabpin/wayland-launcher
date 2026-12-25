@@ -463,8 +463,10 @@ mod tests {
         );
         (dir, engine, events, commands)
     }
+    /// In one step, as most editors save. `fs::write` empties the file first, and the launcher may read it in just that moment.
     fn write(dir: &Folder, text: &str) {
-        fs::write(dir.0.join("config/config.toml"), text).unwrap();
+        fs::write(dir.0.join("new.toml"), text).unwrap();
+        fs::rename(dir.0.join("new.toml"), dir.0.join("config/config.toml")).unwrap();
     }
     fn run(engine: &Arc<Engine>, line: &str) -> (State, String) {
         let out = engine.launch(line, crate::Source::User, Default::default()).unwrap();
