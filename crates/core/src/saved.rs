@@ -69,6 +69,23 @@ pub fn read(path: &Path, most: u64) -> Result<Vec<u8>, String> {
     if data.len() as u64 > most { Err(format!("{} is too large", name())) } else { Ok(data) }
 }
 
+/// The beginning of an error, for the user to read. What serde says can have a text of the whole file in it.
+pub fn short(e: &dyn std::fmt::Display) -> String {
+    struct Room(String, usize);
+    impl std::fmt::Write for Room {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            for c in text.chars() {
+                self.1 = self.1.checked_sub(1).ok_or(std::fmt::Error)?;
+                self.0.push(c);
+            }
+            Ok(())
+        }
+    }
+    let mut out = Room(String::new(), 300);
+    let whole = std::fmt::write(&mut out, format_args!("{e}")).is_ok();
+    crate::entry::clean(&out.0) + if whole { "" } else { "…" }
+}
+
 /// Write a new file that only the user can read.
 pub fn write(path: &Path, data: &[u8]) -> Result<(), String> {
     let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);

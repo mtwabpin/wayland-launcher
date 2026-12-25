@@ -151,8 +151,8 @@ impl Shared {
         if file.symlink_metadata().is_err() {
             return Ok(plan);
         }
-        let mut kept: Kept = serde_json::from_slice(&saved::read(&file, LARGEST)?)
-            .map_err(|e| format!("{FILE} can't be read: {}", clean(&e.to_string())))?;
+        let mut kept: Kept =
+            serde_json::from_slice(&saved::read(&file, LARGEST)?).map_err(|e| format!("{FILE} can't be read: {}", saved::short(&e)))?;
         if kept.monitors.len() > MANY {
             return Err("there are more monitors than anybody has".into());
         }

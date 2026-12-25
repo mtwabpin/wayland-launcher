@@ -104,7 +104,8 @@ fn about(file: &Path) -> Result<About, String> {
         return Err(format!("its {ABOUT} is too large"));
     }
     let text = fs::read(file).map_err(|e| e.to_string())?;
-    let about: About = serde_json::from_slice(&text).map_err(|e| format!("its {ABOUT} can't be read: {}", clean(&e.to_string())))?;
+    let about: About =
+        serde_json::from_slice(&text).map_err(|e| format!("its {ABOUT} can't be read: {}", launcher_core::saved::short(&e)))?;
     match about.format {
         FORMAT => Ok(about),
         0 => Err(format!("it isn't a backup of {NAME}")),

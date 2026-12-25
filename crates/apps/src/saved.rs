@@ -43,7 +43,7 @@ impl Kept {
     /// Believes nothing.
     fn read(folder: &Path) -> Result<Kept, String> {
         let text = saved::read(&folder.join(FILE), LARGEST)?;
-        let mut kept: Kept = serde_json::from_slice(&text).map_err(|e| format!("{FILE} can't be read: {}", clean(&e.to_string())))?;
+        let mut kept: Kept = serde_json::from_slice(&text).map_err(|e| format!("{FILE} can't be read: {}", saved::short(&e)))?;
         if [kept.used.len(), kept.pinned.len(), kept.hidden.len(), kept.names.len()].into_iter().any(|n| n > MANY) {
             return Err(format!("{FILE} has more apps than there can be"));
         }
