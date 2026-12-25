@@ -504,7 +504,7 @@ fn new_articles_are_announced_only_where_the_user_wants_it() {
     store(&l, FIRST, &feed);
     fetch(&l, FIRST);
     fetch(&l, "feed/000000000002");
-    assert_eq!(told(&l), [("Feeds: 1 new article".to_string(), "a.example.org: A 1".to_string())]);
+    assert_eq!(told(&l), [("Feeds (plugin): 1 new article".to_string(), "a.example.org: A 1".to_string())]);
     fetch(&l, FIRST);
     assert_eq!(told(&l), []); // Once is enough.
 }

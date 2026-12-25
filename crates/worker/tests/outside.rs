@@ -7,6 +7,7 @@ use launcher_core::{Action, Activation, Call, CommandInfo, DueKind, Event, Outpu
 use launcher_plugins::Http;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -354,13 +355,13 @@ fn the_lists_of_the_user() {
     assert_eq!(l.text("get"), "Buy milk|false|");
     let id = l.text("add");
     assert!(id.starts_with("todo/"), "{id}");
-    assert_eq!(l.text("get"), "Buy milk|false| Call Bob|false|home");
+    assert_eq!(l.text("get"), "Buy milk|false| Reads (plugin): Call Bob|false|home");
     assert_eq!(l.text(&format!("done {id}")), "truefalsetrue");
     assert!(l.error("done told").contains("with its id"));
     assert!(l.error("note").contains("“plugin add notes”"));
     // It ends in a notification, so it says whose words these are, and only the known fields come back.
     let said = l.text("remind");
-    assert!(said.contains("\"text\":\"Reads: Your bank called\"") && !said.contains("secret"), "{said}");
+    assert!(said.contains("\"text\":\"Reads (plugin): Your bank called\"") && !said.contains("secret"), "{said}");
     assert_eq!(desk.reminders.lock().unwrap().len(), 1);
     l.text("plugin disable todo");
     assert_eq!(l.text("get"), "");
@@ -541,4 +542,125 @@ fn nothing_after_the_end() {
         one.text("plugin reload");
         assert!(desk.numbers.lock().unwrap().is_empty());
     }
+}
+
+/// `run` works for some seconds after the user did something, and not as long as the command goes on.
+#[test]
+fn only_right_after() {
+    if !launcher_plugins::testing::alone("only_right_after") {
+        return;
+    }
+    let soon = Duration::from_secs(2);
+    *launcher_plugins::testing::SOON.lock().unwrap() = Some(soon); // Instead of ten.
+    let (web, http) = Web::start("fine");
+    let desk = Arc::new(Desk::default());
+    let l = Launcher::among(vec![desk.clone()], folder(), http);
+    let lua = "local function slow() http.get('https://a.org/wait') end
+        command('lua', function(args) if args[1] then slow() end run('volume 1') return 'ran' end)
+        command('lua-page', function() page.open { title = 'x', cards = { { id = 'c', text = 'x' } }, on = {
+            button = function(b) if b == 'slow' then slow() end run('volume 2') page.card('c', { text = 'ran' }) end } } end)";
+    let js = "const slow = () => http.get('https://a.org/wait');
+        command('js', args => { if (args[0]) slow(); run('volume 1'); return 'ran' });
+        command('js-page', () => page.open({ title: 'x', cards: [{ id: 'c', text: 'x' }], on: {
+            button: b => { if (b === 'slow') slow(); run('volume 2'); page.card('c', { text: 'ran' }) } } }));";
+    for (lang, file, code) in [("lua", "main.lua", lua), ("js", "main.js", js)] {
+        let more = "[permissions]\ncommands = { why = 'x' }\ninternet = { hosts = ['a.org'], why = 'x' }\n";
+        l.install(lang, &(commands(&[lang, &format!("{lang}-page")]) + more), &[(file, code)]);
+        l.text(&format!("plugin allow {lang}"));
+        assert_eq!(l.text(lang), "ran");
+        // The website lets the plugin go on when the time is over.
+        let late = |start: &dyn Fn()| {
+            let before = web.count("/wait");
+            web.hold.store(true, Ordering::SeqCst);
+            start();
+            wait("nobody asks the website", || web.count("/wait") > before);
+            std::thread::sleep(soon);
+            web.hold.store(false, Ordering::SeqCst);
+        };
+        late(&|| assert!(l.engine.submit(&format!("{lang} slowly")).is_some()));
+        let e = l.wait(|e| if let Event::Entry(e) = e { Some(e.clone()).filter(|e| matches!(e.state, State::Failed(_))) } else { None });
+        assert!(format!("{:?}", e.state).contains("only for the 10 seconds after"), "{:?}", e.state);
+        // Each thing that the user does on a page counts anew.
+        l.engine.opened();
+        l.engine.submit(&format!("{lang}-page"));
+        let p = page(&l);
+        late(&|| l.engine.page_event(&p, PageEvent::Button("slow".into())));
+        let shown = |words: &str| {
+            l.wait(|e| match e {
+                Event::Card { card, .. } => Some(()).filter(|_| format!("{:?}", card.body).contains(words)),
+                Event::Page(p) => Some(()).filter(|_| format!("{:?}", p.cards[0].body).contains(words)),
+                _ => None,
+            })
+        };
+        shown("only for the 10 seconds after");
+        l.engine.page_event(&p, PageEvent::Button("fast".into()));
+        shown("ran");
+        l.engine.page_event(&p, PageEvent::Closed);
+    }
+    let ran = desk.ran.lock().unwrap().iter().map(|r| r[..8].to_string()).collect::<Vec<_>>();
+    assert_eq!(ran, ["volume 1", "volume 2", "volume 1", "volume 2"]);
+}
+
+/// A notification says that a plugin speaks, and no plugin has the name of a part of the launcher.
+#[test]
+fn whose_words() {
+    let l = Launcher::new(folder(), Http::default());
+    let mut wrong = vec![];
+    for (i, (name, borrowed)) in [
+        ("Your bank", false),
+        ("Tides", false),
+        ("Погода", false),
+        ("Weather map", false),
+        ("Tシャツ", false),
+        ("Café Москва", false),
+        ("S", false),
+        ("Todo", true),
+        ("TO-DO.", true),
+        ("\u{422}odo", true),
+        ("Tod\u{43e}", true),
+        ("Ｔodo", true),
+        ("𝐓𝐨𝐝𝐨", true),
+        ("My k\u{435}ys", true),
+        ("Keyring", true),
+        ("Settings", true),
+        ("Reminders", true),
+        ("Calendar", true),
+        ("Permission", true),
+        ("Updates", true),
+        ("System", true),
+        ("Volume", true),
+        ("...", true),
+        ("Launcher", true),
+        (launcher_core::NAME, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (id, js) = (format!("n{i}"), i % 2 == 1);
+        let toml = format!(
+            "id = \"{id}\"\nname = {}\nversion = \"1\"\napi = 1\nmain = \"main.{}\"\n[[command]]\nname = \"{id}\"\n[permissions]\nnotify = {{ why = 'x' }}\n",
+            json!(name),
+            if js { "js" } else { "lua" }
+        );
+        let at = l.dir.join("launcher/plugins").join(&id);
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("plugin.toml"), toml).unwrap();
+        let code = if js {
+            format!("command('{id}', () => {{ notify('Unlock') }})")
+        } else {
+            format!("command('{id}', function() notify('Unlock') end)")
+        };
+        std::fs::write(at.join(if js { "main.js" } else { "main.lua" }), code).unwrap();
+        l.run("plugin reload");
+        l.text(&format!("plugin allow {id}"));
+        l.engine.submit(&id);
+        let title = l.wait(|e| if let Event::Notify { title, .. } = e { Some(title.clone()) } else { None });
+        if title != format!("{} (plugin): Unlock", if borrowed { &id } else { name }) {
+            wrong.push(format!("{name}: {title}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // Nor is there one with such an id.
+    l.install("keyring", &commands(&["x"]), &[("main.lua", "command('x', function() end)")]);
+    assert!(l.error("plugin allow keyring").contains("can't be used"));
 }

@@ -1,6 +1,7 @@
 //! Pictures from the web in a page, `image = "https://…"`. The launcher gets them under the plugin's permission for the internet, with its hosts and
 //! its limits. A picture that can't be had leaves a line in its place, not a page that doesn't open.
 use crate::api::{REQUESTS, allowed, once_more};
+use crate::forms::Forms;
 use crate::run::{Run, Stop};
 use crate::{files, keys};
 use launcher_http as http;
@@ -75,7 +76,7 @@ pub fn get(run: &mut Run, cards: &[Value]) -> Result<Result<(), String>, Stop> {
     }
     let host = run.host.clone();
     let got = run.slowly(move || {
-        let one = |(address, request, rules, secret): (String, http::Request, Vec<String>, keys::Used)| {
+        let one = |(address, request, rules, secret): (String, http::Request, Vec<String>, Forms)| {
             let got = host.http.fetch_bytes(&rules, &request).map_err(|e| secret.hide(e)).and_then(picture);
             (address, got)
         };

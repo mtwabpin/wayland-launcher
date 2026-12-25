@@ -125,13 +125,16 @@ pub fn event(host: &Host, id: u64, question: &Question, event: PageEvent, activa
             // `decide` makes sure that this is still the plugin when the answer counts.
             if shown(&p).as_ref() != Some(&question.shown) {
                 crate::page::close(host, id);
+                // Perhaps another session has agreed to one with the same id, and the list says already what became of this one.
+                let gone = host.plugins().into_iter().find(|o| o.folder == question.shown.folder && o.manifest.is_none());
+                let why = gone.map(|o| crate::plugins::sentence(o.error.clone()));
                 return show_with(
                     host,
                     &p,
                     question.line.clone(),
                     activation.press,
                     question.private,
-                    Some("The plugin changed while you were reading. Please look again."),
+                    Some(why.as_deref().unwrap_or("The plugin changed while you were reading. Please look again.")),
                 );
             }
             match agree(host, &p, &values) {

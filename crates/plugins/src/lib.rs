@@ -7,6 +7,7 @@ mod base;
 mod db;
 mod exec;
 mod files;
+mod forms;
 mod hint;
 mod host;
 mod keys;

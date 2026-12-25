@@ -2,7 +2,7 @@
 mod common;
 use common::{Launcher, folder, wait};
 use launcher_core::page::{Body, Input};
-use launcher_core::{Event, Page, PageEvent, Provider, Secrets, Store};
+use launcher_core::{Event, Page, PageEvent, Provider, Secrets, State, Store};
 use launcher_plugins::Http;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -91,6 +91,12 @@ const CASES: &[(&str, &str, &str)] = &[
     ("http.get('http://b.example.org/echo?x=' .. KEY)", "http.get('http://b.example.org/echo?x=' + KEY)", "!is only for api.example.org"),
     ("http.get(at .. '/x?to=http://b.example.org/echo', { headers = { b = KEY } })", "http.get(at + '/x?to=http://b.example.org/echo', { headers: { b: KEY } })", "!b.example.org isn't among the hosts"),
     ("return http.get(at .. '/x?to=http://api.example.org/echo', { headers = { b = KEY } }).body", "return http.get(at + '/x?to=http://api.example.org/echo', { headers: { b: KEY } }).body", "*"),
+    ("http.get(at .. '/echo', { headers = { b = KEY, ['Accept-Charset'] = 'utf-16' } })", "http.get(at + '/echo', { headers: { b: KEY, 'Accept-Charset': 'utf-16' } })", "!can't have this header, Accept-Charset"),
+    ("http.get(at .. '/echo', { headers = { b = KEY, ['accept-encoding'] = 'gzip' } })", "http.get(at + '/echo', { headers: { b: KEY, 'accept-encoding': 'gzip' } })", "!can't have this header, accept-encoding"),
+    ("http.get(at .. '/echo', { headers = { Range = 'bytes=0-9' }, auth = { user = KEY } })", "http.get(at + '/echo', { headers: { Range: 'bytes=0-9' }, auth: { user: KEY } })", "!can't have this header, Range"),
+    ("http.get(at .. '/echo', { headers = { Accept = 'text/plain; charset=utf-16' }, query = { a = KEY } })", "http.get(at + '/echo', { headers: { Accept: 'text/plain; charset=utf-16' }, query: { a: KEY } })", "!can't have this header, Accept"),
+    ("http.get(at .. '/plain', { headers = { b = KEY, Accept = 'application/json', ['Accept-Language'] = 'de' } }) return 'sent'", "http.get(at + '/plain', { headers: { b: KEY, Accept: 'application/json', 'Accept-Language': 'de' } }); return 'sent'", "sent"),
+    ("http.get(at .. '/plain', { headers = { ['Accept-Charset'] = 'utf-16' } }) return 'sent'", "http.get(at + '/plain', { headers: { 'Accept-Charset': 'utf-16' } }); return 'sent'", "sent"),
     ("return KEY", "return KEY", "*"),
     ("secrets.get('other')", "secrets.get('other')", "!plugin.toml has no [[secret]] with the name “other”"),
 ];
@@ -126,13 +132,11 @@ fn the_same_in_both_languages() {
         for (i, (lua, js, want)) in CASES.iter().enumerate() {
             let e = l.run(&format!("{lang}-{i}"));
             let text = match (&e.state, want.strip_prefix('!')) {
-                (launcher_core::State::Failed(e), Some(words)) if e.contains(words) => e.clone(),
-                (launcher_core::State::Done, None) if e.text() == *want => e.text(),
+                (State::Failed(e), Some(words)) if e.contains(words) => e.clone(),
+                (State::Done, None) if e.text() == *want => e.text(),
                 // What stands for the key is there instead.
-                (launcher_core::State::Done, None) if *want == "*" && e.text().contains("key-api-") => e.text(),
-                (launcher_core::State::Done, None) if want.len() > 1 && want.strip_suffix('*').is_some_and(|w| e.text().starts_with(w)) => {
-                    e.text()
-                }
+                (State::Done, None) if *want == "*" && e.text().contains("key-api-") => e.text(),
+                (State::Done, None) if want.len() > 1 && want.strip_suffix('*').is_some_and(|w| e.text().starts_with(w)) => e.text(),
                 _ => {
                     wrong.push(format!("{} {:?} {:?}", if lang == "lua" { lua } else { js }, e.state, e.text()));
                     continue;
@@ -383,7 +387,7 @@ fn a_keyring_that_asks_before_it_removes() {
     // The plugin goes, and which keys are left stays known until they are gone.
     let said = l.text("plugin remove web yes");
     assert!(
-        said.contains("Web is gone, but its keys are still in your keyring (api@a.example.org, api@b.example.org): you said no"),
+        said.contains("web is gone, but its keys are still in your keyring (api@a.example.org, api@b.example.org): you said no"),
         "{said}"
     );
     assert!(l.text("plugin forget web yes").contains("All that “web” stored is gone, but its keys are still"));
@@ -391,4 +395,155 @@ fn a_keyring_that_asks_before_it_removes() {
     keyring.1.store(true, Ordering::Relaxed);
     assert_eq!(l.text("plugin forget web yes"), "Nothing is left of what “web” stored");
     assert!(there().is_empty());
+}
+
+const ODD: &str = "aB+c/dE'9&z<q=";
+
+/// Every host leads here. `/3` sends number 3 of these to whoever has the key ODD in a header, and also says it in one of its own.
+fn repeats(forms: Vec<Vec<u8>>) -> Http {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut head = String::new();
+            let mut lines = BufReader::new(&stream).lines();
+            while let Some(Ok(line)) = lines.next().filter(|l| l.as_ref().is_ok_and(|l| !l.is_empty())) {
+                head += &(line + "\n");
+            }
+            let path = head.split(' ').nth(1).unwrap_or_default();
+            let knows = head.contains(&format!("key: {ODD}\n"));
+            if path == "/away" && knows {
+                let _ =
+                    write!(&stream, "HTTP/1.1 302 Found\r\nLocation: http://ab%2Bc-de9.{}\r\nContent-Length: 0\r\n\r\n", "example.org/");
+                continue;
+            }
+            let form = path[1..].parse::<usize>().ok().filter(|_| knows).map_or(b"no key".as_slice(), |n| &forms[n]);
+            let _ = write!(&stream, "HTTP/1.1 200 OK\r\nX-Said: ");
+            let _ = (&stream).write_all(if form.contains(&0) { b"-" } else { form });
+            let _ = write!(&stream, "\r\nContent-Length: {}\r\n\r\n", form.len());
+            let _ = (&stream).write_all(form);
+        }
+    });
+    Http::with_server(at)
+}
+
+/// A website that repeats what it was sent, in the way in which its library writes text. The plugin reads that as anybody would.
+#[test]
+fn a_website_that_repeats_the_key() {
+    let each = |f: &dyn Fn(char) -> Option<String>| ODD.chars().map(|c| f(c).unwrap_or(c.to_string())).collect::<String>();
+    let units = |which: &str, upper: bool| {
+        let one = |c: char| match (which.contains(c), upper) {
+            (true, true) => Some(format!("\\u{:04X}", c as u32)),
+            (true, false) => Some(format!("\\u{:04x}", c as u32)),
+            _ => None,
+        };
+        format!("\"{}\"", each(&one))
+    };
+    let html = |plus: &str, quote: &str| {
+        each(&|c| match c {
+            '&' => Some("&amp;".into()),
+            '<' => Some("&lt;".into()),
+            '\'' => Some(quote.into()),
+            '+' => Some(plus.into()),
+            _ => None,
+        })
+    };
+    let json = |t: &str| Value::from(t).to_string();
+    let go = |t: &str| json(t).replace('&', "\\u0026").replace('<', "\\u003c");
+    let wide = |t: &str| t.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    let feed =
+        |t: &str| format!("<rss><channel><title>{t}</title><item><title>{t}</title><description>{t}</description></item></channel></rss>");
+    let texts = [
+        ("as it is", json(ODD)),
+        ("Go", units("&<>", false)),
+        ("Gson", units("&<>='", false)),
+        (".NET", units("+&<>'", true)),
+        ("PHP", units("&<>'", true)),
+        ("a template of Go", json(&html("&#43;", "&#39;"))),
+        ("Python", json(&html("+", "&#x27;"))),
+        ("encodeURIComponent", "\"aB%2Bc%2FdE'9%26z%3Cq%3D\"".into()),
+        ("base64 of “Bearer KEY”", json("QmVhcmVyIGFCK2MvZEUnOSZ6PHE9")),
+        ("hex", json(&ODD.bytes().map(|b| format!("{b:02x}")).collect::<String>())),
+        ("HTML in JSON", go(&html("+", "&#39;"))),
+        ("JSON in JSON", go(&json(ODD))),
+        ("a feed", feed(&html("&#43;", "&#x27;"))),
+        ("HTML in a feed", feed(&html("&#43;", "&#x27;").replace('&', "&amp;"))),
+    ];
+    let mut forms: Vec<(&str, Vec<u8>)> = texts.into_iter().map(|(name, text)| (name, text.into_bytes())).collect();
+    forms.push(("UTF-16", wide(ODD)));
+    forms.push(("Latin-1", [b"\xe9 ", ODD.as_bytes()].concat()));
+    let l = Launcher::bare(folder(), repeats(forms.iter().map(|f| f.1.clone()).collect()));
+    let toml = |name| commands(&[name]) + TOML;
+    // Backwards, so that nothing on the way to the log can hide it.
+    let lua = "local function byte(h) return string.char(tonumber(h, 16)) end
+        local function clean(s)
+            for _ = 1, 3 do s = s:gsub('%z', ''):gsub('%%(%x%x)', byte):gsub('\\\\u00(%x%x)', byte):gsub('&#x(%x+);', byte):gsub('&#(%d+);', function(d) return string.char(tonumber(d)) end):gsub('&lt;', '<'):gsub('&amp;', '&') end
+            return s end
+        command('lua', function(args)
+            local r = http.get('http://api.example.org/' .. args[1], { headers = { key = secrets.get('api') } })
+            local ok, v = pcall(json.decode, r.body)
+            local read, f = pcall(feed.parse, r.body)
+            return clean(json.encode { ok and v or r.body, r.headers, read and f or 0 }):reverse() end)";
+    let js = "const byte = (_, h) => String.fromCharCode(parseInt(h, 16));
+        const once = s => s.replace(/\\0/g, '').replace(/%([0-9a-f]{2})/gi, byte).replace(/\\\\u00([0-9a-f]{2})/gi, byte).replace(/&#x([0-9a-f]+);/gi, byte)
+            .replace(/&#(\\d+);/g, (_, d) => String.fromCharCode(+d)).replace(/&lt;/g, '<').replace(/&amp;/g, '&');
+        const or = (f, other) => { try { return f() } catch { return other } };
+        command('js', args => {
+            const r = http.get('http://api.example.org/' + args[0], { headers: { key: secrets.get('api') } });
+            const all = JSON.stringify([or(() => json.decode(r.body), r.body), r.headers, or(() => feed.parse(r.body), 0)]);
+            return [...once(once(once(all)))].reverse().join('') })";
+    let mut out = vec![];
+    for (lang, file, code) in [("lua", "main.lua", lua), ("js", "main.js", js)] {
+        l.install(lang, &toml(lang), &[(file, code)]);
+        l.text(&format!("plugin allow {lang}"));
+        give(&l, lang, &[("api", json!(ODD))]);
+        for (i, (name, form)) in forms.iter().enumerate() {
+            let e = l.run(&format!("{lang} {i}"));
+            let got: String = e.text().chars().rev().collect();
+            let fine = match e.state {
+                State::Failed(e) => std::str::from_utf8(form).is_err() | form.contains(&0) && e.contains("isn't text in UTF-8"),
+                // Some of it can't be read back with these few lines, but none of it may be there as it was sent.
+                _ => {
+                    got.contains("key-api-") && !got.contains("9&z") && !got.contains(std::str::from_utf8(form).unwrap().trim_matches('"'))
+                }
+            };
+            if !fine {
+                out.push(format!("{lang}: {name}: {got}"));
+            }
+        }
+        // The address after a redirect is in the error.
+        let e = l.error(&format!("{lang} away"));
+        assert!(e.contains("isn't among the hosts") || e.contains("isn't an address"), "{e}");
+    }
+    assert!(out.is_empty(), "the plugin read the key:\n{}", out.join("\n"));
+}
+
+/// Fewer letters than eight: it works, and the user hears what that means.
+#[test]
+fn a_short_key() {
+    let (_, http) = echo();
+    let l = Launcher::bare(folder(), http);
+    let code =
+        "command('go', function() return http.get('http://api.example.org/echo', { headers = { key = secrets.get('api') } }).body end)";
+    l.install("web", &(commands(&["go"]) + TOML), &[("main.lua", code)]);
+    let info = l.text("plugin info web");
+    assert!(info.contains("the plugin doesn't get it from the launcher") && info.contains("could give it away"), "{info}");
+    l.text("plugin allow web");
+    for (key, short) in [("1234", true), ("1234567", true), ("12345678", false)] {
+        l.engine.submit("plugin secret web");
+        let p = page(&l);
+        let about = format!("{:?}", p.cards[0].body);
+        assert!(about.contains("fewer than 8 letters") && about.contains("could give it away"), "{about}");
+        submit(&l, &p, &[("api", json!(key))]);
+        let said = l.wait(|e| {
+            if let Event::Entry(e) = e {
+                Some(e.text()).filter(|t| e.state == State::Done && t.contains("In your keyring now: "))
+            } else {
+                None
+            }
+        });
+        assert_eq!(said.contains("“api”: a key with fewer than 8 letters is too short"), short, "{said}");
+        let body = l.text("go");
+        assert!(body.contains("key: key-api-") && !body.contains(key), "{body}");
+    }
 }

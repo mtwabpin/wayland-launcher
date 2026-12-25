@@ -6,6 +6,9 @@ type Action = Box<dyn Fn(&str) + Send>;
 /// A search has taken a parked worker of this plugin, and nobody can stop it yet.
 pub static TAKEN: Mutex<Option<Action>> = Mutex::new(None);
 
+/// Instead of the ten seconds in which a plugin may `run` something after the user did something.
+pub static SOON: Mutex<Option<std::time::Duration>> = Mutex::new(None);
+
 pub(crate) fn taken(plugin: &str) {
     if let Some(action) = &*TAKEN.lock().unwrap() {
         action(plugin);
