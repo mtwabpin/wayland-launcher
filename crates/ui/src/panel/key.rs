@@ -5,6 +5,7 @@ use crate::examples::{self, Did};
 use crate::log::items;
 use crate::wanted::is_there;
 use gpui_kit::{prelude::*, *};
+use launcher_core::find::is_search;
 use launcher_core::{Action, Activation, Item, Kind, Source, State};
 use std::time::Duration;
 
@@ -79,10 +80,11 @@ impl Panel {
             return false;
         }
         let text = self.text.trim();
+        let pending = self.searches.pending;
         let prompt = Prompt {
             shell: text.starts_with('$'),
-            some: self.whole || self.answered == self.search,
-            all: self.whole,
+            some: !pending && (self.whole || self.answered == self.search),
+            all: !pending && self.whole,
             picked: self.picked,
             recalled: self.recalled.is_some(),
         };
@@ -142,21 +144,27 @@ impl Panel {
             }
         }
         self.example = None;
-        let list = !self.text.trim().is_empty() && self.recalled.is_none();
+        let searching = self.searching();
+        let list = !self.text.trim().is_empty() && self.recalled.is_none() && !searching;
         match (m.control, m.shift, key.key.as_str()) {
-            (false, _, "enter") => self.enter(window, cx),
+            (false, _, "enter") if !searching => self.enter(window, cx),
+            (false, _, "enter") | (false, false, "down") | (true, false, "n") if searching => self.choose_entry(0, cx),
+            (false, false, "up" | "tab") | (true, false, "p") if searching => {}
             (false, false, "escape") if self.pin.is_some() => self.pin = None,
             (false, false, "escape") if !self.text.is_empty() => {
                 self.recalled = None;
                 self.fill("", window, cx)
             }
+            (false, false, "escape") if self.search_end() => {}
             (false, false, "escape") => self.hide(window, cx),
             (false, false, "up") | (true, false, "p") if list => self.step(false, !m.control, cx),
             (false, false, "down") | (true, false, "n") if list => self.step(true, !m.control, cx),
-            (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && !above && self.status.step(true) => {
+            (false, false, "down")
+                if self.text.is_empty() && self.recalled.is_none() && !above && self.found().is_none() && self.status.step(true) =>
+            {
                 self.pin = None
             }
-            (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && !self.log.entries.is_empty() => {
+            (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && !self.listed().entries.is_empty() => {
                 self.choose_entry(0, cx)
             }
             (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && !self.examples().is_empty() => {
@@ -164,11 +172,12 @@ impl Panel {
             }
             (false, false, "up") | (true, false, "p") => self.recall(true, window, cx),
             (false, false, "down") | (true, false, "n") => self.recall(false, window, cx),
-            (false, false, "pageup" | "pagedown") if !self.text.is_empty() => self.step_far(key.key == "pagedown", cx),
+            (false, false, "pageup" | "pagedown") if !self.text.is_empty() && !searching => self.step_far(key.key == "pagedown", cx),
             (false, false, "pageup" | "pagedown") => {
-                let page = self.log.list.viewport_bounds().size.height * 0.85;
-                self.log.follow = None;
-                self.log.list.scroll_by(if key.key == "pageup" { -page } else { page });
+                let page = self.listed().list.viewport_bounds().size.height * 0.85;
+                let log = self.listed_mut();
+                log.follow = None;
+                log.list.scroll_by(if key.key == "pageup" { -page } else { page });
             }
             (false, _, "tab") if self.text.trim().is_empty() => self.next_pin(!m.shift),
             (false, false, "left" | "right") if self.pin.is_some() => self.next_pin(key.key == "right"),
@@ -202,14 +211,16 @@ impl Panel {
     /// Keys while an entry is chosen. False: back to the prompt, which the key is for.
     fn entry_key(&mut self, m: Modifiers, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((id, item)) = self.entry else { return false };
-        let Ok(at) = self.log.find(id) else { return false };
-        let entry = &self.log.entries[at];
+        let Ok(at) = self.listed().find(id) else { return false };
+        let entry = &self.listed().entries[at];
         match (m.control, m.shift, key) {
             (false, false, "down") => self.choose_entry(at + 1, cx),
             (false, false, "up") if at > 0 => self.choose_entry(at - 1, cx),
             (false, false, "up") => {
                 self.entry = None;
-                self.status.step(false);
+                if self.found().is_none() {
+                    self.status.step(false);
+                }
             }
             (false, false, "escape") => self.entry = None,
             (false, _, "enter") => match item.and_then(|n| items(entry).nth(n)).cloned() {
@@ -227,7 +238,7 @@ impl Panel {
                         None => 0,
                     };
                     self.entry = Some((id, Some(to)));
-                    self.log.reveal(at, Some(to));
+                    self.listed_mut().reveal(at, Some(to));
                 }
             }
             (false, false, "delete") => {
@@ -254,8 +265,8 @@ impl Panel {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(LONGEST).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.search == search && !this.whole {
-                    this.whole = true;
+                if this.search == search && (!this.whole || this.searches.pending) {
+                    (this.whole, this.searches.pending) = (true, false);
                     this.go_on(window, cx);
                 }
             });
@@ -264,7 +275,7 @@ impl Panel {
     }
 
     /// The keys that waited for results.
-    pub(super) fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for key in std::mem::take(&mut self.waiting) {
             self.caught(&key, window, cx);
         }
@@ -323,6 +334,8 @@ impl Panel {
         let chosen = self.selected.and_then(|i| self.items.get(i));
         match chosen.filter(|item| self.answered == self.search && meant(item) && !itself(item)).cloned() {
             Some(item) if !self.text.trim_start().starts_with('$') => self.activate(item, 0, window, cx),
+            // Its results are on the screen already.
+            _ if is_search(&self.text) => self.choose_entry(0, cx),
             _ => {
                 let (engine, line, token) = (self.engine.clone(), self.text.clone(), self.token());
                 let (own, press) = (line.clone(), engine.press());

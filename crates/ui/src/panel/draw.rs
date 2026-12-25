@@ -211,9 +211,9 @@ impl Panel {
             return hints(&[("↑ ↓", "choose"), ("Enter", "do it"), ("←", "back")], look);
         }
         if let Some((id, item)) = self.entry
-            && let Ok(at) = self.log.find(id)
+            && let Ok(at) = self.listed().find(id)
         {
-            let entry = &self.log.entries[at];
+            let entry = &self.listed().entries[at];
             let enter = if item.is_some() { "open" } else { "use it again" };
             let copy = match self.copied == Some(id) {
                 _ if entry.state == State::Running => "stop",
@@ -238,6 +238,13 @@ impl Panel {
         }
         if self.pin.is_some() {
             return hints(&[("← →", "choose"), ("Enter", "open"), ("Esc", "back")], look);
+        }
+        let found = self.found().is_some().then_some(("↓", "what was found"));
+        if self.searching() {
+            return hints(&[found, Some(("Esc", "clear"))].into_iter().flatten().collect::<Vec<_>>(), look);
+        }
+        if self.text.trim().is_empty() && found.is_some() {
+            return hints(&[("↓", "what was found"), ("Esc", "the whole log")], look);
         }
         if self.text.trim().is_empty() {
             let last = (!self.history.is_empty()).then_some(("↑", "last command"));
@@ -325,7 +332,7 @@ impl Render for Panel {
             .border_color(look.border)
             .bg(look.glass);
         let late = self.page_late(cx);
-        let content = match (self.awake(), self.text.trim().is_empty()) {
+        let content = match (self.awake(), self.text.trim().is_empty() || self.searching()) {
             (true, _) => content.child(self.page_view(window, cx)),
             _ if self.page_below() => content.child(self.bar(&input, &look)).child(self.page_view(window, cx)),
             _ if let Some(menu) = self.menu.take() => {
@@ -333,7 +340,12 @@ impl Render for Panel {
                 self.menu = Some(menu);
                 content.child(self.bar(&input, &look)).child(view).children(late).child(self.foot(&look))
             }
-            (_, true) => content.child(self.bar(&input, &look)).child(self.home(cx)).children(late).child(self.foot(&look)),
+            (_, true) => content
+                .child(self.bar(&input, &look))
+                .children(self.search_title(&look))
+                .child(self.home(cx))
+                .children(late)
+                .child(self.foot(&look)),
             (_, false) => content.child(self.bar(&input, &look)).child(self.list(&results, cx)).children(late).child(self.foot(&look)),
         };
         div()

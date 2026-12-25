@@ -8,6 +8,7 @@ use crate::keys::{Found, Keys};
 use crate::log::Log;
 use crate::look::{self, mono, sans, zoom};
 use crate::menu::Menu;
+use crate::search::Searches;
 use crate::status::Statuses;
 use crate::wanted::Wanted;
 use crate::wayland::{Shape, Wayland};
@@ -60,7 +61,7 @@ pub struct Panel {
     answered: u64,
     /// All quick providers have answered, or have had their time. Until then the first result may still change.
     whole: bool,
-    items: Vec<Item>,
+    pub items: Vec<Item>,
     /// The highlighted result. None when there is only a search of the web, which nobody asked for yet.
     selected: Option<usize>,
     /// The user has chosen it, so it stays when more results come.
@@ -85,6 +86,7 @@ pub struct Panel {
     recalled: Option<usize>,
     pub log: Log,
     pub status: Statuses,
+    pub searches: Searches,
     /// The entry of the log that the keys are about, and perhaps one of the items in it.
     pub entry: Option<(EntryId, Option<usize>)>,
     /// The chosen one of the examples that an empty log shows.
@@ -154,9 +156,9 @@ pub fn found(panel: &Entity<Panel>, found: Found, cx: &mut App) {
     }
     match panel.read(cx).window.as_ref().map(|w| w.handle) {
         Some(handle) => {
-            let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.found(found, Some(window), cx)));
+            let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.heard(found, Some(window), cx)));
         }
-        None => panel.update(cx, |p, cx| p.found(found, None, cx)),
+        None => panel.update(cx, |p, cx| p.heard(found, None, cx)),
     }
 }
 
@@ -344,6 +346,7 @@ impl Panel {
             emptying: None,
             pins: vec![],
             status: Statuses::default(),
+            searches: Searches::default(),
             pin: None,
             history: vec![],
             recalled: None,
@@ -409,7 +412,7 @@ impl Panel {
             _subscriptions: subscriptions,
         });
         self.log.fresh();
-        self.watch_scrolling(cx);
+        self.watch_scrolling(&self.log.list, cx);
         if let Some(apps) = self.icons.prepared(self.search) {
             self.pins = apps; // The first window has them in its first picture.
         }
@@ -417,7 +420,7 @@ impl Panel {
         self.fill(&text.unwrap_or_default(), window, cx);
         self.page_focus(window, cx);
         for (of, key) in std::mem::take(&mut self.early) {
-            self.found(Found::Key(of, key), Some(window), cx);
+            self.heard(Found::Key(of, key), Some(window), cx);
         }
         self.take_found(window, cx);
         if let (Some(wayland), Some(open)) = (&self.wayland, &self.window)
@@ -465,11 +468,11 @@ impl Panel {
 
     pub(super) fn take_found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while let Ok(found) = self.finds.try_recv() {
-            self.found(found, Some(window), cx);
+            self.heard(found, Some(window), cx);
         }
     }
 
-    fn found(&mut self, found: Found, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    fn heard(&mut self, found: Found, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let own = self.window.as_ref().map(|w| w.turn);
         match (found, window) {
             (Found::StillThere, _) => self.keys.iter().for_each(Keys::answer),
@@ -480,6 +483,11 @@ impl Panel {
             (Found::Outside(turn), Some(window)) if own == Some(turn) => self.hide(window, cx),
             (Found::Outside(turn), _) => self.unwanted(turn),
         }
+    }
+
+    /// The window, if there is one now.
+    pub fn handle(&self) -> Option<AnyWindowHandle> {
+        self.window.as_ref().map(|w| w.handle)
     }
 
     fn unwanted(&mut self, turn: u32) {
@@ -506,6 +514,7 @@ impl Panel {
             (self.pin, self.entry, self.example, self.copied, self.menu) = (None, None, None, None, None);
             (self.emptying, self.sent) = (None, false);
             self.status.fresh();
+            self.search_end();
             self.page_hidden();
             self.engine.closed();
             if let Some(w) = &self.wayland {
@@ -520,21 +529,25 @@ impl Panel {
             Event::Results { search, items, whole } => self.results(search, items, whole, window, cx),
             Event::Entry(entry) => {
                 self.sent = false;
+                self.search_entry(&entry);
                 self.log.entry(Arc::unwrap_or_clone(entry))
             }
-            Event::Lines { id, block, lines, dropped, replaced } => self.log.lines(id, block, lines, dropped, replaced),
+            Event::Lines { id, block, lines, dropped, replaced } => {
+                self.logs().for_each(|l| l.lines(id, block, lines.clone(), dropped, replaced))
+            }
             Event::Removed(id) => {
-                let next = self.entry.filter(|e| e.0 == id).and_then(|_| self.log.find(id).ok());
-                self.log.remove(id);
+                let next = self.entry.filter(|e| e.0 == id).and_then(|_| self.listed().find(id).ok());
+                self.logs().for_each(|l| l.remove(id));
                 if let Some(next) = next {
                     self.entry = None;
-                    self.choose_entry(next.min(self.log.entries.len().saturating_sub(1)), cx);
+                    self.choose_entry(next.min(self.listed().entries.len().saturating_sub(1)), cx);
                 }
             }
             Event::Cleared => {
                 self.entry = None;
-                self.log.clear()
+                self.logs().for_each(Log::clear)
             }
+            Event::Filter(filter) => self.search_kept(filter, cx),
             Event::Fill(text) => {
                 if let Some(window) = window {
                     self.refill(&text, window, cx);
@@ -555,7 +568,7 @@ impl Panel {
         if !look::apply(config, cx) {
             return;
         }
-        self.log.list.remeasure();
+        self.logs().for_each(|l| l.list.remeasure());
         let most = room(self.keys.as_ref(), cx);
         if let (Some(open), Some(window)) = (&mut self.window, window) {
             open.size = most;
@@ -580,6 +593,7 @@ impl Panel {
         }
         self.ask(&text);
         self.text = text;
+        self.search_typed(cx);
         self.picked = false;
         self.selected = first(&self.items);
         self.pin = None;
@@ -724,12 +738,12 @@ impl Panel {
     // ---------- the log ----------
 
     fn choose_entry(&mut self, at: usize, cx: &mut Context<Self>) {
-        if let Some(e) = self.log.entries.get(at) {
+        if let Some(e) = self.listed().entries.get(at) {
             self.entry = Some((e.id, None));
             (self.pin, self.copied) = (None, None);
-            self.log.reveal(at, None);
+            self.listed_mut().reveal(at, None);
         }
-        if at + 5 > self.log.entries.len() {
+        if at + 5 > self.listed().entries.len() {
             self.load_older(cx);
         }
     }
@@ -749,7 +763,7 @@ impl Panel {
     }
 
     fn load_older(&mut self, cx: &mut Context<Self>) {
-        if self.loading || !self.log.more {
+        if self.search_on(cx) || self.loading || !self.log.more {
             return;
         }
         self.loading = true;
@@ -767,12 +781,12 @@ impl Panel {
         .detach();
     }
 
-    fn watch_scrolling(&mut self, cx: &mut Context<Self>) {
+    pub fn watch_scrolling(&self, list: &ListState, cx: &mut Context<Self>) {
         let me = cx.weak_entity();
-        self.log.list.set_scroll_handler(move |event, _, cx| {
+        list.set_scroll_handler(move |event, _, cx| {
             let near_end = event.visible_range.end + 30 > event.count;
             let _ = me.update(cx, |this, cx| {
-                this.log.follow = None;
+                this.listed_mut().follow = None;
                 if near_end {
                     this.load_older(cx);
                 }
