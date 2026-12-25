@@ -14,7 +14,7 @@ mod sound;
 mod testing;
 mod windows;
 
-pub use notify::notify;
+pub use notify::{notify, notify_with};
 pub use windows::AppOf;
 
 use launcher_core::Provider;
