@@ -1,6 +1,7 @@
 2048: no: the game is a web page of the plugin
 app-time: no: it needs a phone's screen time
 aqi: runs
+battery-life: without use and charges, it looks once an hour
 birthdays: runs
 books: runs
 breathe: no: the exercise is a web page of the plugin
@@ -21,6 +22,7 @@ element-quiz: without its page with the game, the questions come in the log
 elements: without the moving atom
 episodes: runs
 exchange: runs
+focus: runs
 football: runs
 forecast: runs
 gemini: runs
@@ -55,6 +57,7 @@ plants: runs
 puzzle: without the drawn board, the pieces are named
 quick-toggles: no: plugins can't change Do Not Disturb
 quote: runs
+reddit-broken: no: Reddit refuses its requests, also in Kolahal
 releases: runs
 rss-digest: runs
 screen-time: no: it needs a phone's screen time

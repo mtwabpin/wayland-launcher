@@ -25,6 +25,19 @@ in Kolahal's guide. This page says what is different here.
 - **`tty.screen`** gets a grid of 80 × 25 characters and every key but Escape.
 - **Limits** are those of every plugin: 5 seconds of processor time for a run, 64 MB, 50 requests, 20,000 lines.
 
+## Which of them run
+All 103 were tried on 25 December 2026, at commit `42e0448`, one after the other, with invented answers of their websites and without a window:
+
+- **68 run**, which means that they did their main job.
+- **12 run without a part**, mostly numbers that only a phone has, or a page that is a web page.
+- **23 don't.** Five are web pages: `2048`, `mines`, `sudoku`, `breathe`, `math`. Seven need how long you use your apps, or how often a phone is
+  unlocked: `app-time`, `data-month`, `screen-time`, `screen-time-months`, `unused-apps`, `unlock-chart`, `unlock-times`. Ten need something else that
+  plugins can't have here: `notifiers`, `left-on`, `night-dnd`, `night-work`, `quick-toggles`, `charge-reminder`, `wallhaven`, `github-backup`,
+  `webdav-backup`, `ollama`. And `reddit-broken` says itself that it doesn't work.
+
+[KOLAHAL-TRIED.txt](KOLAHAL-TRIED.txt) has a line for each. Whether the real websites still answer as they did when the plugins were written wasn't
+tried.
+
 ## What isn't here
 A plugin that uses one of these still loads, and `plugin info` names what is missing. The plugin gets what it would get on a phone that doesn't
 let it, and goes on. A line under what it shows says so:

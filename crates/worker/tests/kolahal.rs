@@ -442,7 +442,7 @@ fn an_error_says_what_is_not_here() {
     let source = "-- @title Days\nlocal days = device.unlocks(7)\nlog(days[7] .. ' ' .. days[6])";
     let error = allowed("days.lua", source, Http::default()).error("days");
     assert!(
-        error.starts_with("days.lua:3: ")
+        error.starts_with("Days: days.lua:3: ")
             && error.ends_with(". device.unlocks doesn't work here: a computer doesn't count how often it is unlocked"),
         "{error}"
     );
@@ -452,7 +452,7 @@ fn an_error_says_what_is_not_here() {
 #[test]
 fn a_user_agent_is_left_out() {
     let source = "// @title Asks\n// @uses internet\nconst own = { 'User-Agent': 'one', Accept: 'text/plain' }, url = 'https://example.org/';\n\
-        log(http.get(url, own).body + http.request({ url, headers: { 'user-agent': 'two' }, method: 'POST', body: 'x' }).body)";
+        log((await http.get(url, own)).body + (await http.request({ url, headers: { 'user-agent': 'two' }, method: 'POST', body: 'x' })).body)";
     let (web, http) = Web::start("hello ");
     assert_eq!(allowed("asks.js", source, http).text("asks").trim(), "hello hello");
     assert_eq!(web.count("/"), 2);
