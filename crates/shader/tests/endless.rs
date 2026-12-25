@@ -65,6 +65,31 @@ fn every_pixel_ends() {
             assert!(!draw(counted(functions, code), at).unwrap(), "too many turns of {code} at {at}");
         }
     }
+    // Loops whose counter or bound has another meaning once the launcher has added its part: names it offers, settings, parts of a name.
+    let turns = "n++; if (n > 150001) break;";
+    for (functions, code) in [
+        ("", "for (int time = 0; time < 9; time++) { iTime = 0; TURN }"),
+        ("", "for (int time = 0; time < 9; time++) { iGlobalTime = 0; TURN }"),
+        ("", "for (int date = 0; date < 9; date++) { iDate--; TURN }"),
+        ("", "for (int a_frag = 0; a_frag < 9; a_frag++) { agl_FragCoord = 0; TURN }"),
+        ("// @param N 1.0..1e30 = 2000000.0 N\nfloat f() { const float N = 4.; return N; }", "for (float i = 0.; i < N; i += 1.) { TURN }"),
+        ("// @param N 1.0..1e30 = 2000000.0 N", "{ const float N = 4.; n += int(N); } for (float i = 0.; i < N; i += 1.) { TURN }"),
+        ("// @param N 0.0..1.0 = 0.0 N\nfloat f() { const float N = 1.; return N; }", "for (float i = 0.; i < 9.; i += N) { TURN }"),
+        ("float f() { const float time = 4.; return time; }", "for (float i = 0.; i < time; i += .0000001) { TURN }"),
+        ("", "for (int i = 0; i < 9; i++) { i = 0; TURN }"),
+    ] {
+        let result = draw(counted(functions, &code.replace("TURN", turns)), START);
+        assert!(result != Ok(true), "too many turns of {functions} {code}");
+        println!("{code}: {result:?}");
+    }
+    let whole = "#version 300 es\nprecision highp float;out vec4 o;int n;\nvoid main() { n = 0; for (int a_frag = 0; a_frag < 9; a_frag++) { agl_FragCoord = 0; TURN } o = vec4(vec3(n > 150000), 1.); }";
+    assert!(draw(whole.replace("TURN", turns), START) != Ok(true));
+    // Their names work as before, and a mistake is still found in its line.
+    let toy = "void mainImage(out vec4 c, in vec2 p) { c = vec4(step(1., iResolution.x) * step(p.x, iResolution.x), iTime > 1. ? 1. : 0., iDate.x, 1.); }";
+    assert_eq!(draw(toy.into(), START), Ok(true));
+    let e = draw("#version 300 es\nprecision highp float;\nout vec4 o;\nvoid main() { o = nothing; }".into(), START).unwrap_err();
+    assert!(e.contains("test:4:"), "{e}");
+
     // What stays below the budget does all its turns.
     assert!(draw("int n;\nvoid mainImage(out vec4 c, in vec2 p) { n = 0; for (int i = 0; i < int(p.x) + 9000; i++) n++; c = vec4(n >= 9000); }".into(), START).unwrap());
 

@@ -3,13 +3,11 @@
 //! steps: about one for each name and sign. Short loops with fixed bounds count as often as they turn. Every other loop pays for each
 //! turn while it runs, for all it does in that turn, and when the budget is spent all loops of that pixel end.
 use crate::preprocess::{Joined, Word, write};
-use crate::tokens::{is_name, value};
+use crate::tokens::{is_name, tokens, value};
 use std::collections::{HashMap, HashSet};
 
 /// Steps of one pixel. A heavy ray march takes about 100,000.
 pub const BUDGET: u32 = 1 << 18;
-/// A loop with fixed bounds may do this much without paying, so that the driver can still unroll it.
-pub const SMALL: f64 = 16384.0;
 /// Words of the whole shader when each call is replaced by what it calls and short loops by their turns, as drivers do. For each the compiler
 /// of the driver takes 1.5 to 2.5 KB in our shaders, and up to 4 KB in the worst I could write: `tests/try.rs` in the wallpaper prints a
 /// table. Our largest is `earth` with 83,000, all others have less than 20,000.
@@ -39,20 +37,36 @@ pub fn prelude() -> String {
 
 /// The source without macros and with the budget in its loops. Lines stay where they are.
 pub fn guard(source: &str) -> Result<Guarded, String> {
-    guard_with(source, SMALL)
+    guard_with(source, ALL)
 }
 
-/// With another limit for loops that don't pay: below 0 all pay, and without a limit only those that have no fixed bounds. To measure it.
+/// Every loop asks. To trust one that seems short would cost less, but then a mistake in how this file reads a shader could freeze a desktop.
+pub const ALL: f64 = -1.0;
+
+/// With another limit for loops that needn't ask: so many steps, if they seem to have fixed bounds. Only to measure what the budget costs.
 pub fn guard_with(source: &str, small: f64) -> Result<Guarded, String> {
     let joined = Joined::new(source);
-    let words = joined.words()?;
+    let words = joined.words(&[])?;
+    let c = count(&words, small)?;
+    Ok(Guarded { text: write(&words, &c.extra), size: c.size, most: c.most })
+}
+
+pub struct Counted {
+    /// What has to go before which word. Sorted.
+    pub extra: Vec<(usize, String)>,
+    pub size: f64,
+    pub most: f64,
+}
+
+/// The same for words. They must be all that the driver gets, apart from `prelude`.
+pub fn count(words: &[Word], small: f64) -> Result<Counted, String> {
     if let Some(w) = words.iter().find(|w| matches!(w.text, "_left" | "_go")) {
         return Err(format!("line {}: the name {} is taken", w.line, w.text));
     }
-    let code = Code::read(&words)?;
+    let code = Code::read(words)?;
     let (mut extra, mut all) = code.check(small)?;
     if all.steps > BUDGET as f64 && small.is_finite() {
-        (extra, all) = code.check(0.0)?;
+        (extra, all) = code.check(ALL)?;
     }
     // Numbers as large as 2^4096 come up here.
     let many = |n: f64| if n < 1e9 { format!("{n:.0}") } else { "over a billion".into() };
@@ -64,7 +78,38 @@ pub fn guard_with(source: &str, small: f64) -> Result<Guarded, String> {
     }
     let budget = if extra.is_empty() { 0.0 } else { BUDGET as f64 };
     extra.sort_by_key(|e| e.0);
-    Ok(Guarded { text: write(&words, &extra), size: all.size, most: all.steps + budget })
+    Ok(Counted { extra, size: all.size, most: all.steps + budget })
+}
+
+/// Reads the text for the driver once more, and knows nothing of what was done to it: each loop has to ask first, and only `prelude` may touch
+/// the budget. So a mistake above ends in a message.
+pub fn verify(text: &str) -> Result<(), String> {
+    let joined = Joined::new(text);
+    let words = joined.words(&[])?;
+    let word = |i: usize| words.get(i).map_or("", |w| w.text);
+    let ours = prelude();
+    let ours = tokens(&ours).iter().filter(|t| t.text == "_left").count();
+    if text.contains("#define") || words.iter().filter(|w| w.text == "_left").count() != ours {
+        return Err("the budget can't be put into it".into());
+    }
+    for i in 0..words.len() {
+        let condition = match word(i) {
+            "while" => i + 2,
+            "for" => {
+                let mut deep = 0;
+                let first = (i + 1..words.len()).find(|&k| {
+                    deep += matches!(word(k), "(" | "{" | "[") as i32 - matches!(word(k), ")" | "}" | "]") as i32;
+                    deep == 1 && word(k) == ";"
+                });
+                first.map_or(i, |k| k + 1)
+            }
+            _ => continue,
+        };
+        if word(i + 1) != "(" || word(condition) != "_go" || word(condition + 1) != "(" {
+            return Err(format!("line {}: this loop can't be limited", words[i].line));
+        }
+    }
+    Ok(())
 }
 
 /// How much a piece of code does, and how much of it there is.
@@ -155,6 +200,12 @@ impl<'w> Code<'w> {
     /// The next word, or what comes after a pair of brackets.
     fn after(&self, i: usize) -> usize {
         if matches!(self.text(i), "(" | "[" | "{") { self.pair[i] + 1 } else { i + 1 }
+    }
+
+    /// The numbers in what a function of the shader gives back, if it is a matrix or a structure.
+    fn returned(&self, name: &str) -> Option<f64> {
+        let all = self.named.get(name)?.iter().map(|&f| self.before(self.functions[f].from));
+        all.map(|t| numbers(t).unwrap_or(if t == "void" { 0.0 } else { 16.0 })).reduce(f64::max).filter(|n| *n > 4.0)
     }
 
     fn odd(&self, i: usize, why: &str) -> String {
@@ -529,20 +580,25 @@ impl Check<'_, '_> {
             return Ok(Work::default());
         }
         let mut w = Work { steps: 1.0, size: 1.0 + self.code.arrays.get(&i).unwrap_or(&0.0), index: next == "[" };
-        // Whole matrices and arrays: each of their numbers is work, but only for those of a matrix the compiler writes much.
-        let mut parts = |n: f64| w += Work { steps: n, size: if n > 16.0 { n } else { 4.0 * n }, index: false };
+        // Whole matrices and arrays: each of their numbers is work, and one of a matrix is used several times in a product.
+        let mut parts = |n: f64| {
+            let n = if n > 16.0 { n } else { 4.0 * n };
+            w += Work { steps: n, size: n, index: false };
+        };
         if let Some((one, all)) = self.code.sizes.get(text) {
             parts(if next == "[" { one / 2.0 } else { all / 2.0 });
         }
         if is_name(text) && next == "(" && self.code.functions.get(by).is_none_or(|f| f.from != i) {
             match text {
                 _ if text.starts_with("texture") || text.starts_with("texel") => (w.steps, w.size) = (25.0, 25.0),
-                "inverse" | "determinant" => (w.steps, w.size) = (101.0, 401.0),
+                "inverse" | "determinant" | "outerProduct" | "transpose" | "matrixCompMult" => (w.steps, w.size) = (121.0, 401.0),
+                _ if text.contains("pack") => (w.steps, w.size) = (61.0, 401.0),
+                "fwidth" | "dFdx" | "dFdy" | "refract" => (w.steps, w.size) = (25.0, 161.0),
                 // Drivers without an instruction for these work them out.
                 "pow" => (w.steps, w.size) = (4.0, 60.0),
                 "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "exp" | "exp2"
                 | "log" | "log2" => (w.steps, w.size) = (4.0, 25.0),
-                _ => match numbers(text) {
+                _ => match numbers(text).or(self.code.returned(text)) {
                     Some(n) => parts(n),
                     None => w.steps += 3.0,
                 },
@@ -582,6 +638,13 @@ fn numbers(name: &str) -> Option<f64> {
 mod tests {
     use super::*;
 
+    /// For what is known about loops with fixed bounds. It only decides how much the compiler would write out.
+    const SMALL: f64 = 16384.0;
+
+    fn guard(source: &str) -> Result<Guarded, String> {
+        guard_with(source, SMALL)
+    }
+
     /// How often the budget is asked, and the most steps besides it.
     fn asks(source: &str) -> Result<(usize, f64), String> {
         let g = guard(source)?;
@@ -602,6 +665,23 @@ mod tests {
         ] {
             assert_eq!(guard(&body(s)).unwrap().text, body(s));
         }
+    }
+
+    #[test]
+    fn every_loop_asks() {
+        for s in ["for (int i = 0; i < 9; i++) x();", "while (true) {}", "do x(); while (a);", "for (;;) for (int i = 0; i < 2; i++) {}"] {
+            let g = guard_with(&body(s), ALL).unwrap();
+            assert_eq!(g.text.matches("_go(").count(), s.matches("for").count() + s.matches("while").count(), "{s}");
+            assert_eq!(verify(&(prelude() + &g.text)), Ok(()), "{s}");
+            assert!(verify(&(prelude() + &body(s))).is_err(), "{s}");
+        }
+        let g = guard_with(&body("while (true) {}"), ALL).unwrap().text;
+        assert!(verify(&(prelude() + &g + "void f() { _left = 9; }")).is_err());
+        assert!(verify(&("#define X\n".to_string() + &prelude() + &g)).is_err());
+        // A function that gives back a matrix counts like one.
+        let steps = |s: &str| guard_with(s, ALL).unwrap().most;
+        let twice = |t: &str| steps(&(format!("{t} f() {{ {t} a; return a; }}\n") + &body("f() * f();")));
+        assert!(twice("mat4") > twice("float") + 100.0);
     }
 
     #[test]

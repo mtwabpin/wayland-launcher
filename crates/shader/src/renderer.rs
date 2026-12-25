@@ -1,5 +1,6 @@
 //! Compiles shaders and draws them into whatever framebuffer is bound, or into a `Canvas`.
-use crate::guard::{Guarded, SMALL, guard_with, prelude};
+use crate::guard::{ALL, count, prelude, verify};
+use crate::preprocess::{Joined, Word, write};
 use crate::tokens::{declared, tokens};
 use crate::{Header, Look, Source, check};
 use glow::HasContext;
@@ -148,7 +149,7 @@ impl Renderer {
 
     /// The error names the file, line and column, and shows the line.
     pub fn compile(&self, source: &Source) -> Result<Shader, String> {
-        self.compile_with(source, SMALL)
+        self.compile_with(source, ALL)
     }
 
     /// See `guard_with`.
@@ -605,56 +606,76 @@ const SHADERTOY: [(&str, &str); 5] = [
 const PHOTO_AT: &str = "vec4 photoAt(vec2 p){vec2 s=resolution/photoSize;vec2 q=(p-.5*resolution)/(max(s.x,s.y)*photoSize);\
 return texture(photo,vec2(.5+q.x,.5-q.y));}";
 
-/// Adds what a shader with only `mainImage` leaves out, and makes sure its loops end. `#line` keeps line numbers those of the file.
+/// Big images are made in pieces: this place counts from the corner of the whole picture.
+const PLACE: (&str, &str) = ("gl_FragCoord", "(gl_FragCoord+vec4(_offset,0.,0.))");
+
+/// The text for the driver: with all that a shader leaves out, and with the budget in its loops. The guard counts the same words that are
+/// written here, with those of the launcher among them, and nothing changes the text afterwards. The macros are gone by then.
 fn complete(source: &Source, header: &Header, small: f64) -> Result<(String, f64), String> {
     let name = &source.name;
-    let Guarded { text, most, .. } = guard_with(&source.text, small).map_err(|e| format!("{name}: {e}"))?;
-    let all = tokens(&text);
-    let used = |word: &str| all.iter().any(|t| t.text == word);
-    if let Some(version) = all.windows(2).find(|w| w[0].text == "version" && w[0].directive > 0) {
-        // A whole shader of its own. The counter goes after the lines that have to come first.
-        if version[1].text != "300" {
-            return Err(format!("{name}: only “#version 300 es” works here, or leave the line out"));
-        }
-        let first = all.windows(2).filter(|w| w[0].text == "#" && matches!(w[1].text, "version" | "extension")).map(|w| w[1].at).max();
-        return Ok((offset(&insert_after(&text, first.unwrap_or(0), &prelude())), most));
+    let said = |e: String| format!("{name}: {e}");
+    let joined = Joined::new(&source.text);
+    let plain = joined.words(&[]).map_err(said)?;
+    let texts: Vec<&str> = plain.iter().map(|w| w.text).collect();
+    let version = plain.iter().find(|w| w.is_directive() && w.text.contains("version"));
+    let (whole, own) = (version.is_some(), declared(&texts));
+    if version.is_some_and(|v| tokens(v.text).get(2).is_none_or(|t| t.text != "300")) {
+        return Err(said("only “#version 300 es” works here, or leave the line out".into()));
     }
-    if !used("mainImage") {
-        return Err(format!("{name}: there is no “void mainImage(out vec4 color, in vec2 p)”, which draws the picture"));
+    if !whole && !texts.contains(&"mainImage") {
+        return Err(said("there is no “void mainImage(out vec4 color, in vec2 p)”, which draws the picture".into()));
     }
-    let own = declared(&all);
-    let toy = |word: &str| SHADERTOY.iter().find(|s| s.0 == word && used(word) && !own.contains(word));
-    let photo_at = if used("photoAt") && !own.contains("photoAt") { PHOTO_AT } else { "" };
-    let needs = |word: &str| used(word) || photo_at.contains(word) || SHADERTOY.iter().any(|s| s.1.contains(word) && toy(s.0).is_some());
-    let mut head = String::new();
-    for (word, to) in SHADERTOY.iter().filter(|s| toy(s.0).is_some()) {
-        head += &format!("#define {word} {to}\n");
-    }
-    for (word, kind) in OFFERED.iter().filter(|o| needs(o.0) && !own.contains(o.0)) {
-        head += &format!("uniform {kind} {word};");
-    }
-    for p in header.params.iter().filter(|p| !own.contains(p.id.as_str()) && !OFFERED.iter().any(|o| o.0 == p.id)) {
-        head += &format!("uniform float {};", p.id);
-    }
+    let toys = SHADERTOY.iter().filter(|s| !whole && !own.contains(s.0));
     // On Shadertoy the alpha means nothing and is often left at 0.
-    let alpha = if SHADERTOY.iter().any(|s| toy(s.0).is_some()) { "vec4(c.rgb,1.)" } else { "c" };
-    let full = format!(
-        "#version 300 es\nprecision highp float;precision highp int;precision highp sampler2D;out vec4 _o;uniform vec2 _offset;\n\
-         #define _frag (gl_FragCoord+vec4(_offset,0.,0.))\n{head}{photo_at}{}\n#line 1\n{}\n\
-         void main(){{vec4 c=vec4(0,0,0,1);mainImage(c,_frag.xy);_o={alpha};}}",
-        prelude(),
-        text.replace("gl_FragCoord", "_frag")
+    let alpha = if toys.clone().any(|s| texts.contains(&s.0)) { "vec4(c.rgb,1.)" } else { "c" };
+    let macros: Vec<_> = toys.copied().chain([PLACE]).collect();
+    let words = joined.words(&macros).map_err(said)?;
+
+    let (mut head, mut foot) = (String::from("uniform highp vec2 _offset;"), String::new());
+    if !whole {
+        let used = |word: &str| words.iter().any(|w| w.text == word);
+        let photo_at = if used("photoAt") && !own.contains("photoAt") { PHOTO_AT } else { "" };
+        head += "precision highp float;precision highp int;precision highp sampler2D;out vec4 _o;";
+        for (word, kind) in OFFERED.iter().filter(|o| (used(o.0) || photo_at.contains(o.0)) && !own.contains(o.0)) {
+            head += &format!("uniform {kind} {word};");
+        }
+        for p in header.params.iter().filter(|p| !own.contains(p.id.as_str()) && !OFFERED.iter().any(|o| o.0 == p.id)) {
+            head += &format!("uniform float {};", p.id);
+        }
+        head += photo_at;
+        foot = format!("void main(){{vec4 c=vec4(0,0,0,1);mainImage(c,{}.xy);_o={alpha};}}", PLACE.1);
+    }
+    let (head, foot) = (Joined::new(&head), Joined::new(&foot));
+    // Lines such as `#version` have to come first.
+    let first = words.iter().rposition(Word::is_directive).map_or(0, |i| i + 1);
+    let mut all = words[..first].to_vec();
+    all.extend(head.words(&[]).map_err(said)?);
+    let (from, to) = (all.len(), all.len() + words.len() - first);
+    all.extend_from_slice(&words[first..]);
+    all.extend(foot.words(&[]).map_err(said)?);
+    let counted = count(&all, small).map_err(said)?;
+    let part = |from: usize, to: usize| {
+        let extra: Vec<_> = counted.extra.iter().filter(|e| (from..to).contains(&e.0)).map(|e| (e.0 - from, e.1.clone())).collect();
+        write(&all[from..to], &extra)
+    };
+    // `#line` makes the numbers of the lines those of the file again.
+    let text = format!(
+        "{}{}\n{}{}\n#line 1\n{}\n{}",
+        if whole { "" } else { "#version 300 es\n" }, part(0, first), part(first, from), prelude(), part(from, to), part(to, all.len())
     );
-    Ok((full, most))
+    if small < 0.0 {
+        verify(&text).map_err(said)?;
+    }
+    Ok((text, counted.most))
 }
 
-/// For a whole shader: lets it draw a part of a picture as if it were all of it, because big images are made in pieces.
+/// For our own whole shaders, which don't need the budget.
 fn offset(text: &str) -> String {
-    let own = "uniform highp vec2 _offset;\n#define _frag (gl_FragCoord+vec4(_offset,0.,0.))";
-    let text = text.replace("gl_FragCoord", "_frag");
+    let own = format!("uniform highp vec2 _offset;\n#define _frag {}", PLACE.1);
+    let text = text.replace(PLACE.0, "_frag");
     let version = text.find("#version").unwrap_or(0);
     let last = text.match_indices("#extension").last().map_or(version, |m| m.0);
-    insert_after(&text, last.max(version), own)
+    insert_after(&text, last.max(version), &own)
 }
 
 /// Puts code after the line that holds `at`. The lines behind it keep their numbers.

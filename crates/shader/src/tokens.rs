@@ -87,30 +87,24 @@ const TYPES: [&str; 20] = [
     "mat3", "mat4", "void",
 ];
 
-/// Names the shader defines itself outside any function, and all its macros. The host must not declare them again.
-pub fn declared<'a>(all: &[Token<'a>]) -> HashSet<&'a str> {
+/// Names the shader defines itself outside any function. The launcher must not declare them again. `all` are its words without macros.
+pub fn declared<'a>(all: &[&'a str]) -> HashSet<&'a str> {
     let (mut out, mut depth, mut statement) = (HashSet::new(), 0i32, false);
-    for (i, t) in all.iter().enumerate() {
-        if t.directive > 0 {
-            if t.text == "define" && let Some(name) = all.get(i + 1) {
-                out.insert(name.text);
-            }
-            continue;
-        }
-        match t.text {
+    for (i, &t) in all.iter().enumerate() {
+        match t {
             "(" | "{" | "[" => depth += 1,
             ")" | "}" | "]" => depth -= 1,
             _ => {}
         }
-        if depth != 0 || t.text == ")" {
+        if depth != 0 || t == ")" {
             continue;
         }
-        let before = i.checked_sub(1).map(|n| all[n].text).unwrap_or_default();
-        if TYPES.contains(&t.text) || t.text.starts_with("sampler") {
+        let before = i.checked_sub(1).map(|n| all[n]).unwrap_or_default();
+        if TYPES.contains(&t) || t.starts_with("sampler") {
             statement = true;
-        } else if statement && is_name(t.text) && (TYPES.contains(&before) || before.starts_with("sampler") || before == "," || before == "]") {
-            out.insert(t.text);
-        } else if t.text == ";" || t.text == "}" {
+        } else if statement && is_name(t) && (TYPES.contains(&before) || before.starts_with("sampler") || before == "," || before == "]") {
+            out.insert(t);
+        } else if t == ";" || t == "}" {
             statement = false;
         }
     }
@@ -146,9 +140,9 @@ mod tests {
 
     #[test]
     fn knows_what_a_shader_declares() {
-        let t = tokens("#define time iTime\nconst float scale = 2., other = f(3.);\nfloat dim(vec2 fg){ float accent = 1.; return accent; }\nvec3 list[2];\nvoid main(){}");
+        let t = texts("const float scale = 2., other = f(3.);\nfloat dim(vec2 fg){ float accent = 1.; return accent; }\nvec3 list[2];\nvoid main(){}");
         let mut d: Vec<_> = declared(&t).into_iter().collect();
         d.sort();
-        assert_eq!(d, ["dim", "list", "main", "other", "scale", "time"]);
+        assert_eq!(d, ["dim", "list", "main", "other", "scale"]);
     }
 }

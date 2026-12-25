@@ -59,9 +59,12 @@ impl Joined {
         Word { text: t.text, line, column: Some(t.at - self.lines[line - 1]), from: None }
     }
 
-    /// All words of the shader, with its macros and `#if`s done.
-    pub fn words(&self) -> Result<Vec<Word<'_>>, String> {
+    /// All words of the shader, with its macros and `#if`s done. `given` are macros that are there before the first line.
+    pub fn words<'a>(&'a self, given: &[(&'a str, &'a str)]) -> Result<Vec<Word<'a>>, String> {
         let mut p = Preprocessor { macros: HashMap::new(), made: 0 };
+        for &(name, body) in given {
+            p.macros.insert(name, Macro { parameters: None, body: tokens(body).iter().map(|t| t.text).collect() });
+        }
         for (name, value) in [("GL_ES", "1"), ("GL_FRAGMENT_PRECISION_HIGH", "1"), ("__VERSION__", "300")] {
             p.macros.insert(name, Macro { parameters: None, body: vec![value] });
         }
@@ -382,7 +385,7 @@ mod tests {
     use super::*;
 
     fn done(source: &str) -> Result<String, String> {
-        Ok(write(&Joined::new(source).words()?, &[]))
+        Ok(write(&Joined::new(source).words(&[])?, &[]))
     }
 
     /// The same words in the same lines. The spaces may differ where a macro was.
