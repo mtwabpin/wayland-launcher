@@ -222,13 +222,13 @@ fn todos_on_the_page() {
 #[test]
 fn notes() {
     let l = launcher("notes");
-    assert!(l.text("note Wifi code is 1234").contains("Kept"));
+    assert_eq!(l.text("note Wifi code is 1234"), "Kept “Wifi code is 1234”. “notes” shows all of them");
     l.text("note Second");
     let p = open(&l, "notes");
     assert_eq!(rows(&p).len(), 2);
     let wifi = rows(&p).into_iter().find(|r| r.title.starts_with("Wifi")).unwrap();
     let text = |p: &Page| {
-        if let Body::Form { fields, .. } = &p.cards[1].body
+        if let Body::Form { fields, .. } = &p.cards[2].body
             && let Input::Text { value, .. } = &fields[0].input
         {
             value.clone()
@@ -240,17 +240,47 @@ fn notes() {
     let p = send(&l, &p, row("list", &wifi.id, None));
     assert_eq!(text(&p), "Wifi code is 1234");
     // While the user writes only the list changes.
-    l.engine.page_event(&p, PageEvent::Change { card: "note".into(), field: "text".into(), value: json!("Wifi\n5678") });
-    assert!(matches!(card().body, Body::List { rows, .. } if rows[0].title == "Wifi"));
+    l.engine.page_event(&p, PageEvent::Change { card: "note".into(), field: "text".into(), value: json!("Wifi\n5678 À la carte") });
+    assert!(matches!(card().body, Body::List { rows, .. } if rows[0].title == "Wifi" && rows[0].subtitle == "5678 À la carte"));
     let p = send(&l, &p, PageEvent::Button("new".into()));
     assert_eq!(text(&p), "");
-    l.engine.page_event(&p, submit("note", &[("text", "Third")]));
+    l.engine.page_event(&p, submit("note", &[("text", "Third\n\nÜber wifi\nand more")]));
     assert!(matches!(card().body, Body::List { rows, .. } if rows.len() == 3));
+
+    // The search looks at the whole text, and shows where it is.
+    let find = |words: &str| {
+        l.engine.page_event(&p, PageEvent::Change { card: "find".into(), field: "words".into(), value: json!(words) });
+        if let Body::List { rows, empty, .. } = card().body { (rows, empty) } else { panic!("no list") }
+    };
+    assert_eq!(find("wifi über").0.iter().map(|r| r.subtitle.as_str()).collect::<Vec<_>>(), ["Über wifi and more"]);
+    assert_eq!(find("wifi").0.len(), 2);
+    assert_eq!(find("nowhere"), (vec![], "Nothing found".into()));
+    let p = send(&l, &p, submit("find", &[("words", "WIFI À")])); // Enter opens the first one.
+    assert_eq!((rows(&p).len(), text(&p).as_str()), (1, "Wifi\n5678 À la carte"));
+
+    let p = send(&l, &p, submit("find", &[("words", "")]));
+    let p = send(&l, &p, row("list", &wifi.id, None));
+    let p = send(&l, &p, PageEvent::Button("pin".into()));
+    assert!(rows(&p)[0].id == wifi.id && rows(&p)[0].note.starts_with("Pinned · ") && p.buttons[1].label == "Unpin", "{p:?}");
+    // Two deleted ones come back one after the other, also when a new one has got the key of the last.
+    let last = rows(&p).into_iter().find(|r| r.title == "Third").unwrap();
+    let p = send(&l, &p, row("list", &last.id, Some("delete")));
+    l.text("note Fourth");
     let p = send(&l, &p, row("list", &wifi.id, Some("delete")));
-    assert_eq!(rows(&p).len(), 2);
+    assert_eq!((rows(&p).len(), p.buttons[1].label.as_str()), (2, "Bring back “Wifi”"));
     let p = send(&l, &p, PageEvent::Button("undo".into()));
-    assert_eq!((rows(&p).len(), text(&p)), (3, "Wifi\n5678".into()));
-    assert_eq!(l.search("n WIFI")[0].title, "Wifi");
+    assert_eq!((rows(&p).len(), text(&p).as_str(), p.buttons[2].label.as_str()), (3, "Wifi\n5678 À la carte", "Bring back “Third”"));
+    let p = send(&l, &p, PageEvent::Button("undo".into()));
+    let mut all = titles(&p);
+    all.sort();
+    assert_eq!((all.join(" "), text(&p).as_str()), ("Fourth Second Third Wifi".into(), "Third\n\nÜber wifi\nand more"));
+
+    let found = &l.search("n WIFI")[0];
+    assert_eq!(found.title, "Wifi"); // It is pinned.
+    l.activate(found);
+    assert_eq!(text(&page(&l)), "Wifi\n5678 À la carte");
+    let p = open(&l, "notes über");
+    assert_eq!((titles(&p), text(&p).as_str()), (vec!["Third".to_string()], "Third\n\nÜber wifi\nand more"));
 }
 
 #[test]
