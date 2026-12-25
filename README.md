@@ -11,8 +11,8 @@ wallpapers. "Launcher" is a working title.
 - **Commands** for timers, reminders and a stopwatch, open windows, media players, themes, aliases. `help` lists them all
 - **Control the desktop:** volume and microphone, brightness, Wi-Fi, VPN, Bluetooth, power profile, battery, `lock` and `suspend`. `logout`, `reboot` and
   `poweroff` ask first. A clipboard history, off until you set `clipboard = true`
-- **Live wallpapers:** `wallpaper` opens a page with a gallery, a preview and the settings of each one. Shader files from elsewhere work too, but take only
-  ones you trust: they run on your graphics card, and a heavy one can slow down or freeze the desktop
+- **Live wallpapers:** `wallpaper` opens a page with a gallery, a preview and the settings of each one. Shader files from elsewhere work too: each is
+  tried in a process of its own first, and its loops have a limit. That is new, so take only ones you trust. A heavy one can still slow down the desktop
 - **By keyboard:** `↓` in the empty prompt goes into the log, `→` at the end of the line lists what else can be done with a result
 - **Plugins**, still experimental, for todos, notes, the weather, news and currencies, or your own. Each runs in a sandbox, after you agreed to what
   it asks for

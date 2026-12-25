@@ -263,15 +263,18 @@ As of 2026-12-25. Nothing here stops daily use.
 - The window takes 10 to 20 MB more in the tests with pictures and large pages than two versions ago. The cause is unknown.
 
 **Safety**
-- A shader from elsewhere can freeze the desktop. The protection (a counter in every loop, a trial in a process of its own) isn't finished.
-- A hard crash can write memory with typed text to the disk, if the system keeps such dumps. Written, not tested: `track/core-dumps`.
+- The size of a shader is estimated too low for some functions (`smoothstep`, `normalize`, `mod`, `atan`, division of whole numbers). Only the
+  trial, with its 1 GB and 20 seconds, stops those.
+- A hard crash can write memory with typed text to the disk, if the system keeps such dumps. The fix is written, but never built or run.
 - `plugin` should say why it paused a plugin, also after a restart.
 
 **Small things**
 - The field "New" of the todo page should understand "tomorrow", as the command does.
 - `clipboard` and Enter copies again what is copied already. The second row would be the better choice.
 - The help of `timer` and `remind` is too long for its row.
+- The open window keeps its size when the resolution or the scale of the monitor changes, until it is opened again.
+- A line from the history that is longer than the prompt shows its beginning. Its end, where the caret is, should be in sight.
 
 **Never tried**
-- Several monitors, a touch screen, a screen reader, input methods, compositors other than Umbriel.
+- Several monitors with the window, a touch screen, a screen reader, input methods, compositors other than Umbriel.
 - The five plugins with their real websites for a longer time, a full disk, a real program for file dialogs.
