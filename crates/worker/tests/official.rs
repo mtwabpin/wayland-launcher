@@ -595,7 +595,7 @@ fn todos_in_the_agenda() {
     l.install("other", manifest, &[("main.js", "command('other', () => { lists.add('todo', { text: 'Theirs', due: '2027-01-01' }); })")]);
     l.text("plugin allow other");
     l.text("other");
-    wait("the agenda doesn't know the todo of another plugin", || dates().iter().any(|d| d.1["title"] == "Theirs"));
+    wait("the agenda doesn't know the todo of another plugin", || dates().iter().any(|d| d.1["title"] == "Other (plugin): Theirs"));
 }
 
 /// Others find the same in the lists as the pages show.
