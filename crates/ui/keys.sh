@@ -16,6 +16,8 @@ not() { ! "$@"; }
 gone() { not there launcher && not there launcher-keys; }
 say() { local text=$1; shift; if "$@" >/dev/null 2>&1; then echo "  ok    $text"; else echo "  FAIL  $text"; fi; }
 arrived() { grep -qxF -- "$1-abcdefghijklmnopqrstuvwxyz" "$out/arrived"; }
+# The word shows that the program below is still there and listens. Without it, an empty file would say nothing.
+untouched() { wtype -d 2 end -k Return; until_yes 5 grep -qa 'end$' "$out/below"; [[ $(tr -d '\0\n' < "$out/below") == end ]]; }
 line() { echo "\$ echo $1-abcdefghijklmnopqrstuvwxyz >> $out/arrived"; }
 
 inside() {
@@ -71,14 +73,13 @@ inside() {
   say "and takes keys" until_yes 3 arrived after
   "$bin/launcher" hide; until_yes 3 gone
 
-  sleep 0.3; wtype -d 2 end -k Return; wtype -M ctrl d -m ctrl; sleep 0.3
-  say "nothing else reached the program below" test "$(tr -d '\0\n' < "$out/below")" = end
+  sleep 0.3; say "nothing else reached the program below" untouched
   "$bin/launcher" quit; sleep 0.5
 
   held
   replaced
 
-  if ! made_for_tests; then
+  if ! made_for_tests hang; then
     echo "  skipped  a launcher that hangs: only a development build can be told to"
     return
   fi
@@ -102,7 +103,7 @@ held() {
   fresh; wtype -M logo -k d -m logo -s 300 -M logo -k d -m logo
   say "and with Super up in between" until_yes 3 gone
   "$bin/launcher" quit; until_yes 10 ended $pid || true
-  made_for_tests || return 0
+  made_for_tests hang || return 0
 
   # A window that hangs must not keep the keyboard, nor keep the next launcher from starting.
   "$bin/launcher-ui" --seconds 60 --hang 3 2>/dev/null & pid=$!; sleep 6; wtype -M logo -k d -m logo; sleep 0.5
@@ -117,24 +118,25 @@ held() {
 # Hidden and shown again when the first window is just about to take the keyboard over. It is out of date then, and must not let go of the keyboard for
 # the next one, which isn't there yet. Each window waits at that point here, so that this happens every time, and the keys are typed all through it.
 replaced() {
-  local i whole=0 before
-  made_for_tests || { echo "  skipped  a window that is replaced while it opens: only a development build can be slow on purpose"; return 0; }
+  local i whole=0 stopped=0 before
+  made_for_tests slow || { echo "  skipped  a window that is replaced while it opens: only a development build can be slow on purpose"; return 0; }
   LAUNCHER_TRACE=keys "$bin/launcher-ui" --seconds 90 --slow 600 2> "$out/replaced" & local pid=$!; sleep 3; : > "$out/below"
   for i in 1 2 3 4 5; do
-    before=$(held_back); "$bin/launcher" toggle; until_yes 5 eval '(($(held_back) > before))' || true
+    before=$(held_back); "$bin/launcher" toggle; if until_yes 5 eval '(($(held_back) > before))'; then stopped=$((stopped + 1)); fi
     "$bin/launcher" toggle; "$bin/launcher" toggle
     wtype -d 20 "$(line "replaced$i")" -k Return
     if until_yes 5 arrived "replaced$i"; then whole=$((whole + 1)); fi
     "$bin/launcher" hide; until_yes 3 gone; sleep 0.5
   done
+  say "each window was stopped just before it takes the keyboard over: $stopped of 5" test $stopped = 5
   say "a window that is replaced while it opens: $whole of 5 lines arrive whole" test $whole = 5
-  wtype end -k Return; sleep 0.3
-  say "and nothing goes to the program below" test "$(tr -d '\0\n' < "$out/below")" = end
+  say "and nothing goes to the program below" untouched
   "$bin/launcher" quit; until_yes 10 ended $pid || true
 }
 held_back() { grep -c "held back" "$out/replaced" || true; }
-# Not so in a package. There --hang ends the program at once, and everything about one that hangs would seem to work.
-made_for_tests() { ("$bin/launcher-ui" --hang 2>&1 || true) | grep -q 'needs a value'; }
+# Does it know this option? A package doesn't, nor does a version from before the option. It ends at once then, the next command starts one without it,
+# and everything would seem to work.
+made_for_tests() { ("$bin/launcher-ui" "--$1" 2>&1 || true) | grep -q 'needs a value'; }
 ended() { ! kill -0 "$1"; }
 
 gaps() {
