@@ -35,7 +35,9 @@ pub fn infos() -> Vec<CommandInfo> {
 pub fn private(command: &str) -> bool {
     // Core looks behind an alias by itself, but not at the line that makes one.
     if let Some(alias) = command.trim().strip_prefix("alias ") {
-        return alias.find("agenda").or(alias.find("cal")).is_some_and(|at| private(&alias[at..]));
+        let alias = alias.replacen('=', " ", 1);
+        let words: Vec<&str> = alias.split_whitespace().take(100).collect();
+        return (0..words.len()).any(|at| matches!(words[at], "agenda" | "cal") && private(&words[at..].join(" ")));
     }
     let mut words = command.split_whitespace();
     if !matches!(words.next(), Some("agenda" | "cal")) {

@@ -772,14 +772,16 @@ fn an_address_behind_an_alias_is_as_private() {
         let line = format!("{line}{ADDRESS}{n}");
         t.engine.submit(&line).unwrap();
         // The line itself ends too, with nothing in it.
-        t.wait(|event| matches!(event, Event::Entry(e) if e.input == "agenda add calendar.example" && e.state == Phase::Done).then_some(()));
+        t.wait(|event| {
+            matches!(event, Event::Entry(e) if e.input == "agenda add calendar.example" && e.state == Phase::Done).then_some(())
+        });
         asked.recv().unwrap();
         assert!(!t.engine.keeps(&line), "{line}");
         assert!(!all(&t.store.load(None, 1000)).contains("SECRET") && !all(&t.engine.history(1000)).contains("SECRET"), "{line}");
         no_secret_files(&t, false);
     }
     assert_eq!(t.agenda.0.sources.all().0.len(), 4);
-    for line in ["alias work = agenda add ", "alias work agenda add ", "alias c = cal "] {
+    for line in ["alias work = agenda add ", "alias work agenda add ", "alias c = cal ", "alias agenda2=agenda add "] {
         assert!(t.agenda.private(&format!("{line}{ADDRESS}")), "{line}");
     }
     assert!(!t.agenda.private("alias a = agenda 7") && !t.agenda.private("alias s = web https://example.org/?q="));
