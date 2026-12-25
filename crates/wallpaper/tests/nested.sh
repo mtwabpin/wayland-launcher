@@ -19,7 +19,7 @@ mkdir -p "$supply/AC" "$supply/BAT" "$shaders"
 echo Mains > "$supply/AC/type"; echo 1 > "$supply/AC/online"; echo Battery > "$supply/BAT/type"; echo Full > "$supply/BAT/status"; echo 90 > "$supply/BAT/capacity"
 # So light that the numbers don't depend on how fast the graphics card happens to run.
 printf '// @fps 60\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(fract(p / resolution + 0.1 * time), dark, 1); }\n' > "$shaders/light.frag"
-start() { "$wall" run --seconds 55 --power-supply "$supply" "$@" 2>> "$HOME/log" & pid=$!; for _ in {1..100}; do "$wall" status > /dev/null 2>&1 && return; sleep 0.05; done; echo "FAIL  doesn't start: $(cat "$HOME/log")"; exit 1; }
+start() { "$wall" run --seconds 55 --power-supply "$supply" "$@" <&0 2>> "$HOME/log" & pid=$!; for _ in {1..100}; do "$wall" status > /dev/null 2>&1 && return; sleep 0.05; done; echo "FAIL  doesn't start: $(cat "$HOME/log")"; exit 1; }
 stop() { "$wall" quit; wait $pid; }
 get() { "$wall" status | jq -r "$1"; }
 # check NAME CONDITION TEXT
@@ -201,7 +201,7 @@ magick -size 300x200 xc:orange "$HOME/a.png"; magick -size 300x200 xc:navy "$HOM
 for n in 1 2; do stop; start; sleep 2.5; yes "one shader, two photos, two monitors: start $n" "([.screens[].shader]==[\"rain\",\"rain\"]) and $is_on" "$what"; done
 f=$shaders/mine.frag; new() { printf 'void mainImage(out vec4 c, in vec2 p) { c = vec4(0, %s, 0, 1); }\n' "$1" > "$f"; }; new 0.1; "$wall" set mine
 for n in 2 3 4; do sleep 0.3; new 0.$n; done; sleep 0.5; umbriel output-destroy VIRT-1; sleep 2.5; yes "saved three times in a second" "$is_on" "$what"; stop; start; sleep 0.5; yes "and after a restart" "$is_on" "$what"; stop
-start --after-reset '{"mine":2}'; sleep 0.5; yes "after a reset the numbers of the process before count" '.screens[0].instead and (.error|test("twice"))' "$what"; stop ;;
+start --after-reset <<< '{"mine":2}'; sleep 0.5; yes "after a reset the numbers of the process before count" '.screens[0].instead and (.error|test("twice"))' "$what"; stop ;;
 
 logout)
 echo "== logging out"

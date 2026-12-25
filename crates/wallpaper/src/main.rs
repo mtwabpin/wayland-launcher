@@ -8,6 +8,7 @@ macro_rules! say {
     }};
 }
 
+mod again;
 mod app;
 mod args;
 mod battery;
@@ -25,7 +26,7 @@ use args::Args;
 use launcher_core::config::{OnBattery, Power};
 use launcher_core::ipc::Wallpaper;
 use launcher_core::theme::Theme;
-use launcher_shader::{Gallery, Look, Order, Saved, Studio, Trying, check, client, settings, size, thumbs};
+use launcher_shader::{Gallery, Look, Order, Saved, Studio, check, client, settings, size, thumbs};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -63,7 +64,7 @@ fn run(command: &str, mut a: Args) -> Result<String, String> {
     let message = match command {
         "run" => {
             let supply = a.text("--power-supply")?.unwrap_or("/sys/class/power_supply".into());
-            let after_reset = a.text(app::AFTER_RESET)?.map(|numbers| Trying::after_reset(&numbers)).transpose()?;
+            let after_reset = again::numbers(&mut a)?;
             let seconds = a.number("--seconds", 0.1, 1e6)?;
             let options = app::Options { state: Saved::path(), power_supply: supply.into(), seconds, after_reset };
             a.finish()?;

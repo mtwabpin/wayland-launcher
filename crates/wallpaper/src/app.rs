@@ -1,5 +1,5 @@
 //! The process: monitors, messages, what is chosen, and why it stands still.
-use crate::args::Args;
+use crate::again;
 use crate::battery::{self, Battery};
 use crate::compiler::{Compiled, Compiler, Done, Job, Key};
 use crate::pace::{MS, Ns, now};
@@ -46,9 +46,6 @@ pub const USER: &str = "user";
 
 /// A monitor stays empty this long at the start, before it gets one of our wallpapers in place of one that isn't ready.
 const SOON: Ns = 1000 * MS;
-
-/// The option with which the process goes on after a reset of the graphics card, and the numbers of `Trying`.
-pub const AFTER_RESET: &str = "--after-reset";
 
 pub struct Options {
     pub state: PathBuf,
@@ -829,10 +826,7 @@ impl App {
         }
         say!("The graphics card was reset, starting again");
         std::thread::sleep(Duration::from_secs(1));
-        use std::os::unix::process::CommandExt;
-        let program = std::env::current_exe().unwrap_or_else(|_| client::program());
-        let words = Args::again(std::env::args_os().skip(1), AFTER_RESET, self.saved.trying.hand_over());
-        let e = std::process::Command::new(program).args(words).exec();
+        let e = again::start(&self.saved.trying);
         say!("The wallpaper couldn't start again: {e}");
         std::process::exit(client::NOT_BACK)
     }
