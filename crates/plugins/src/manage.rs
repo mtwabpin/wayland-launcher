@@ -22,7 +22,7 @@ pub fn run(host: &Arc<Host>, call: &Call, out: &Output) -> Result<(), String> {
     let (what, rest) = args.split_first().map_or(("list", &[][..]), |(w, r)| (*w, r));
     let find = || {
         let id = rest.first().ok_or_else(|| format!("which plugin? Type “plugin {what} <plugin>”"))?;
-        host.plugin(id).ok_or_else(|| format!("there is no plugin “{id}”. “plugin” shows what is installed"))
+        host.fresh(id)?.ok_or_else(|| format!("there is no plugin “{id}”. “plugin” shows what is installed"))
     };
     let more = rest.get(1..).unwrap_or_default();
     match what {

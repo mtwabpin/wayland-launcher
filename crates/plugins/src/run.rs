@@ -232,6 +232,11 @@ impl Run {
     }
 
     fn send(&mut self, kind: u8, body: &[u8], limits: Limits) -> Result<Value, Stop> {
+        // Every time, because the worker of an open page can have started long ago.
+        self.host.look(&self.plugin).map_err(Stop::NoStart)?;
+        if self.plugin.ready().is_err() {
+            return Err(Stop::Worker(End::Stopped));
+        }
         (self.end, self.total) = (Instant::now() + limits.total, limits.total);
         // What the launcher does for the plugin counts as the plugin's work, or a loop of large questions would be free.
         let used = |w: &Worker| w.used() + ours();

@@ -1,6 +1,7 @@
 //! What a plugin may do belongs to this one plugin, and to what the user has seen.
 mod common;
-use common::{Launcher, folder, worker, write};
+use common::{Launcher, folder, wait, worker, write};
+use launcher_core::{Event, PageEvent, Provider, Query, State};
 use launcher_plugins::{Http, Options, Plugins};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -203,6 +204,70 @@ fn nobody_inherits() {
     l.text("plugin forget mist yes");
     l.text("plugin allow mist");
     assert_eq!(l.text("mist"), "nil no");
+}
+
+/// The same user has a launcher in two sessions, both with the plugin “dice”, which has all it asks for.
+fn two_sessions() -> (Launcher, Launcher) {
+    let one = Launcher::new(folder(), Http::default());
+    let toml = command("dice") + "[search]\nprefix = 'd'\n[permissions]\nnotify = { why = 'x' }\n";
+    let lua = "local function seen(what) store.set(what, (store.get(what) or 0) + 1) end
+        command('dice', function(a)
+          if a[1] == 'seen' then return tostring(store.get('search')) .. ' ' .. tostring(store.get('key')) end
+          if a[1] == 'page' then page.open { title = 'Dice', on = { key = function() seen('key') end } } return end
+          return tostring(select(2, pcall(notify, 'six')))
+        end)
+        search(function(t) seen('search') return { t } end)";
+    one.install("dice", &toml, &[("main.lua", lua)]);
+    one.text("plugin allow dice");
+    let two = Launcher::new(one.dir.clone(), Http::default());
+    assert_eq!((one.text("dice").as_str(), two.text("dice").as_str()), ("nil", "nil"));
+    (one, two)
+}
+
+/// What is taken away in one session counts in the other from the next run on.
+#[test]
+fn a_permission_that_another_session_took() {
+    let (one, two) = two_sessions();
+    one.text("plugin deny dice notify");
+    let said = two.text("dice");
+    assert!(said.contains("“notify” is switched off"), "it may still notify: {said}");
+    assert!(two.text("plugin info dice").contains("Notifications  not allowed"));
+}
+
+#[test]
+fn a_search_that_another_session_took() {
+    let (one, two) = two_sessions();
+    two.engine.opened();
+    let found = |text: &str| two.plugins.search(&Query::new(text)).len();
+    assert_eq!(found("d six"), 1);
+    wait("no worker for the next key", || two.plugins.waits("dice"));
+    one.text("plugin deny dice search");
+    assert_eq!((found("d secret"), one.text("dice seen").as_str()), (0, "1 nil"));
+}
+
+#[test]
+fn a_page_of_a_plugin_that_another_session_switched_off() {
+    let (one, two) = two_sessions();
+    two.engine.submit("dice page").unwrap();
+    let page = two.wait(|e| if let Event::Page(p) = e { Some(p.clone()) } else { None });
+    let key = || two.engine.page_event(&page, PageEvent::Key("a".into()));
+    key();
+    wait("the key never came", || one.text("dice seen") == "nil 1");
+    one.text("plugin disable dice");
+    key();
+    std::thread::sleep(Duration::from_millis(300));
+    one.text("plugin enable dice");
+    assert_eq!(one.text("dice seen"), "nil 1");
+    two.wait(|e| matches!(e, Event::ClosePage { page: p, .. } if *p == page.id).then_some(()));
+}
+
+#[test]
+fn a_plugin_that_another_session_forgot() {
+    let (one, two) = two_sessions();
+    one.text("plugin forget dice yes");
+    let e = two.run("dice");
+    assert!(matches!(&e.state, State::Failed(why) if why.contains("needs your permission first")), "it ran: {e:?}");
+    assert!(one.asks("dice") && two.asks("dice"));
 }
 
 /// A yes to one thing is no yes to the rest of an update.

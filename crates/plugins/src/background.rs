@@ -173,8 +173,12 @@ impl Background {
 
     fn run(&self, job: &Job) {
         let host = &self.host;
-        let Some(plugin) = host.plugin(&job.plugin) else { return };
         let began = time::now() as i64;
+        let plugin = match host.fresh(&job.plugin) {
+            Ok(Some(plugin)) => plugin,
+            Ok(None) => return,
+            Err(_) => return self.ended(job, began, true), // Nobody knows whether it may.
+        };
         if host.unfit(&plugin).is_some() {
             host.reload(); // The log says it once, and it doesn't count as a failure of the plugin.
             return self.ended(job, began, false);
@@ -464,6 +468,32 @@ mod tests {
         assert_eq!([due(&one, 11_801), due(&two, 11_801)], [Some(13_600), Some(13_600)]);
         one.ended(&job, 13_600, false);
         assert_eq!([due(&one, 13_601), due(&two, 13_601)], [Some(15_400), Some(15_400)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Switched off in one session, its timers rest in the other one too, although that one hasn't heard of it.
+    #[test]
+    fn a_timer_that_was_switched_off_elsewhere() {
+        let dir = std::env::temp_dir().join(format!("off-elsewhere-{}", std::process::id()));
+        let ((one, job), (two, _)) = (clock(&dir), clock(&dir));
+        assert_eq!(due(&two, 10_000), None);
+        one.host.decide(&one.host.plugin("clock").unwrap(), |c| c.on = false).unwrap();
+        two.run(&job);
+        assert_eq!((two.host.db.notes("clock", 10), two.host.db.last_run("clock", "fetch")), (vec![], None));
+        assert_eq!(two.host.plugin("clock").unwrap().status(), Status::Off);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Whether it may run can't be read, so it waits. It isn't due again at once.
+    #[test]
+    fn a_timer_without_its_permissions() {
+        let dir = std::env::temp_dir().join(format!("no-choice-{}", std::process::id()));
+        let (b, job) = clock(&dir);
+        rusqlite::Connection::open(dir.join("plugins.sqlite")).unwrap().execute_batch("DROP TABLE choice").unwrap();
+        b.run(&job);
+        let now = time::now() as i64;
+        assert!(b.timers(now).is_some_and(|next| next > now + RETRY / 2), "it is due again at once");
+        assert_eq!(b.host.db.last_run("clock", "fetch"), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

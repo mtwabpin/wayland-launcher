@@ -2,7 +2,7 @@
 //! saved answers from the web, when timers ran, and a short log for each plugin.
 use crate::manifest::Permissions;
 use launcher_core::EntryId;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -98,14 +98,36 @@ impl Db {
 
     // ---------- the user's decisions ----------
 
+    fn read_choice(db: &Connection, plugin: &str) -> Result<Choice, String> {
+        let mut q = db.prepare_cached("SELECT value FROM choice WHERE plugin = ?1").map_err(text)?;
+        let saved = q.query_row([plugin], |r| r.get::<_, String>(0)).optional().map_err(text)?;
+        // Something that can't be understood means: ask again, and say so.
+        Ok(saved.map(|s| serde_json::from_str(&s).unwrap_or(Choice { on: true, ..Choice::default() })).unwrap_or_default())
+    }
+    fn write_choice(db: &Connection, plugin: &str, choice: &Choice) -> Result<(), String> {
+        let value = serde_json::to_string(choice).map_err(|e| e.to_string())?;
+        db.execute("INSERT OR REPLACE INTO choice VALUES (?1, ?2)", [plugin, &value]).map_err(text).map(drop)
+    }
+    /// A plugin that nothing is saved about has the default. An error means that nobody knows.
+    pub fn saved_choice(&self, plugin: &str) -> Result<Choice, String> {
+        Self::read_choice(&self.lock(), plugin)
+    }
+    /// The same, with nothing allowed after an error.
     pub fn choice(&self, plugin: &str) -> Choice {
-        let saved = self.lock().query_row("SELECT value FROM choice WHERE plugin = ?1", [plugin], |r| r.get::<_, String>(0));
-        // Something unreadable means: ask again, and say so.
-        saved.ok().map(|s| serde_json::from_str(&s).unwrap_or(Choice { on: true, ..Choice::default() })).unwrap_or_default()
+        self.saved_choice(plugin).unwrap_or_default()
     }
     pub fn choose(&self, plugin: &str, choice: &Choice) -> Result<(), String> {
-        let value = serde_json::to_string(choice).map_err(|e| e.to_string())?;
-        self.lock().execute("INSERT OR REPLACE INTO choice VALUES (?1, ?2)", [plugin, &value]).map_err(text).map(drop)
+        Self::write_choice(&self.lock(), plugin, choice)
+    }
+    /// Read, change and write in one step: the same user can have a launcher in another session, and nothing that it writes meanwhile may be
+    /// lost. `change` gets what is saved now and answers with what to save. None: leave it as it is. It must not use the database.
+    pub fn change_choice(&self, plugin: &str, change: impl FnOnce(Choice) -> Option<Choice>) -> Result<(), String> {
+        let mut db = self.lock();
+        // Immediate: from here on nobody else can write. Without `commit` nothing has happened.
+        let step = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(text)?;
+        let Some(new) = change(Self::read_choice(&step, plugin)?) else { return Ok(()) };
+        Self::write_choice(&step, plugin, &new)?;
+        step.commit().map_err(text)
     }
 
     /// The entry of the launcher's log that says why a plugin doesn't work.

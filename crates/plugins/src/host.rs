@@ -224,6 +224,13 @@ impl Host {
     pub fn plugin(&self, id: &str) -> Option<Arc<Plugin>> {
         self.plugins.read().unwrap().get(id).cloned()
     }
+    /// The same, for whoever wants to do something with it: with what the user decided until now, also in another session.
+    pub fn fresh(&self, id: &str) -> Result<Option<Arc<Plugin>>, String> {
+        if let Some(p) = self.plugin(id) {
+            self.look(&p)?;
+        }
+        Ok(self.plugin(id))
+    }
     pub fn by_command(&self, name: &str) -> Option<Arc<Plugin>> {
         let has = |p: &&Arc<Plugin>| p.speaks() && p.manifest.as_ref().is_some_and(|m| m.commands.iter().any(|c| c.name == name));
         self.plugins.read().unwrap().values().find(has).cloned()
@@ -501,15 +508,45 @@ impl Host {
             self.read_all();
             return Err(format!("{} changed in this moment. Try again", plugin.name()));
         }
-        let mut new = plugin.choice();
-        change(&mut new);
-        if new.agreed.is_some() {
-            (new.place, new.folder) = (Some(plugin.place.clone()), plugin.stamp.clone());
+        let mut new = Choice::default();
+        // From what is saved now, not from the copy in memory: another session can have taken something away since.
+        self.db.change_choice(&plugin.id, |saved| {
+            let old = belongs(saved, &plugin.place, &plugin.stamp);
+            new = old.clone();
+            change(&mut new);
+            if new.agreed.is_some() {
+                (new.place, new.folder) = (Some(plugin.place.clone()), plugin.stamp.clone());
+            }
+            (new != old).then(|| new.clone())
+        })?;
+        self.take(plugin, new);
+        Ok(())
+    }
+
+    /// See whether the user has decided something about this plugin in another session: the launcher there has the same database, but can't
+    /// tell this one. Every run asks here before it hands anything to a plugin. An error means that nobody knows, and then nothing may run.
+    pub fn look(&self, plugin: &Plugin) -> Result<(), String> {
+        if plugin.manifest.is_none() {
+            return Ok(()); // It can't do anything, whatever is saved.
         }
-        self.db.choose(&plugin.id, &new)?;
+        let saved = || self.db.saved_choice(&plugin.id).map(|c| belongs(c, &plugin.place, &plugin.stamp));
+        if saved()? == *plugin.choice.lock().unwrap() {
+            return Ok(());
+        }
+        let _changing = self.changing.lock().unwrap();
+        // Once more: perhaps `decide` was only half done, or somebody else has seen it too.
+        let now = saved()?;
+        if self.current(plugin) && now != plugin.choice() {
+            self.take(plugin, now);
+        }
+        Ok(())
+    }
+
+    /// From now on this is what the user decided. Only while holding `changing`.
+    fn take(&self, plugin: &Plugin, new: Choice) {
         if new.active() != plugin.home.is_some() {
             self.read_all(); // Its folder has to be opened or closed, so there is a new one in the list now.
-            return Ok(());
+            return manage::refresh(self); // Its commands come or go with that.
         }
         *plugin.choice.lock().unwrap() = new;
         if plugin.status() != Status::On {
@@ -518,7 +555,6 @@ impl Host {
         self.drop_waiting(Some(&plugin.id));
         self.bell.ring();
         self.explain();
-        Ok(())
     }
 
     /// Something that a plugin stores. Not when it is no longer in the list: the next one with its id would find it.
@@ -545,16 +581,24 @@ impl Host {
     /// Count how a run that nobody watched ended. Returns a line for the log when the user should know: at the first failure, and when
     /// the plugin is paused.
     pub fn count(&self, plugin: &Plugin, error: Option<&str>) -> Option<String> {
-        let failures = plugin.choice.lock().unwrap().failures;
+        let before = plugin.choice.lock().unwrap().failures;
         let Some(error) = error else {
-            if failures > 0 {
+            if before > 0 {
                 let _ = self.decide(plugin, |c| c.failures = 0);
             }
             return None;
         };
-        let _ = self.decide(plugin, |c| (c.failures, c.paused) = (failures + 1, failures + 1 >= TRIES));
+        let mut failures = before + 1; // If the database can't be read.
+        let _ = self.decide(plugin, |c| {
+            failures = 0;
+            // Another session can have switched it off or forgotten it meanwhile. Then nobody counts any more.
+            if c.active() {
+                failures = c.failures + 1;
+                (c.failures, c.paused) = (failures, c.paused || failures >= TRIES);
+            }
+        });
         let (name, id) = (plugin.name(), &plugin.id);
-        match failures + 1 {
+        match failures {
             1 => Some(error.into()),
             TRIES => {
                 Some(format!("{error}\n{name} failed {TRIES} times in a row and is paused. Type “plugin enable {id}” to start it again"))
@@ -711,6 +755,109 @@ mod tests {
         assert!(host.switch(true));
         let p = host.plugin("bank").unwrap();
         assert!(matches!(p.status(), Status::Asks(_)) && p.leftover().is_some(), "{:?}", p.status());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The same user has a launcher in two sessions, both with the plugin “bank” and the same database. The user agreed in the first one.
+    fn two(name: &str) -> (PathBuf, Host, Host) {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("bank")).unwrap();
+        let toml = "id = 'bank'\nname = 'Bank'\nversion = '1'\napi = 1\nmain = 'main.lua'\n[permissions]\ncopy = { why = 'x' }\n";
+        std::fs::write(dir.join("bank/plugin.toml"), toml).unwrap();
+        let open = || {
+            let (db, work) = (Db::open(Some(&dir.join("plugins.sqlite"))).unwrap(), Duration::from_secs(1));
+            let host = Host::new(dir.clone(), None, vec![], User::default(), db, Http::default(), Path::new("/nowhere"), work).unwrap();
+            host.switch(true);
+            host
+        };
+        let one = open();
+        allow(&one);
+        let two = open();
+        (dir, one, two)
+    }
+    fn bank(host: &Host) -> Arc<Plugin> {
+        host.plugin("bank").unwrap()
+    }
+    fn allow(host: &Host) {
+        let p = bank(host);
+        let agreed = p.manifest.as_ref().map(|m| m.permissions.clone());
+        host.decide(&p, |c| (c.on, c.agreed, c.allowed) = (true, agreed, ["copy".to_string()].into())).unwrap();
+    }
+
+    /// A run in one session ends after the user took something away in the other. Counting it must not give that back.
+    #[test]
+    fn a_count_gives_nothing_back() {
+        let (dir, one, two) = two("count-back");
+        one.decide(&bank(&one), |c| c.allowed.clear()).unwrap();
+        two.count(&bank(&two), Some("it failed"));
+        let now = one.db.choice("bank");
+        assert!(now.allowed.is_empty() && now.failures == 1, "a permission is back: {now:?}");
+        assert!(bank(&two).choice().allowed.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_count_switches_nothing_on() {
+        let (dir, one, two) = two("count-off");
+        one.decide(&bank(&one), |c| c.on = false).unwrap();
+        two.count(&bank(&two), Some("it failed"));
+        let now = one.db.choice("bank");
+        assert!(!now.on && now.agreed.is_some(), "it is on again: {now:?}");
+        assert_eq!(bank(&two).status(), Status::Off);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_count_after_everything_was_forgotten() {
+        let (dir, one, two) = two("count-forgotten");
+        one.forget("bank").unwrap();
+        two.count(&bank(&two), Some("it failed"));
+        assert_eq!(one.db.choice("bank"), Choice::default());
+        assert!(matches!(bank(&two).status(), Status::Asks(_)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failures_in_two_sessions_add_up() {
+        let (dir, one, two) = two("count-both");
+        let fails = |host: &Host| host.count(&bank(host), Some("it failed"));
+        let said: Vec<_> = [&one, &two, &one, &two].into_iter().map(fails).collect();
+        assert_eq!(one.db.choice("bank").failures, 4);
+        assert_eq!(said, [Some("it failed".into()), None, None, None]);
+        assert!(fails(&two).is_some_and(|t| t.contains("failed 5 times in a row and is paused")));
+        assert_eq!((one.db.choice("bank").failures, bank(&two).status()), (5, Status::Paused));
+        // Also at the same moment.
+        std::thread::scope(|s| drop([&one, &two].map(|host| s.spawn(move || (0..50).for_each(|_| drop(fails(host)))))));
+        assert_eq!(one.db.choice("bank").failures, 105);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An earlier plugin with this id left its data. It stays known whose data that is, or the new one could read it without a word.
+    #[test]
+    fn what_belongs_to_another_one_stays() {
+        let (dir, one, _) = two("not-its-own");
+        one.db.choose("bank", &Choice { place: Some("/old/bank".into()), ..one.db.choice("bank") }).unwrap();
+        one.reload();
+        assert!(matches!(bank(&one).status(), Status::Broken(why) if why.contains("left its data here")));
+        one.decide(&bank(&one), |c| c.on = false).unwrap();
+        assert_eq!(one.db.choice("bank").place, Some("/old/bank".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Nobody knows what is in there, so it stays as it is.
+    #[test]
+    fn a_decision_without_a_look_at_the_last_one() {
+        let (dir, one, two) = two("count-unreadable");
+        let db = rusqlite::Connection::open(dir.join("plugins.sqlite")).unwrap();
+        let row = |name: &str| db.query_row(&format!("SELECT {name} FROM choice"), [], |r| r.get::<_, String>(0)).unwrap();
+        one.decide(&bank(&one), |c| c.allowed.clear()).unwrap();
+        let before = row("value");
+        // The old name is what makes reading fail. Writing goes by the place of the column.
+        db.execute_batch("ALTER TABLE choice RENAME COLUMN value TO other").unwrap();
+        let said = two.decide(&bank(&two), |c| c.failures = 1);
+        assert_eq!(row("other"), before);
+        assert!(said.is_err_and(|e| e.starts_with("the plugin database: ")));
+        assert!(two.look(&bank(&two)).is_err() && two.fresh("bank").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

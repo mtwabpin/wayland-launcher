@@ -127,10 +127,8 @@ impl Plugins {
     }
 
     /// The part of the line that this plugin wants to search for.
-    fn wanted<'a>(plugin: &Plugin, text: &'a str) -> Option<&'a str> {
-        let manifest = plugin.ready().ok()?;
-        let search = manifest.search.as_ref()?;
-        manifest.permissions.check(&plugin.choice(), "search").ok()?;
+    fn wanted<'a>(&self, plugin: &Plugin, text: &'a str) -> Option<&'a str> {
+        let search = plugin.manifest.as_ref()?.search.as_ref()?;
         let text = text.trim();
         let rest = if search.prefix.is_empty() {
             // A shell command may hold a password, and isn't a search.
@@ -138,7 +136,12 @@ impl Plugins {
         } else {
             text.strip_prefix(&search.prefix)?.strip_prefix(' ')?.trim_start()
         };
-        (rest.chars().count() >= search.min).then_some(rest)
+        if rest.chars().count() < search.min {
+            return None;
+        }
+        self.host.look(plugin).ok()?;
+        plugin.ready().ok()?.permissions.check(&plugin.choice(), "search").ok()?;
+        Some(rest)
     }
 }
 
@@ -292,7 +295,7 @@ impl Provider for Plugins {
         let (tx, rx) = mpsc::channel();
         let mut wakes = vec![];
         for (i, plugin) in self.host.plugins().into_iter().enumerate() {
-            let Some(text) = Plugins::wanted(&plugin, &query.text).map(String::from) else { continue };
+            let Some(text) = self.wanted(&plugin, &query.text).map(String::from) else { continue };
             let Ok(wake) = Wake::new() else { continue };
             wakes.push(wake.clone());
             let (host, tx) = (self.host.clone(), tx.clone());
@@ -385,7 +388,9 @@ impl Plugins {
         if call.name == manage::COMMAND {
             return manage::run(&self.host, call, out);
         }
-        let plugin = self.host.by_command(&call.name).ok_or_else(|| format!("no plugin has the command “{}” any more", call.name))?;
+        let gone = || format!("no plugin has the command “{}” any more", call.name);
+        let plugin = self.host.by_command(&call.name).ok_or_else(gone)?;
+        let plugin = self.host.fresh(&plugin.id)?.ok_or_else(gone)?;
         if let Status::Asks(_) = plugin.status() {
             // With a pipe the text from before it would be lost, so then the user types it again.
             ask::show(&self.host, &plugin, call.input.is_none().then_some(call.line.as_str()), call.activation.press, out);
@@ -404,7 +409,7 @@ impl Plugins {
             return Ok(After::Stay);
         }
         let Some(id) = data["plugin"].as_str() else { return Ok(After::Stay) }; // It does nothing.
-        let plugin = self.host.plugin(id).ok_or_else(|| format!("the plugin “{id}” isn't there any more"))?;
+        let plugin = self.host.fresh(id)?.ok_or_else(|| format!("the plugin “{id}” isn't there any more"))?;
         plugin.ready()?;
         let todo = &data["do"];
         if let Some(words) = todo["run"].as_array() {
