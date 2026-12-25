@@ -1,0 +1,345 @@
+//! Several files that change together.
+use super::*;
+use crate::testing::Folder;
+
+#[test]
+fn all_files_change_or_none() {
+    let dir = Folder::new();
+    let at = |name: &str| dir.0.join(name);
+    fs::write(at("a"), "old a").unwrap();
+    fs::create_dir(at("folder")).unwrap();
+    fs::write(at("folder/x"), "old x").unwrap();
+    let prepare = |last: PathBuf| {
+        let mut swap = Swap::default();
+        swap.file(at("a"), b"new a").unwrap();
+        swap.file(at("deep/er/b"), b"new b").unwrap();
+        let new = swap.folder(at("folder"), &dir.0).unwrap();
+        write(&new.join("y"), b"new y").unwrap();
+        swap.file(last, b"c").unwrap();
+        swap
+    };
+    let text = |name: &str| fs::read_to_string(at(name)).unwrap_or_default();
+    let names = || {
+        let mut all: Vec<_> = fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        all.sort();
+        all
+    };
+    // Nobody decided: nothing happened, and nothing is left.
+    drop(prepare(at("c")));
+    assert_eq!((text("a"), text("deep/er/b"), names()), ("old a".into(), String::new(), vec!["a".into(), "deep".into(), "folder".into()]));
+
+    // There and back again.
+    let mut done = prepare(at("c")).now().unwrap();
+    assert_eq!([text("a"), text("deep/er/b"), text("folder/y"), text("folder/x"), text("c")], ["new a", "new b", "new y", "", "c"]);
+    done.back();
+    drop(done);
+    assert_eq!([text("a"), text("deep/er/b"), text("folder/y"), text("folder/x"), text("c")], ["old a", "", "", "old x", ""]);
+    assert_eq!(names(), ["a", "deep", "folder"]);
+
+    // The last one fails, after the others are in their places.
+    let swap = prepare(at("c"));
+    fs::remove_file(&swap.0[3].new).unwrap();
+    assert!(swap.now().err().unwrap().contains("/c: "));
+    assert_eq!(
+        ([text("a"), text("deep/er/b"), text("folder/x")], names()),
+        (["old a", "", "old x"].map(String::from), vec!["a".into(), "deep".into(), "folder".into()])
+    );
+
+    drop(prepare(at("c")).now().unwrap());
+    assert_eq!((text("a"), text("folder/y"), names().len()), ("new a".into(), "new y".into(), 4), "and what was before is gone");
+}
+
+#[test]
+fn only_plain_files_of_a_decent_size_are_read() {
+    let dir = Folder::new();
+    let at = |name: &str| dir.0.join(name);
+    write(&at("a"), b"12345").unwrap();
+    std::os::unix::fs::symlink(at("a"), at("link")).unwrap();
+    assert_eq!((read(&at("a"), 5), read(&at("a"), 4)), (Ok(b"12345".to_vec()), Err("a is too large".into())));
+    for bad in ["link", "none", "."] {
+        assert!(read(&at(bad), 100).is_err(), "{bad}");
+    }
+    assert!(write(&at("a"), b"").is_err(), "nothing is written over");
+}
+
+// ---------- the launcher's own part ----------
+
+use crate::entry::{Block, Entry, Source, State};
+use crate::settings::Settings;
+use crate::{Action, By, Commands, Database, Engine, Event, Line, Provider};
+use std::sync::Arc;
+
+struct World {
+    dir: Folder,
+    commands: Commands,
+    engine: Arc<Engine>,
+    events: async_channel::Receiver<Event>,
+}
+impl World {
+    fn new(config: &str) -> World {
+        let dir = Folder::new();
+        fs::create_dir_all(dir.0.join("config/themes")).unwrap();
+        fs::create_dir(dir.0.join("saved")).unwrap();
+        fs::write(dir.0.join("config/config.toml"), config).unwrap();
+        let commands = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
+        let (store, _) = Database::open(&dir.0.join("state"));
+        let (engine, events) = Engine::new(commands.config(), Arc::new(store), vec![Arc::new(commands.clone())]);
+        World { dir, commands, engine, events }
+    }
+    fn folder(&self) -> PathBuf {
+        self.dir.0.join("saved")
+    }
+    fn saved(&self, name: &str) -> String {
+        fs::read_to_string(self.folder().join(name)).unwrap_or_default()
+    }
+    /// A part of a backup as somebody else could have made it.
+    fn foreign(&self, name: &str, text: &str) {
+        fs::write(self.folder().join(name), text).unwrap();
+    }
+    fn titles(&self) -> Vec<(String, bool)> {
+        self.commands.look(&self.folder()).unwrap().into_iter().map(|f| (f.id, f.warn.is_empty())).collect()
+    }
+    fn restore(&self, wanted: &[&str]) -> Result<String, String> {
+        let wanted: Vec<String> = wanted.iter().map(|w| w.to_string()).collect();
+        self.commands.restore_only(&self.folder(), &wanted).map(Option::unwrap_or_default)
+    }
+    fn run(&self, line: &str) {
+        let id = self.engine.submit(line).unwrap();
+        while self.engine.running().contains(&id) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+impl Drop for World {
+    fn drop(&mut self) {
+        self.engine.end();
+    }
+}
+
+const CONFIG: &str = r#"
+results = 9
+[calendar]
+sources = ["~/work.ics", "https://calendar.example/private-4f9a8b7c6d5e4f3a2b1c/basic.ics", "https://other.example/x.ics"]
+# sources = ["https://old.example/private-000aaa111bbb/basic.ics"]
+[searches]
+gh = "https://github.example/search?q=%s"
+mine = "https://search.example/find?token=hunter2&q=%s"
+[aliases]
+gs = "$ git status"
+"#;
+
+#[test]
+fn no_secret_leaves_with_the_settings() {
+    let w = World::new(CONFIG);
+    w.run("alias ll = $ ls -l");
+    w.engine.set_setting("wallpaper.idle", 60, By::Page).unwrap();
+    let note = w.commands.save(&w.folder()).unwrap().unwrap();
+    assert!(note.contains("the addresses of 2 calendars") && note.contains("searches.mine"), "{note}");
+    let all = ["settings.json", "config.toml"].map(|n| w.saved(n)).concat();
+    for secret in ["private-", "hunter2", "calendar.example", "other.example", "old.example", "notice"] {
+        assert!(!all.contains(secret), "{secret} is in the backup: {all}");
+    }
+    for kept in ["~/work.ics", "https://github.example/search?q=%s", "\"wallpaper.idle\": 60", "$ git status", "$ ls -l", "(left out)"] {
+        assert!(all.contains(kept), "{kept} is missing: {all}");
+    }
+    assert!(w.titles().iter().all(|t| t.0 == "log" || t.0 == "history"), "nothing else is different: {:?}", w.titles());
+}
+
+#[test]
+fn settings_come_back_and_nothing_sensitive_is_switched_on() {
+    let old = World::new(CONFIG);
+    for (name, value) in [("plugins", false.into()), ("clipboard", true.into()), ("theme", serde_json::Value::from("nord"))] {
+        old.engine.set_setting(name, value, By::Page).unwrap();
+    }
+    old.commands.save(&old.folder()).unwrap();
+    let new = World::new("results = 5\n[calendar]\nsources = [\"https://here.example/key/a.ics\"]\n");
+    new.run("alias here = calc 1");
+    for name in ["settings.json", "config.toml"] {
+        fs::copy(old.folder().join(name), new.folder().join(name)).unwrap();
+    }
+    let titles = new.titles();
+    for (id, free) in [("settings", true), ("aliases", false), ("set:calendar.sources", false), ("set:searches.gh", false)] {
+        assert!(titles.contains(&(id.into(), free)), "{id}: {titles:?}");
+    }
+    let said = new.commands.look(&new.folder()).unwrap()[0].text.clone();
+    assert!(said.contains("only you can change it here: Clipboard history, Plugins"), "{said}");
+
+    // Only what doesn't need a question.
+    let before = fs::read_to_string(new.dir.0.join("config/config.toml")).unwrap();
+    let said = new.commands.restore(&new.folder()).unwrap().unwrap();
+    assert!(said.contains("only you can change it here: Clipboard history, Plugins"), "{said}");
+    let c = new.engine.config();
+    assert_eq!((c.results, c.theme.name.as_str(), c.plugins, c.clipboard), (9, "nord", true, false), "neither on nor off");
+    assert_eq!((c.aliases.len(), c.calendar.sources.len(), c.searches.contains_key("gh")), (1, 1, false));
+
+    new.restore(&["aliases", "set:calendar.sources", "set:searches.gh", "set:plugins", "plugins"]).unwrap();
+    let c = new.engine.config();
+    assert_eq!(c.aliases.keys().collect::<Vec<_>>(), ["gs"], "in place of those that were here");
+    assert_eq!(c.calendar.sources, ["https://here.example/key/a.ics", "~/work.ics"], "the addresses here stay");
+    assert_eq!((c.plugins, c.clipboard, c.searches.contains_key("gh")), (true, false, true));
+    let left = new.commands.look(&new.folder()).unwrap_err();
+    assert!(left.contains("only you can change it here"), "nothing else is different any more: {left}");
+    assert_eq!(fs::read_to_string(new.dir.0.join("config/config.toml")).unwrap(), before, "the launcher never writes there");
+    // The file has the last word, as always.
+    fs::write(new.dir.0.join("config/config.toml"), "results = 7\n").unwrap();
+    let _ = new.engine.reload();
+    assert_eq!(new.engine.config().results, 7);
+}
+
+#[test]
+fn settings_of_a_stranger() {
+    let w = World::new("");
+    w.foreign(
+        "settings.json",
+        r#"{"settings":{"results":5000,"nonsense":1,"terminal":["sh","-c","evil"],"theme":"gone","glass":0.5,"backup.keep":1,
+        "commands_off":["help"]},"aliases":{"ls":"$ rm x","a b":"x","up":"calc 1\u202e","ok":"calc 1"},"notice":4}"#,
+    );
+    let found = w.commands.look(&w.folder()).unwrap();
+    let ids: Vec<(&str, bool)> = found.iter().map(|f| (f.id.as_str(), f.warn.is_empty())).collect();
+    assert_eq!(ids, [("settings", true), ("set:backup.keep", false), ("set:terminal", false), ("aliases", false)]);
+    assert!(found[2].text.contains("sh -c evil") && found[3].text.starts_with("ls = $ rm x\n"), "{found:?}");
+    let said = w.restore(&["settings"]).unwrap();
+    assert!(said.contains("What can't be used"), "{said}");
+    let c = w.engine.config();
+    assert_eq!((c.glass, c.results, c.terminal.len(), c.aliases.len()), (0.5, crate::config::Config::default().results, 0, 0));
+
+    // More aliases than fit on the page: it says so, and those that run programs come first.
+    let many: Vec<String> = (0..900).map(|i| format!("\"a{i}\":\"calc {i}\"")).collect();
+    w.foreign("settings.json", &format!("{{\"aliases\":{{{},\"zz\":\"$ evil\"}}}}", many.join(",")));
+    let found = w.commands.look(&w.folder()).unwrap();
+    assert!(found[0].text.starts_with("zz = $ evil") && found[0].warn.contains("don't fit here"), "{}", found[0].warn);
+    assert!(found[0].text.chars().count() <= SHOWN);
+
+    for bad in ["", "3", &"[".repeat(100_000), &format!("{{\"x\":\"{}\"}}", "x".repeat(2 << 20))] {
+        w.foreign("settings.json", bad);
+        assert!(w.commands.look(&w.folder()).is_err() && w.restore(&["settings"]).is_err(), "{bad:.20}");
+    }
+    fs::remove_file(w.folder().join("settings.json")).unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", w.folder().join("settings.json")).unwrap();
+    assert!(w.commands.look(&w.folder()).is_err());
+}
+
+#[test]
+fn themes_come_back() {
+    let (old, new) = (World::new(""), World::new(""));
+    let theme = "accent = \"#102030\"\n";
+    fs::write(old.dir.0.join("config/themes/mine.toml"), theme).unwrap();
+    old.commands.save(&old.folder()).unwrap();
+    let linked = new.dir.0.join("linked.toml");
+    fs::write(&linked, "x").unwrap();
+    fs::create_dir(new.folder().join("themes")).unwrap();
+    fs::copy(old.folder().join("themes/mine.toml"), new.folder().join("themes/mine.toml")).unwrap();
+    fs::write(new.folder().join("themes/notes.txt"), "x").unwrap();
+    let mine = new.dir.0.join("config/themes/mine.toml");
+    std::os::unix::fs::symlink(&linked, &mine).unwrap();
+    assert!(new.commands.look(&new.folder()).unwrap_err().contains("yours is a link"));
+    fs::remove_file(&mine).unwrap();
+    new.restore(&["themes"]).unwrap();
+    assert_eq!(fs::read_to_string(&mine).unwrap(), theme);
+    assert_eq!((fs::read_to_string(&linked).unwrap(), new.dir.0.join("config/themes/notes.txt").exists()), ("x".into(), false));
+}
+
+/// The settings may name a theme that only the backup has. Without it, the other settings still come back.
+#[test]
+fn a_theme_that_was_not_chosen() {
+    let (old, new) = (World::new(""), World::new(""));
+    fs::write(old.dir.0.join("config/themes/mine.toml"), "base = \"nord\"\naccent = \"#102030\"\n").unwrap();
+    old.engine.reload().unwrap();
+    old.engine.set_setting("theme", "mine", By::Page).unwrap();
+    old.engine.set_setting("wallpaper.idle", 60, By::Page).unwrap();
+    old.commands.save(&old.folder()).unwrap();
+    let said = new.commands.restore_only(&old.folder(), &["settings".into()]).unwrap().unwrap();
+    assert!(said.starts_with("Back: 1 setting.") && said.contains("“theme”"), "{said}");
+    let said = new.commands.restore_only(&old.folder(), &["settings".into(), "themes".into()]).unwrap().unwrap();
+    assert!(said.starts_with("Back: 1 theme, 1 setting") && !said.contains("“theme”"), "{said}");
+}
+
+fn lines(w: &World) -> Vec<String> {
+    w.engine.log(None, 1000).iter().map(|e| e.input.clone()).collect()
+}
+
+#[test]
+fn the_log_comes_back_in_one_step() {
+    let w = World::new("");
+    ["config one", "config two"].iter().for_each(|l| w.run(l));
+    let app = w.engine.entry("mail", Source::App { id: "mail".into(), name: "Mail".into() });
+    app.text("a secret of somebody else");
+    w.engine.finish(&app, Ok(()));
+    w.run(" private");
+    let running = w.engine.entry("still running", Source::User);
+    w.commands.save(&w.folder()).unwrap();
+    let text = w.saved("log.jsonl");
+    assert!(text.contains("config one") && text.contains("config two"));
+    for out in ["somebody else", "private", "still running"] {
+        assert!(!text.contains(out), "{out} is in the backup");
+    }
+    w.run("config three");
+    while w.events.try_recv().is_ok() {}
+    let said = w.restore(&["log", "history"]).unwrap();
+    assert!(said.contains("2 entries of the log"), "{said}");
+    let now = lines(&w);
+    assert_eq!(now.iter().filter(|l| l.starts_with("config")).collect::<Vec<_>>(), ["config two", "config one"], "the newest first");
+    assert!(!now.contains(&"mail".to_string()));
+    let mut seen = vec![];
+    while let Ok(e) = w.events.try_recv() {
+        match e {
+            Event::Cleared => seen.clear(),
+            Event::Entry(e) => seen.push(e.input.clone()),
+            _ => {}
+        }
+    }
+    assert!(seen.contains(&"config one".into()) && !seen.contains(&"config three".into()), "the window shows it: {seen:?}");
+    // What comes now takes no place of an entry that came back.
+    w.engine.finish(&running, Ok(()));
+    w.run("config four");
+    assert!(
+        ["config one", "config two", "still running", "config four"].iter().all(|l| lines(&w).contains(&l.to_string())),
+        "{:?}",
+        lines(&w)
+    );
+}
+
+#[test]
+fn a_log_of_a_stranger_only_shows_something() {
+    let w = World::new("");
+    w.run("config mine");
+    let mut item: crate::Item = crate::Item { title: "Open\u{202e} me".into(), action: Action::Run("$ evil".into()), ..plain_item() };
+    item.more = vec![("Copy".into(), Action::Run("$ evil".into()))];
+    let blocks = vec![
+        Block::List(vec![item]),
+        Block::Image("/etc/passwd".into()),
+        Block::Text(vec![Line::plain("x\u{202e}y")]),
+        Block::Progress { value: 3., label: "a".into() },
+    ];
+    let e = Entry { id: 9, at: i64::MAX, input: "echo\u{1b}[2J".into(), source: Source::User, state: State::Running, blocks };
+    w.foreign("log.jsonl", &format!("{}\nnot json\n\n{{\"id\":1}}\n", serde_json::to_string(&e).unwrap()));
+    let said = w.restore(&["log"]).unwrap();
+    assert!(said.contains("1 entry of the log") && said.contains("without 2 that can't be read"), "{said}");
+    let e = w.engine.log(None, 10).into_iter().find(|e| e.input.starts_with("echo")).unwrap();
+    assert!(e.at < i64::MAX && e.state == State::Stopped && !e.input.contains('\u{1b}'));
+    let text = format!("{:?}", e.blocks);
+    assert!(!text.contains("evil") && !text.contains("Image(") && !text.contains("202e"), "{text}");
+
+    // Broken halfway: nothing of it, and what was there stays.
+    let before = lines(&w);
+    let good = r#"{"id":1,"at":1,"input":"new","source":"user","state":"done","blocks":[]}"#;
+    w.foreign("log.jsonl", &format!("{good}\n{}\n", "x".repeat(5 << 20)));
+    assert!(w.restore(&["log"]).unwrap_err().contains("longer than any entry"));
+    assert_eq!(lines(&w), before);
+}
+
+fn plain_item() -> crate::Item {
+    crate::Item {
+        id: "x".into(),
+        title: String::new(),
+        subtitle: String::new(),
+        icon: crate::Icon::Builtin("app".into()),
+        kind: crate::Kind::App,
+        matched: vec![],
+        score: 0,
+        action: Action::Fill(String::new()),
+        more: vec![],
+        choice: Default::default(),
+        provider: String::new(),
+    }
+}

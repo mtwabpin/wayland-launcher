@@ -1,9 +1,10 @@
 //! The launcher's own commands, and all command names as search results.
 use crate::engine::only_the_user;
-use crate::provider::{Call, CommandInfo, Output, Provider, Query};
+use crate::provider::{Call, CommandInfo, Found, Output, Provider, Query};
 use crate::settings::{self, Choice as Chosen, Loaded, Settings, keys};
-use crate::{Action, Block, Choice, Engine, Entry, Icon, Item, Kind, Line, NAME, Source, Tone, config::Config, parse, paths, watch};
+use crate::{Action, Block, Choice, Engine, Entry, Icon, Item, Kind, Line, NAME, Source, Tone, config::Config, parse, paths, saved, watch};
 use serde_json::Value;
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Scores in the groups the apps use. An app that starts with the text comes before a command that does.
@@ -224,7 +225,22 @@ impl Own {
 
 impl Provider for Commands {
     fn id(&self) -> &str {
-        "core"
+        saved::ID
+    }
+
+    fn save(&self, folder: &Path) -> Result<Option<String>, String> {
+        saved::own::save(&self.0.settings, &*self.0.engine()?, folder)
+    }
+    fn look(&self, folder: &Path) -> Result<Vec<Found>, String> {
+        saved::own::look(&self.0.settings, folder)
+    }
+    /// Without what the user has to choose.
+    fn restore(&self, folder: &Path) -> Result<Option<String>, String> {
+        let free = self.look(folder)?.into_iter().filter(|f| f.warn.is_empty()).map(|f| f.id).collect::<Vec<_>>();
+        self.restore_only(folder, &free)
+    }
+    fn restore_only(&self, folder: &Path, wanted: &[String]) -> Result<Option<String>, String> {
+        saved::own::restore(&self.0.settings, &*self.0.engine()?, folder, wanted)
     }
 
     fn start(&self, engine: Weak<Engine>) {
