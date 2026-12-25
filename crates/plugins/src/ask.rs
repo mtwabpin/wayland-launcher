@@ -1,9 +1,10 @@
 //! The question whether a plugin may have what it asks for, as a page of the launcher itself. Nothing on it comes from the plugin's
 //! code; its name and its reasons come from plugin.toml.
+use crate::db::Choice;
 use crate::files;
 use crate::host::{Host, Plugin};
 use crate::manage;
-use crate::manifest::Permissions;
+use crate::manifest::{Manifest, Permissions};
 use launcher_core::entry::clean;
 use launcher_core::page::{Body, Button, Card, Field, Input, Page};
 use launcher_core::{Activation, Line, Output, PageEvent, Source, Tone};
@@ -56,9 +57,8 @@ fn show_with(host: &Host, p: &Plugin, line: Option<String>, press: u64, private:
     }
 }
 
-fn page(host: &Host, p: &Plugin, id: u64, press: u64, problem: Option<&str>) {
-    let (Some(m), Some(engine)) = (&p.manifest, host.engine().upgrade()) else { return };
-    let choice = p.choice();
+/// One switch for each permission that this manifest asks for. `choice`: what the user has decided about the plugin until now.
+pub fn fields(m: &Manifest, choice: &Choice) -> Vec<Field> {
     let new = choice.agreed.as_ref().map(|old| m.permissions.more_than(old));
     let mut fields = vec![];
     for w in m.permissions.wants() {
@@ -78,6 +78,14 @@ fn page(host: &Host, p: &Plugin, id: u64, press: u64, problem: Option<&str>) {
             fields.push(Field { id: FOLDER.into(), label: "Folder".into(), help, warn: String::new(), input: Input::Folder(folder) });
         }
     }
+    fields
+}
+
+fn page(host: &Host, p: &Plugin, id: u64, press: u64, problem: Option<&str>) {
+    let (Some(m), Some(engine)) = (&p.manifest, host.engine().upgrade()) else { return };
+    let choice = p.choice();
+    let new = choice.agreed.as_ref().map(|old| m.permissions.more_than(old));
+    let fields = fields(m, &choice);
     let mut text = vec![];
     if let Some(problem) = problem {
         text.push(Line::toned(problem, Tone::Error));
@@ -148,27 +156,42 @@ pub fn event(host: &Host, id: u64, question: &Question, event: PageEvent, activa
     }
 }
 
+/// What the user decided with these `fields`. An error is for them: they stay on the page. It looks at folders on the disk.
+pub fn answer(host: &Host, m: &Manifest, values: &BTreeMap<String, Value>, old: &Choice) -> Result<Choice, String> {
+    Ok(agreed(host, m, values, &folders(host, m, values)?, old))
+}
+
+fn on(values: &BTreeMap<String, Value>, id: &str) -> bool {
+    values.get(id) == Some(&Value::Bool(true))
+}
+
+fn folders(host: &Host, m: &Manifest, values: &BTreeMap<String, Value>) -> Result<Vec<PathBuf>, String> {
+    if !on(values, "files") {
+        return Ok(vec![]);
+    }
+    let folder = values.get(FOLDER).and_then(Value::as_str).unwrap_or_default();
+    if folder.is_empty() {
+        return Err("Choose the folder it may use, or switch Files off".into());
+    }
+    Ok(vec![files::check_choice(&host.user, &manage::home(folder), &host.taken(), m.permissions.writes())?])
+}
+
+fn agreed(host: &Host, m: &Manifest, values: &BTreeMap<String, Value>, folders: &[PathBuf], old: &Choice) -> Choice {
+    let mut c = old.clone();
+    let new = m.permissions.new_since(c.agreed.as_ref());
+    c.allowed = m.permissions.wants().iter().map(|w| w.id).filter(|id| on(values, id)).map(String::from).collect();
+    (c.on, c.paused, c.failures, c.agreed) = (true, false, 0, Some(m.permissions.clone()));
+    // The folders after the first were given with a command; they stay as long as files are allowed and it can do no more with them.
+    let fits = |f: &&PathBuf| host.user.fit(&files::existing(f), m.permissions.writes()).is_ok();
+    let more = c.folders.iter().skip(1).filter(|f| !new.contains(&"files") && !folders.contains(f)).filter(fits).cloned();
+    c.folders = if folders.is_empty() { vec![] } else { folders.iter().cloned().chain(more).collect() };
+    c
+}
+
 fn agree(host: &Host, p: &Plugin, values: &BTreeMap<String, Value>) -> Result<(), String> {
     let Some(m) = &p.manifest else { return Err(p.error.clone()) };
-    let on = |id: &str| values.get(id) == Some(&Value::Bool(true));
-    let mut folders: Vec<PathBuf> = vec![];
-    if on("files") {
-        let folder = values.get(FOLDER).and_then(Value::as_str).unwrap_or_default();
-        if folder.is_empty() {
-            return Err("Choose the folder it may use, or switch Files off".into());
-        }
-        folders.push(files::check_choice(&host.user, &manage::home(folder), &host.taken(), m.permissions.writes())?);
-    }
-    host.decide(p, |c| {
-        let new = m.permissions.new_since(c.agreed.as_ref());
-        c.allowed = m.permissions.wants().iter().map(|w| w.id).filter(|id| on(id)).map(String::from).collect();
-        (c.on, c.paused, c.failures, c.agreed) = (true, false, 0, Some(m.permissions.clone()));
-        // The folders after the first were given with a command; they stay as long as files are allowed and it can do no more with them.
-        let fits = |f: &&PathBuf| host.user.fit(&files::existing(f), m.permissions.writes()).is_ok();
-        let more =
-            c.folders.iter().skip(1).filter(|f| !new.contains(&"files") && !folders.contains(f)).filter(fits).cloned().collect::<Vec<_>>();
-        c.folders = if folders.is_empty() { vec![] } else { folders.into_iter().chain(more).collect() };
-    })?;
+    let folders = folders(host, m, values)?;
+    host.decide(p, |c| *c = agreed(host, m, values, &folders, c))?;
     manage::refresh(host);
     Ok(())
 }

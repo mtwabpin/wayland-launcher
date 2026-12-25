@@ -763,3 +763,84 @@ fn what_all_providers_share() {
     assert_eq!((engine.look("a", &place), engine.look("x", &place).is_err()), (Ok(vec![]), true));
     std::fs::remove_dir_all(&place).unwrap();
 }
+
+/// A keyring that is locked until somebody has asked the user, who says yes or no.
+struct Shut(Mutex<bool>, bool);
+impl crate::Secrets for Shut {
+    fn get(&self, _: &str, _: &str) -> Result<Option<crate::Secret>, String> {
+        std::thread::sleep(Duration::from_millis(600)); // Somebody reads the question.
+        *self.0.lock().unwrap() = !self.1;
+        if self.1 { Ok(None) } else { Err("no".into()) }
+    }
+    fn set(&self, _: &str, _: &str, _: &crate::Secret) -> Result<(), String> {
+        Ok(())
+    }
+    fn remove(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn names(&self, _: &str) -> Result<Vec<String>, String> {
+        Ok(vec![])
+    }
+    fn locked(&self, _: &str) -> Result<bool, String> {
+        Ok(*self.0.lock().unwrap())
+    }
+}
+
+/// Is slow to hear that the window has gone.
+struct Late(Arc<AtomicBool>);
+impl Provider for Late {
+    fn id(&self) -> &str {
+        "late"
+    }
+    fn closed(&self) {
+        std::thread::sleep(Duration::from_millis(100));
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The window is away while the keyring asks, and comes back only if there is something to show.
+#[test]
+fn the_window_steps_aside_for_the_keyring() {
+    for (visible, shut, yes, want) in [
+        (true, true, true, (Some(7), "hide ask reveal")),
+        (true, true, false, (None, "hide ask")),
+        (true, false, true, (Some(3), "ask")),
+        (false, true, true, (Some(3), "ask")),
+    ] {
+        let heard = Arc::new(AtomicBool::new(false));
+        let (engine, rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![Arc::new(Late(heard.clone()))]);
+        let (secrets, told) = (Shut(Mutex::new(shut), yes), Arc::new(Mutex::new(vec![])));
+        if visible {
+            engine.opened();
+        }
+        let window = std::thread::spawn({
+            let (engine, told) = (Arc::downgrade(&engine), told.clone());
+            move || {
+                while let Ok(event) = rx.recv_blocking() {
+                    match event {
+                        Event::Hide => {
+                            told.lock().unwrap().push("hide");
+                            engine.upgrade().unwrap().closed();
+                        }
+                        Event::Reveal(shown) => {
+                            told.lock().unwrap().push("reveal");
+                            shown.send(7).unwrap();
+                        }
+                        Event::Quit => return,
+                        _ => {}
+                    }
+                }
+            }
+        });
+        let (result, press) = engine.with_keyring(&secrets, "codes", 3, || {
+            assert!(!engine.visible() || !shut);
+            assert_eq!(heard.load(Ordering::SeqCst), visible && shut, "everybody has heard it before the keyring asks");
+            told.lock().unwrap().push("ask");
+            crate::Secrets::get(&secrets, "codes", "mail")
+        });
+        engine.send(Event::Quit);
+        window.join().unwrap();
+        assert_eq!((press, told.lock().unwrap().join(" ").as_str()), want);
+        assert_eq!(result.is_ok(), yes);
+    }
+}

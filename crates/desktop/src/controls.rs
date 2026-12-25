@@ -1,10 +1,17 @@
 //! The commands that control the desktop, in groups. One provider for all: each provider costs a thread.
+use launcher_core::config::Config;
 use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, Output, Provider, Query};
 use serde_json::Value;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 pub trait Group: Send + Sync + 'static {
     fn start(&self, _engine: &Weak<Engine>) {}
+    /// See `Provider::configure`.
+    fn configure(&self, _config: &Arc<Config>) {}
+    /// See `Provider::private`.
+    fn private(&self, _command: &str) -> bool {
+        false
+    }
     /// See `Provider::keeps`.
     fn keeps(&self, _line: &str) -> bool {
         true
@@ -76,6 +83,12 @@ impl Provider for Controls {
     }
     fn start(&self, engine: Weak<Engine>) {
         self.0.iter().for_each(|g| g.start(&engine));
+    }
+    fn configure(&self, config: &Arc<Config>) {
+        self.0.iter().for_each(|g| g.configure(config));
+    }
+    fn private(&self, command: &str) -> bool {
+        self.0.iter().any(|g| g.private(command))
     }
     fn keeps(&self, line: &str) -> bool {
         self.0.iter().all(|g| g.keeps(line))

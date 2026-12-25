@@ -4,8 +4,10 @@
 //! `submit` and `activate` ask the providers first, and `end` waits for the commands that still run.
 //!
 //! What happens to a typed line, from `submit` to its last command, is in `engine/lines.rs`.
+mod aside;
 mod lines;
 
+use crate::config::ALWAYS_ON;
 use crate::entry::{Block, Entry, EntryId, Line, Source, State};
 use crate::page::{Card, Page, PageEvent};
 use crate::provider::{Activation, After, CommandInfo, Output, Provider, Query};
@@ -78,10 +80,21 @@ pub struct Status {
     pub action: Option<Action>,
 }
 
+/// Where the user has changed a setting.
+#[derive(Clone, Copy)]
+pub enum By<'a> {
+    /// With a command, and this is what it writes to.
+    Command(&'a Output),
+    /// On a page of the launcher, never on one of a plugin: nobody checks this.
+    Page,
+}
+
 pub struct Engine {
     providers: Vec<Arc<dyn Provider>>,
     commands: Mutex<CommandTable>,
     visible: AtomicBool,
+    /// How many providers are still busy with `closed`.
+    closing: Arc<AtomicUsize>,
     boxes: Vec<Arc<Mailbox>>,
     latest: Arc<AtomicU64>,
     shared: Arc<Shared>,
@@ -92,12 +105,14 @@ pub struct Engine {
     page_events: Vec<Arc<Mutex<PageEvents>>>,
     turn: Mutex<Turn>,
     on_reload: Mutex<Option<Arc<Reload>>>,
+    on_setting: Mutex<Option<Arc<Setting>>>,
     at_end: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     status: Mutex<Vec<Status>>,
     values: Mutex<BTreeMap<String, f32>>,
 }
 
 type Reload = dyn Fn() -> Result<(), String> + Send + Sync;
+type Setting = dyn Fn(&str, serde_json::Value) -> Result<(), String> + Send + Sync;
 
 /// All commands, and who runs them. (`crate::Commands` is a provider: the launcher's own ones.)
 #[derive(Default)]
@@ -211,6 +226,7 @@ impl Engine {
         let engine = Arc::new(Engine {
             commands: Mutex::default(),
             visible: AtomicBool::new(false),
+            closing: Arc::default(),
             boxes,
             latest: Arc::default(),
             shared,
@@ -220,6 +236,7 @@ impl Engine {
             page_events: providers.iter().map(|_| Arc::default()).collect(),
             turn: Mutex::default(),
             on_reload: Mutex::default(),
+            on_setting: Mutex::default(),
             at_end: Mutex::default(),
             status: Mutex::default(),
             values: Mutex::default(),
@@ -248,9 +265,12 @@ impl Engine {
     pub fn refresh_commands(&self) {
         let _one = self.refreshing.lock().unwrap();
         let mut commands = CommandTable::default();
+        // By name, whoever has it: no plugin can take the name of a command that was switched off.
+        let config = self.config();
+        let off = |name: &str| !ALWAYS_ON.contains(&name) && config.commands_off.iter().any(|n| n == name);
         for (i, p) in self.providers.iter().enumerate() {
             for c in guard(|| Ok(p.commands())).unwrap_or_default() {
-                if !commands.by_name.contains_key(&c.name) {
+                if !commands.by_name.contains_key(&c.name) && !off(&c.name) {
                     commands.by_name.insert(c.name.clone(), i);
                     commands.all.push(c);
                 }
@@ -448,14 +468,32 @@ impl Engine {
     pub fn set_config(&self, config: crate::config::Config) {
         let _one = self.configuring.lock().unwrap();
         let config = Arc::new(config);
-        *self.shared.config.lock().unwrap() = config.clone();
+        let old = std::mem::replace(&mut *self.shared.config.lock().unwrap(), config.clone());
         self.providers.iter().for_each(|p| configure(&**p, &config));
+        if (&old.commands_off, &old.searches) != (&config.commands_off, &config.searches) {
+            self.refresh_commands();
+        }
         self.shared.send(Event::Config(config));
     }
     /// Read the settings again. The text says what is wrong with them; everything else applies.
     pub fn reload(&self) -> Result<(), String> {
         let reload = self.on_reload.lock().unwrap().clone().ok_or("there are no settings to read")?;
         reload()
+    }
+    /// Change a setting as `config` does. `key` as in config.toml: "clipboard", "backup.folder". `value` is what the file would have: true, 5, "text",
+    /// ["a", "b"]. `Value::Null` takes the change back. It is saved and applied when this returns, and the error is a sentence for the user. Never call it
+    /// in `configure`.
+    ///
+    /// Only the user changes settings: it is refused when a plugin or a timer runs the line. The plugin host never calls this for a plugin.
+    pub fn set_setting(&self, key: &str, value: impl Into<serde_json::Value>, by: By) -> Result<(), String> {
+        if let By::Command(out) = by {
+            only_the_user(out)?;
+        }
+        let set = self.on_setting.lock().unwrap().clone().ok_or("there are no settings to change")?;
+        set(key, value.into())
+    }
+    pub(crate) fn on_setting(&self, action: impl Fn(&str, serde_json::Value) -> Result<(), String> + Send + Sync + 'static) {
+        *self.on_setting.lock().unwrap() = Some(Arc::new(action));
     }
     pub fn on_reload(&self, action: impl Fn() -> Result<(), String> + Send + Sync + 'static) {
         *self.on_reload.lock().unwrap() = Some(Arc::new(action));
@@ -602,11 +640,17 @@ impl Engine {
     }
     /// The window has hidden itself.
     pub fn closed(&self) {
-        self.visible.store(false, Ordering::Relaxed);
+        // One more until all have been started, and before it counts as hidden: whoever sees that it is hidden sees that they are busy, too.
+        let _all = Busy::one(&self.closing);
+        self.visible.store(false, Ordering::SeqCst);
         self.typed(); // Whoever opens it again may want something else.
         for p in &self.providers {
-            let p = p.clone();
-            if let Err(e) = thread(move || p.closed()) {
+            let (p, busy) = (p.clone(), Busy::one(&self.closing));
+            let closed = move || {
+                p.closed();
+                drop(busy);
+            };
+            if let Err(e) = thread(closed) {
                 crate::complain(e);
             }
         }
@@ -645,7 +689,29 @@ impl Engine {
     }
 }
 
+/// For commands that change settings.
+pub(crate) fn only_the_user(out: &Output) -> Result<(), String> {
+    match out.source() {
+        Source::User if &*out.1 != crate::PLUGINS => Ok(()),
+        _ => Err("only you can change settings, not a plugin or a timer".into()),
+    }
+}
+
 /// `std::thread::spawn` panics when the system has no room for another thread, and that would take the window with it.
+/// Counts as one while it lives, also when the thread it belongs to panics or never starts.
+struct Busy(Arc<AtomicUsize>);
+impl Busy {
+    fn one(count: &Arc<AtomicUsize>) -> Busy {
+        count.fetch_add(1, Ordering::SeqCst);
+        Busy(count.clone())
+    }
+}
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn thread(work: impl FnOnce() + Send + 'static) -> Result<(), String> {
     let started = std::thread::Builder::new().spawn(work);
     started.map(drop).map_err(|e| format!("there is no room for another thread: {e}"))
