@@ -72,6 +72,9 @@ impl Hub {
     }
 }
 
+/// Name, how it runs here, and its files with their text.
+type Shown<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+
 /// The list that all launchers of this process see. One test at a time.
 struct Lists(#[allow(dead_code)] MutexGuard<'static, ()>);
 
@@ -81,8 +84,8 @@ impl Lists {
         Lists(ONE.lock().unwrap_or_else(|e| e.into_inner()))
     }
     /// A list as `tools/catalogue` makes it from these files, which the server has from now on. `n`: which commit.
-    fn show(&self, hub: &Hub, n: usize, plugins: &[(&str, &str, &[(&str, &str)])]) {
-        let entry = |(name, here, files): &(&str, &str, &[(&str, &str)])| {
+    fn show(&self, hub: &Hub, n: usize, plugins: &[Shown]) {
+        let entry = |(name, here, files): &Shown| {
             for (path, text) in *files {
                 let at = format!("/ann/things/{}/scripts/{name}/{path}", COMMITS[n]);
                 hub.files.lock().unwrap().insert(at, text.as_bytes().to_vec());
