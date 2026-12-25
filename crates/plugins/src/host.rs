@@ -46,7 +46,7 @@ pub struct Plugin {
 enum Page {
     /// Leads to the worker that shows it.
     Plugin(String, Sender<Message>),
-    Question(Question),
+    Question(Box<Question>),
     Own(Handler),
 }
 
@@ -766,7 +766,7 @@ impl Host {
         (self.add_page(Page::Plugin(plugin.into(), tx)), rx)
     }
     pub fn ask(&self, question: Question) -> u64 {
-        self.add_page(Page::Question(question))
+        self.add_page(Page::Question(Box::new(question)))
     }
     /// A page of the launcher itself that is about plugins. It is forgotten when the user closes it, or by `page::close`.
     pub fn own_page(&self, handler: Handler) -> u64 {

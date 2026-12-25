@@ -408,7 +408,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                 format!("“{}” isn't one host. Write “api.example.org”, or “*” if the user names it", k.host),
             ));
         }
-        if !(hosts.iter().any(|h| *h == k.host) || k.host != "*" && covers(hosts, &k.host)) {
+        if !(hosts.contains(&k.host) || k.host != "*" && covers(hosts, &k.host)) {
             return Err(r.inside(at, &k.host, format!("“{}” isn't among the hosts of [permissions.internet]", k.host)));
         }
         permissions.secrets.push(k);
