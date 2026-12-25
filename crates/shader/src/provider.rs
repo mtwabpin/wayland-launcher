@@ -1,5 +1,6 @@
 //! The commands `wallpaper` and `shader`, wallpapers among the search results, and everything the wallpaper process has to be told.
 //! What happens on the open page is in `provider/events.rs`.
+mod backup;
 mod events;
 
 use crate::{
@@ -198,6 +199,19 @@ impl Provider for Shaders {
 
     fn page_event(&self, _page: u64, event: PageEvent, _: &Activation) {
         self.shared.page_event(event);
+    }
+
+    fn save(&self, folder: &Path) -> Result<Option<String>, String> {
+        self.shared.save_in(folder)
+    }
+    fn look(&self, folder: &Path) -> Result<Vec<launcher_core::Found>, String> {
+        self.shared.look_in(folder)
+    }
+    fn restore(&self, folder: &Path) -> Result<Option<String>, String> {
+        self.shared.restore_from(folder, None)
+    }
+    fn restore_only(&self, folder: &Path, wanted: &[String]) -> Result<Option<String>, String> {
+        self.shared.restore_from(folder, Some(wanted))
     }
 }
 

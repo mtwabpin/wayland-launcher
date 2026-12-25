@@ -17,6 +17,8 @@ pub struct Before {
     aliases: Vec<(String, Option<String>)>,
     /// From a slider or something like it on the page, which may still move.
     moving: bool,
+    /// Not a change of the user's, but the place where a backup came back. “undo” doesn't go over it.
+    restored: bool,
 }
 
 /// `searches.gh`: “gh”.
@@ -110,7 +112,7 @@ impl Own {
     fn change(&self, engine: &Engine, new: Vec<(String, Option<Chosen>)>, moving: bool) -> Result<(), String> {
         let before = self.settings.choose_settings(new.clone())?;
         if before.iter().any(|b| !new.contains(b)) {
-            self.remember(Before { settings: before, aliases: vec![], moving });
+            self.remember(Before { settings: before, moving, ..Before::default() });
         }
         self.apply(engine, false);
         Ok(())
@@ -144,8 +146,11 @@ impl Own {
         if new.moving && names(&new).iter().all(moves) && all.last().is_some_and(|last| last.moving && names(last) == names(&new)) {
             return;
         }
-        if all.len() == STEPS {
-            all.remove(0);
+        if all.len() >= STEPS {
+            let oldest = all.iter().position(|b| !b.restored);
+            if let Some(i) = oldest {
+                all.remove(i);
+            }
         }
         all.push(new);
     }
@@ -155,11 +160,19 @@ impl Own {
         lock(&self.before).iter_mut().for_each(|b| b.moving = false);
     }
 
+    /// A backup came back. What was changed before it has nothing to do with what is here now.
+    pub fn restored(&self) {
+        *lock(&self.before) = vec![Before { restored: true, ..Before::default() }];
+    }
+
     pub fn undo(&self, engine: &Engine, out: &Output) -> Result<(), String> {
         only_the_user(out)?;
         let before = {
             let mut all = lock(&self.before);
             let last = all.last().ok_or("no setting and no alias was changed here since the launcher started")?.clone();
+            if last.restored {
+                return Err("the last change was a backup that was restored. “backup undo” takes it back".into());
+            }
             if !last.settings.is_empty() {
                 self.settings.choose_settings(last.settings.clone())?;
             }
