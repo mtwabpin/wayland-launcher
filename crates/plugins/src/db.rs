@@ -21,6 +21,8 @@ pub const DATES: usize = 4000;
 pub const DATES_SIZE: usize = 4 << 20;
 /// Runs that a plugin has planned, and the seconds between two of them.
 pub const PLANS: usize = 50;
+/// The words of a command that a date can start.
+pub const WORDS: usize = 100;
 pub const APART: i64 = 60;
 /// So long a planned run belongs to the launcher that has started it. After that it was killed, and somebody starts it again.
 const LEASE: i64 = 300;
@@ -64,6 +66,7 @@ pub struct Date {
     pub note: String,
     pub todo: bool,
     /// The command of the plugin that Enter starts. Empty: nothing.
+    #[serde(deserialize_with = "crate::saved::few::<_, _, WORDS>")]
     pub run: Vec<String>,
 }
 

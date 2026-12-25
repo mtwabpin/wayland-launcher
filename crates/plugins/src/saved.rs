@@ -18,18 +18,20 @@ use crate::outside;
 use launcher_core::entry::clean;
 use launcher_core::{Found, saved};
 use rusqlite::params;
-use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 const CODE: &str = "code";
 const DATA: &str = "data.json";
 const BASE: &str = "data.sqlite";
 
-/// Plugins, and settings and entries of one.
+/// Plugins, and settings and entries of one. No plugin can have more of them.
 const PLUGINS: usize = 300;
+const SETTINGS: usize = 10_000;
 const ENTRIES: usize = 100_000;
 /// The code of one plugin.
 const FILES: usize = 1000;
@@ -43,17 +45,22 @@ fn text(e: rusqlite::Error) -> String {
     format!("the plugin database: {e}")
 }
 
-/// What the launcher knows about a plugin besides its code.
+/// What the launcher knows about a plugin besides its code. The file with it can be from anybody, and read as JSON it could take a hundred times as
+/// much memory. So values stay the texts that they are, and what is longer than the launcher itself writes it isn't read to its end.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Data {
     /// It comes with the launcher, so its code isn't here.
     shipped: bool,
-    settings: BTreeMap<String, Value>,
-    /// Each value as the text of its JSON. Read, a short one can take a hundred times as much memory.
+    /// Each value as the text of its JSON, here and in the store.
+    #[serde(deserialize_with = "few::<_, _, SETTINGS>")]
+    settings: BTreeMap<String, String>,
+    #[serde(deserialize_with = "few::<_, _, ENTRIES>")]
     store: BTreeMap<String, String>,
     /// For `agenda`, by their ids.
+    #[serde(deserialize_with = "few::<_, _, DATES>")]
     dates: Vec<Date>,
+    #[serde(deserialize_with = "few::<_, _, PLANS>")]
     planned: Vec<Planned>,
 }
 
@@ -93,7 +100,7 @@ impl Data {
             }
             false
         };
-        self.settings.retain(|name, value| stays(name, has_key(&*value)));
+        self.settings.retain(|name, value| stays(name, has_key(&mut serde_json::Deserializer::from_str(value))));
         self.store.retain(|name, value| stays(name, has_key(&mut serde_json::Deserializer::from_str(value))));
         self.planned.retain(|p| {
             let key = saved::has_key(&p.name) || has_key(&mut serde_json::Deserializer::from_str(&p.data));
@@ -103,6 +110,49 @@ impl Data {
             !key
         });
         out
+    }
+}
+
+/// Reads a list, or texts by their names, but not more than `MOST`.
+pub fn few<'de, D: Deserializer<'de>, T, const MOST: usize>(json: D) -> Result<T, D::Error>
+where
+    Few<T, MOST>: Visitor<'de, Value = T>,
+{
+    json.deserialize_any(Few(PhantomData))
+}
+
+pub struct Few<T, const MOST: usize>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>, const MOST: usize> Visitor<'de> for Few<Vec<T>, MOST> {
+    type Value = Vec<T>;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "a list of {MOST} at most")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut all: A) -> Result<Vec<T>, A::Error> {
+        let mut out = vec![];
+        while let Some(one) = all.next_element()? {
+            if out.len() == MOST {
+                return Err(serde::de::Error::invalid_length(MOST + 1, &self));
+            }
+            out.push(one);
+        }
+        Ok(out)
+    }
+}
+impl<'de, const MOST: usize> Visitor<'de> for Few<BTreeMap<String, String>, MOST> {
+    type Value = BTreeMap<String, String>;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{MOST} texts with names at most")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut all: A) -> Result<BTreeMap<String, String>, A::Error> {
+        let mut out = BTreeMap::new();
+        while let Some((name, text)) = all.next_entry()? {
+            if out.len() == MOST {
+                return Err(serde::de::Error::invalid_length(MOST + 1, &self));
+            }
+            out.insert(name, text);
+        }
+        Ok(out)
     }
 }
 
@@ -162,7 +212,7 @@ impl<'de> Visitor<'de> for Walk {
 }
 
 /// Everything about one plugin.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Default)]
 struct Whole {
     data: Data,
     code: BTreeMap<String, Vec<u8>>,
@@ -239,7 +289,7 @@ fn data(db: &Step, id: &str, here: &Here) -> Result<(Data, Result<Vec<u8>, Strin
     let rows = q.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(text)?;
     for row in rows {
         let (name, value) = row.map_err(text)?;
-        if let Ok(value) = serde_json::from_str(&value) {
+        if serde_json::from_str::<IgnoredAny>(&value).is_ok() {
             data.settings.insert(name, value);
         }
     }
@@ -337,19 +387,14 @@ fn write_code(folder: &Path, code: &BTreeMap<String, Vec<u8>>) -> Result<(), Str
 
 // ---------- restoring ----------
 
-/// A plugin that can come back.
+/// A plugin that can come back. Only what is needed to say so: all of them together can be larger than the memory.
 struct Coming {
     id: String,
-    whole: Whole,
     manifest: Manifest,
     /// Where it will be, and whether its code comes too.
     place: PathBuf,
     installs: bool,
-    here: bool,
-    /// Settings and entries that don't fit.
-    lost: usize,
-    /// What looks like a secret and is only here. It goes, because the new code and data may be somebody else's.
-    keys: Vec<String>,
+    found: Found,
 }
 
 /// The names of the plugins in this folder.
@@ -360,31 +405,66 @@ fn names(folder: &Path) -> Result<Vec<String>, String> {
     if all.len() > PLUGINS { Err(format!("there are more than {PLUGINS} plugins")) } else { Ok(all) }
 }
 
-fn read(folder: &Path) -> Result<Whole, String> {
+fn read_data(folder: &Path) -> Result<Data, String> {
     let limit = ((STORE_LIMIT + DATES_SIZE) * 8) as u64; // Every sign in a text can become several.
-    let data = saved::read(&folder.join(DATA), limit)?;
-    let data: Data = serde_json::from_slice(&data).map_err(|e| format!("{DATA} can't be read: {}", clean(&e.to_string())))?;
-    if data.count() > ENTRIES {
-        return Err("it has stored more than any plugin can".into());
+    let json = saved::read(&folder.join(DATA), limit)?;
+    serde_json::from_slice(&json).map_err(|e| format!("{DATA} can't be read: {}", saved::short(&e)))
+}
+
+/// Its database, or nothing.
+fn read_base(folder: &Path) -> Result<Vec<u8>, String> {
+    let file = folder.join(BASE);
+    let base = if file.symlink_metadata().is_ok() { saved::read(&file, (PAGES * PAGE) as u64)? } else { vec![] };
+    if base.len() % PAGE == 0 { Ok(base) } else { Err(format!("{BASE} isn't whole")) }
+}
+
+/// The files of its code, or none.
+fn read_code(folder: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    match folder.join(CODE).symlink_metadata() {
+        Err(_) => Ok(BTreeMap::new()),
+        Ok(m) if m.is_dir() => code(&folder.join(CODE)),
+        Ok(_) => Err("its code isn't a folder".into()),
     }
-    let there = |name: &str| folder.join(name).symlink_metadata().ok();
-    let base = if there(BASE).is_some() { saved::read(&folder.join(BASE), (PAGES * PAGE) as u64)? } else { vec![] };
-    if base.len() % PAGE != 0 {
-        return Err(format!("{BASE} isn't whole"));
-    }
-    let code = match there(CODE) {
-        None => BTreeMap::new(),
-        Some(m) if m.is_dir() => code(&folder.join(CODE))?,
-        Some(_) => return Err("its code isn't a folder".into()),
-    };
-    Ok(Whole { data, code, base })
 }
 
 /// Would the user be able to choose this value?
-fn fits(setting: &Setting, value: &Value) -> bool {
-    let same = std::mem::discriminant(&setting.default) == std::mem::discriminant(value);
+fn fits(setting: &Setting, value: &str) -> bool {
+    // Room for 10,000 letters, however they are written.
+    let Some(value) = Some(value).filter(|v| v.len() <= 60_002).and_then(|v| serde_json::from_str::<Value>(v).ok()) else { return false };
+    let same = std::mem::discriminant(&setting.default) == std::mem::discriminant(&value);
     let text = value.as_str().unwrap_or_default();
     same && text.len() <= 10_000 && (setting.choices.is_empty() || setting.choices.iter().any(|c| c == text))
+}
+
+/// Leave only what this plugin could have here.
+fn fit(data: &mut Data, manifest: &Manifest) {
+    // Ours has no secrets. A stranger could give a plugin their own account to send everything to.
+    data.without_secrets();
+    data.settings.retain(|name, value| manifest.settings.iter().any(|s| s.name == *name && fits(s, value)));
+    let mut room = STORE_LIMIT;
+    data.store.retain(|key, value| {
+        let size = key.len() + value.len() + 64;
+        // Only read to see that it is JSON. The plugin's side has its own limits for what comes of it.
+        let fine = size <= room && serde_json::from_str::<IgnoredAny>(value).is_ok();
+        room -= if fine { size } else { 0 };
+        fine
+    });
+    let mut dates = BTreeMap::new();
+    let mut room = DATES_SIZE;
+    for date in std::mem::take(&mut data.dates).into_iter().filter_map(|d| outside::checked(d).ok()) {
+        let size = serde_json::to_string(&date).map_or(usize::MAX, |text| text.len());
+        if size <= room {
+            room -= size;
+            dates.insert(date.id.clone(), date);
+        }
+    }
+    data.dates = dates.into_values().collect();
+    let mut names = BTreeSet::new();
+    data.planned.iter_mut().for_each(|p| p.at = p.at.max(0));
+    data.planned.retain(|p| {
+        let fine = later::check(p.at as f64, Some(&p.name), &p.data).is_ok() && serde_json::from_str::<IgnoredAny>(&p.data).is_ok();
+        fine && names.insert(p.name.clone())
+    });
 }
 
 /// None: everything here is the same.
@@ -392,13 +472,14 @@ fn coming(host: &Host, folder: &Path, id: &str, here: Option<&Here>) -> Result<O
     if !manifest::is_word(id) || id.len() > 100 {
         return Err("no plugin can have this name".into());
     }
-    let mut whole = read(&folder.join(id))?;
-    let before = whole.data.count();
-    whole.data.without_secrets(); // Ours has none. A stranger could give a plugin their own account to send everything to.
+    let from = folder.join(id);
+    let (mut new, base, new_code) = (read_data(&from)?, read_base(&from)?, read_code(&from)?);
+    let before = new.count();
+    new.without_secrets();
     // Those of Kolahal have no plugin.toml, and there the name of the folder counts.
     let named = |folder: &Path, name: &str| kolahal::manifest(&Held::open(folder)?, name);
     let parse = |folder: &Path| named(folder, &folder.file_name().unwrap_or_default().to_string_lossy());
-    let (mut manifest, place, installs) = if whole.data.shipped {
+    let (mut manifest, place, installs) = if new.shipped {
         let folder = host.official(id).ok_or("it doesn't come with this launcher")?;
         if here.is_some_and(|h| h.folder != folder) {
             return Err("another plugin has its name here".into());
@@ -407,16 +488,16 @@ fn coming(host: &Host, folder: &Path, id: &str, here: Option<&Here>) -> Result<O
     } else if let Some(h) = here.filter(|h| !h.place.as_os_str().is_empty()) {
         // Somebody works on it there, or it comes with this launcher now.
         (parse(&h.folder)?, h.place.clone(), false)
-    } else if whole.code.is_empty() {
+    } else if new_code.is_empty() {
         let h = here.ok_or("its code isn't in the backup")?;
         (parse(&h.folder)?, PathBuf::new(), false)
     } else {
         if let Some(why) = host.reserved(id).or_else(|| host.reached(&host.folder.join(id))) {
             return Err(why);
         }
-        (named(&folder.join(id).join(CODE), id)?, PathBuf::new(), true)
+        (named(&from.join(CODE), id)?, PathBuf::new(), true)
     };
-    if !whole.data.shipped && host.borrowed(&manifest.name) {
+    if !new.shipped && host.borrowed(&manifest.name) {
         manifest.name = manifest.id.clone(); // As the host does it.
     }
     if manifest.id != id {
@@ -424,43 +505,18 @@ fn coming(host: &Host, folder: &Path, id: &str, here: Option<&Here>) -> Result<O
     }
     let mut keys = vec![];
     if let Some(h) = here {
-        let (mut data, base) = host.db.step(false, |db| data(db, id, h))?;
+        let (mut data, old_base) = host.db.step(false, |db| data(db, id, h))?;
         let left = data.without_secrets();
         keys = [left.named, left.addresses].concat();
-        let same = !installs || code(&h.folder).is_ok_and(|code| code == whole.code);
+        let same = !installs || code(&h.folder).is_ok_and(|code| code == new_code);
         // One that is damaged here differs from any other, and a good one may take its place.
-        if same && data == whole.data && base.is_ok_and(|base| base == whole.base) {
+        if same && data == new && old_base.is_ok_and(|old| old == base) {
             return Ok(None);
         }
     }
-    whole.data.settings.retain(|name, value| manifest.settings.iter().any(|s| s.name == *name && fits(s, value)));
-    let mut room = STORE_LIMIT;
-    whole.data.store.retain(|key, value| {
-        let size = key.len() + value.len() + 64;
-        // Only read to see that it is JSON. The plugin's side has its own limits for what comes of it.
-        let fine = size <= room && serde_json::from_str::<serde::de::IgnoredAny>(value).is_ok();
-        room -= if fine { size } else { 0 };
-        fine
-    });
-    let mut dates = BTreeMap::new();
-    let mut room = DATES_SIZE;
-    for date in std::mem::take(&mut whole.data.dates).into_iter().filter_map(|d| outside::checked(d).ok()) {
-        let size = serde_json::to_string(&date).map_or(usize::MAX, |text| text.len());
-        if size <= room && dates.len() < DATES {
-            room -= size;
-            dates.insert(date.id.clone(), date);
-        }
-    }
-    whole.data.dates = dates.into_values().collect();
-    let mut names = BTreeSet::new();
-    whole.data.planned.iter_mut().for_each(|p| p.at = p.at.max(0));
-    whole.data.planned.retain(|p| {
-        let fine =
-            later::check(p.at as f64, Some(&p.name), &p.data).is_ok() && serde_json::from_str::<serde::de::IgnoredAny>(&p.data).is_ok();
-        fine && names.len() < PLANS && names.insert(p.name.clone())
-    });
-    let lost = before - whole.data.count();
-    Ok(Some(Coming { id: id.into(), whole, manifest, place, installs, here: here.is_some(), lost, keys }))
+    fit(&mut new, &manifest);
+    let found = found(id, &manifest, (installs, here.is_some()), &new, base.len(), before - new.count(), &keys);
+    Ok(Some(Coming { id: id.into(), manifest, place, installs, found }))
 }
 
 type Plan = (Vec<Coming>, Vec<String>);
@@ -480,7 +536,7 @@ fn plan(host: &Host, folder: &Path, wanted: Option<&[String]>) -> Result<Plan, S
 
 pub fn look(host: &Host, folder: &Path) -> Result<Vec<Found>, String> {
     let (good, bad) = plan(host, folder, None)?;
-    let mut out: Vec<Found> = good.iter().map(found).collect();
+    let mut out: Vec<Found> = good.into_iter().map(|c| c.found).collect();
     match (out.first_mut(), bad.is_empty()) {
         (None, true) => return Err(saved::SAME.into()),
         (None, false) => return Err(bad.join(". ")),
@@ -490,9 +546,10 @@ pub fn look(host: &Host, folder: &Path) -> Result<Vec<Found>, String> {
     Ok(out)
 }
 
-fn found(c: &Coming) -> Found {
-    let (m, data) = (&c.manifest, &c.whole.data);
-    let mut text = vec![match (c.installs, c.here) {
+/// `lost`: settings and entries that don't fit. `keys`: what looks like a secret and is only here. It goes, because the new code and data may be
+/// somebody else's.
+fn found(id: &str, m: &Manifest, (installs, here): (bool, bool), data: &Data, base: usize, lost: usize, keys: &[String]) -> Found {
+    let mut text = vec![match (installs, here) {
         (true, true) => format!("Version {}, in place of the one here", clean(&m.version)),
         (true, false) => format!("Version {}, which isn't here yet", clean(&m.version)),
         (false, true) => "Only what it stored, in place of what it has here".into(),
@@ -509,22 +566,22 @@ fn found(c: &Coming) -> Found {
     if !data.planned.is_empty() {
         text.push(saved::amount(data.planned.len(), "planned run", "planned runs"));
     }
-    if !c.whole.base.is_empty() {
-        text.push(format!("a database of {} KB", c.whole.base.len() / 1024));
+    if base > 0 {
+        text.push(format!("a database of {} KB", base / 1024));
     }
-    if c.lost > 0 {
-        text.push(format!("{} that don't fit stay out", c.lost));
+    if lost > 0 {
+        text.push(format!("{lost} that don't fit stay out"));
     }
     let wants: Vec<&str> = m.permissions.wants().iter().map(|w| w.title).collect();
     if !wants.is_empty() {
         text.push(format!("it will ask for: {}", wants.join(", ")));
     }
-    let warn = match c.keys.as_slice() {
+    let warn = match keys {
         [] => String::new(),
         // Not even “backup undo” has them.
         keys => format!("What looks like a key goes from here, and no backup has it: {}", some(keys)),
     };
-    Found { id: c.id.clone(), title: format!("Plugin: {}", clean(&m.name)), text: text.join(", "), warn }
+    Found { id: id.into(), title: format!("Plugin: {}", clean(&m.name)), text: text.join(", "), warn }
 }
 
 pub fn restore(host: &Host, folder: &Path, wanted: Option<&[String]>) -> Result<Option<String>, String> {
@@ -534,13 +591,13 @@ pub fn restore(host: &Host, folder: &Path, wanted: Option<&[String]>) -> Result<
     }
     let mut swap = saved::Swap::default();
     for c in good.iter().filter(|c| c.installs) {
-        write_code(&swap.folder(host.folder.join(&c.id), &host.folder)?, &c.whole.code)?;
+        write_code(&swap.folder(host.folder.join(&c.id), &host.folder)?, &read_code(&folder.join(&c.id))?)?;
     }
     let ids: Vec<String> = good.iter().map(|c| c.id.clone()).collect();
     host.exchange(&ids, || {
         let mut swapped = None;
         let done = host.db.step(true, |db| {
-            good.iter().try_for_each(|c| put(db, c))?;
+            good.iter().try_for_each(|c| put(db, c, &folder.join(&c.id)))?;
             swapped = Some(swap.now()?); // Last, since after it only the end of the step can fail.
             Ok(())
         });
@@ -559,15 +616,16 @@ pub fn restore(host: &Host, folder: &Path, wanted: Option<&[String]>) -> Result<
 }
 
 /// Everything about the plugin is exchanged, and nobody has agreed to anything.
-fn put(db: &Step, c: &Coming) -> Result<(), String> {
-    let (id, data) = (&c.id, &c.whole.data);
+fn put(db: &Step, c: &Coming, from: &Path) -> Result<(), String> {
+    let (id, mut data, new_base) = (&c.id, read_data(from)?, read_base(from)?);
+    fit(&mut data, &c.manifest);
     let last = "SELECT coalesce(max(version), 0) FROM base WHERE plugin = ?1";
     let last: i64 = db.0.query_row(last, [id], |r| r.get(0)).map_err(text)?;
     for table in ["setting", "store", "main.cache", "brief.cache", "timer", "base", "page", "agenda", "later"] {
         db.0.execute(&format!("DELETE FROM {table} WHERE plugin = ?1"), [id]).map_err(text)?;
     }
     for (name, value) in &data.settings {
-        db.0.execute("INSERT INTO setting VALUES (?1, ?2, ?3)", params![id, name, value.to_string()]).map_err(text)?;
+        db.0.execute("INSERT INTO setting VALUES (?1, ?2, ?3)", params![id, name, value]).map_err(text)?;
     }
     for (key, value) in &data.store {
         db.set(id, key, value)?;
@@ -576,15 +634,15 @@ fn put(db: &Step, c: &Coming) -> Result<(), String> {
     for p in &data.planned {
         db.plan(id, Some(p.name.clone()), p.at, &p.data)?;
     }
-    if !c.whole.base.is_empty() {
+    if !new_base.is_empty() {
         // Higher than all before, also than what a worker in another session still has.
         let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_micros() as i64;
         let version = now.max(last.saturating_add(1));
         let mut q = db.0.prepare("INSERT INTO page (plugin, n, version, data) VALUES (?1, ?2, ?3, ?4)").map_err(text)?;
-        for (i, page) in c.whole.base.chunks_exact(PAGE).enumerate() {
+        for (i, page) in new_base.chunks_exact(PAGE).enumerate() {
             q.execute(params![id, i as i64 + 1, version, page]).map_err(text)?;
         }
-        let count = (c.whole.base.len() / PAGE) as i64;
+        let count = (new_base.len() / PAGE) as i64;
         db.0.execute("INSERT INTO base (plugin, version, pages) VALUES (?1, ?2, ?3)", params![id, version, count]).map_err(text)?;
     }
     if data.shipped {
@@ -809,9 +867,9 @@ mod tests {
             with("day", json!("2026-02-31")),
             with("at", json!("25:00")),
             with("run", json!(["x".repeat(2000)])),
-            with("run", json!(vec![""; 5000])),
+            with("run", json!(vec!["x".repeat(20); 90])),
         ];
-        all.extend((0..5000).map(|i| good(&format!("n{i}"))));
+        all.extend((all.len()..DATES).map(|i| good(&format!("n{i}"))));
         let run = |name: &str, at: i64, data: &str| json!({ "name": name, "at": at, "data": data });
         let mut runs = vec![
             run("fine", now, "{}"),
@@ -823,20 +881,23 @@ mod tests {
             run("broken", now, "{"),
             run("past", i64::MIN, "1"),
         ];
-        runs.extend((0..100).map(|i| run(&format!("n{i}"), now, "1")));
+        runs.extend((runs.len()..PLANS).map(|i| run(&format!("n{i}"), now, "1")));
         w.put("tea/data.json", json!({ "dates": all, "planned": runs }).to_string());
-        assert!(look(&host, &w.at("backup")).unwrap()[0].text.contains("4000 dates, 50 planned runs"));
+        assert!(look(&host, &w.at("backup")).unwrap()[0].text.contains("3992 dates, 44 planned runs, 14 that don't fit"));
         restore(&host, &w.at("backup"), None).unwrap();
         let (dates, planned) = (dates(&host, "tea"), planned(&host, "tea"));
-        assert_eq!((dates.len(), planned.len()), (DATES, PLANS));
+        assert_eq!((dates.len(), planned.len()), (DATES - 8, PLANS - 6));
         assert!(dates.contains(&"fine Tea".into()) && !dates.iter().any(|d| d.starts_with("bad")), "{:?}", &dates[..9]);
         assert!(planned.iter().all(|p| ["fine", "past"].contains(&p.0.as_str()) || p.0.starts_with('n')), "{planned:?}");
         assert!(asks(&host, "tea"), "nothing of it runs before the user agrees");
         assert!(planned.iter().all(|p| p.1 >= 0));
-        let many = format!("{{\"dates\":[{}]}}", vec![good("x").to_string(); ENTRIES + 1].join(","));
-        for bad in ["{\"dates\":3}", "{\"planned\":[{}]}", &many] {
+        // More than a plugin can have isn't from a launcher.
+        let many = |what: &str, one: Value, n: usize| format!("{{\"{what}\":[{}]}}", vec![one.to_string(); n].join(","));
+        let words = with("run", json!(vec![""; crate::db::WORDS + 1]));
+        let (dates, runs) = (many("dates", good("x"), DATES + 1), many("planned", run("x", now, "1"), PLANS + 1));
+        for bad in ["{\"dates\":3}", "{\"planned\":[{}]}", &dates, &runs, &many("dates", words, 1)] {
             w.put("tea/data.json", bad);
-            assert!(look(&host, &w.at("backup")).is_err());
+            assert!(look(&host, &w.at("backup")).unwrap_err().contains("data.json can't be read"));
         }
     }
 
@@ -880,6 +941,70 @@ mod tests {
         for (text, key) in [("[".repeat(1 << 20), true), ("{".into(), true), ("[1, null, true, 2.5, {\"a\": -1}]".into(), false)] {
             assert_eq!(has_key(&mut serde_json::Deserializer::from_str(&text)), key);
         }
+    }
+
+    use std::fmt::Write;
+
+    /// The most memory that this process had at once, in MB, while it did this.
+    fn peak(work: impl FnOnce()) -> u64 {
+        fs::write("/proc/self/clear_refs", "5").unwrap(); // Count again from here.
+        work();
+        let status = fs::read_to_string("/proc/self/status").unwrap();
+        let most = status.lines().find_map(|l| l.strip_prefix("VmHWM:")?.trim().strip_suffix(" kB")).unwrap();
+        most.parse::<u64>().unwrap() >> 10
+    }
+
+    #[test]
+    fn a_strangers_file_takes_little_memory() {
+        if !crate::testing::alone("saved::tests::a_strangers_file_takes_little_memory") {
+            return;
+        }
+        let w = World::new("memory");
+        let host = w.host("here");
+        w.put("tea/code/plugin.toml", toml("tea", "1"));
+        w.put("tea/code/main.lua", "");
+        // As large as it can be: the same again and again, with a number in place of each #.
+        let full = |start: &str, one: &str, end: &str| {
+            let room = (STORE_LIMIT + DATES_SIZE) * 8 - start.len() - end.len();
+            let many = room / (one.len() + 8 * one.contains('#') as usize);
+            let mut text = start.to_string();
+            match one.split_once('#') {
+                None => text += &one.repeat(many),
+                Some((a, b)) => (0..many).for_each(|n| write!(text, "{a}{n}{b}").unwrap()),
+            }
+            text.truncate(text.len() - one.ends_with(',') as usize);
+            w.put("tea/data.json", text + end);
+        };
+        let date = r#"{"id":"a","title":"","day":"2026-12-24","at":"","note":"","todo":false,"run":["#;
+        let (words, dates) = (format!(r#"{{"dates":[{date}"#), format!("{date}]}},"));
+        for (start, one, end, fine) in [
+            (r#"{"settings":{"city":["#, r#"{"":0},"#, "]}}", false),
+            (r#"{"settings":{"city":"["#, r#"{\"\":0},"#, "]\"}}", true),
+            (r#"{"settings":{"#, "\"#\":\"\",", "}}", false),
+            (r#"{"store":{"#, "\"#\":\"\",", "}}", false),
+            (r#"{"store":{"a":"["#, "[],", "]\"}}", true),
+            (&words[..], "\"\",", "]}]}", false),
+            (r#"{"dates":["#, &dates[..], "]}", false),
+            (r#"{"dates":""#, "x", "\"}", false),
+        ] {
+            full(start, one, end);
+            let most = peak(|| assert_eq!(look(&host, &w.at("backup")).is_ok(), fine, "{start}{one}"));
+            println!("{most} MB for {start}{one}");
+            assert!(most < 300, "{most} MB for {start}{one}");
+        }
+
+        // And all plugins together no more than one. These files are holes, and take no room.
+        for i in 0..8 {
+            w.put(&format!("p{i}/data.json"), "{}");
+            w.put(&format!("p{i}/code/plugin.toml"), toml(&format!("p{i}"), "1"));
+            for (name, size) in [("code/main.lua", CODE_LIMIT - 1000), (BASE, (PAGES * PAGE) as u64)] {
+                fs::File::create(w.at(&format!("backup/p{i}/{name}"))).unwrap().set_len(size).unwrap();
+            }
+        }
+        w.put("tea/data.json", "{}");
+        let most = peak(|| assert_eq!(look(&host, &w.at("backup")).unwrap().len(), 9));
+        println!("{most} MB for 8 large plugins");
+        assert!(most < 150, "{most} MB");
     }
 
     #[test]
@@ -967,7 +1092,7 @@ mod tests {
         fails("deeper than");
 
         // Good code with data that doesn't fit: without it. And no word of permissions is heard.
-        let data = r#"{"settings":{"city":3,"other":"x"},"store":{"a":"not json","b":"[1]","c":"[[[[["},"agreed":{},"allowed":["copy"],"on":true}"#;
+        let data = r#"{"settings":{"city":"3","other":"\"x\""},"store":{"a":"not json","b":"[1]","c":"[[[[["},"agreed":{},"allowed":["copy"],"on":true}"#;
         w.put("nice/data.json", data);
         w.put("nice/code/plugin.toml", toml("nice", "1"));
         w.put("nice/code/main.lua", "");

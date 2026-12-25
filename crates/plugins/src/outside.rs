@@ -1,7 +1,7 @@
 //! What a plugin does outside of its log entries and pages: the line above the log, numbers for shaders, dates for `agenda`, and a few commands
 //! of the launcher.
 use crate::api::{allowed, once_more};
-use crate::db::Date;
+use crate::db::{Date, WORDS};
 use crate::host::{Host, Plugin};
 use crate::manifest::{is_word, time_of_day};
 use crate::run::Run;
@@ -240,7 +240,7 @@ pub fn checked(d: Date) -> Result<Date, String> {
     if !d.at.is_empty() && time_of_day(&d.at).is_none() {
         return Err(format!("“{}” isn't a time. Write “18:30”, or leave it out for the whole day", cut(&d.at, 40)));
     }
-    if d.run.len() > 100 || d.run.iter().map(String::len).sum::<usize>() > 1000 {
+    if d.run.len() > WORDS || d.run.iter().map(String::len).sum::<usize>() > 1000 {
         return Err("run is too long".into());
     }
     let run = d.run.iter().map(|word| clean(word)).collect();
