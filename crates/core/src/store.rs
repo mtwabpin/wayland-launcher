@@ -1,5 +1,7 @@
 //! Where log entries are kept.
-use crate::{Entry, EntryId};
+use crate::find::{Filter, Hits, Search};
+use crate::{Entry, EntryId, Source};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 pub trait Store: Send + Sync + 'static {
@@ -11,6 +13,21 @@ pub trait Store: Send + Sync + 'static {
     /// the number of one of them and take its place.
     fn last_id(&self) -> EntryId {
         self.load(None, 1).first().map_or(0, |e| e.id)
+    }
+    /// Entries that fit, newest first, of those older than `before`, with those from `hold`. Only one step of a search, so that nobody else has
+    /// to wait for long: it may find nothing yet, and `Hits::next` says where to go on. `limit` is at least 1.
+    fn find(&self, filter: &Filter, before: Option<EntryId>, limit: usize) -> Hits {
+        let (mut entries, mut search) = (self.load(before, limit), Search::new(filter));
+        let next = entries.last().filter(|_| entries.len() >= limit).map(|e| e.id);
+        entries.retain(|e| search.fits(e));
+        Hits { entries, next }
+    }
+    /// Remember an entry that must never reach the disk, or replace the one with the same id. Only `find` returns it. `remove` and `clear` count
+    /// for it too, and when there are many, the oldest ones go.
+    fn hold(&self, _entry: &Entry) {}
+    /// The plugins and apps that have written entries, each once and without `why`. Some of the entries may be gone by now.
+    fn sources(&self) -> Vec<Source> {
+        vec![]
     }
     fn remove(&self, id: EntryId);
     fn clear(&self);
@@ -26,9 +43,58 @@ pub trait Store: Send + Sync + 'static {
     fn on_problem(&self, _tell: Box<dyn Fn(String) + Send>) {}
 }
 
+/// Private entries, see `Store::hold`, with how large each of them is.
+#[derive(Default)]
+pub(crate) struct Held {
+    all: BTreeMap<EntryId, (Entry, usize)>,
+    size: usize,
+}
+
+/// The most that is held, in entries and in bytes of text.
+const HELD: (usize, usize) = (1000, 16 << 20);
+
+impl Held {
+    pub fn put(&mut self, entry: &Entry) {
+        self.remove(entry.id);
+        if crate::secrets::holds_key(&entry.input) {
+            return; // It is on the screen until the window forgets it, and nobody finds it again.
+        }
+        let size = entry.input.len() + entry.text().len();
+        self.size += size;
+        self.all.insert(entry.id, (entry.clone(), size));
+        while self.all.len() > HELD.0 || self.size > HELD.1 {
+            let Some((_, (_, size))) = self.all.pop_first() else { return };
+            self.size -= size;
+        }
+    }
+    pub fn remove(&mut self, id: EntryId) {
+        self.size -= self.all.remove(&id).map_or(0, |(_, size)| size);
+    }
+    pub fn clear(&mut self) {
+        *self = Held::default();
+    }
+    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.all.values().map(|held| &held.0)
+    }
+    /// Add what fits to what a search has found elsewhere.
+    pub fn find(&self, found: &mut Hits, filter: &Filter, before: Option<EntryId>) {
+        let mut search = Search::new(filter);
+        self.entries().for_each(|entry| found.put(&mut search, before, entry));
+    }
+}
+
+/// A plugin or an app as `Store::sources` returns it. The user and timers have no name.
+pub(crate) fn named(source: &Source) -> Option<Source> {
+    match source {
+        Source::User | Source::Timer => None,
+        Source::Plugin { id, .. } => Some(Source::Plugin { id: id.clone(), why: String::new() }),
+        Source::App { .. } => Some(source.clone()),
+    }
+}
+
 /// Forgets everything at the end. For tests, examples, and the window with `--sample`.
 #[derive(Default)]
-pub struct Memory(Mutex<Vec<Entry>>, Mutex<Vec<String>>);
+pub struct Memory(Mutex<Vec<Entry>>, Mutex<Vec<String>>, Mutex<Held>);
 
 impl Store for Memory {
     fn save(&self, entry: &Entry) {
@@ -42,11 +108,32 @@ impl Store for Memory {
         let all = self.0.lock().unwrap();
         all.iter().rev().filter(|e| before.is_none_or(|b| e.id < b)).take(limit).cloned().collect()
     }
+    fn find(&self, filter: &Filter, before: Option<EntryId>, limit: usize) -> Hits {
+        let (mut found, mut search) = (Hits::default(), Search::new(filter));
+        self.0.lock().unwrap().iter().for_each(|entry| found.put(&mut search, before, entry));
+        self.2.lock().unwrap().find(&mut found, filter, before);
+        found.cut(limit);
+        found
+    }
+    fn hold(&self, entry: &Entry) {
+        self.2.lock().unwrap().put(entry);
+    }
+    fn sources(&self) -> Vec<Source> {
+        let (all, held, mut out) = (self.0.lock().unwrap(), self.2.lock().unwrap(), vec![]);
+        for source in all.iter().chain(held.entries()).filter_map(|e| named(&e.source)) {
+            if !out.contains(&source) {
+                out.push(source);
+            }
+        }
+        out
+    }
     fn remove(&self, id: EntryId) {
         self.0.lock().unwrap().retain(|e| e.id != id);
+        self.2.lock().unwrap().remove(id);
     }
     fn clear(&self) {
         self.0.lock().unwrap().clear();
+        self.2.lock().unwrap().clear();
     }
     fn typed(&self, line: &str) {
         let mut lines = self.1.lock().unwrap();

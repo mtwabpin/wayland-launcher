@@ -23,7 +23,7 @@ const PROGRAMS: usize = 100;
 const OBJECTS: usize = 50_000;
 
 /// Named already, so that others can build on them.
-const SOON: [&str; 8] = ["status", "give", "run", "agenda", "schedule", "secrets", "lists", "db"];
+const SOON: [&str; 7] = ["status", "give", "run", "agenda", "schedule", "secrets", "lists"];
 
 type Answer = Result<Value, String>;
 /// The same as JSON text. What came from the web or the store as JSON stays that way: only the plugin has to read it, in its own memory.
@@ -84,6 +84,12 @@ fn simple(run: &mut Run, a: &Args) -> Answer {
         }
         "source" => {
             let name = a.text(0, "name")?;
+            if let Some(m) = &run.plugin.manifest
+                && let Some(header) = &m.kolahal
+            {
+                let file = header.module(&name, &m.main).ok_or("its @modules line doesn't name this one")?;
+                return run.plugin.held()?.code(&file).map(Value::from);
+            }
             if !manifest::is_word(&name) {
                 return Err(format!("require: “{}” isn't the name of a file beside the main one, without its ending", clean(&name)));
             }

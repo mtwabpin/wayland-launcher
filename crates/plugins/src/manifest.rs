@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ops::Range;
+use std::sync::Arc;
 use toml::Spanned;
 
 /// Events a plugin can listen to with `events = ["opened"]` and `on("opened", ...)`.
@@ -21,6 +22,8 @@ pub struct Manifest {
     pub events: Vec<String>,
     pub settings: Vec<Setting>,
     pub permissions: Permissions,
+    /// It is a shared plugin of Kolahal, without a plugin.toml. See `kolahal.rs`.
+    pub kolahal: Option<Arc<crate::kolahal::Header>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -204,7 +207,7 @@ pub fn duration(s: &str) -> Option<u64> {
     number.parse::<u64>().ok()?.checked_mul(unit).filter(|s| *s <= 366 * 86400)
 }
 
-fn time_of_day(s: &str) -> Option<u32> {
+pub fn time_of_day(s: &str) -> Option<u32> {
     let (h, m) = s.split_once(':')?;
     let part = |s: &str, max: u32| (s.len() == 2).then(|| s.parse::<u32>().ok()).flatten().filter(|n| *n <= max);
     Some(part(h, 23)? * 60 + part(m, 59)?)
@@ -212,7 +215,7 @@ fn time_of_day(s: &str) -> Option<u32> {
 
 /// "api.example.org", "*.example.org" for everything below it, or "*" for all websites. Whole countries, addresses and this computer
 /// are out.
-fn is_host_rule(rule: &str) -> bool {
+pub fn is_host_rule(rule: &str) -> bool {
     if rule == "*" {
         return true;
     }
@@ -380,6 +383,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         events: raw.events.into_iter().map(Spanned::into_inner).collect(),
         settings,
         permissions,
+        kolahal: None,
     })
 }
 

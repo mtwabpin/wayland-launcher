@@ -4,6 +4,7 @@
 //! `submit` and `activate` ask the providers first, and `end` waits for the commands that still run.
 //!
 //! What happens to a typed line, from `submit` to its last command, is in `engine/lines.rs`.
+mod aside;
 mod lines;
 
 use crate::config::ALWAYS_ON;
@@ -59,6 +60,8 @@ pub enum Event {
     /// Replace one card of an open page, so that focus and scrolling stay.
     Card { provider: String, page: u64, card: Card },
     ClosePage { provider: String, page: u64 },
+    /// Show only these entries of the log, or all of them again. Comes from `log only plugins` and `log all`.
+    Filter(Option<Arc<crate::find::Filter>>),
     /// All lines that stay above the log, in their order.
     Status(Arc<Vec<Status>>),
     /// A desktop notification, and an http(s) address for the browser. The window hands both to `launcher_assembly::outside`.
@@ -92,9 +95,11 @@ pub struct Engine {
     providers: Vec<Arc<dyn Provider>>,
     commands: Mutex<CommandTable>,
     visible: AtomicBool,
+    /// How many providers are still busy with `closed`.
+    closing: Arc<AtomicUsize>,
     boxes: Vec<Arc<Mailbox>>,
     latest: Arc<AtomicU64>,
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     ending: AtomicBool,
     /// Held while the providers are told about new settings or asked for their commands, so that the newest answer wins.
     configuring: Mutex<()>,
@@ -223,6 +228,7 @@ impl Engine {
         let engine = Arc::new(Engine {
             commands: Mutex::default(),
             visible: AtomicBool::new(false),
+            closing: Arc::default(),
             boxes,
             latest: Arc::default(),
             shared,
@@ -296,11 +302,14 @@ impl Engine {
     }
 
     fn ask(&self, r: &mut Results, search: u64, text: String, round: u64) {
-        for b in &self.boxes {
+        // What is typed to search the log is nobody else's business: a plugin could write it to the disk.
+        let only = crate::find::is_search(&text).then_some(crate::find::ID);
+        let asked = |p: &Arc<dyn Provider>| only.is_none_or(|id| p.id() == id);
+        for (b, _) in self.boxes.iter().zip(&self.providers).filter(|(_, p)| asked(p)) {
             b.0.lock().unwrap().query = Some(Query { text: text.clone(), number: search, round, latest: self.latest.clone() });
             b.1.notify_one();
         }
-        let fast = self.providers.iter().filter(|p| !p.slow()).count();
+        let fast = self.providers.iter().filter(|p| !p.slow() && asked(p)).count();
         // Asked again, what each of them said before counts until it has something new.
         let by_provider = if round > 0 { std::mem::take(&mut r.by_provider) } else { vec![vec![]; self.providers.len()] };
         *r = Results { search, text, round, waiting: fast, late: false, by_provider, closed: false };
@@ -370,8 +379,9 @@ impl Engine {
         let at = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as i64;
         let id = instead.unwrap_or_else(|| self.shared.last_id.fetch_add(1, Ordering::Relaxed) + 1);
         let entry = Entry { id, at, input: input.into(), source, state: State::Done, blocks };
-        if !private {
-            self.shared.store.save(&entry);
+        match private {
+            true => self.shared.store.hold(&entry),
+            false => self.shared.store.save(&entry),
         }
         self.shared.send(Event::Entry(Arc::new(entry)));
         id
@@ -393,11 +403,11 @@ impl Engine {
     // ---------- the log ----------
 
     pub fn stop(&self, id: EntryId) {
-        if let Some(r) = self.find(id) {
+        if let Some(r) = self.find_running(id) {
             r.stop();
         }
     }
-    fn find(&self, id: EntryId) -> Option<Arc<Running>> {
+    fn find_running(&self, id: EntryId) -> Option<Arc<Running>> {
         self.shared.running.lock().unwrap().get(&id).cloned()
     }
     /// Running entries in the order they started. Ctrl+C in the prompt stops the last one.
@@ -409,14 +419,14 @@ impl Engine {
         let mut all = self.shared.store.load(before, limit);
         // What is running has more to show than what was saved of it.
         for e in all.iter_mut().filter(|e| e.state == State::Running) {
-            if let Some(r) = self.find(e.id) {
+            if let Some(r) = self.find_running(e.id) {
                 *e = r.entry();
             }
         }
         all
     }
     pub fn remove(&self, id: EntryId) {
-        match self.find(id) {
+        match self.find_running(id) {
             Some(r) => {
                 r.hide();
                 r.stop();
@@ -636,11 +646,17 @@ impl Engine {
     }
     /// The window has hidden itself.
     pub fn closed(&self) {
-        self.visible.store(false, Ordering::Relaxed);
+        // One more until all have been started, and before it counts as hidden: whoever sees that it is hidden sees that they are busy, too.
+        let _all = Busy::one(&self.closing);
+        self.visible.store(false, Ordering::SeqCst);
         self.typed(); // Whoever opens it again may want something else.
         for p in &self.providers {
-            let p = p.clone();
-            if let Err(e) = thread(move || p.closed()) {
+            let (p, busy) = (p.clone(), Busy::one(&self.closing));
+            let closed = move || {
+                p.closed();
+                drop(busy);
+            };
+            if let Err(e) = thread(closed) {
                 crate::complain(e);
             }
         }
@@ -688,6 +704,20 @@ pub(crate) fn only_the_user(out: &Output) -> Result<(), String> {
 }
 
 /// `std::thread::spawn` panics when the system has no room for another thread, and that would take the window with it.
+/// Counts as one while it lives, also when the thread it belongs to panics or never starts.
+struct Busy(Arc<AtomicUsize>);
+impl Busy {
+    fn one(count: &Arc<AtomicUsize>) -> Busy {
+        count.fetch_add(1, Ordering::SeqCst);
+        Busy(count.clone())
+    }
+}
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn thread(work: impl FnOnce() + Send + 'static) -> Result<(), String> {
     let started = std::thread::Builder::new().spawn(work);
     started.map(drop).map_err(|e| format!("there is no room for another thread: {e}"))

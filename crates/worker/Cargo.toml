@@ -18,6 +18,8 @@ libc.workspace = true
 mlua = { version = "=0.12.3", features = ["lua54", "vendored"] }
 # rust-alloc stays off: with it, QuickJS ignores its memory limit.
 rquickjs = { version = "=0.15.0", default-features = false, features = ["std"] }
+# `serialize` and `hooks` add nothing to the C library, which is the same as everywhere else here.
+rusqlite = { version = "=0.44.0", features = ["bundled", "serialize", "hooks"] }
 landlock = "=0.4.8"
 seccompiler = "=0.5.0"
 roxmltree = "=0.21.3"
