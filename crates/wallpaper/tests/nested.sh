@@ -6,7 +6,7 @@ here=$(dirname "$(readlink -f "$0")") root=$(readlink -f "$here/../../..")
 bin=${BIN:-${CARGO_TARGET_DIR:-$root/target}/debug} wall=$bin/launcher-wallpaper
 if [[ -z ${INSIDE:-} ]]; then
   [[ -x $wall && -x $bin/examples/testwin ]] || { echo "build it first, see above"; exit 1; }
-  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes dark heavy change pointer provider page})
+  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes dark heavy change pointer provider again page})
   tmp=$(mktemp -d) bad=0
   export BIN=$bin INSIDE=1 root here
   printf '%s\n' "${sections[@]}" | xargs -P "${AT_ONCE:-3}" -I{} bash -c '"$root/tools/nested" -t 60 -c "$here/nested.toml" -- "$here/nested.sh" {} > "'"$tmp"'/{}" 2>&1; echo $? > "'"$tmp"'/{}.code"'
@@ -250,6 +250,14 @@ yes "the launcher crashed, the wallpaper stays" ".pid==$pid" .pid
 exec 3>&-; wait $who; cp "$wall" "$HOME/launcher-wallpaper"; "$wall" quit; sleep 0.3; "$HOME/launcher-wallpaper" run --seconds 40 2>> "$HOME/log" & sleep 1; yes "another version runs" ".program==\"$HOME/launcher-wallpaper\"" .program
 "$bin/examples/provider" < "$HOME/in" > "$HOME/said" 2>&1 & who=$!; exec 3> "$HOME/in"; until_is "and is replaced" ".program==\"$wall\" and .screens[0].shader==\"koi\"" '[.program,.screens[0].shader]'
 say "wallpaper off" > /dev/null; sleep 0.5; check "off ends it" "$("$wall" status 2>&1 | grep -c 'No wallpaper is running')" "$("$wall" status 2>&1)"; exec 3>&-; wait $who ;;
+again)
+echo "== the wallpaper crashes under the launcher"
+launcher; sleep 1; say "wallpaper koi" > /dev/null; sleep 2.5; first=$(get .pid); kill -USR1 $first
+until_is "it is started again" ".pid!=$first and .screens[0].shader==\"koi\"" '[.pid,.screens[0].shader]|tojson'; sleep 2.5; l=$(say log); check "and the log says so" "$(grep -c 'crashed and was started again.*SIGUSR1' <<< "$l")" "$l"
+kill -9 "$(get .pid)"; sleep 1.5; check "but only once" "$("$wall" status 2>&1 | grep -c 'No wallpaper is running')" "$("$wall" status 2>&1)"; l=$(say log); check "and the log says that too" "$(grep -c 'crashed again.*SIGKILL' <<< "$l")" "$l"
+say "wallpaper koi" > /dev/null; until_is "the user can" '.screens[0].shader=="koi"' '.screens[0].shader'; "$wall" quit; sleep 1.5
+check "quit is final" "$("$wall" status 2>&1 | grep -c 'No wallpaper is running')" "$("$wall" status 2>&1)"; l=$(say log); check "and no crash" "$(grep -c crashed <<< "$l") == 0" "$l"; exec 3>&-; wait $who ;;
+
 page)
 echo "== the page"
 launcher; echo open >&3; echo wallpaper >&3; on_page "the gallery" 'gallery: .* of 15, at Some(0), \["photo Your own"\]'; on_page "a preview" 'preview: '; on_page "pictures come in" 'gallery: 14 pictures of 15'

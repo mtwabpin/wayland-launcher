@@ -10,9 +10,9 @@ use launcher_core::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -48,6 +48,8 @@ struct Shared {
     old_monitors: AtomicBool,
     /// Only one thread may start the process.
     starting: Mutex<()>,
+    /// It has crashed before, and was started again.
+    crashed: AtomicBool,
     /// The small pictures that were asked for last.
     pictured: Mutex<Vec<PathBuf>>,
     page: Mutex<Option<page::State>>,
@@ -318,7 +320,7 @@ impl Shared {
     }
 
     /// At the start of the launcher: finds the wallpaper that still runs, or starts the one the user has chosen.
-    fn begin(&self, config: &Config) {
+    fn begin(self: &Arc<Shared>, config: &Config) {
         if client::running() {
             // After an update the old version would stay until the next login.
             let status = client::ask(&Wallpaper::Status).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
@@ -345,7 +347,7 @@ impl Shared {
     }
 
     /// Starts the wallpaper process if there is none. It stays when the launcher ends.
-    fn ensure(&self, config: &Config) -> Result<(), String> {
+    fn ensure(self: &Arc<Shared>, config: &Config) -> Result<(), String> {
         let _one = self.starting.lock().unwrap();
         if client::running() {
             return Ok(());
@@ -370,9 +372,28 @@ impl Shared {
             std::thread::sleep(Duration::from_millis(10));
         }
         // Somebody has to take note when it ends one day.
-        let _ = std::thread::Builder::new().name("wallpaper-end".into()).spawn(move || child.wait());
+        let shared = self.clone();
+        let _ = std::thread::Builder::new().name("wallpaper-end".into()).spawn(move || {
+            if let Some(status) = child.wait().ok().filter(crashed) {
+                shared.start_again(status);
+            }
+        });
         self.greet(config);
         Ok(())
+    }
+
+    /// After a crash the background would stay empty without a word. Only once, because the next crash may take less time than the start.
+    fn start_again(self: &Arc<Shared>, status: ExitStatus) {
+        let Some(engine) = self.engine().filter(|_| self.saved().any()) else { return };
+        let text = if self.crashed.swap(true, Relaxed) {
+            "The wallpaper crashed again, so it stays off now. Choose one on the page “wallpaper” to start it.".into()
+        } else {
+            match self.ensure(&engine.config()) {
+                Ok(()) => "The wallpaper crashed and was started again.".into(),
+                Err(e) => format!("The wallpaper crashed and couldn't start again: {e}"),
+            }
+        };
+        engine.notice("wallpaper", vec![Line::toned(&text, Tone::Warn), Line::toned(&format!("How it ended: {status}"), Tone::Dim)]);
     }
 
     /// Reads the shaders, if there is something new.
@@ -453,7 +474,7 @@ impl Shared {
         thumbs::request(&self.gallery, &engine.config().theme, &[], || out.set(block, items()))
     }
 
-    fn set(&self, args: &[&str], out: &Output) -> Result<(), String> {
+    fn set(self: &Arc<Shared>, args: &[&str], out: &Output) -> Result<(), String> {
         let engine = self.engine().ok_or("The launcher is about to end")?;
         let (args, output) = match args {
             [args @ .., "on", monitor] => (args, Some(monitor.to_string())),
@@ -498,7 +519,7 @@ impl Shared {
     }
 
     /// Has the wallpaper show something else, and says what is wrong with it.
-    fn show(&self, message: &Wallpaper) -> Result<String, String> {
+    fn show(self: &Arc<Shared>, message: &Wallpaper) -> Result<String, String> {
         let engine = self.engine().ok_or("The launcher is about to end")?;
         self.ensure(&engine.config())?;
         let problems = client::ask(message)?;
@@ -774,6 +795,12 @@ impl Shared {
     }
 }
 
+/// Whether the wallpaper process ended against its will: killed by a signal, or with the code of a panic. After `quit` and a signal to end
+/// the code is 0. With 1 it has said why, and that is mostly a compositor that is gone, because the user logs out.
+fn crashed(status: &ExitStatus) -> bool {
+    status.signal().is_some() || status.code() == Some(101)
+}
+
 /// Where an image goes. Without a name into the pictures folder, and never over another file there.
 fn target(asked: Option<&Path>, shader: &str, size: &str, several: bool) -> PathBuf {
     if let Some(file) = asked {
@@ -858,6 +885,13 @@ mod tests {
         assert_eq!(target(Some(&dir.join("a.png")), "koi", "2x3", true), dir.join("a-2x3.png"));
         assert_eq!((name("photo:/p/sky.jpg"), name("color:#102030")), ("sky".into(), "102030".into()));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_some_ends_are_crashes() {
+        // As `wait` gives them: a signal, or the code in the second byte.
+        let ends = [libc::SIGSEGV, libc::SIGKILL, 101 << 8, 0, 1 << 8, 124 << 8].map(ExitStatus::from_raw);
+        assert_eq!(ends.each_ref().map(crashed), [true, true, true, false, false, false]);
     }
 
     /// Everything that runs without the wallpaper process: errors, and what the commands say about themselves.
