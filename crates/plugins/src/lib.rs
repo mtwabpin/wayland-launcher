@@ -3,6 +3,7 @@
 mod api;
 mod ask;
 mod background;
+mod base;
 mod db;
 mod exec;
 mod files;

@@ -2,6 +2,7 @@
 //! saved answers from the web, when timers ran, and a short log for each plugin.
 use crate::manifest::Permissions;
 use launcher_core::EntryId;
+use launcher_wire::pages;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -81,6 +82,8 @@ impl Db {
              CREATE TABLE IF NOT EXISTS timer (plugin TEXT, name TEXT, last INTEGER NOT NULL, PRIMARY KEY (plugin, name)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS log (n INTEGER PRIMARY KEY, plugin TEXT NOT NULL, at INTEGER NOT NULL, line TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS told (plugin TEXT PRIMARY KEY, entry INTEGER NOT NULL) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS base (plugin TEXT PRIMARY KEY, version INTEGER NOT NULL, pages INTEGER NOT NULL) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS page (plugin TEXT, n INTEGER, version INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (plugin, n));
              CREATE INDEX IF NOT EXISTS log_plugin ON log (plugin, n);",
         )
         .map_err(text)?;
@@ -268,6 +271,49 @@ impl Step<'_> {
         rows.collect::<rusqlite::Result<_>>().map_err(text)
     }
 
+    // ---------- the pages of its own database, see base.rs ----------
+
+    /// The version, and the number of pages. A plugin without a database has version 0.
+    pub fn base(&self, plugin: &str) -> Result<(u64, u32), String> {
+        let mut q = self.0.prepare_cached("SELECT version, pages FROM base WHERE plugin = ?1").map_err(text)?;
+        let row = q.query_row([plugin], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?))).optional().map_err(text)?;
+        Ok(row.unwrap_or_default())
+    }
+    /// Pages after the page `after` that are newer than the version `since`, as `pages::ROW`, and whether there are more.
+    pub fn pages(&self, plugin: &str, since: u64, after: u32) -> Result<(Vec<u8>, bool), String> {
+        let sql = "SELECT n, data FROM page WHERE plugin = ?1 AND n > ?2 AND version > ?3 ORDER BY n LIMIT ?4";
+        let mut q = self.0.prepare_cached(sql).map_err(text)?;
+        let mut rows = q.query(params![plugin, after, since as i64, pages::TO_WORKER as i64 + 1]).map_err(text)?;
+        let mut all = vec![];
+        while let Some(row) = rows.next().map_err(text)? {
+            if all.len() >= pages::TO_WORKER * pages::ROW {
+                return Ok((all, true));
+            }
+            let data = row.get_ref(1).map_err(text)?;
+            let data = data.as_blob().ok().filter(|d| d.len() == pages::SIZE).ok_or("the plugin database: a page is damaged")?;
+            all.extend_from_slice(&row.get::<_, u32>(0).map_err(text)?.to_le_bytes());
+            all.extend_from_slice(data);
+        }
+        Ok((all, false))
+    }
+    /// The new version, or 0 if `version` isn't the newest any more. `count`: how many pages there are now.
+    pub fn keep_pages(&self, plugin: &str, version: u64, count: u32, new: &BTreeMap<u32, Box<[u8]>>) -> Result<u64, String> {
+        let db = self.0;
+        if self.base(plugin)?.0 != version {
+            return Ok(0);
+        }
+        // Higher than all before, also than those of a database that was deleted, which a worker in another session can still have.
+        let time = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_micros() as u64;
+        let next = time.clamp(version + 1, i64::MAX as u64);
+        let mut q = db.prepare_cached("INSERT OR REPLACE INTO page VALUES (?1, ?2, ?3, ?4)").map_err(text)?;
+        for (n, data) in new {
+            q.execute(params![plugin, n, next as i64, data]).map_err(text)?;
+        }
+        db.execute("DELETE FROM page WHERE plugin = ?1 AND n > ?2", params![plugin, count]).map_err(text)?;
+        db.execute("INSERT OR REPLACE INTO base VALUES (?1, ?2, ?3)", params![plugin, next as i64, count]).map_err(text)?;
+        Ok(next)
+    }
+
     // ---------- answers from the web ----------
 
     /// A saved answer that is at most `age` seconds old.
@@ -328,7 +374,7 @@ impl Db {
     /// Forget a plugin, its data included. Never by half: without its choice nobody would know any more whose data the rest is.
     pub fn forget(&self, plugin: &str) -> Result<(), String> {
         self.step(true, |db| {
-            for table in ["choice", "setting", "store", "main.cache", "brief.cache", "timer", "log"] {
+            for table in ["choice", "setting", "store", "base", "page", "main.cache", "brief.cache", "timer", "log"] {
                 db.0.execute(&format!("DELETE FROM {table} WHERE plugin = ?1"), [plugin]).map_err(text)?;
             }
             Ok(())
