@@ -5,6 +5,7 @@ mod events;
 use crate::follow::{clock, followed, let_follow, numbers};
 use crate::{
     Choice, Follow, Gallery, Look, Param, Saved, client,
+    colours::{self, Colours},
     date,
     gallery::{Entry, is_shader},
     page, settings, size,
@@ -13,6 +14,7 @@ use crate::{
 };
 use launcher_core::config::Config;
 use launcher_core::ipc::Wallpaper;
+use launcher_core::theme::Theme;
 use launcher_core::{
     Action, Activation, Block, Call, CommandInfo, Engine, Event, Icon, Item, Kind, Line, Output, PageEvent, Provider, Query, Tone, paths,
 };
@@ -54,6 +56,8 @@ struct Shared {
     /// Values from plugins that shaders can follow, kept for a wallpaper that starts later. Those from before the launcher started count until
     /// their plugin says something else.
     values: Mutex<BTreeMap<String, f32>>,
+    /// For which wallpaper there are colours, see `colours`.
+    coloured: Mutex<Option<String>>,
     monitors: Mutex<Vec<Monitor>>,
     /// The window was opened since they were looked up.
     old_monitors: AtomicBool,
@@ -92,6 +96,8 @@ enum Job {
     Window,
     Monitors,
     Values(BTreeMap<String, f32>),
+    /// Another wallpaper is on, or another photo.
+    Colours,
 }
 
 impl Shaders {
@@ -323,6 +329,9 @@ impl Shared {
                 Job::Settings(new) => {
                     self.read_shaders(&new);
                     self.keep();
+                    // The colours first, or the wallpaper would fade to the plain ones and then to its own.
+                    self.colours(&new);
+                    let new = self.engine().map_or(new, |e| e.config());
                     match config.replace(new.clone()) {
                         None => self.begin(&new),
                         Some(old) if client::running() => {
@@ -365,6 +374,7 @@ impl Shared {
                         self.update(|p| if p.new_values(known) { vec![p.preview(), p.settings()] } else { vec![] });
                     }
                 }
+                Job::Colours => config.iter().for_each(|c| self.colours(c)),
             }
         }
     }
@@ -490,7 +500,7 @@ impl Shared {
 
     /// Reads the shaders, if there is something new.
     fn read_shaders(self: &Arc<Shared>, config: &Config) {
-        let look = Look::from(&config.theme);
+        let look = Look::from(&steady(&config.theme));
         let now = Some((self.gallery.stamp(), look.clone()));
         // Held to the end: whoever asks meanwhile wants the new list.
         let mut seen = self.seen.lock().unwrap();
@@ -526,7 +536,7 @@ impl Shared {
     /// Has the missing small pictures made, once for each set of shaders and photos, and each theme.
     fn picture(self: Arc<Shared>) {
         let Some(engine) = self.engine() else { return };
-        let theme = engine.config().theme.clone();
+        let theme = steady(&engine.config().theme);
         drop(engine);
         let others = self.page.lock().unwrap().as_ref().map(page::State::others).unwrap_or_default();
         let of_others = others.iter().filter_map(|o| Small::find(&self.gallery, o, &Look::from(&theme)));
@@ -564,7 +574,7 @@ impl Shared {
         };
         let block = out.block(items());
         // The first time, those of the user's own shaders take a moment.
-        thumbs::request(&self.gallery, &engine.config().theme, &[], || out.set(block, items()))
+        thumbs::request(&self.gallery, &steady(&engine.config().theme), &[], || out.set(block, items()))
     }
 
     fn set(self: &Arc<Shared>, args: &[&str], out: &Output) -> Result<(), String> {
@@ -698,6 +708,38 @@ impl Shared {
         Ok(())
     }
 
+    /// The theme can have the colours of the wallpaper. Then they are worked out once for each wallpaper, by the process that can draw it, and
+    /// remembered: at the next start of the launcher nothing is drawn.
+    fn colours(&self, config: &Config) {
+        if !config.theme.follows.wallpaper {
+            return;
+        }
+        let saved = self.saved();
+        // One that took the wallpaper down isn't drawn here either.
+        let Some(choice) = current(&saved, None).ok().filter(|c| !saved.trying.refuses(&c.shader)) else {
+            *self.coloured.lock().unwrap() = None;
+            return self.surround(None);
+        };
+        let of = colours::key(&self.gallery, choice);
+        if *self.coloured.lock().unwrap() == Some(of.clone()) {
+            return;
+        }
+        // One that can't be drawn isn't tried again and again.
+        *self.coloured.lock().unwrap() = Some(of.clone());
+        let made = colours::remembered(&of).or_else(|| {
+            let made = colours::request(choice).ok()?;
+            colours::remember(&of, &made);
+            Some(made)
+        });
+        self.surround(made);
+    }
+
+    fn surround(&self, colours: Option<Colours>) {
+        if let Some(engine) = self.engine() {
+            engine.surround(|around| around.wallpaper = colours.map(|c| c.0));
+        }
+    }
+
     /// Has the wallpaper show something else, and says what is wrong with it.
     fn show(self: &Arc<Shared>, message: &Wallpaper) -> Result<String, String> {
         let engine = self.engine().ok_or("The launcher is about to end")?;
@@ -705,6 +747,11 @@ impl Shared {
         let problems = client::ask(message)?;
         if !self.saved().any() {
             client::quit(); // Nothing left to show.
+        }
+        if engine.config().theme.follows.wallpaper
+            && let Some(jobs) = self.jobs.get()
+        {
+            let _ = jobs.send(Job::Colours);
         }
         Ok(problems)
     }
@@ -794,6 +841,12 @@ fn current<'a>(saved: &'a Saved, output: Option<&str>) -> Result<&'a Choice, Str
         None => saved.all.as_ref().filter(|c| !c.off()).or(saved.monitors.values().find(|c| !c.off())),
     };
     now.ok_or_else(|| "There is no wallpaper yet. “wallpaper koi” shows one".into())
+}
+
+/// The small pictures of the shaders don't take part when the theme has the colours of the wallpaper: with each new wallpaper all of them would
+/// have to be drawn again.
+fn steady(theme: &Theme) -> Theme {
+    if theme.follows.wallpaper { Theme::plain(theme.light) } else { theme.clone() }
 }
 
 /// What the wallpaper has kept of the values, without those of plugins that are gone. `plugins` has a folder for each.

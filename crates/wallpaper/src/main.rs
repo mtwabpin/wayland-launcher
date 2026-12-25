@@ -28,7 +28,7 @@ use args::Args;
 use launcher_core::config::{OnBattery, Power};
 use launcher_core::ipc::Wallpaper;
 use launcher_core::theme::Theme;
-use launcher_shader::{Choice, Follow, Gallery, Look, Order, Saved, Studio, check, client, settings, size, thumbs};
+use launcher_shader::{Choice, Follow, Gallery, Look, Order, Saved, Studio, check, client, colours, settings, size, thumbs};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -83,6 +83,12 @@ fn run(command: &str, mut a: Args) -> Result<String, String> {
             return serde_json::to_string(&monitors::list()?).map_err(|e| e.to_string());
         }
         // These are for the launcher itself.
+        "colours" => {
+            let choice = serde_json::from_str(&a.word().ok_or("“colours” needs a wallpaper as JSON")?).map_err(|e| e.to_string())?;
+            a.finish()?;
+            let made = colours::make(&Gallery::default(), &choice)?;
+            return serde_json::to_string(&made).map_err(|e| e.to_string());
+        }
         "preview" => {
             let pixels = a.flag("--pixels");
             a.finish()?;

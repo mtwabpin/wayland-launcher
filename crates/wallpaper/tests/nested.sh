@@ -6,7 +6,7 @@ here=$(dirname "$(readlink -f "$0")") root=$(readlink -f "$here/../../..")
 bin=${BIN:-${CARGO_TARGET_DIR:-$root/target}/debug} wall=$bin/launcher-wallpaper
 if [[ -z ${INSIDE:-} ]]; then
   [[ -x $wall && -x $bin/examples/testwin ]] || { echo "build it first, see above"; exit 1; }
-  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes logout dark heavy change once play follow pointer provider again page})
+  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes logout dark heavy change once play follow colours pointer provider again page})
   tmp=$(mktemp -d) bad=0
   export BIN=$bin INSIDE=1 root here
   printf '%s\n' "${sections[@]}" | xargs -P "${AT_ONCE:-3}" -I{} bash -c '"$root/tools/nested" -t 60 -c "$here/nested.toml" -- "$here/nested.sh" {} > "'"$tmp"'/{}" 2>&1; echo $? > "'"$tmp"'/{}.code"'
@@ -282,6 +282,18 @@ get . > /dev/null; for _ in {1..10}; do "$wall" values box.full=1; done; sleep 0
 "$wall" values box.full=0.75 other.thing=3; stop; check "what it follows is kept" "$(jq 'if .values=={"box.full":0.75} then 1 else 0 end' "$state")" "$(jq -c .values "$state")"; check "for nobody else" "$(stat -c %a "$state") == 600" "$(stat -c %a "$state")"
 start; until_is "and there again at the next start" "$now==0.75" "$now"; "$wall" values box.lid=1; until_is "a value that is taken back" "$now==0.5" "$now"; stop ;;
 
+colours)
+echo "== a theme with the colours of the wallpaper"
+magick -size 800x500 gradient:'#0b1e3a-#3f7fc0' -fill '#ff9a3c' -draw 'circle 600,120 640,120' "$HOME/dark.png"; magick -size 800x500 gradient:'#f6e7d2-#f2a65e' "$HOME/bright.png"; magick -size 800x500 gradient:'#202020-#d0d0d0' "$HOME/grey.png"
+theme() { say colours; }; is() { local t; for _ in {1..100}; do t=$(theme); grep -q -- "$2" <<< "$t" && break; sleep 0.1; done; check "$1" "$(grep -c -- "$2" <<< "$t")" "$t"; }
+of() { "$wall" colours "{\"shader\":\"photo:$HOME/$1.png\"}" | jq -r ".[$2]|[.bg,.accent]|@tsv" | awk '{printf "%06x %06x\n",$1,$2}'; }
+launcher; sleep 0.5; say "theme wallpaper-light" > /dev/null; is "without a wallpaper: plain, and light" '^wallpaper-light light'; plain=$(theme); say "theme wallpaper" > /dev/null; is "or dark" '^wallpaper dark'
+say "wallpaper $HOME/dark.png" > /dev/null; is "a dark picture" "$(of dark 0)"; say "wallpaper $HOME/bright.png" > /dev/null; is "a bright one" "$(of bright 0)"
+say "theme wallpaper-light" > /dev/null; is "the light theme of the same" "^wallpaper-light light $(of bright 1)"; say "wallpaper $HOME/grey.png" > /dev/null; is "one without colour" "$(of grey 1)"
+pid=$(get .pid); sleep 1.5; still "and nothing goes on after that"
+exec 3>&-; wait $who; file=$XDG_CACHE_HOME/launcher/wallpaper-colours.json; before=$(stat -c %Y.%i "$file"); rm "$HOME/in"; launcher; is "known at the next start" "$(of grey 1)"; check "without another picture" "$([[ $(stat -c %Y.%i "$file") == "$before" ]] && echo 1)" "$(stat -c %y "$file")"
+say "wallpaper koi" > /dev/null; is "a shader has some too" "$("$wall" colours '{"shader":"koi"}' | jq -r '.[1]|.accent' | xargs printf '%06x')"; say "wallpaper off" > /dev/null; is "off: plain again" "$plain"
+exec 3>&-; wait $who ;;
 
 change)
 echo "== changes are soft"
