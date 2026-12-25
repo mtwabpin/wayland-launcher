@@ -50,7 +50,7 @@ fn timers_and_events() {
     quiet(&l); // Not before the user agreed.
     l.text("plugin allow clock");
     let (why, e) = by_itself(&l);
-    assert_eq!((why.as_str(), e.text().as_str(), e.input.as_str()), ("every 30 min", "fetched", "Clock"));
+    assert_eq!((why.as_str(), e.text().as_str(), e.input.as_str()), ("every 30 min", "fetched", "clock"));
     l.engine.opened();
     assert_eq!(by_itself(&l).1.text(), "hello");
     l.engine.closed();
@@ -257,12 +257,12 @@ fn no_room_for_another_thread() {
     assert_eq!(by_itself(&l).1.text(), "hello");
 }
 
-/// A log that crashes as soon as the plugin “Clock” writes to it.
+/// A log that crashes as soon as the plugin “clock” writes to it.
 #[derive(Default)]
 struct Cracked(AtomicUsize);
 impl Store for Cracked {
     fn save(&self, entry: &Entry) {
-        if entry.input == "Clock" {
+        if entry.input == "clock" {
             self.0.fetch_add(1, SeqCst);
             panic!("on purpose");
         }
