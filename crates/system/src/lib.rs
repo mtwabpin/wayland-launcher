@@ -1,12 +1,40 @@
 //! What the computer can say about itself without root: details of an app, room on the disks, data that went over the network.
+//! It only looks, and only when somebody asks.
 #![deny(clippy::print_stderr)] // Use `launcher_core::complain`.
-use launcher_core::Provider;
+mod info;
 
-#[derive(Default)]
-pub struct System {}
+use launcher_apps::Details;
+use launcher_core::{Call, CommandInfo, Output, Provider};
+
+/// Finds the app that `open` would start. May wait, and gives a sentence for the user when there is none.
+pub type AppOf = Box<dyn Fn(&str) -> Result<Details, String> + Send + Sync>;
+
+pub struct System {
+    app_of: AppOf,
+}
+
+impl System {
+    pub fn new(app_of: AppOf) -> System {
+        System { app_of }
+    }
+}
 
 impl Provider for System {
     fn id(&self) -> &str {
         "system"
+    }
+
+    fn commands(&self) -> Vec<CommandInfo> {
+        [("info", "<app>", "Where an app comes from, what it starts and what else it offers")]
+            .map(|(name, usage, about)| CommandInfo { name: name.into(), usage: usage.into(), about: about.into() })
+            .into()
+    }
+
+    fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
+        match call.name.as_str() {
+            "info" => info::show(&(self.app_of)(&call.args.join(" "))?, out),
+            other => return Err(format!("“{other}” isn't a command here")),
+        }
+        Ok(())
     }
 }
