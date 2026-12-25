@@ -29,28 +29,28 @@ const inside = text => text.replace(/^(Later|Overdue|Today|Tomorrow)/, w => w.to
 
 // ---------- what others see of it ----------
 
-// These functions of the launcher come one after the other.
-const soon = f => { try { f(); } catch (e) { if (!e.message?.includes("isn't ready yet")) throw e; } };
-
 const moment = t => `${t.due} ${t.at}`;
+// The launcher keeps 4000 dates, and plans a year ahead at most. The timer below comes every day.
+const DATES = 3000;
+const AHEAD = 360 * 86400;
 
 // The days for the agenda, the next reminder, and a number for shaders. Only what has changed is said again: that can be one of 2000.
-function tell() {
+// `anew`: all of it, because the todos may come from a backup, and then the agenda doesn't know them.
+function tell(anew = false) {
   const todos = waiting(all()), told = store.get("told") ?? {}, now = {}, fresh = [];
-  for (const t of todos.filter(t => t.due)) {
+  for (const t of todos.filter(t => t.due).slice(0, DATES)) {
     const date = { title: t.text.slice(0, 200), day: t.due, at: t.at ?? null, note: hashes(t.tags), kind: "todo", run: ["todo"] };
     now[t.key] = JSON.stringify(date);
-    if (told[t.key] !== now[t.key]) fresh.push({ id: t.key, ...date });
+    if (anew || told[t.key] !== now[t.key]) fresh.push({ id: t.key, ...date });
   }
   const gone = Object.keys(told).filter(key => !now[key]);
-  soon(() => {
-    while (fresh.length) agenda.set(fresh.splice(0, 500)); // One message has room for a megabyte.
-    gone.forEach(key => agenda.remove(key));
-    store.set("told", now);
-  });
+  gone.forEach(key => agenda.remove(key));
+  while (fresh.length) agenda.set(fresh.splice(0, 500)); // One message has room for a megabyte.
+  store.set("told", now);
   const next = todos.filter(t => t.due && t.at).map(moment).sort().find(m => m > moment(when.now()));
-  soon(() => next ? schedule.at(time.parse(next), { name: "next", data: next }) : schedule.cancel("next"));
-  soon(() => give("open", todos.length));
+  const at = next && time.parse(next);
+  if (at && at < time.now() + AHEAD) schedule.at(at, { name: "next", data: next }); else schedule.cancel("next");
+  give("open", todos.length);
 }
 
 // ---------- changes ----------
@@ -309,6 +309,8 @@ search(text => {
   }));
 });
 
+on("changed", () => tell()); // Another plugin has added or ticked a todo.
+
 // The time of a todo has come, or was there while the computer slept.
 on("schedule", run => {
   const from = run.data, to = moment(when.now()); // The run itself can come later than that.
@@ -321,7 +323,7 @@ on("schedule", run => {
 });
 
 timer("remind", () => {
-  tell(); // If something was missed.
+  tell(true);
   const today = when.now().due, due = waiting(all()).filter(t => t.due && t.due <= today);
   if (!due.length) return;
   try {
