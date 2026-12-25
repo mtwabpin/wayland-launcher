@@ -882,8 +882,9 @@ mod tests {
         let p = newest(&|p| rows(p, "searches").iter().any(|r| r.id == "gh"));
         assert_eq!(rows(&p, "changed searches").len(), 1);
         run(&engine, "settings changed");
-        let p = newest(&|p| rows(p, "changed searches").len() == 1);
-        assert!(rows(&p, "searches").is_empty());
+        newest(&|p| rows(p, "changed searches").len() == 1 && rows(p, "searches").is_empty());
+        run(&engine, "settings search");
+        let p = newest(&|p| p.tab == 1 && rows(p, "searches").len() == 4);
         press(&p, "searches", "yt");
         press(&p, "searches", "gh");
         newest(&|p| rows(p, "searches").len() == 2);
