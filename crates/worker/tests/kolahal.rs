@@ -424,7 +424,10 @@ fn a_run_can_not_go_on_or_grow_for_ever() {
     install(&l, "heavy.lua", source);
     l.text("plugin allow heavy");
     assert!(l.error("heavy loop").contains("took longer than"));
-    assert!(l.error("heavy eat").contains("memory"));
+    // With the usual time: a busy computer needs more than 400 ms for 64 MB.
+    let l = allowed("heavy.lua", source, Http::default());
+    let error = l.error("heavy eat");
+    assert!(error.contains("memory"), "{error}");
     assert!(l.error("heavy deep").contains("nested too deeply"));
     assert_eq!(l.text("heavy load"), "nilnilnilnilnilnil");
     // Each run starts from nothing, with room for 30 MB of its own.
@@ -697,9 +700,16 @@ fn every_plugin_of_a_folder() {
         println!("--- {}", l.run(&format!("plugin allow {id}")).text());
         let usual = vec![json!(id), json!(format!("gui {id}"))];
         let mut seen = (None, None);
+        // FOLDER in a line is an empty folder, which it may be allowed to use.
+        let own = l.dir.join("kept");
+        std::fs::create_dir_all(&own).unwrap();
         for one in steps[name].as_array().unwrap_or(&usual) {
             println!("--- {one}");
-            step(&l, &mut seen, one);
+            let line = one.as_str().map(|s| json!(s.replace("FOLDER", own.to_str().unwrap())));
+            step(&l, &mut seen, line.as_ref().unwrap_or(one));
+        }
+        for f in std::fs::read_dir(&own).unwrap().flatten() {
+            println!("--- the file {:?}\n{}", f.file_name(), std::fs::read_to_string(f.path()).unwrap_or_default());
         }
         // How much of the 5 seconds each run took.
         println!("--- its own log\n{}", l.run(&format!("plugin log {id}")).text());

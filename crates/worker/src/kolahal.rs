@@ -173,6 +173,15 @@ fn by_itself(name: &str, first: &Value, times: &[String]) -> Given {
     }
 }
 
+/// `Run::lacks`, as lines.
+fn missing(lacks: BTreeMap<&'static str, BTreeSet<String>>) -> String {
+    let line = |(why, names): (&str, BTreeSet<String>)| {
+        let names: Vec<String> = names.into_iter().collect();
+        format!("{} {} work here: {why}", names.join(", "), if names.len() == 1 { "doesn't" } else { "don't" })
+    };
+    lacks.into_iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
 impl Engine {
     pub fn new(js: bool, mem: usize, start: Start) -> Engine {
         let header = Header::deserialize(&start.kolahal).unwrap_or_default();
@@ -255,18 +264,19 @@ impl Engine {
                 .and_then(|l| l.run(&self.file, &self.source).map(|said| (said, Live::Js(l)))),
         };
         let mut s = self.state.borrow_mut();
-        // What it wrote before an error helps to find it.
-        let (said, live) = result.inspect_err(|_| drop(s.log.flush()))?;
+        let lacks = missing(std::mem::take(&mut s.run.lacks));
+        let (said, live) = result.map_err(|e| {
+            // What it wrote before an error helps to find it, and what isn't here is often the reason.
+            drop(s.log.flush());
+            match e {
+                Fault::Error(e) if !lacks.is_empty() => Fault::Error(format!("{e}\n{lacks}")),
+                e => e,
+            }
+        })?;
         if let Some(said) = said.filter(|_| given.event["name"] != "widget") {
             s.log.add(Entry::new(said, ""));
         }
         // A run that nobody waits for says nothing about it. `plugin info` does.
-        let line = |(why, names): (&str, BTreeSet<String>)| {
-            let names: Vec<String> = names.into_iter().collect();
-            format!("{} {} work here: {why}", names.join(", "), if names.len() == 1 { "doesn't" } else { "don't" })
-        };
-        let lacks: Vec<String> = std::mem::take(&mut s.run.lacks).into_iter().map(line).collect();
-        let lacks = lacks.join("\n");
         if let Some(page) = &mut s.run.shown {
             page.lacks = lacks;
         } else if !lacks.is_empty() && given.event.is_null() {
