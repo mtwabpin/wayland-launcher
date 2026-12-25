@@ -1,5 +1,6 @@
 //! The tests of the engine, with small providers made for them. Tests with the real ones are in `crates/assembly/tests`.
 use super::*;
+use crate::provider::Call;
 use crate::{Icon, Kind, store::Memory};
 use serde_json::{Value, json};
 
