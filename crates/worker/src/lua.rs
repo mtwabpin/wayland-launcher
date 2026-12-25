@@ -1,3 +1,4 @@
+//! Lua: runs the plugin's file and calls its handlers, within limits for memory and time. What a script finds is made in prelude.lua.
 use super::{Fault, check_time, request};
 use mlua::chunk::ChunkMode;
 use mlua::{Error, Function, HookTriggers, Lua, LuaOptions, LuaString, MultiValue, StdLib, Table, Value, VmState};
@@ -27,7 +28,7 @@ impl Engine {
         let lua = Lua::new_with(libs, LuaOptions::default())?;
         lua.set_memory_limit(mem)?;
         let g = lua.globals();
-        // The base library opens files with the first two, `warn` writes to standard output, and `load` accepts bytecode, which can
+        // The base library opens files with the first two, `warn` writes to standard error, and `load` accepts bytecode, which can
         // corrupt memory.
         for name in ["dofile", "loadfile", "warn"] {
             g.set(name, Value::Nil)?;

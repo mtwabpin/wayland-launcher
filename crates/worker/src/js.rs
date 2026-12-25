@@ -1,10 +1,12 @@
+//! JavaScript, with QuickJS: runs the plugin's file and calls its handlers, within limits for memory and time. What a script finds is made
+//! in prelude.js.
 use super::{Fault, check_time, request};
 use rquickjs::context::EvalOptions;
 use rquickjs::{CatchResultExt, CaughtError, Coerced, Context, Ctx, Exception, Function, Persistent, Runtime};
 use serde_json::Value as Json;
 
 pub struct Engine {
-    // Before the context, which it belongs to.
+    // It must not outlive the runtime (see `Persistent`), so `drop` below takes it out and frees it first. For that it is an `Option`.
     dispatch: Option<Persistent<Function<'static>>>,
     context: Context,
     _runtime: Runtime,

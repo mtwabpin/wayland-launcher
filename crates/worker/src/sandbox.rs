@@ -7,8 +7,9 @@
 //! Order matters:
 //! 1. Check that we are alone: one thread (Landlock and seccomp bind one thread) and new namespaces.
 //! 2. Empty root, while we still hold CAP_SYS_ADMIN in our own user namespace. Landlock forbids mounts.
-//! 3. Drop capabilities, set limits, no_new_privs.
-//! 4. Landlock, which needs a descriptor and system calls that seccomp then forbids.
+//! 3. Drop capabilities, set limits.
+//! 4. Landlock, which needs a descriptor and system calls that seccomp then forbids. It also sets no_new_privs: without that, the kernel
+//!    takes neither this nor step 5 from a process that has no capabilities.
 //! 5. Close the last descriptors, then seccomp as the final step.
 use landlock::{
     ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetStatus,

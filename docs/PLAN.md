@@ -183,7 +183,10 @@ app's process. We want both languages in separate workers. Its permission and pa
 crates/core        shared types, engine, prompt parser, log, themes, config, socket messages. No GPUI, no Wayland
 crates/apps        desktop entries, icons, search, starting programs
 crates/tools       calculator, units, dates, timers, "$" commands
-crates/plugins     manifest, permissions, Lua and QuickJS workers, sandbox
+crates/files       `find`: files and folders by their name
+crates/plugins     the launcher's side of plugins: manifest, permissions, starting workers and answering them
+crates/worker      the other side, a process of its own: closes the sandbox, runs Lua or JavaScript
+crates/wire        the messages between these two
 crates/desktop     windows, media, sound, network, session, clipboard
 crates/shader      header parser, GLSL renderer, image export
 crates/wallpaper   background process

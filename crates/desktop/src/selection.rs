@@ -169,7 +169,8 @@ fn read(from: &OwnedFd, limit: usize) -> Option<Vec<u8>> {
 
 fn write(to: &OwnedFd, mut data: &[u8]) {
     while !data.is_empty() {
-        // After that, a pipe takes this much without blocking. The program that pastes may have stopped reading.
+        // Once `poll` below says that there is room, a pipe takes this much without blocking. The program that pastes may have stopped
+        // reading.
         let part = &data[..data.len().min(4096)];
         if !matches!(poll(&mut [PollFd::new(to, PollFlags::OUT)], Some(&SILENCE)), Ok(1..)) {
             return;

@@ -123,7 +123,7 @@ fn last_part(id: &str) -> String {
     letters.next().map_or_else(|| "Window".into(), |first| first.to_uppercase().chain(letters).collect())
 }
 
-/// Every word has to start a word of the title or of the other texts, or be three letters somewhere in them.
+/// Every word has to start a word of the title or of the other texts, or have at least three letters and be somewhere in them.
 fn fit(text: &str, title: &str, others: &[&str]) -> Option<(i32, Vec<u32>)> {
     // Letter by letter, so that positions stay right: "İ" would become two.
     let small = |t: &str| t.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect::<Vec<char>>();

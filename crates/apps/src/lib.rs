@@ -1,4 +1,7 @@
 //! Apps: desktop entries, icons, search, and starting programs.
+//!
+//! `tools` and `files` use this crate for the last of these: a `$` command gets the same clean environment as an app (`child_environment`),
+//! and a found file opens in the app for its kind (`open_file`).
 mod commands;
 mod desktop;
 mod env;
