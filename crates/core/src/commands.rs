@@ -560,6 +560,31 @@ mod tests {
         assert_eq!((engine.history(9).len(), run("history").1.as_str()), (0, "Nothing yet."));
     }
 
+    /// The desktop and the wallpaper have a thread each, and both can change at the same moment.
+    #[test]
+    fn the_last_change_around_wins() {
+        let (_dir, engine, _events, _commands) = start();
+        assert_eq!(run(&engine, "theme wallpaper auto").1, "Theme is now wallpaper-auto.");
+        for round in 1..=40u32 {
+            let pair = |n: u32| {
+                [false, true].map(|light| theme::Theme { light, bg: round << 8 | n << 1 | light as u32, ..theme::Theme::plain(light) })
+            };
+            let (light, both) = (round % 2 == 0, std::sync::Barrier::new(2));
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    both.wait();
+                    [!light, light].into_iter().for_each(|light| engine.surround(|around| around.light = light));
+                });
+                s.spawn(|| {
+                    both.wait();
+                    [1, 2].into_iter().for_each(|n| engine.surround(|around| around.wallpaper = Some(Box::new(pair(n)))));
+                });
+            });
+            let theme = engine.config().theme.clone();
+            assert_eq!((theme.light, theme.bg), (light, pair(2)[light as usize].bg), "round {round}");
+        }
+    }
+
     #[test]
     fn themes_and_aliases() {
         let (_dir, engine, _events, commands) = start();
