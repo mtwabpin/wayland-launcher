@@ -162,7 +162,7 @@ impl Renderer {
         let Ready { full, most, ours, renamed } = careful(|| ready(source, &header, small))?;
         // Both get this text, and nobody reads the file again: it can't be exchanged after it was tried.
         if check::ALWAYS.load(Relaxed) {
-            check::check(ours.as_ref().unwrap_or(source))?;
+            check::check(ours.as_ref().unwrap_or(source)).map_err(|e| if ours.is_some() { in_the_file(source, &e) } else { e })?;
         }
         let gl = &self.gl;
         unsafe {
@@ -721,6 +721,20 @@ fn insert_after(text: &str, at: usize, code: &str) -> String {
 }
 
 /// Turns the driver's `0:12(5): error: ...` into `file:12:5: ...` with the line under it.
+/// The trial only knows the translation, so an error of it shows lines from there. Shows those of the file instead.
+fn in_the_file(source: &Source, error: &str) -> String {
+    let (lines, place, mut line) = (source.text.lines().collect::<Vec<_>>(), format!("  {}:", source.name), None);
+    let each = error.lines().map(|l| {
+        if let Some(text) = line.take().filter(|_| l.starts_with("    ")) {
+            return format!("    {text}");
+        }
+        let number = l.strip_prefix(&place).and_then(|rest| rest.split(':').next()?.parse::<usize>().ok());
+        line = number.and_then(|n| lines.get(n.checked_sub(1)?)).map(|text| text.trim());
+        l.to_string()
+    });
+    each.collect::<Vec<_>>().join("\n")
+}
+
 fn readable(source: &Source, log: &str) -> String {
     let name = &source.name;
     let lines: Vec<&str> = source.text.lines().collect();
@@ -768,6 +782,15 @@ mod tests {
         let many = format!("half4 main(float2 p) {{ float x = 0; {} return half4(x); }}", "x += 1; ".repeat(45_000));
         let e = text_of("a.agsl", &many).err().unwrap();
         assert!(e.starts_with("a.agsl: ") && e.contains("written out"), "{e}");
+    }
+
+    #[test]
+    fn errors_of_the_trial_show_the_file() {
+        let ours = Source { name: "a:b".into(), text: "\nvec4  x;".into(), path: None, builtin: false };
+        let source = Source { text: "\n  half4 x;".into(), ..ours.clone() };
+        let log = "0:2(7): error: odd\n0:9(1): error: no such line\nmore";
+        assert!(readable(&ours, log).contains("vec4  x;"));
+        assert_eq!(in_the_file(&source, &readable(&ours, log)), readable(&source, log));
     }
 
     #[test]
