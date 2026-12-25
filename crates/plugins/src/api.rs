@@ -2,7 +2,7 @@
 use crate::db::Step;
 use crate::run::{Run, Stop};
 use crate::values::{Args, any_text, block, list, object, tone};
-use crate::{exec, files, manifest, page, time};
+use crate::{exec, files, keys, later, lists, manifest, outside, page, time};
 use launcher_core::Event;
 use launcher_core::entry::clean;
 use launcher_http as http;
@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 /// Requests to the web, bytes from the web and from files, and so on, for one event.
-const REQUESTS: usize = 50;
+pub const REQUESTS: usize = 50;
 pub const LOADED: usize = 20 << 20;
 const NOTIFICATIONS: usize = 5;
 const LINKS: usize = 3;
@@ -21,9 +21,6 @@ const PROGRAMS: usize = 100;
 
 /// Objects in one message, each of which takes about 600 bytes here, however short it is there.
 const OBJECTS: usize = 50_000;
-
-/// Named already, so that others can build on them.
-const SOON: [&str; 7] = ["status", "give", "run", "agenda", "schedule", "secrets", "lists"];
 
 type Answer = Result<Value, String>;
 /// The same as JSON text. What came from the web or the store as JSON stays that way: only the plugin has to read it, in its own memory.
@@ -53,23 +50,27 @@ fn call(run: &mut Run, a: &Args) -> Result<Json, Stop> {
         "http.request" | "http.get" | "http.post" => web(run, a)?,
         "exec" => program(run, a)?,
         "files.read" | "files.list" | "files.write" => file(run, a)?,
+        "status" | "give" | "run" | "agenda.set" | "agenda.remove" => outside::call(run, a),
+        "secrets.get" => keys::call(run, a),
+        "device.battery" | "device.network" => device(run, a)?,
+        name if name.starts_with("lists.") => lists::call(run, a)?,
+        name if name.starts_with("schedule.") => later::call(run, a),
         name if name.starts_with("out.") => output(run, a),
-        name if name.starts_with("page.") => page::call(run, name, a.list),
+        name if name.starts_with("page.") => page::call(run, name, a.list)?,
         name if name.starts_with("store.") => store(run, a),
         name if name.starts_with("time.") => clock(a),
-        name if SOON.iter().any(|s| name.split('.').next() == Some(s)) => Err(format!("{name} isn't ready yet")),
         _ => simple(run, a),
     };
     Ok(answer.map(|v| serde_json::to_vec(&v).expect("JSON")))
 }
 
 /// A count that must stay below a limit.
-fn once_more(count: &mut usize, limit: usize, what: &str) -> Result<(), String> {
+pub fn once_more(count: &mut usize, limit: usize, what: &str) -> Result<(), String> {
     *count += 1;
     if *count > limit { Err(format!("not allowed: more than {limit} {what} at a time")) } else { Ok(()) }
 }
 
-fn allowed(run: &Run, id: &'static str) -> Result<(), String> {
+pub fn allowed(run: &Run, id: &'static str) -> Result<(), String> {
     run.plugin.manifest.as_ref().ok_or("not allowed")?.permissions.check(&run.plugin.choice(), id)
 }
 
@@ -220,9 +221,20 @@ struct WebOptions {
     #[serde(deserialize_with = "texts")]
     headers: BTreeMap<String, String>,
     body: Option<Value>,
+    /// For sites that want a name and a password.
+    auth: Option<Auth>,
     /// "30m", or seconds.
     cache: Option<Value>,
     timeout: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Auth {
+    #[serde(default, deserialize_with = "any_text")]
+    user: String,
+    #[serde(default, deserialize_with = "any_text")]
+    password: String,
 }
 
 fn texts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
@@ -238,7 +250,8 @@ fn texts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Stri
 }
 
 fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
-    let prepare = |run: &mut Run| -> Result<(http::Request, Option<u64>, Vec<String>), String> {
+    type Prepared = (http::Request, Option<(String, String)>, Option<u64>, Vec<String>);
+    let prepare = |run: &mut Run| -> Result<Prepared, String> {
         allowed(run, "internet")?;
         let rules = run.plugin.manifest.as_ref().and_then(|m| m.permissions.internet.as_ref()).map(|i| i.hosts.clone()).unwrap_or_default();
         let post = a.name == "http.post";
@@ -267,33 +280,40 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
         };
         let method = o.method.unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
         let timeout = Duration::from_secs_f64(o.timeout.filter(|t| t.is_finite()).unwrap_or(15.0).clamp(0.1, 60.0));
+        let auth = o.auth.map(|a| (a.user, a.password));
         let url = http::with_query(&o.url.ok_or("http.request: there is no url")?, &o.query)?;
         Ok((
             http::Request { plugin: run.plugin.id.clone(), method: method.clone(), url, headers, body, timeout, limit: 0 },
+            auth,
             age.filter(|_| method == "GET"),
             rules,
         ))
     };
-    let (mut request, age, rules) = match prepare(run) {
+    let (mut request, auth, age, mut rules) = match prepare(run) {
         Ok(p) => p,
         Err(e) => return Ok(Err(e)),
     };
-    let key = json!([request.url, request.headers]).to_string();
+    // What stands for a key of the user is another text in each run, so it is kept with one that is always the same.
+    let key = keys::neutral(run, json!([request.url, request.headers, auth]).to_string());
     let saved = |age| run.host.keep(&run.plugin, false, |db| Ok(db.cached(&run.plugin.id, &key, age))).ok()?;
-    let saved = age.and_then(saved).and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    let saved = age.and_then(saved).and_then(|s| serde_json::from_str::<Value>(&keys::again(run, s)).ok());
     let answer = match saved {
         Some(v) => v,
         None => {
             if let Err(e) = once_more(&mut run.used.requests, REQUESTS, "requests") {
                 return Ok(Err(e));
             }
+            let secret = match keys::fill(run, &mut request, auth, &mut rules)? {
+                Ok(used) => used,
+                Err(e) => return Ok(Err(e)),
+            };
             request.timeout = request.timeout.min(run.left());
             let host = run.host.clone();
             let answer = match run.slowly(move || host.http.fetch(&rules, &request))? {
                 Ok(a) => a,
                 Err(e) => {
                     run.used.offline |= !e.starts_with("not allowed");
-                    return Ok(Err(e));
+                    return Ok(Err(secret.hide(e)));
                 }
             };
             run.used.loaded += answer.body.len();
@@ -301,13 +321,17 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
                 return Err(Stop::Flood);
             }
             let ok = (200..300).contains(&answer.status);
-            let v = json!({ "status": answer.status, "ok": ok, "headers": answer.headers, "body": answer.body });
+            // Some sites repeat what they were sent, for example in an error.
+            let headers: BTreeMap<String, String> = answer.headers.into_iter().map(|(n, v)| (secret.hide(n), secret.hide(v))).collect();
+            let v = json!({ "status": answer.status, "ok": ok, "headers": headers, "body": secret.hide(answer.body) });
             // The address can hold what the user typed.
-            if age.is_some() && ok {
+            let text = v.to_string();
+            if age.is_some() && ok && !keys::doubtful(run, &text) {
+                let text = keys::neutral(run, text);
                 let disk = !run.private && !run.typing;
                 // In memory it is only for this launcher, so the one in the other session needn't wait.
                 let _ = run.host.keep(&run.plugin, disk, |db| {
-                    db.cache(&run.plugin.id, &key, &v.to_string(), disk);
+                    db.cache(&run.plugin.id, &key, &text, disk);
                     Ok(())
                 });
             }
@@ -315,6 +339,19 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
         }
     };
     Ok(Ok(answer))
+}
+
+/// Without a permission: how full the battery is and whether there is internet say nothing about anybody. Another part of the launcher knows it.
+fn device(run: &Run, a: &Args) -> Result<Answer, Stop> {
+    let Some(engine) = run.host.engine().upgrade() else { return Ok(Err("the launcher is ending".into())) };
+    let (name, fields) = match a.name {
+        "device.battery" => ("device.battery", ["level", "charging"]),
+        _ => ("device.network", ["online", "metered"]),
+    };
+    let known = run.slowly(move || engine.request(name, &Value::Null))?.unwrap_or_default();
+    // These and nothing else, such as the name of a network.
+    let pick = || fields.into_iter().map(|f| (f.to_string(), known[f].clone())).collect::<serde_json::Map<_, _>>();
+    Ok(Ok(if known.is_object() { pick().into() } else { Value::Null }))
 }
 
 /// The answer to `http.json`: only what is in it.
