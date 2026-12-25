@@ -36,6 +36,8 @@ Choices made while building, one line each with the reason. The big ones (langua
   or started.
 - **Official plugins lie beside the launcher, switched off** (from drop 3). `plugin add todo` switches one on and asks for its permissions: nothing
   runs or shows up in the search that the user didn't choose, and an update of the launcher updates them.
+- **An hour of processor time is the last limit for a plugin's process**, also while its page is open and the window hidden. The limits for each event end
+  a script long before that. To notice an idle page that computes on is planned for drop 5.
 - **A plugin has 30 seconds to start,** because the kernel can hold up a new sandbox for many seconds on a busy computer, and an error would blame
   the plugin.
 - **Only plugins that come with the launcher may show shaders on a page.** A heavy one can hang the graphics card, and with it the desktop, and no
