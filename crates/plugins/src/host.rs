@@ -1,7 +1,9 @@
 //! What all runs share: the plugins that are there, what the user decided about them, and the parts that do things for them.
 use crate::ask::{self, Question};
+use crate::base::Turns;
 use crate::db::{Choice, Db, Step};
 use crate::files::{self, Held, User};
+use crate::kolahal;
 use crate::manage;
 use crate::manifest::{self, Manifest};
 use crate::page::Message;
@@ -44,7 +46,11 @@ enum Page {
     /// Leads to the worker that shows it.
     Plugin(String, Sender<Message>),
     Question(Question),
+    Own(Handler),
 }
+
+/// What a page of the launcher itself does with an event. It gets the number of the page.
+pub type Handler = Arc<dyn Fn(&Arc<Host>, u64, PageEvent, &Activation) + Send + Sync>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
@@ -146,6 +152,7 @@ pub struct Host {
     pub http: Http,
     pub spawner: Spawner,
     places: Arc<Places>,
+    pub turns: Turns,
     /// The setting `plugins` is off: nothing is read and no worker starts. So it is until the settings say something else.
     off: AtomicBool,
     work: Duration,
@@ -188,6 +195,7 @@ impl Host {
             work,
             spawner: Spawner::new(worker),
             places: Arc::default(),
+            turns: Turns::default(),
             off: AtomicBool::new(true),
             engine: OnceLock::new(),
             plugins: RwLock::default(),
@@ -314,8 +322,10 @@ impl Host {
             }
             found.push(p);
         }
-        let mut folders: Vec<PathBuf> =
-            std::fs::read_dir(&self.folder).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
+        // Without those that begin with a dot: somebody is still filling them.
+        let whole = |e: &std::fs::DirEntry| !e.file_name().as_encoded_bytes().starts_with(b".");
+        let folders = std::fs::read_dir(&self.folder).map(|d| d.flatten().filter(whole).map(|e| e.path()).filter(|p| p.is_dir()).collect());
+        let mut folders: Vec<PathBuf> = folders.unwrap_or_default();
         folders.sort();
         found.extend(folders.into_iter().map(|f| self.read(f, PathBuf::new(), "")));
         let reach = |p: &Plugin| {
@@ -452,10 +462,20 @@ impl Host {
         for (id, place) in self.db.places() {
             let folder = if place.as_os_str().is_empty() { self.folder.join(&id) } else { place };
             // Those that come with the launcher have only a name, and stay.
-            let old = self.db.choice(&id);
-            let gone = self.plugin(&id).is_some_and(|p| p.folder == folder && !p.there());
-            if folder.is_absolute() && (gone || files::stamp_at(&folder) != old.folder) {
-                let _ = self.db.choose(&id, &Choice { on: old.on, place: old.place, ..Choice::default() });
+            if !folder.is_absolute() {
+                continue;
+            }
+            let loaded = self.plugin(&id).filter(|p| p.folder == folder);
+            // A number like that of the old folder doesn't make another one the same: the one that is loaded is still held. But that says nothing about
+            // a choice for a later folder, which an update of ours has put there.
+            let ended = |old: &Choice| {
+                let gone = loaded.as_ref().is_some_and(|p| p.stamp == old.folder && !p.there());
+                old.agreed.is_some() && (gone || files::stamp_at(&folder) != old.folder)
+            };
+            if ended(&self.db.choice(&id)) {
+                // Once more, in one step with the change: the launcher in another session may be exchanging the folder and the choice just now.
+                let end = |old: Choice| ended(&old).then(|| Choice { on: old.on, place: old.place, ..Choice::default() });
+                let _ = self.db.change_choice(&id, end);
             }
         }
     }
@@ -465,7 +485,7 @@ impl Host {
         let base = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let (own, held) = (place.as_os_str().is_empty(), Held::open(&folder));
         let stamp = held.as_ref().map(Held::stamp).unwrap_or_default();
-        let mut read = held.as_ref().map_err(String::clone).and_then(Held::manifest).and_then(|t| manifest::parse(&t));
+        let mut read = held.as_ref().map_err(String::clone).and_then(|h| kolahal::manifest(h, &base));
         if let Ok(m) = &mut read
             && self.official(&place.to_string_lossy()).is_none()
             && self.borrowed(&m.name)
@@ -692,16 +712,32 @@ impl Host {
     pub fn ask(&self, question: Question) -> u64 {
         self.add_page(Page::Question(question))
     }
+    /// A page of the launcher itself that is about plugins. It is forgotten when the user closes it, or by `page::close`.
+    pub fn own_page(&self, handler: Handler) -> u64 {
+        self.add_page(Page::Own(handler))
+    }
     pub fn forget_page(&self, id: u64) {
         self.pages.lock().unwrap().remove(&id);
     }
-    pub fn page_event(&self, id: u64, event: PageEvent, activation: &Activation) {
-        let question = match self.pages.lock().unwrap().get(&id) {
-            Some(Page::Plugin(_, events)) => return drop(events.send(Message::Event(event, activation.clone()))),
-            Some(Page::Question(q)) => q.clone(),
-            None => return,
-        };
-        ask::event(self, id, &question, event, activation);
+    pub fn page_event(self: &Arc<Self>, id: u64, event: PageEvent, activation: &Activation) {
+        let mut pages = self.pages.lock().unwrap();
+        match pages.get(&id) {
+            Some(Page::Plugin(_, events)) => drop(events.send(Message::Event(event, activation.clone()))),
+            Some(Page::Question(q)) => {
+                let question = q.clone();
+                drop(pages);
+                ask::event(self, id, &question, event, activation);
+            }
+            Some(Page::Own(handler)) => {
+                let handler = handler.clone();
+                if event == PageEvent::Closed {
+                    pages.remove(&id);
+                }
+                drop(pages); // It may open another page.
+                handler(self, id, event, activation);
+            }
+            None => {}
+        }
     }
     /// The window is there again.
     pub fn shown(&self) {
@@ -785,6 +821,37 @@ mod tests {
         assert!(host.switch(true));
         let p = host.plugin("bank").unwrap();
         assert!(matches!(p.status(), Status::Asks(_)) && p.leftover().is_some(), "{:?}", p.status());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pages_of_the_launcher_itself() {
+        let (dir, host, _) = two("own-page");
+        let host = Arc::new(host);
+        let (heard, hears) = mpsc::channel();
+        let handler: Handler = Arc::new(move |host, id, event, _| {
+            // It may open another one, or close this one.
+            host.forget_page(host.own_page(Arc::new(|_, _, _, _| {})));
+            heard.send((id, event)).unwrap();
+        });
+        let id = host.own_page(handler);
+        for event in [PageEvent::Button("a".into()), PageEvent::Closed, PageEvent::Button("b".into())] {
+            host.page_event(id, event, &Activation::default());
+        }
+        assert_eq!(hears.try_iter().collect::<Vec<_>>(), [(id, PageEvent::Button("a".into())), (id, PageEvent::Closed)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Somebody is still filling it.
+    #[test]
+    fn a_folder_that_begins_with_a_dot() {
+        let (dir, host, _) = two("dot-folder");
+        std::fs::rename(dir.join("bank"), dir.join(".bank")).unwrap();
+        host.reload();
+        assert!(host.plugins().is_empty());
+        std::fs::rename(dir.join(".bank"), dir.join("bank")).unwrap();
+        host.reload();
+        assert_eq!(host.plugins().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -922,5 +989,114 @@ mod tests {
         two.note(&old, "planted");
         assert_eq!((get(&one, &bank(&one)), one.db.notes("bank", 9)), (Ok(Some("3".into())), vec![]));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Puts another folder in the place of the plugin's.
+    fn exchange(dir: &Path) {
+        std::fs::create_dir(dir.join("next")).unwrap();
+        std::fs::copy(dir.join("bank/plugin.toml"), dir.join("next/plugin.toml")).unwrap();
+        let old = (0..).map(|n| dir.join(format!("old-{n}"))).find(|p| !p.exists()).unwrap();
+        std::fs::rename(dir.join("bank"), &old).unwrap();
+        std::fs::remove_file(old.join("plugin.toml")).unwrap(); // It isn't a plugin any more.
+        std::fs::rename(dir.join("next"), dir.join("bank")).unwrap();
+    }
+
+    /// An update of ours exchanges the folder and the choice in one step. The rights stay, also in the other session, which has the old one loaded.
+    #[test]
+    fn an_update_keeps_the_rights() {
+        let (dir, one, two) = two("update-keeps");
+        for _ in 0..2 {
+            let updated = one.db.change_choice("bank", |old| {
+                exchange(&dir);
+                Some(Choice { folder: files::stamp_at(&dir.join("bank")), ..old })
+            });
+            updated.unwrap();
+            // The other one looks by itself, or because something in the folder changed.
+            two.look(&bank(&two)).unwrap();
+            [&two, &one, &two].into_iter().for_each(Host::reload);
+            for host in [&one, &two] {
+                assert_eq!(bank(host).status(), Status::On);
+                assert!(bank(host).choice().allowed.contains("copy") && bank(host).there());
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// While the other session makes updates, this one reads all plugins again and again. It never takes a folder that is there for a moment only
+    /// for one that somebody has exchanged.
+    #[test]
+    fn an_update_beside_a_reload() {
+        let (dir, one, two) = two("update-beside");
+        std::thread::scope(|s| {
+            let updates = s.spawn(|| {
+                for _ in 0..30 {
+                    let update = |old: Choice| {
+                        assert!(old.agreed.is_some(), "the rights are gone");
+                        exchange(&dir);
+                        std::thread::sleep(Duration::from_millis(1));
+                        Some(Choice { folder: files::stamp_at(&dir.join("bank")), ..old })
+                    };
+                    one.db.change_choice("bank", update).unwrap();
+                }
+            });
+            while !updates.is_finished() {
+                two.reload();
+            }
+            updates.join().unwrap();
+        });
+        [&one, &two].into_iter().for_each(Host::reload);
+        assert_eq!((bank(&one).status(), bank(&two).status()), (Status::On, Status::On));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Somebody else exchanges it, in three ways. Nothing is left of the rights, whichever session sees it first.
+    #[test]
+    fn an_exchange_ends_the_rights() {
+        for way in ["by hand", "with a link", "with the same number"] {
+            for first in 0..2 {
+                let (dir, one, two) = two(&format!("exchange-{first}-{}", way.replace(' ', "-")));
+                let hosts = [&one, &two];
+                match way {
+                    "with a link" => {
+                        exchange(&dir);
+                        std::fs::rename(dir.join("bank"), dir.join("elsewhere")).unwrap();
+                        std::os::unix::fs::symlink("elsewhere", dir.join("bank")).unwrap();
+                    }
+                    "by hand" => exchange(&dir),
+                    // Some disks don't know when a folder was made, and give its number to the next one. Here: what is known of the old one fits the
+                    // new one too, only the folder that is held isn't that.
+                    _ => {
+                        let held: Vec<_> = hosts.iter().map(|h| (Held::open(&dir.join("bank")).ok(), bank(h))).collect();
+                        exchange(&dir);
+                        let stamp = files::stamp_at(&dir.join("bank"));
+                        one.db.change_choice("bank", |old| Some(Choice { folder: stamp.clone(), ..old })).unwrap();
+                        for (host, (home, p)) in hosts.iter().zip(held) {
+                            let choice = Choice { folder: stamp.clone(), ..p.choice() };
+                            let (folder, place, manifest) = (p.folder.clone(), p.place.clone(), p.manifest.clone());
+                            let same = Plugin {
+                                id: p.id.clone(),
+                                folder,
+                                place,
+                                shipped: false,
+                                stamp: stamp.clone(),
+                                home,
+                                manifest,
+                                error: String::new(),
+                                choice: Mutex::new(choice),
+                            };
+                            host.plugins.write().unwrap().insert("bank".into(), Arc::new(same));
+                        }
+                    }
+                }
+                hosts[first].reload();
+                hosts[1 - first].reload();
+                for host in hosts {
+                    assert!(matches!(bank(host).status(), Status::Asks(_)), "{way}: {:?}", bank(host).status());
+                    assert!(bank(host).choice().allowed.is_empty() && bank(host).choice().on);
+                }
+                assert_eq!(one.db.choice("bank").agreed, None, "{way}");
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
+        }
     }
 }

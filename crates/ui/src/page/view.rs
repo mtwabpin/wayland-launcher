@@ -1,4 +1,4 @@
-//! How a page looks. Forms are in form.rs, and pictures, charts and grids in graphic.rs.
+//! How a page looks. Forms are in form.rs, pictures and charts in graphic.rs, and grids in grid.rs.
 use super::Open;
 use super::state::{Did, LONG, PERMISSIONS, State, Stop};
 use crate::home::text;
@@ -39,7 +39,7 @@ impl Panel {
         let Some(open) = &self.page else { return div().into_any_element() };
         let column = |side: Option<u8>, cx: &mut Context<Self>| {
             let all = open.state.page.cards.iter().enumerate().filter(|(_, c)| side.is_none_or(|s| open.state.column(c) == s));
-            let all: Vec<_> = all.map(|(i, _)| self.page_card(open, i, width, &look, cx)).collect();
+            let all: Vec<_> = all.map(|(i, _)| self.page_card(open, i, width, &look, window, cx)).collect();
             div().flex_1().min_w_0().flex().flex_col().gap(px(18.)).children(all)
         };
         let columns: Vec<_> = if two { vec![column(Some(0), cx), column(Some(1), cx)] } else { vec![column(None, cx)] };
@@ -47,6 +47,10 @@ impl Panel {
         let body =
             div().id("page").min_h_0().overflow_y_scroll().track_scroll(&open.scroll).px(px(18.)).pt(px(12.)).pb(px(18.)).child(content);
         let body = div().relative().flex().flex_col().min_h_0().child(body).child(more(open.scroll.clone(), &look));
+        let body = match (super::grid::alone(&open.state), open.state.page.cards.first()) {
+            (Some(lines), Some(card)) => self.page_screen(lines, &card.id, &look, cx),
+            _ => body,
+        };
         let buttons = &open.state.page.buttons;
         let row = (!buttons.is_empty()).then(|| {
             let one = |(i, b): (usize, &Button)| self.page_button(open, Stop::Button(i), &b.label, b.tone, false, &look, cx);
@@ -64,6 +68,7 @@ impl Panel {
             .flex()
             .flex_col()
             .min_h_0()
+            .when(self.page_fills(), |d| d.flex_1())
             .child(self.page_head(open, &look, cx))
             .child(body)
             .children(row)
@@ -141,7 +146,7 @@ impl Panel {
     }
 
     /// `width` is what the card has, for things that have to fit.
-    fn page_card(&self, open: &Open, c: usize, width: f32, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    fn page_card(&self, open: &Open, c: usize, width: f32, look: &Look, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let card = &open.state.page.cards[c];
         let dim = |t: String| div().text_color(look.dim).child(t);
         let body = match &card.body {
@@ -185,7 +190,7 @@ impl Panel {
                 div().flex().flex_col().gap(px(12.)).children(all).children(button.map(|b| div().flex().child(b))).into_any_element()
             }
             Body::Image(_) | Body::Gallery { .. } | Body::Chart { .. } | Body::Grid(_) | Body::Shader { .. } => {
-                self.page_graphic(open, c, width, look, cx)
+                self.page_graphic(open, c, width, look, window, cx)
             }
         };
         let title = (!card.title.is_empty())
@@ -438,10 +443,11 @@ fn foot(state: &State, look: &Look) -> Div {
     let mut all = vec![("Esc", "back to the prompt")];
     all.extend(state.hint());
     all.extend(named.iter().map(|(k, t)| (k.as_str(), *t)));
-    if state.groups() > 1 {
+    let all_keys = state.takes_all();
+    if state.groups() > 1 && !all_keys {
         all.push(("Tab", "next"));
     }
-    if page.tabs.len() > 1 {
+    if page.tabs.len() > 1 && !all_keys {
         all.push(("Ctrl Tab", "next tab"));
     }
     hints(&all, look).flex_wrap()

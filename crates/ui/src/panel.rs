@@ -471,6 +471,7 @@ impl Panel {
             self.waiting.clear();
             (self.pin, self.entry, self.example, self.copied, self.menu) = (None, None, None, None, None);
             (self.emptying, self.sent) = (None, false);
+            self.page_hidden();
             self.engine.closed();
             if let Some(w) = &self.wayland {
                 w.drain();

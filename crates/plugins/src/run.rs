@@ -1,9 +1,9 @@
 //! One run of a plugin: its worker, the clock, the limits, and the answers to what it asks.
-use crate::api;
 use crate::host::{Host, Plugin};
 use crate::places::Place;
 use crate::process::{End, GONE, MEMORY, Wake, Worker};
 use crate::screen::{Screen, Target};
+use crate::{api, base};
 use launcher_core::Activation;
 use launcher_core::entry::clean;
 use launcher_wire::{self as wire, Event, Start};
@@ -152,6 +152,8 @@ pub struct Run {
     pub typing: bool,
     /// Counts for the event at hand.
     pub used: Used,
+    /// And what it does with the plugin's own database.
+    pub base: crate::base::Part,
     end: Instant,
     total: Duration,
 }
@@ -219,11 +221,16 @@ impl Run {
             private,
             typing: false,
             used: Used::default(),
+            base: Default::default(),
             end: Instant::now(),
             total: Duration::ZERO,
         };
-        let start = Start { file: main.into(), source, settings: host.settings(plugin), ms: limits.work.as_millis() as u64 };
+        let may = |id| plugin.manifest.as_ref().is_some_and(|m| m.permissions.check(&plugin.choice(), id).is_ok());
+        let header = plugin.manifest.as_ref().and_then(|m| m.kolahal.as_ref());
+        let kolahal = header.map_or(Value::Null, |h| h.start(&plugin.id, may));
+        let start = Start { file: main.into(), source, settings: host.settings(plugin), kolahal, ms: limits.work.as_millis() as u64 };
         run.send(wire::START, &serde_json::to_vec(&start).expect("JSON"), limits)?;
+        run.base = Default::default();
         Ok(run)
     }
 
@@ -233,6 +240,7 @@ impl Run {
         self.used = Used::default();
         let result = self.send(wire::EVENT, &serde_json::to_vec(&event).expect("JSON"), limits);
         self.screen.flush();
+        self.base = Default::default(); // Others may change the database again, however this ended.
         result
     }
 
@@ -271,16 +279,17 @@ impl Run {
                 }
                 Err(e) => return Err(Stop::Worker(e)),
             };
-            bytes += body.len();
+            // A database counts its own.
+            bytes += if kind == wire::PAGES { 0 } else { body.len() };
             calls += 1;
             if bytes > limits.bytes || calls > limits.calls {
                 return Err(Stop::Flood);
             }
             match kind {
-                wire::CALL => {
+                wire::CALL | wire::PAGES => {
                     self.may()?;
                     looked = Instant::now();
-                    let answer = api::answer(self, &body)?;
+                    let answer = if kind == wire::CALL { api::answer(self, &body)? } else { base::answer(self, &body)? };
                     // A worker that doesn't read its answers is stopped by the same clock.
                     let until = self.end.min(Instant::now() + limits.work * PATIENCE);
                     let sent = match &answer {

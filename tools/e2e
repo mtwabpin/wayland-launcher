@@ -3,6 +3,7 @@
 #   tools/e2e [folder with the programs or of a drop, else those of tools/build]     pictures and what was written stay in $E2E_OUT, if set
 set -uo pipefail
 root=$(dirname "$(readlink -f "$0")")/..; bin=$(readlink -f "${1:-$root/drops/build}"); [[ -d $bin/bin ]] && bin=$bin/bin
+[[ -x $bin/launcher ]] || { echo "there is no launcher in ${1:-$bin}" >&2; exit 2; }
 ulimit -c 0
 if [[ -z ${E2E_DIR:-} ]]; then
   export E2E_DIR; E2E_DIR=$(mktemp -d "${TMPDIR:-/tmp}/e2e.XXXXXX"); trap 'rm -rf "$E2E_DIR"' EXIT

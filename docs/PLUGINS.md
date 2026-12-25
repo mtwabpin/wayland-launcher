@@ -170,6 +170,9 @@ Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `r
   the shaders of a page 256 KB together.
 - 5000 lines or rows in one block, 20,000 in one run, 100 columns, 50,000 tables or objects in one call. What the launcher does for a plugin,
   such as reading its store, counts as the plugin's processor time.
+- A database has 16 MB at most, one transaction 8 MB of changes, one run 64 MB. A query brings 10,000 rows or 8 MB. SQLite runs inside the
+  sandbox and holds the whole database in memory, so what it needs counts as the plugin's own time and memory. There is no `BEGIN` and no
+  `ATTACH`, and of the `PRAGMA`s there are only those that describe the tables, the checks, `foreign_keys` and `user_version`.
 - After 5 failures in a row on its own (timers, events, searches) a plugin is paused. No internet doesn't count.
 
 ## Permissions

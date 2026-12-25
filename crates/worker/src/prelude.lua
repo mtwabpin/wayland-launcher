@@ -1,6 +1,6 @@
 -- What a plugin finds when it starts. prelude.js does the same for JavaScript: change both together.
 -- ask(name, ...) sends a request to the launcher and returns true and the answer, or false and the error.
-local ask, compile, encode, decode, read_feed, names = ...
+local ask, compile, encode, decode, read_feed, base, names = ...
 local handlers = { command = {}, timer = {}, event = {}, page = {} }
 
 -- Always called as `return call(...)`, so that level 2 is the line in the plugin.
@@ -82,10 +82,31 @@ json = {
   end,
 }
 
+-- The plugin's database. It is in this process, and only its pages go to the launcher.
+for _, what in ipairs { "query", "exec", "batch", "size" } do
+  local name = "db." .. what
+  db[what] = function(sql, values)
+    if what ~= "size" and type(sql) ~= "string" then error(name .. ": the SQL must be text", 2) end
+    if values ~= nil and type(values) ~= "table" then error(name .. ": the values must be in a table", 2) end
+    if what == "batch" and not values then error(name .. ": this needs a list with the values of each row", 2) end
+    local ok, value = base(what, what ~= "size" and sql or nil, what == "batch" and values or { values })
+    if not ok then error(name .. ": " .. value, 2) end
+    return value
+  end
+end
 -- Keeps all that f changes, or nothing of it after an error.
 function db.transaction(f)
   if type(f) ~= "function" then error("db.transaction: this needs a function", 2) end
-  return call("db.transaction")
+  local ok, e = base("begin")
+  if not ok then error("db.transaction: " .. e, 2) end
+  local result = table.pack(pcall(f))
+  if not result[1] then
+    base("rollback")
+    error(result[2], 0)
+  end
+  ok, e = base("commit")
+  if not ok then error("db.transaction: " .. e, 2) end
+  return table.unpack(result, 2, result.n)
 end
 
 feed = {
