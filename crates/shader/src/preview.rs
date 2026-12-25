@@ -439,8 +439,15 @@ mod tests {
         std::fs::write(&program, format!("#!/bin/sh\ncd '{}'\n{text}\n", dir.display())).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let (to, shots) = channel();
-        let on = move |shot| drop(to.send((Instant::now(), shot)));
-        (dir, Preview::start_with(&program, true, Duration::from_millis(patience), on).unwrap(), shots)
+        loop {
+            let to = to.clone();
+            let on = move |shot| drop(to.send((Instant::now(), shot)));
+            match Preview::start_with(&program, true, Duration::from_millis(patience), on) {
+                // Another test starts a program just now. Until that one runs, its process still has our file open for writing.
+                Err(e) if e.contains("Text file busy") => std::thread::sleep(Duration::from_millis(5)),
+                preview => return (dir, preview.unwrap(), shots),
+            }
+        }
     }
 
     fn scene(shader: &str, size: usize) -> Scene {
