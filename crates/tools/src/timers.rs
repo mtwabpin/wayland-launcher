@@ -1,183 +1,47 @@
-//! "timer 10m tea", "remind 15:30 call", "stopwatch". They survive a restart of the launcher or the computer.
+//! "timer 10m tea", "remind 15:30 call", "alarm 7:00", "stopwatch". They survive a restart of the launcher or the computer.
 //!
 //! A reminder is for a time on the clock. A timer is for a length of time: when the clock is set, it still takes as long as it was asked to.
-use crate::dates::{self, Length, short_length};
-use jiff::tz::TimeZone;
-use jiff::{Timestamp, ZonedDateTime};
-use launcher_core::{Action, Block, Engine, Event, Icon, Item, Kind, Line, Output, Source, Tone, complain, entry::clean};
+use crate::dates::Length;
+use commands::{No, about, again, is_reminder, ringing};
+use file::Files;
+use launcher_core::{Action, Block, Call, Due, DueKind, Engine, Event, Found, Line, Output, Source, Tone, complain};
+use list::{Clock, List, Live, News, Pending, RINGS, Saved, Step, What, tidy, zoned};
 use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
-use rustix::time::{
-    ClockId, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec, clock_gettime, timerfd_create, timerfd_settime,
-};
-use serde::{Deserialize, Serialize};
+use rustix::time::{Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec, timerfd_create, timerfd_settime};
+use serde_json::{Value, json};
 use std::os::fd::OwnedFd;
-use std::path::PathBuf;
-use std::sync::mpsc::{Sender, channel};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use text::{at, capital, late, several};
 
-const MOST: usize = 100;
-/// A name isn't a novel.
-const LONGEST_NAME: usize = 200;
-/// Later than this, it says how late it is.
-const LATE: i64 = 60_000;
+mod commands;
+mod file;
+mod list;
+mod repeat;
+mod text;
+mod when;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum What {
-    Timer,
-    Reminder,
-    Stopwatch,
-}
+pub use commands::{by_number, preview};
 
-/// All times in milliseconds, on the clock since 1970.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Saved {
-    id: u64,
-    what: What,
-    name: String,
-    /// The line that was typed.
-    line: String,
-    start: i64,
-    /// For a stopwatch the same as `start`.
-    due: i64,
-    /// This file is the only one that may hold it: nothing about it goes into the log on the disk.
-    #[serde(default)]
-    private: bool,
-}
-
-impl Saved {
-    /// An entry about it that didn't start from its line.
-    fn entry(&self, engine: &Engine) -> Output {
-        if self.private { engine.private_entry(&self.line, Source::Timer) } else { engine.entry(&self.line, Source::Timer) }
-    }
-}
-
-struct Pending {
-    saved: Saved,
-    /// `due` on a clock that nobody sets and that goes on while the computer sleeps.
-    steady: i64,
-    live: Option<Live>,
-}
-
-/// Its entry in the log, counting while the window is open. Dropping `_done` ends the entry.
-struct Live {
-    out: Output,
-    /// The count, with a line of small type after it. Other commands of the same line may have written before it.
-    block: usize,
-    _done: Sender<()>,
-}
-
-#[derive(Clone, Copy)]
-struct Clock {
-    wall: i64,
-    steady: i64,
-}
-
-impl Clock {
-    fn now() -> Clock {
-        let read = |id| {
-            let t = clock_gettime(id);
-            t.tv_sec * 1000 + t.tv_nsec / 1_000_000
-        };
-        Clock { wall: read(ClockId::Realtime), steady: read(ClockId::Boottime) }
-    }
-}
-
-#[derive(Default)]
-struct List {
-    pending: Vec<Pending>,
-    last_id: u64,
-}
-
-impl List {
-    fn add(&mut self, mut saved: Saved, clock: Clock) -> u64 {
-        self.last_id += 1;
-        saved.id = self.last_id;
-        self.pending.push(Pending { steady: clock.steady + saved.due - clock.wall, saved, live: None });
-        self.last_id
-    }
-
-    /// Take out what is due. Also moves the times of timers along when somebody has set the clock, and tells if there is something to save.
-    fn take_due(&mut self, clock: Clock) -> (Vec<Pending>, bool) {
-        let mut changed = false;
-        for p in self.pending.iter_mut().filter(|p| p.saved.what != What::Reminder) {
-            let due = clock.wall + p.steady - clock.steady;
-            // The two clocks always differ a little.
-            if (due - p.saved.due).abs() > 1000 {
-                p.saved.start += due - p.saved.due;
-                p.saved.due = due;
-                changed = true;
-            }
-        }
-        let (fired, rest): (Vec<_>, Vec<_>) = self.pending.drain(..).partition(|p| p.saved.what != What::Stopwatch && p.left(clock) <= 0);
-        self.pending = rest;
-        changed |= !fired.is_empty();
-        (fired, changed)
-    }
-}
-
-impl Pending {
-    /// Until it is due. Below 0 for a stopwatch: that long it has been going.
-    fn left(&self, clock: Clock) -> i64 {
-        match self.saved.what {
-            What::Reminder => self.saved.due - clock.wall,
-            _ => self.steady - clock.steady,
-        }
-    }
-
-    /// "9:59", what the log shows now.
-    fn count(&self, clock: Clock) -> String {
-        let left = self.left(clock);
-        let seconds = if self.saved.what == What::Stopwatch { -left / 1000 } else { (left + 999) / 1000 };
-        digits(seconds.max(0))
-    }
-
-    fn title(&self) -> String {
-        if !self.saved.name.is_empty() {
-            return self.saved.name.clone();
-        }
-        match self.saved.what {
-            What::Timer => format!("{} timer", self.length()),
-            What::Reminder => "Reminder".into(),
-            What::Stopwatch => "Stopwatch".into(),
-        }
-    }
-
-    fn length(&self) -> String {
-        short_length((self.saved.due - self.saved.start + 500) / 1000)
-    }
-}
-
-/// 3725 becomes 1:02:05
-fn digits(seconds: i64) -> String {
-    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
-}
-
-/// "15:30", with the day when it isn't today.
-fn at(time: i64, clock: Clock) -> String {
-    let zoned = |ms| Timestamp::from_millisecond(ms).unwrap_or_default().to_zoned_datetime(TimeZone::system());
-    let (then, now) = (zoned(time), zoned(clock.wall));
-    match (then.date() - now.date()).get_days() {
-        0 => then.strftime("%H:%M").to_string(),
-        1 => then.strftime("%H:%M tomorrow").to_string(),
-        -1 => then.strftime("%H:%M yesterday").to_string(),
-        _ => then.strftime("%H:%M on %A %-d %B %Y").to_string(),
-    }
-}
-
-fn capital(text: &str) -> String {
-    let mut rest = text.chars();
-    rest.next().into_iter().flat_map(char::to_uppercase).chain(rest).collect()
-}
+/// Of one reminder that repeats, for the agenda.
+const MOST_DATES: usize = 500;
 
 fn plain(text: &str, tone: Tone) -> Block {
     Block::Text(vec![Line::toned(text, tone)])
 }
 
+/// An entry about it that didn't start from its line.
+fn entry(s: &Saved, engine: &Engine) -> Output {
+    if s.private { engine.private_entry(&s.line, Source::Timer) } else { engine.entry(&s.line, Source::Timer) }
+}
+
 pub struct Timers {
-    file: PathBuf,
+    files: Files,
     list: Mutex<List>,
+    /// Whether one of them is private. The window asks while the list may be busy with the disk.
+    secret: AtomicBool,
     engine: OnceLock<Weak<Engine>>,
     /// Wakes the thread: something was added, or the window opened.
     wake: OwnedFd,
@@ -186,7 +50,8 @@ pub struct Timers {
 impl Timers {
     pub fn new(file: PathBuf) -> Arc<Timers> {
         let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).expect("an eventfd");
-        Arc::new(Timers { file, list: Mutex::default(), engine: OnceLock::new(), wake })
+        let (files, list, secret) = (Files::new(file), Mutex::default(), AtomicBool::new(false));
+        Arc::new(Timers { files, list, secret, engine: OnceLock::new(), wake })
     }
 
     pub fn start(self: &Arc<Self>, engine: Weak<Engine>) {
@@ -202,46 +67,20 @@ impl Timers {
         let _ = rustix::io::write(&self.wake, &1u64.to_ne_bytes());
     }
 
-    // ---------- the file ----------
-
     /// Returns those that go on in the log.
     fn load(&self) -> Vec<Saved> {
-        let Ok(text) = std::fs::read(&self.file) else { return vec![] };
-        let saved: Vec<Saved> = match serde_json::from_slice(&text) {
-            Ok(saved) => saved,
-            Err(e) => {
-                let aside = self.file.with_extension("broken");
-                let _ = std::fs::rename(&self.file, &aside);
-                complain(format!(
-                    "The list of timers can't be read, so it is empty now. The old one is in {}, with a mistake at line {}, column {}",
-                    aside.display(),
-                    e.line(),
-                    e.column()
-                ));
-                return vec![];
-            }
-        };
         let clock = Clock::now();
         let mut list = self.list.lock().unwrap();
-        for s in saved.into_iter().take(MOST) {
-            list.add(s, clock);
-        }
+        *list = self.files.load(clock);
+        self.secret.store(list.any_private(), Ordering::Relaxed);
         // Overdue ones are for the loop.
         let goes_on = |p: &&Pending| p.saved.what == What::Stopwatch || (p.saved.what == What::Timer && p.left(clock) > 0);
         list.pending.iter().filter(goes_on).map(|p| p.saved.clone()).collect()
     }
 
     fn save(&self, list: &List) {
-        let all: Vec<&Saved> = list.pending.iter().map(|p| &p.saved).collect();
-        let write = || {
-            self.file.parent().map(std::fs::create_dir_all).transpose()?;
-            let new = self.file.with_extension("new");
-            std::fs::write(&new, serde_json::to_vec(&all)?)?;
-            std::fs::rename(new, &self.file)
-        };
-        if let Err(e) = write() {
-            complain(format!("The timers couldn't be saved, a restart would lose them: {}: {e}", self.file.display()));
-        }
+        self.secret.store(list.any_private(), Ordering::Relaxed);
+        self.files.save(list);
     }
 
     // ---------- the thread ----------
@@ -258,7 +97,7 @@ impl Timers {
         for saved in again {
             let (me, Some(engine)) = (self.clone(), self.engine()) else { return };
             let count = move || {
-                let out = saved.entry(&engine);
+                let out = entry(&saved, &engine);
                 let engine = Arc::downgrade(&engine);
                 me.watch(saved.id, &out);
                 if let Some(engine) = engine.upgrade() {
@@ -274,7 +113,7 @@ impl Timers {
             let Some(engine) = self.engine() else { return };
             let clock = Clock::now();
             let mut list = self.list.lock().unwrap();
-            let (fired, changed) = list.take_due(clock);
+            let (news, changed) = list.take_due(clock);
             if changed {
                 self.save(&list);
             }
@@ -291,10 +130,18 @@ impl Timers {
                     next = next.min(if left > 0 { (left - 1) % 1000 + 1 } else { 1000 - -left % 1000 });
                 }
             }
-            let reminder = list.pending.iter().filter(|p| p.saved.what == What::Reminder).map(|p| p.saved.due).min();
-            let empty = list.pending.is_empty();
+            let (reminder, empty) = (list.next(), list.pending.is_empty());
             drop(list);
-            fired.into_iter().for_each(|p| self.fire(p, clock, &engine));
+            for one in news {
+                match one {
+                    News::Timer(p) => self.fire(p, clock, &engine),
+                    News::Reminder { saved, missed } => remind(&saved, missed, clock, &engine),
+                    News::Ring { saved, again } => self.ring(&saved, again, clock, &engine),
+                    News::Quiet { saved, ring } => {
+                        ring.iter().for_each(|out| hush(&saved, out, "Nobody has stopped it, so it is quiet now", &engine));
+                    }
+                }
+            }
             drop(engine);
 
             let mut fds = vec![PollFd::new(&self.wake, PollFlags::IN)];
@@ -304,7 +151,11 @@ impl Timers {
             }
             if !empty {
                 // Also ready when somebody sets the clock, however far away the time is.
-                set(&wall, TimerfdTimerFlags::ABSTIME | TimerfdTimerFlags::CANCEL_ON_SET, reminder.unwrap_or(clock.wall + (1 << 40)));
+                set(
+                    &wall,
+                    TimerfdTimerFlags::ABSTIME | TimerfdTimerFlags::CANCEL_ON_SET,
+                    reminder.unwrap_or(i64::MAX).min(clock.wall + (1 << 40)),
+                );
                 fds.push(PollFd::new(&wall, PollFlags::IN));
             }
             let _ = poll(&mut fds, None);
@@ -317,90 +168,110 @@ impl Timers {
     }
 
     fn fire(&self, p: Pending, clock: Clock, engine: &Engine) {
-        let title = capital(&p.title());
-        let late = -p.left(clock);
-        let late = if late > LATE { format!(", {} ago", short_length(late / 1000)) } else { String::new() };
-        let (news, details) = match p.saved.what {
-            What::Reminder => (title.clone(), format!("Reminder for {}{late}", at(p.saved.due, clock))),
-            _ => (
-                format!("{title}: time is up"),
-                format!("{} from {}, over at {}{late}", p.length(), at(p.saved.start, clock), at(p.saved.due, clock)),
-            ),
-        };
+        let (s, title) = (&p.saved, capital(&p.saved.title()));
+        let news = format!("{title}: time is up");
+        let details = format!("{} from {}, over at {}{}", s.length(), at(s.start, clock), at(s.due, clock), late(s.due, clock));
         if let Some(live) = &p.live {
             live.out.set(live.block, plain(&news, Tone::Good));
             live.out.set(live.block + 1, plain(&details, Tone::Dim));
         } else {
-            let out = p.saved.entry(engine);
+            let out = entry(s, engine);
             out.block(plain(&news, Tone::Good));
             out.dim(&details);
             engine.finish(&out, Ok(()));
         }
-        let text = if p.saved.what == What::Reminder { details } else { format!("Time is up: {details}") };
-        engine.send(Event::Notify { title, text, buttons: vec![] });
+        engine.send(Event::Notify { title, text: format!("Time is up: {details}"), buttons: vec![] });
+    }
+
+    /// It rings, for the first time or again. Its entry goes on until somebody stops it: with Ctrl+C, with its button, or with "alarm stop".
+    fn ring(self: &Arc<Self>, s: &Saved, again: bool, clock: Clock, engine: &Engine) {
+        let (title, text) = (capital(&s.title()), text::went_off(s, None, clock));
+        if !again {
+            let out = entry(s, engine);
+            out.block(plain(&title, Tone::Good));
+            out.dim(&format!("{text}. It rings each minute until {}, or until you stop it", at(s.due + RINGS, clock)));
+            out.block(ringing(s));
+            let mut list = self.list.lock().unwrap();
+            match list.pending.iter_mut().find(|p| p.saved.id == s.id && p.saved.rings.is_some()) {
+                Some(p) => p.ring = Some(out.clone()),
+                None => return engine.finish(&out, Ok(())), // Somebody was very quick.
+            }
+            drop(list);
+            let (me, id) = (Arc::downgrade(self), s.id);
+            out.on_stop(move || {
+                if let Some(me) = me.upgrade() {
+                    me.silence(id);
+                }
+            });
+        }
+        engine.send(Event::Notify { title, text, buttons: buttons(s, "Stop") });
+    }
+
+    /// The user stopped the entry of an alarm, or the launcher is quitting.
+    fn silence(&self, id: u64) {
+        let mut list = self.list.lock().unwrap();
+        let Some(engine) = self.engine() else { return };
+        if engine.ending() {
+            // It stays in the file, and rings again after the restart.
+            let ring = list.pending.iter_mut().find(|p| p.saved.id == id).and_then(|p| p.ring.take());
+            drop(list);
+            return ring.iter().for_each(|out| engine.finish(out, Ok(())));
+        }
+        if let Some(step) = commands::done(&list, id) {
+            let _ = self.commit(list, step, Clock::now()); // Only what adds one can fail.
+        }
+    }
+
+    /// What is taken out of the list says so in its entry.
+    fn end(&self, p: &Pending) {
+        let clock = Clock::now();
+        if let Some(live) = &p.live {
+            match p.saved.what {
+                What::Stopwatch => live.out.set(live.block, Block::Big(p.count(clock))),
+                _ => live.out.set(live.block, plain(&format!("Stopped with {} left", p.count(clock)), Tone::Normal)),
+            }
+        }
+        if let Some((out, engine)) = p.ring.as_ref().zip(self.engine()) {
+            hush(&p.saved, out, &format!("Stopped at {}", at(clock.wall, clock)), &engine);
+        }
     }
 
     // ---------- commands ----------
 
-    /// Whether the command lists or stops, and one of them is private: then the answer has names in it, and maybe the line too.
+    /// Whether the answer has names in it, and maybe the line too, and one of them is private.
     pub fn private(&self, command: &str, rest: &str) -> bool {
-        let first = rest.split_whitespace().next().unwrap_or_default().to_lowercase();
-        let names = match first.as_str() {
-            "" => command != "stopwatch",
-            first => ["list", "stop", "cancel", "remove", "delete"].contains(&first),
-        };
-        names && self.list.lock().unwrap().pending.iter().any(|p| p.saved.private)
+        commands::verb(command, rest).is_some() && self.secret.load(Ordering::Relaxed)
     }
 
-    pub fn run(self: &Arc<Self>, command: &str, rest: &str, line: &str, out: &Output) -> Result<(), String> {
-        let rest = rest.trim();
-        let (first, others) = rest.split_once(' ').unwrap_or((rest, ""));
-        match first.to_lowercase().as_str() {
-            "" | "list" if command != "stopwatch" || first == "list" => {
-                self.show(out);
-                return Ok(());
+    pub fn run(self: &Arc<Self>, call: &Call, out: &Output) -> Result<(), String> {
+        let (command, rest) = (call.name.as_str(), call.rest.trim());
+        if let Some(verb) = commands::verb(command, rest) {
+            match self.act(verb, call, out) {
+                Err(No::Miss(_)) if commands::is_whole(command, rest) => {} // "cancel the gym at 6pm"
+                Err(No::Miss(why) | No::Wrong(why)) => return Err(why),
+                Ok(()) => return Ok(()),
             }
-            "stop" | "cancel" | "remove" | "delete" => return self.stop_named(others.trim(), out),
-            _ => {}
+        }
+        if is_reminder(command) {
+            return self.remind(call, out);
         }
         let clock = Clock::now();
-        let now = Timestamp::from_millisecond(clock.wall).map_err(|e| e.to_string())?.to_zoned_datetime(TimeZone::system());
         let (what, due, name) = match command {
             "timer" => {
                 let (length, name) = timer(rest).ok_or("Write how long, for example: timer 10m tea")?;
                 (What::Timer, clock.wall + length * 1000, name)
             }
-            "remind" => {
-                let (due, name) = reminder(rest, &now)
-                    .ok_or("Write when and what, for example: remind 15:30 call, or: remind tomorrow 9:00 water the plants")?;
-                if name.is_empty() {
-                    return Err("Also write what to remind you of, for example: remind 15:30 call".into());
-                }
-                let due = due.timestamp().as_millisecond();
-                if due <= clock.wall {
-                    return Err(format!("{} has already passed", capital(&at(due, clock))));
-                }
-                (What::Reminder, due, name)
-            }
             _ => (What::Stopwatch, clock.wall, rest.into()),
         };
-        let name: String = clean(name.trim_matches('"')).chars().take(LONGEST_NAME).collect();
+        let name = tidy(name.trim_matches('"'));
+        let saved = Saved { name, line: call.line.clone(), private: out.private(), ..commands::new(what, due, clock) };
         let id = {
             let mut list = self.list.lock().unwrap();
-            if list.pending.len() >= MOST {
-                return Err(format!("There are already {MOST} timers and reminders. Stop some first, “timer” lists them"));
-            }
-            let id = list
-                .add(Saved { id: 0, what, name: name.clone(), line: line.into(), start: clock.wall, due, private: out.private() }, clock);
+            list.room(std::slice::from_ref(&saved), &[])?;
+            let id = list.add(saved, clock);
             self.save(&list);
             id
         };
-        if what == What::Reminder {
-            self.wake();
-            out.text(&capital(&name));
-            out.dim(&format!("At {}, in {}", at(due, clock), short_length((due - clock.wall) / 1000)));
-            return Ok(());
-        }
         self.watch(id, out);
         Ok(())
     }
@@ -443,79 +314,154 @@ impl Timers {
         }
         let p = list.pending.remove(i);
         self.save(&list);
-        end(&p);
+        drop(list);
+        self.end(&p);
     }
 
-    fn stop_named(&self, name: &str, out: &Output) -> Result<(), String> {
-        let mut list = self.list.lock().unwrap();
-        let wanted = name.to_lowercase();
-        let hits: Vec<usize> = match wanted.as_str() {
-            "all" => (0..list.pending.len()).collect(),
-            "" if list.pending.len() == 1 => vec![0],
-            "" if list.pending.is_empty() => vec![],
-            "" => return Err("There are several. Write which one, or: timer stop all".into()),
-            _ => (0..list.pending.len()).filter(|i| list.pending[*i].title().to_lowercase() == wanted).collect(),
-        };
-        if hits.is_empty() {
-            return Err(if name.is_empty() || wanted == "all" {
-                "Nothing to stop: no timer is running".into()
-            } else {
-                format!("No timer or reminder is called “{name}”. “timer” lists them")
-            });
+    // ---------- for others ----------
+
+    pub fn due(&self, from: i64, to: i64) -> Vec<Due> {
+        let list = self.list.lock().unwrap();
+        let mut all = vec![];
+        for s in list.pending.iter().map(|p| &p.saved).filter(|s| s.what.is_reminder() && !s.private) {
+            let first = match &s.repeat {
+                Some(rule) if from > s.due => rule.after(from - 1),
+                _ => s.due,
+            };
+            let next = |t: &i64| s.repeat.as_ref().map(|rule| rule.after(*t));
+            for time in std::iter::successors(Some(first), next).take(MOST_DATES).take_while(|t| *t < to).filter(|t| *t >= from) {
+                all.push(Due {
+                    id: if s.repeat.is_some() { format!("{}:{time}", s.id) } else { s.id.to_string() },
+                    title: capital(&s.title()),
+                    kind: DueKind::Reminder,
+                    from: time,
+                    to: None,
+                    whole_day: false,
+                    note: s.repeat.as_ref().map(|rule| rule.to_string()).unwrap_or_default(),
+                    source: if s.what == What::Alarm { "alarm" } else { "reminders" }.into(),
+                    provider: String::new(),
+                    action: Some(Action::Fill(commands::change(s))),
+                });
+            }
         }
-        let stopped: Vec<Pending> = hits.into_iter().rev().map(|i| list.pending.remove(i)).collect();
+        all
+    }
+
+    /// For the backup: into this folder.
+    pub fn back_up(&self, folder: &Path) -> Result<Option<String>, String> {
+        file::back_up(&self.list.lock().unwrap(), folder)
+    }
+
+    /// What of a backup isn't here: a piece with those that come, and one with those that went off.
+    pub fn look(&self, folder: &Path) -> Result<Vec<Found>, String> {
+        let list = self.list.lock().unwrap();
+        let (coming, past) = file::find(&list, folder, Clock::now().wall)?;
+        let have = list.pending.iter().filter(|p| p.saved.what.is_reminder()).count();
+        let piece = |id: &str, title, have| Found {
+            id: id.into(),
+            title,
+            text: if have > 0 { format!("Beside the {have} that are here") } else { String::new() },
+            warn: String::new(),
+        };
+        let mut all = vec![];
+        if !coming.is_empty() {
+            all.push(piece("coming", several(coming.len(), "reminder"), have));
+        }
+        if !past.is_empty() {
+            all.push(piece("past", several(past.len(), "past reminder"), list.past.len()));
+        }
+        Ok(all)
+    }
+
+    pub fn restore(&self, folder: &Path, wanted: &dyn Fn(&str) -> bool) -> Result<Option<String>, String> {
+        let (list, clock) = (self.list.lock().unwrap(), Clock::now());
+        let (mut put, mut put_past) = file::find(&list, folder, clock.wall)?;
+        if !wanted("coming") {
+            put.clear();
+        }
+        if !wanted("past") {
+            put_past.clear();
+        }
+        let (coming, past) = (put.len(), put_past.len());
+        // They get numbers of their own when they are added, but `Step` names the past ones by them.
+        put_past.iter_mut().zip(list.last_id + 1 + put.len() as u64..).for_each(|(p, id)| p.saved.id = id);
+        self.commit(list, Step { put, put_past, ..Step::default() }, clock)?;
+        let parts = [(coming, "reminder"), (past, "past reminder")];
+        let parts: Vec<String> = parts.into_iter().filter(|(n, _)| *n > 0).map(|(n, what)| several(n, what)).collect();
+        Ok((!parts.is_empty()).then(|| format!("{} came back", parts.join(" and "))))
+    }
+
+    /// "reminders": those that come, without the private ones, for other parts of the launcher and through them for plugins.
+    pub fn list_for_others(&self) -> Value {
+        let list = self.list.lock().unwrap();
+        let mut all: Vec<&Saved> = list.pending.iter().map(|p| &p.saved).filter(|s| s.what.is_reminder() && !s.private).collect();
+        all.sort_by_key(|s| s.due);
+        let one = |s: &&Saved| {
+            let repeats = s.repeat.as_ref().map(|rule| rule.to_string());
+            json!({ "id": s.id.to_string(), "text": s.title(), "at": s.due / 1000, "repeats": repeats })
+        };
+        all.iter().map(one).collect()
+    }
+
+    /// "reminders.add": a plugin sets one. Its text begins with the name of the plugin: "Garden: water the roses". It is only ever shown, and
+    /// always with this name in front.
+    pub fn add_for_others(&self, data: &Value) -> Result<Value, String> {
+        let clock = Clock::now();
+        let text = data.get("text").and_then(Value::as_str).unwrap_or_default();
+        let (by, name) = text.split_once(": ").unwrap_or(("Plugin", text));
+        let (name, by) = (tidy(name), tidy(by));
+        if name.is_empty() || by.is_empty() {
+            return Err("a reminder needs a text".into());
+        }
+        let seconds = data.get("at").and_then(Value::as_f64).filter(|t| (0.0..=253_402_214_400.0).contains(t));
+        let time = (seconds.ok_or("a reminder needs a time, in seconds since 1970")? * 1000.0) as i64;
+        let mut saved = Saved { name, by: Some(by), ..commands::new(What::Reminder, time, clock) };
+        match data.get("repeats") {
+            None | Some(Value::Null) => {}
+            Some(rule) => {
+                let rule = rule.as_str().and_then(|rule| repeat::from(rule, &zoned(time)));
+                let rule =
+                    rule.ok_or("write how often like this: every day, every mon and thu 18:00, every 2 weeks, every month on the 1st")?;
+                (saved.due, saved.repeat) = (rule.after(clock.wall), Some(rule));
+            }
+        }
+        if saved.due <= clock.wall {
+            return Err("the time of this reminder has passed already".into());
+        }
+        let mut list = self.list.lock().unwrap();
+        list.room(std::slice::from_ref(&saved), &[])?;
+        let id = list.add(saved, clock);
         self.save(&list);
         drop(list);
         self.wake();
-        let names: Vec<String> = stopped.iter().rev().map(|p| capital(&p.title())).collect();
-        stopped.iter().for_each(end);
-        out.text(&format!("Stopped: {}", names.join(", ")));
-        Ok(())
-    }
-
-    fn show(&self, out: &Output) {
-        let (list, clock) = (self.list.lock().unwrap(), Clock::now());
-        let mut all: Vec<&Pending> = list.pending.iter().collect();
-        all.sort_by_key(|p| p.saved.due);
-        if all.is_empty() {
-            out.text("No timers and no reminders");
-            return;
-        }
-        let item = |p: &&Pending| {
-            let title = p.title();
-            // The row is still there when nothing private is left.
-            let stop = format!("{}timer stop {title}", if p.saved.private { " " } else { "" });
-            Item {
-                id: format!("timer:{}", p.saved.id),
-                subtitle: match p.saved.what {
-                    What::Timer => format!("{} left, until {}", p.count(clock), at(p.saved.due, clock)),
-                    What::Reminder => format!("At {}, in {}", at(p.saved.due, clock), short_length(p.left(clock) / 1000)),
-                    What::Stopwatch => format!("{} since {}", p.count(clock), at(p.saved.start, clock)),
-                },
-                action: Action::Fill(stop.clone()),
-                more: vec![("Stop".into(), Action::Run(stop))],
-                title: capital(&title),
-                icon: Icon::Builtin("command".into()),
-                kind: Kind::Command,
-                matched: vec![],
-                score: 0,
-                choice: Default::default(),
-                provider: String::new(),
-            }
-        };
-        out.block(Block::List(all.iter().map(item).collect()));
+        Ok(json!(id.to_string()))
     }
 }
 
-/// Its entry in the log says how far it got.
-fn end(p: &Pending) {
-    let clock = Clock::now();
-    if let Some(live) = &p.live {
-        match p.saved.what {
-            What::Stopwatch => live.out.set(live.block, Block::Big(p.count(clock))),
-            _ => live.out.set(live.block, plain(&format!("Stopped with {} left", p.count(clock)), Tone::Normal)),
-        }
-    }
+/// One went off that isn't an alarm, or an alarm whose time is long over.
+fn remind(s: &Saved, missed: Option<(usize, i64)>, clock: Clock, engine: &Engine) {
+    let (title, text) = (capital(&s.title()), text::went_off(s, missed, clock));
+    let out = entry(s, engine);
+    out.block(plain(&title, Tone::Good));
+    out.dim(&text);
+    out.block(again(s));
+    engine.finish(&out, Ok(()));
+    engine.send(Event::Notify { title, text, buttons: buttons(s, "Done") });
+}
+
+/// The last button takes a short word: that it is done, or that an alarm should stop.
+fn buttons(s: &Saved, last: &str) -> Vec<(String, String)> {
+    let line = |command, more| about(s, command, more);
+    let snooze = ("In 10 minutes".into(), line("remind snooze", "10m"));
+    let stop = (last.into(), line("remind done", ""));
+    if s.what == What::Alarm { vec![stop, snooze] } else { vec![snooze, ("In an hour".into(), line("remind snooze", "1h")), stop] }
+}
+
+/// The entry of an alarm that doesn't ring any more.
+fn hush(s: &Saved, out: &Output, why: &str, engine: &Engine) {
+    out.set(1, plain(why, Tone::Dim));
+    out.set(2, again(s));
+    engine.finish(out, Ok(()));
 }
 
 /// "10m tea", "tea 10m", "5" minutes, "1:30" minutes and seconds. In seconds, with the name.
@@ -545,27 +491,6 @@ fn timer(text: &str) -> Option<(i64, String)> {
     // As many words as possible from the start, or else from the end.
     let from_start = (1..=words.len().min(8)).rev().find_map(|n| Some((length(&words[..n])?, words[n..].join(" "))));
     from_start.or_else(|| (1..words.len()).find_map(|n| Some((length(&words[n..])?, words[..n].join(" ")))))
-}
-
-/// "15:30 call", "tomorrow 9:00 call", "in 2 hours call", "me to call at 15:30".
-fn reminder(text: &str, now: &ZonedDateTime) -> Option<(ZonedDateTime, String)> {
-    let is = |w: Option<&&str>, any: &[&str]| w.is_some_and(|w| any.iter().any(|a| w.eq_ignore_ascii_case(a)));
-    let mut words: Vec<&str> = text.split_whitespace().collect();
-    if is(words.first(), &["me"]) {
-        words.remove(0);
-    }
-    let when = |words: &[&str]| dates::moment(&words.join(" ").to_lowercase(), now);
-    let name = |mut words: &[&str]| {
-        while is(words.first(), &["to", "that", "about"]) {
-            words = &words[1..];
-        }
-        while is(words.last(), &["at", "on"]) {
-            words = &words[..words.len() - 1];
-        }
-        words.join(" ")
-    };
-    let from_start = (1..=words.len().min(8)).rev().find_map(|n| Some((when(&words[..n])?, name(&words[n..]))));
-    from_start.or_else(|| (1..words.len()).find_map(|n| Some((when(&words[n..])?, name(&words[..n])))))
 }
 
 #[cfg(test)]
