@@ -6,7 +6,7 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
-parts=(question late todo form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters)
+parts=(question late todo form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters search)
 limit=70 # Seconds for one part.
 
 question() {
@@ -115,9 +115,22 @@ codes() {
 strangers() {
   # The text of a notification never gets into the prompt.
   start strangers; wtype '$ notify'; sleep 0.2; wtype -k Return; sleep 0.5; wtype -k Down; sleep 0.2; shot strangers
-  wtype -k Return; sleep 0.3; shot strangers-enter; click 640 337; click 800 337; sleep 0.3; wtype -k Return; sleep 0.3
+  wtype -k Return; sleep 0.3; shot strangers-enter; click 640 387; click 560 446; sleep 0.3; shot strangers-click; wtype -k Return; sleep 0.3
   wtype -k Escape; sleep 0.1; wtype '$ x'; sleep 0.2; wtype -k Return; sleep 0.4
   say "nothing of a notification gets into the prompt" test "$(grep '^ran' "$log" | paste -sd'|')" = 'ran $ notify|ran $ x'
+}
+search() {
+  local l
+  start search; for l in everything one 'parcel has come' two; do wtype "\$ $l"; sleep 0.2; wtype -k Return; sleep 0.4; done
+  wtype /PARCEL; sleep 0.5; shot search; wtype -k Return; sleep 0.2; shot search-chosen
+  say "Enter in a search runs nothing" test "$(grep -c '^ran' "$log")" = 4
+  wtype -k Return; sleep 0.3; wtype -k Return; sleep 0.4
+  say "it chooses what was found, and the second one takes it" test "$(grep -cx 'ran $ parcel has come' "$log")" = 2
+  wtype '/umbrella it'; sleep 0.5; shot search-output; wtype ' nowhere'; sleep 0.5; shot search-nothing; wtype -k Escape; sleep 0.3; shot search-over
+  wtype '/@to'; sleep 0.5; shot search-names; wtype -k Return; sleep 0.5; shot search-today; wtype -k Escape
+  wtype 'log only commands'; sleep 0.3; wtype -k Return; sleep 0.5; shot search-only
+  wtype '$ notify'; sleep 0.3; wtype -k Return; sleep 0.5; shot search-hides; wtype -k Escape; sleep 0.3; shot search-whole
+  say "Esc leaves the filter first, and not the window" mapped
 }
 letters() {
   local size

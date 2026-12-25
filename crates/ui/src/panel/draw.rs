@@ -239,12 +239,11 @@ impl Panel {
         if self.pin.is_some() {
             return hints(&[("← →", "choose"), ("Enter", "open"), ("Esc", "back")], look);
         }
-        let found = self.found().is_some().then_some(("↓", "what was found"));
-        if self.searching() {
-            return hints(&[found, Some(("Esc", "clear"))].into_iter().flatten().collect::<Vec<_>>(), look);
-        }
-        if self.text.trim().is_empty() && found.is_some() {
-            return hints(&[("↓", "what was found"), ("Esc", "the whole log")], look);
+        let filtered = self.found().is_some();
+        if self.searching() || (filtered && self.text.trim().is_empty()) {
+            let found = (filtered && !self.listed().entries.is_empty()).then_some(("↓", "what was found"));
+            let back = ("Esc", if self.searching() { "clear" } else { "the whole log" });
+            return hints(&found.into_iter().chain([back]).collect::<Vec<_>>(), look);
         }
         if self.text.trim().is_empty() {
             let last = (!self.history.is_empty()).then_some(("↑", "last command"));

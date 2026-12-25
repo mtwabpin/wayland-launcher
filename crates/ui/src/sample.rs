@@ -13,8 +13,8 @@ pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
     let wanted = std::env::var("SAMPLE_THEME").unwrap_or_default();
     let theme = Theme::built_in().into_iter().find(|t| t.name == wanted).unwrap_or_default();
     let key = icons.join("toggle");
-    let started =
-        Engine::new(Config { theme, ..Config::default() }, Arc::new(Memory::default()), vec![Arc::new(Sample(icons, OnceLock::new()))]);
+    let providers: Vec<Arc<dyn Provider>> = vec![Arc::new(Sample(icons, OnceLock::new())), Arc::new(launcher_core::find::Find::default())];
+    let started = Engine::new(Config { theme, ..Config::default() }, Arc::new(Memory::default()), providers);
     // There is no socket. Whoever makes this file presses the launcher's key.
     let engine = Arc::downgrade(&started.0);
     std::thread::spawn(move || {
