@@ -4,6 +4,7 @@
 //! and a found file opens in the app for its kind (`open_file`).
 mod commands;
 mod desktop;
+mod details;
 mod env;
 mod exec;
 mod file;
@@ -19,6 +20,7 @@ mod testing;
 mod url;
 mod web;
 
+pub use details::Details;
 pub use files::{open_file, open_terminal};
 pub use url::{file_address, open_url};
 
@@ -350,6 +352,7 @@ impl Ready {
         more.push(if self.pinned { ("Unpin".into(), run("unpin")) } else { ("Pin".into(), run("pin")) });
         more.push(("Rename…".into(), Action::Fill(format!("rename {} ", commands::quoted(&app.id)))));
         more.push(if self.hidden { ("Unhide".into(), run("unhide")) } else { ("Hide".into(), run("hide")) });
+        more.push(("Info".into(), run("info")));
         Item {
             id: app.id.clone(),
             title: self.title.clone(),
