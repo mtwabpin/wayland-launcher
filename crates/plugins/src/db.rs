@@ -41,7 +41,7 @@ pub struct Choice {
 
 pub struct Db(Mutex<Connection>);
 /// The same in the middle of a step. What a plugin has stored is only here, so that whoever wants it sees first whose it is: `Host::keep`.
-pub struct Step<'a>(&'a Connection);
+pub struct Step<'a>(pub(crate) &'a Connection);
 
 fn text(e: rusqlite::Error) -> String {
     format!("the plugin database: {e}")

@@ -273,7 +273,7 @@ impl Host {
         self.official(id).map(|_| format!("“{id}” is a plugin that comes with the launcher. Give yours another id"))
     }
     /// A plugin with such a name could speak for somebody else, in a notification for example.
-    fn borrowed(&self, name: &str) -> bool {
+    pub fn borrowed(&self, name: &str) -> bool {
         let name = name.trim().to_lowercase().replace(' ', "-");
         RESERVED.contains(&name.as_str()) || self.official(&name).is_some()
     }
@@ -455,6 +455,19 @@ impl Host {
         let old = self.plugins.write().unwrap().remove(id);
         old.iter().for_each(|p| self.retire(p));
         self.db.forget(id).inspect_err(|_| self.read_all()) // Then all of it is still there.
+    }
+
+    /// Exchange everything about these plugins, for a backup that comes back. While `work` does that, none of them runs or stores anything.
+    pub fn exchange<T>(&self, ids: &[String], work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let _changing = self.changing.lock().unwrap();
+        let old: Vec<_> = {
+            let mut all = self.plugins.write().unwrap();
+            ids.iter().filter_map(|id| all.remove(id)).collect()
+        };
+        old.iter().for_each(|p| self.retire(p));
+        let done = work();
+        self.read_all();
+        done
     }
 
     /// Whoever deletes a plugin's folder is done with it, or has exchanged it. If there is one again, it has to ask.
