@@ -2,7 +2,7 @@
 mod common;
 use common::{Launcher, Web, folder, server, wait};
 use launcher_core::page::{Body, Input, Row};
-use launcher_core::{Event, Page, PageEvent};
+use launcher_core::{Entry, Event, Page, PageEvent, State, Store};
 use launcher_plugins::Http;
 use serde_json::json;
 use std::sync::{Arc, atomic::Ordering::SeqCst};
@@ -160,10 +160,33 @@ fn a_plugin_is_found_by_its_name() {
     let p = page(&l);
     assert_eq!((p.by.as_str(), p.title.as_str()), ("Permissions", "Allow Weather?"));
     assert!(matches!(&p.cards[0].body, Body::Text(t) if t.iter().any(|l| l.text() == "weather 1.0.0, comes with the launcher")));
+    l.engine.page_event(&p, PageEvent::Button("later".into()));
+    l.engine.submit("plugin add weather"); // The second time leads to the same place.
+    let p = page(&l);
     l.engine.page_event(&p, PageEvent::Submit { card: "permissions".into(), values: [("internet".to_string(), json!(true)), ("notify".into(), json!(false))].into() });
     assert_eq!(page(&l).title, "Weather"); // It asks for the city.
     let list = l.text("plugin");
     assert!(list.contains("plugin add todo") && !list.contains("plugin add weather"));
+}
+
+/// In the window the page says what a plugin wants, so the log doesn't, or somebody who agreed would read “not allowed” there.
+#[test]
+fn what_the_log_says_about_the_question() {
+    let l = Launcher::new(folder(), Http::with_server(server().0));
+    assert!(l.text("plugin add todo").contains("not allowed")); // For “run --wait”: nobody sees the page.
+    l.engine.opened();
+    for (line, name, may) in [("plugin add weather", "Weather", "Internet"), (" plugin add notes", "Notes", "Search")] {
+        let entry = l.engine.submit(line).unwrap();
+        let p = page(&l);
+        let said = l.finished(entry).text();
+        assert!(said.ends_with("asks for permission") && !said.contains('\n'), "{said}");
+        l.engine.page_event(&p, PageEvent::Submit { card: "permissions".into(), values: [(may.to_lowercase(), json!(true)), ("notify".into(), json!(false))].into() });
+        let said = l.wait(|e| if let Event::Entry(e) = e && e.state == State::Done { Some(e.text()) } else { None });
+        assert_eq!(said, format!("{name} is on and may use: {may}"));
+        let said = |e: &&Entry| e.text().starts_with(name) && [" asks for permission", " may use: "].iter().any(|part| e.text().contains(part));
+        let kept = l.log.load(None, 100).iter().filter(said).count();
+        assert_eq!(kept, if line.starts_with(' ') { 0 } else { 2 }, "{line}"); // It asked, and the user agreed.
+    }
 }
 
 /// Nobody can know that “plugin add” comes first.

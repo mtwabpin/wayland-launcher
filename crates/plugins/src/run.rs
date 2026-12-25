@@ -139,6 +139,8 @@ pub struct Run {
     pub asked: bool,
     /// What the user typed for this must not reach the disk. What the plugin stores itself is its own business.
     pub private: bool,
+    /// A search. What is typed and not sent yet may be half a password, so the launcher itself writes nothing about it to the disk.
+    pub typing: bool,
     /// Counts for the event at hand.
     pub used: Used,
     end: Instant,
@@ -196,7 +198,7 @@ impl Run {
             return Err(Stop::NoStart(reach.unwrap_or("its folder was exchanged. Try again".into())));
         }
         off()?; // Switched off before this run was in the list of those to stop.
-        let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, activation: Activation::default(), worker, _place: place, asked: false, private, used: Used::default(), end: Instant::now(), total: Duration::ZERO };
+        let mut run = Run { host: host.clone(), plugin: plugin.clone(), screen, wake, activation: Activation::default(), worker, _place: place, asked: false, private, typing: false, used: Used::default(), end: Instant::now(), total: Duration::ZERO };
         let start = Start { file: main.into(), source, settings: host.settings(plugin), ms: limits.work.as_millis() as u64 };
         run.send(wire::START, &serde_json::to_vec(&start).expect("JSON"), limits)?;
         Ok(run)

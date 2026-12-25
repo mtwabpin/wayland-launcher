@@ -284,8 +284,8 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
             let ok = (200..300).contains(&answer.status);
             let v = json!({ "status": answer.status, "ok": ok, "headers": answer.headers, "body": answer.body });
             // The address can hold what the user typed.
-            if age.is_some() && ok && !run.private {
-                let _ = run.host.keep(&run.plugin, |db| db.cache(&run.plugin.id, &key, &v.to_string()));
+            if age.is_some() && ok {
+                let _ = run.host.keep(&run.plugin, |db| db.cache(&run.plugin.id, &key, &v.to_string(), !run.private && !run.typing));
             }
             v
         }

@@ -11,6 +11,8 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **What begins with `$` is always a shell line, and is kept**, even if it was a password: `$` says "run this", and a shell keeps it too.
 - **A private timer or reminder stays in the file of timers**, or a restart would lose it, but nothing about it goes into the saved log. While
   one is pending, listing and stopping timers isn't saved either, because the answer has its name in it.
+- **What is typed and not sent yet never reaches the disk through the launcher**, because it may be half a password: the error of a plugin's search is
+  only in the window, and its answers from the web stay in memory, so that it is as fast as before.
 - **The clipboard history is off by default**: most desktop shells keep one, and a second one only doubles the copies of private text.
 - **It stays in memory, and shows only after the word `clipboard`**, never in the log, because the log is on the disk. Copies that a password
   manager has marked aren't even read. One that sets no mark can't be told from other text.
