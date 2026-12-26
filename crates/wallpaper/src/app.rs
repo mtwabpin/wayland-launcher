@@ -576,7 +576,9 @@ impl App {
                 done("")
             }
             Wallpaper::Values { values } => {
-                self.new_values(values);
+                // Those of plugins have a dot. The battery is our own.
+                let gone = self.values.keys().filter(|name| name.contains('.') && !values.contains_key(*name)).cloned().collect();
+                self.new_values(values, gone);
                 done("")
             }
             Wallpaper::Status => done(self.status()),
@@ -631,17 +633,19 @@ impl App {
         }
     }
 
-    fn new_values(&mut self, values: BTreeMap<String, f32>) {
-        let changed: Vec<String> =
-            values.iter().filter(|(k, v)| v.is_finite() && self.values.get(*k) != Some(*v)).map(|(k, _)| k.clone()).collect();
+    fn new_values(&mut self, values: BTreeMap<String, f32>, gone: Vec<String>) {
+        let new = values.iter().filter(|(k, v)| v.is_finite() && self.values.get(*k) != Some(*v)).map(|(k, _)| k.clone());
+        let changed: Vec<String> = new.chain(gone.iter().cloned()).collect();
+        // The picture as it was still needs the old ones.
         self.remember(|v| v.scene.as_ref().is_some_and(|s| changed.iter().any(|name| s.compiled.shader.follows(name, &s.params))));
+        self.values.retain(|name, _| !gone.contains(name));
         self.values.extend(values.into_iter().filter(|(_, v)| v.is_finite()).take(1000));
     }
 
     fn battery_changed(&mut self, battery: Battery) {
         self.battery = battery;
         let charging = !battery.discharging as u8 as f32;
-        self.new_values([("battery".to_string(), battery.percent.unwrap_or(100.0)), ("charging".to_string(), charging)].into());
+        self.new_values([("battery".to_string(), battery.percent.unwrap_or(100.0)), ("charging".to_string(), charging)].into(), vec![]);
     }
 
     // ---------- files ----------

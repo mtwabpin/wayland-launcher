@@ -94,11 +94,6 @@ enum Job {
 }
 
 impl Shaders {
-    /// Live numbers for shaders: "weather.rain" = 0.4. For plugins and the battery.
-    pub fn values(&self, values: BTreeMap<String, f32>) {
-        self.tell(Job::Values(values));
-    }
-
     fn tell(&self, job: Job) {
         if let Some(jobs) = self.jobs.get() {
             let _ = jobs.send(job);
@@ -121,6 +116,9 @@ impl Provider for Shaders {
     }
     fn configure(&self, config: &Arc<Config>) {
         self.tell(Job::Settings(config.clone()));
+    }
+    fn values(&self, values: &BTreeMap<String, f32>) {
+        self.tell(Job::Values(values.clone()));
     }
     fn opened(&self) {
         self.tell(Job::Window);
@@ -362,7 +360,8 @@ impl Shared {
                 }
                 Job::Monitors => drop(self.look_at_monitors()),
                 Job::Values(values) => {
-                    self.values.lock().unwrap().extend(values.clone());
+                    // They are all that there are now: one that isn't among them was taken back.
+                    *self.values.lock().unwrap() = values.clone();
                     if client::running() {
                         self.say(&Wallpaper::Values { values });
                     }

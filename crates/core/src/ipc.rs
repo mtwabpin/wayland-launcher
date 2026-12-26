@@ -59,7 +59,8 @@ pub enum Wallpaper {
         #[serde(default)] photo: Option<PathBuf>,
     },
     Power { power: crate::config::Power },
-    /// Live numbers by name: "weather.rain" = 0.4. A parameter with `@follow weather.rain` takes them.
+    /// Live numbers by name: "weather.rain" = 0.4. A parameter with `@follow weather.rain` takes them. These are all that plugins give now: the
+    /// wallpaper forgets the others, and what followed them has its own value again.
     Values { values: BTreeMap<String, f32> },
     Theme { theme: crate::theme::Theme },
     Status,

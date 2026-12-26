@@ -1,6 +1,6 @@
 //! The launcher without its window, for tests/nested.sh: runs lines from standard input and prints what comes of them. Besides commands
 //! there are "?text" for a search, "search text" for one that says so when there are other results, "open" and "close" for the window,
-//! "theme light" and "wait 0.5". On the page there are "select 3", "enter koi", "button use" and "change 0/koi/speed 0.5".
+//! "theme light", "give weather.rain 0.5" as a plugin does it ("give weather.rain" takes it back) and "wait 0.5". On the page there are "select 3", "enter koi", "button use" and "change 0/koi/speed 0.5".
 //! Ends with its input, or after a minute.
 use launcher_core::page::{Body, Card, Page};
 use launcher_core::{Database, Engine, Event, Icon, PageEvent, Provider, Query, State, config::Config};
@@ -76,6 +76,9 @@ fn main() {
             on_page(PageEvent::Button(button.into()));
         } else if let Some((field, value)) = line.strip_prefix("change ").and_then(|c| c.split_once(' ')) {
             on_page(PageEvent::Change { card: "settings".into(), field: field.into(), value: serde_json::from_str(value).expect("JSON") });
+        } else if let Some(number) = line.strip_prefix("give ") {
+            let (name, value) = number.split_once(' ').map_or((number, None), |(name, v)| (name, Some(v.parse().expect("a number"))));
+            engine.give(name, value);
         } else if line == "open" {
             engine.opened();
         } else if line == "close" {
