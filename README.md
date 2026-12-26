@@ -33,8 +33,9 @@ wallpapers. "Launcher" is a working title.
 - **Plugins**, still experimental, for todos, notes, the weather, news and currencies, or your own. Each runs in a sandbox, after you agreed to what
   it asks for. They can have a database, dates in your agenda, planned runs and a line above the log. Keys for websites stay in your keyring: the
   launcher puts them into requests to the one website that you agreed to, and takes their usual forms out of its answers
-- **Plugins of [Kolahal](https://github.com/mtwabpin/kolahal)** run here as they are, most of them: `plugin get` lists the 103 shared ones, says which run
-  here, and gets one by name. Each file is checked against a checksum that comes with the launcher, and an update shows what changes before it runs.
+- **Plugins of [Kolahal](https://github.com/mtwabpin/kolahal)** run here as they are, most of them: `plugin get` lists the 80 of the 103
+  shared ones that work here, and gets one by name. `plugin get all` shows the others too, with the reason. Each file is checked against a checksum
+  that comes with the launcher, and an update shows what changes before it runs.
   See [docs/KOLAHAL.md](docs/KOLAHAL.md)
 
 - [docs/PLAN.md](docs/PLAN.md): what it will be, and the milestones
