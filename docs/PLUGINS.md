@@ -209,12 +209,14 @@ Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `r
 ## Limits
 - A run may use 5 seconds of processor time and 64 MB of memory (its whole process 192 MB at most), and take 2 minutes in all; a timer or
   event 1 minute. A search has 150 ms and 1.5 seconds.
-- What the launcher does for a plugin (its answers, cards, database and entries) may take 5 seconds of processor time at once. After that
-  the answers wait, so that this stays at 4 % of one processor core for all plugins together: what takes the launcher a second then takes 25,
-  and longer while other plugins have used a lot too. A `grid` of 80 × 25 letters that changes 30 times a second needs less than that, and a
-  run with a thousand calls a small part of the 5 seconds. The waiting is part of the 2 minutes that a run may take, so one that wants several
-  seconds more is stopped there.
-- A command of a plugin that has used more than it gets starts later, and the log says when.
+- What the launcher does for a plugin (its answers, cards, database and entries) may take 5 seconds of processor time at once. Only when
+  these are used up the answers wait, and from then on this stays at about 4 % of one processor core for all plugins together: what takes
+  the launcher a second then takes 25, and longer while other plugins have used a lot too. A `grid` of 80 × 25 letters that changes 30 times
+  a second needs less than that, and a run with a thousand calls a small part of the 5 seconds. The waiting is part of the 2 minutes that a
+  run may take, so one that wants several seconds more is stopped there.
+- A command of a plugin that has used more than it gets starts later, one after the other, and the log says when. So does a timer or event,
+  without a word, and what happens again meanwhile is still one run. A timer or event waits for answers for 10 seconds in all, or for 1
+  second when others need its place, and is stopped then.
 - When the user closes a page, its plugin doesn't have to wait any more. But one that would have to is stopped 3 seconds later, and `closed` is
   part of these. So store what matters when it changes, and not only in `closed`.
 - All plugins together: 6 commands and open pages (4 pages at most), 4 timers and events, 4 searches at the same time. One plugin runs one

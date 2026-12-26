@@ -1,8 +1,9 @@
-use super::{Cow, Duration, Known, Letters, State, turn}; // Not everything: the toolkit has a `test` of its own.
-use gpui_kit::{Font, FontId, FontRun, FontStyle, FontWeight, LineLayout, Pixels, PlatformTextSystem, font, px};
+use super::{Cow, Duration, FEW, Known, Letters, State, ignorable, turn}; // Not everything: the toolkit has a `test` of its own.
+use gpui_kit::{Font, FontId, FontRun, FontStyle, FontWeight, GlyphId, LineLayout, Pixels, PlatformTextSystem, font, px};
+use unicode_bidi::{BidiClass::*, BidiInfo, bidi_class};
 
 /// With a real text system and the fonts of this computer, whatever they are, and ours, which every computer has.
-fn letters() -> (Letters, async_channel::Receiver<()>) {
+pub fn letters() -> (Letters, async_channel::Receiver<()>) {
     let (letters, news) = Letters::new(gpui_kit::platform::current_platform(true).text_system());
     let ours: [&'static [u8]; 3] = [
         include_bytes!("../../fonts/FiraSans-Regular.otf"),
@@ -13,7 +14,7 @@ fn letters() -> (Letters, async_channel::Receiver<()>) {
     (letters, news)
 }
 
-fn read(letters: &Letters) {
+pub fn read(letters: &Letters) {
     let mut state = letters.state();
     letters.read(&mut state);
     let soon = |state: &mut State| matches!(state.known, Known::Soon);
@@ -22,21 +23,21 @@ fn read(letters: &Letters) {
     drop(state);
 }
 
-fn run(letters: &Letters, family: &'static str, len: usize) -> FontRun {
+pub fn run(letters: &Letters, family: &'static str, len: usize) -> FontRun {
     FontRun { len, font_id: letters.font_id(&font(family)).unwrap() }
 }
 
 /// What is painted, and for which place in the text.
-fn painted(line: &LineLayout) -> Vec<(FontId, u32, usize)> {
+pub fn painted(line: &LineLayout) -> Vec<(FontId, u32, usize)> {
     line.runs.iter().flat_map(|run| run.glyphs.iter().map(|g| (run.font_id, g.id.0, g.index))).collect()
 }
 
 /// And where.
-fn places(line: &LineLayout) -> impl Iterator<Item = Pixels> {
+pub fn places(line: &LineLayout) -> impl Iterator<Item = Pixels> {
     line.runs.iter().flat_map(|run| run.glyphs.iter().map(|g| g.position.x))
 }
 
-const TEXTS: [&str; 16] = [
+pub const TEXTS: [&str; 16] = [
     "plain -> != fi",
     "Grüße, Ünïcödé, Ελλάδα, Привет",
     "c\u{327}a\u{301}\u{323}va e\u{301} \u{1e69} \u{1ed9}",
@@ -119,6 +120,84 @@ fn every_index_belongs_to_the_text_that_came_in() {
         let index = ours.index_for_x(x).unwrap();
         assert!(text.is_char_boundary(index) && ours.closest_index_for_x(x) <= text.len());
         x += px(3.);
+    }
+}
+
+/// By the rules themselves, not by examples: made-up texts of all kinds of characters, with a font and without.
+#[test]
+fn each_line_is_in_the_order_that_the_rules_give_to_its_text() {
+    const POOLS: [&[&str]; 7] = [
+        &["a", "delete", "xy", "漢字", "\u{31388}", "\u{50000}"],
+        &["א", "שלום", "م", "مرحبا", "ש\u{5b7}", "\u{10d50}", "\u{10ec5}"],
+        &["1", "25", "3.5", "٣", "٤٥", "\u{1ccf1}", "\u{1ccf5}", "\u{10e60}", "\u{10d41}"],
+        &[" ", " ", " ", " ", "\t", "\u{2028}", "\u{1680}", "\u{b}"],
+        &["+", "-", ",", ":", "%", "$", "(", ")", "[", "]", "!", "→", "🙂", "\u{20c1}", "\u{1f8d5}", "\u{1cef0}", "\u{2e28}", "\u{2e29}"],
+        &["\u{301}", "\u{5b7}", "\u{10efd}", "\u{1e4ec}", "\u{200b}", "\u{ad}", "\u{200e}", "\u{200f}", "\u{61c}", "\n", "\u{2029}"],
+        &[
+            "\u{202a}", "\u{202b}", "\u{202d}", "\u{202e}", "\u{202c}", "\u{202c}", "\u{2066}", "\u{2067}", "\u{2068}", "\u{2069}",
+            "\u{2069}",
+        ],
+    ];
+    let (letters, _news) = letters();
+    let (early, _early_news) = self::letters();
+    read(&letters);
+    let mut seed = std::env::var("SEED").ok().and_then(|seed| seed.parse().ok()).unwrap_or(1u64);
+    let mut next = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let many = std::env::var("MANY").ok().and_then(|many| many.parse().ok()).unwrap_or(2000);
+    for i in 0..many {
+        let mut text = String::new();
+        for _ in 0..2 + next(10) {
+            let pool = POOLS[next(POOLS.len())];
+            text += pool[next(pool.len())];
+        }
+        let cut = text.floor_char_boundary(next(text.len() + 1));
+        let runs = |of| [run(of, "Fira Sans", cut), run(of, "Fira Mono", text.len() - cut)];
+        // Few characters are searched for, as long as nobody knows the fonts. That takes long.
+        early.state().searches = Duration::from_secs(60);
+        let few = i % 20 == 0 && text.chars().filter(|c| runs(&early).iter().any(|run| !early.has(run.font_id, *c))).count() <= FEW;
+        let letters = if few { &early } else { &letters };
+        let line = letters.layout_line(&text, px(15.), &runs(letters));
+
+        // What can be seen, from left to right. Of a letter with its marks only the beginning counts.
+        let hidden =
+            |c| matches!(bidi_class(c), BN | NSM | LRE | RLE | LRO | RLO | PDF | LRI | RLI | FSI | PDI) || c == '\t' || ignorable(c);
+        let wide = |font, glyph| letters.advance(font, GlyphId(glyph)).is_ok_and(|size| size.width > 0.);
+        let mut glyphs: Vec<_> = painted(&line).into_iter().zip(places(&line)).collect();
+        glyphs.retain(|((font, glyph, at), _)| !text[*at..].starts_with(hidden) && wide(*font, *glyph));
+        glyphs.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+        let mut ours: Vec<usize> = glyphs.into_iter().map(|glyph| glyph.0.2).collect();
+        ours.dedup();
+        assert!(ours.len() >= text.matches('\u{31388}').count(), "{text:?}");
+
+        let bidi = BidiInfo::new(&text, None);
+        let mut right = vec![];
+        for paragraph in &bidi.paragraphs {
+            // What ends it has a place of its own, after it.
+            let mut all = paragraph.range.clone();
+            let end = text[all.clone()].char_indices().next_back().filter(|(_, c)| bidi_class(*c) == B);
+            all.end = end.map_or(all.end, |(i, _)| all.start + i);
+            let (levels, parts) = if all.is_empty() { (vec![], vec![]) } else { bidi.visual_runs(paragraph, all.clone()) };
+            for part in parts {
+                let mut own: Vec<_> = text[part.clone()].char_indices().map(|(i, _)| part.start + i).collect();
+                if levels[part.start].is_rtl() {
+                    own.reverse();
+                }
+                right.extend(own);
+            }
+            right.extend(end.map(|_| all.end));
+        }
+        // Nothing is left out. From right to left, a letter may share the place of a mark before it.
+        let gone = right.iter().find(|i| {
+            !text[**i..].starts_with(hidden) && !text[..**i].ends_with(hidden) && painted(&line).iter().all(|glyph| glyph.2 != **i)
+        });
+        assert_eq!(gone, None, "{text:?} {few}");
+        right.retain(|i| ours.contains(i));
+        assert_eq!(ours, right, "{text:?} {few}");
     }
 }
 

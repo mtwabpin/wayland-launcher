@@ -5,12 +5,13 @@
 //!
 //! The text itself is never another one: every index in a line still belongs to the text that came in.
 mod fonts;
+mod order;
 mod platform;
-mod turned;
 
 use fonts::Fonts;
 use gpui_kit::*;
 use icu_normalizer::properties::{CanonicalDecompositionBorrowed, Decomposed};
+use order::Order;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -18,8 +19,6 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
-use turned::Glyphs;
-use unicode_bidi::{BidiClass, bidi_class};
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -91,10 +90,24 @@ enum Known {
     All(Fonts),
 }
 
-/// A piece of a text: the font for it, or none when no font has it.
+/// A piece of a text: the font for it, or none when no font has it, or none is known.
 struct Piece {
     at: Range<usize>,
+    /// The one that was asked for.
+    own: FontId,
     font: Option<FontId>,
+}
+
+type Glyphs = Vec<(FontId, ShapedGlyph)>;
+
+/// A text for the text system in the place of a part of ours, which has other characters where some are missing.
+#[derive(Default)]
+struct Stretch {
+    level: u8,
+    text: String,
+    fonts: Vec<FontRun>,
+    /// For each byte, where that is in the text that came in.
+    back: Vec<(usize, Is)>,
 }
 
 /// What stands for a character of the text.
@@ -104,6 +117,17 @@ enum Is {
     Missing,
     /// Something invisible beside a missing one.
     Mark,
+}
+
+impl Stretch {
+    fn add(&mut self, c: char, at: usize, is: Is, font: FontId) {
+        self.text.push(c);
+        self.back.resize(self.text.len(), (at, is));
+        match self.fonts.last_mut() {
+            Some(last) if last.font_id == font => last.len += c.len_utf8(),
+            _ => self.fonts.push(FontRun { len: c.len_utf8(), font_id: font }),
+        }
+    }
 }
 
 impl Letters {
@@ -130,16 +154,17 @@ impl Letters {
         has(&|c| self.inner.glyph_for_char(font, c).is_some(), c)
     }
 
-    /// The fonts of the text have all of it.
+    /// The fonts of the text have all of it, and it is only read from the left.
     fn usual(&self, text: &str, runs: &[FontRun], state: &State) -> bool {
         let plain = |run: &FontRun| state.asked.get(&run.font_id).is_some_and(|a| a.plain);
         if text.bytes().all(|b| matches!(b, b' '..=b'~')) && runs.iter().all(plain) {
             return true;
         }
-        parts(text, runs).all(|(at, run)| {
+        let all = parts(text, runs).all(|(at, run)| {
             let plain = plain(run);
             text[at].chars().all(|c| (plain && matches!(c, ' '..='~')) || self.has(run.font_id, c))
-        })
+        });
+        all && !order::turns(text)
     }
 
     /// Cuts the text where another font has to help. What belongs together, like a letter and its marks, stays in one font.
@@ -178,12 +203,12 @@ impl Letters {
                     (font, font.map_or(start.len(), lacks))
                 }
             };
-            add(pieces, len, font);
+            add(pieces, len, own, font);
             cluster = &cluster[len..];
             if font.is_some()
                 && let Some(next) = cluster.chars().next()
             {
-                add(pieces, next.len_utf8(), None);
+                add(pieces, next.len_utf8(), own, None);
                 cluster = &cluster[next.len_utf8()..];
             }
         }
@@ -243,27 +268,45 @@ impl Letters {
         drawn(own).filter(same).or(Some(id))
     }
 
-    /// A line in pieces. For each character that is missing there is a space, which then becomes a box.
+    /// A line in pieces.
     fn compose(&self, text: &str, size: Pixels, runs: &[FontRun], pieces: &[Piece]) -> LineLayout {
-        let (mut other, mut fonts, mut back) = (String::with_capacity(text.len()), vec![], Vec::with_capacity(text.len()));
-        let mut parts = parts(text, runs).peekable();
+        let order = Order::of(text);
+        let stretches = self.stretches(text, pieces, order.as_ref());
+        let mut widths = HashMap::new();
+        let mut laid: Vec<(Glyphs, Pixels)> = stretches.iter().map(|stretch| self.lay(stretch, size, &mut widths)).collect();
+        let levels: Vec<u8> = stretches.iter().map(|stretch| stretch.level).collect();
+        let base = order.map_or(0, |order| order.base);
+        let (mut places, mut width) = (order::on_screen(&levels), px(0.));
+        for place in &places {
+            let (glyphs, wide) = &mut laid[*place];
+            glyphs.iter_mut().for_each(|glyph| glyph.1.position.x += width);
+            width += *wide;
+        }
+        // The list of glyphs begins on the side where the line does.
+        if base & 1 == 1 {
+            places.reverse();
+        }
+        let glyphs = places.into_iter().flat_map(|place| {
+            let mut glyphs = std::mem::take(&mut laid[place].0);
+            if (levels[place] ^ base) & 1 == 1 {
+                glyphs.reverse();
+            }
+            glyphs
+        });
+        // As high as with its own fonts alone, so that it doesn't lie lower or higher than its neighbours.
+        let mut own: Vec<_> = runs.iter().map(|run| FontRun { len: 1, font_id: run.font_id }).collect();
+        own.dedup();
+        let alone = self.inner.layout_line(&"m".repeat(own.len()), size, &own);
+        LineLayout { runs: in_runs(glyphs.collect()), width, len: text.len(), ..alone }
+    }
+
+    /// The parts that are laid out alone. One is enough for a text that is only read from the left.
+    fn stretches(&self, text: &str, pieces: &[Piece], order: Option<&Order>) -> Vec<Stretch> {
+        let mut all: Vec<Stretch> = vec![];
         // Where the cluster of a character begins, which is the index of its boxes in the line, and whether there are any.
         let (mut clusters, mut cluster, mut torn) = (text.grapheme_indices(true).peekable(), 0, false);
-        let mut direction = None;
         for piece in pieces {
-            while parts.next_if(|(at, _)| at.end <= piece.at.start).is_some() {}
-            let Some(own) = parts.peek().map(|(_, run)| run.font_id) else { break };
-            let mut start = other.len();
-            let mut add = |c: char, at: usize, is: Is| {
-                back.resize(back.len() + c.len_utf8(), (at, is));
-                other.push(c);
-            };
-            if start == 0 && piece.font != Some(own) {
-                // The text system takes the settings for signs like "!=" from the very start of the line.
-                add('\u{200b}', 0, Is::Mark);
-                fonts.push(FontRun { len: '\u{200b}'.len_utf8(), font_id: own });
-                start = '\u{200b}'.len_utf8();
-            }
+            let font = piece.font.unwrap_or(piece.own);
             for (i, c) in text[piece.at.clone()].char_indices() {
                 let at = piece.at.start + i;
                 while let Some((start, whole)) = clusters.next_if(|(start, _)| *start <= at) {
@@ -271,37 +314,44 @@ impl Letters {
                     let space = whole.chars().next().filter(|c| c.is_whitespace() && start < at).map_or(0, char::len_utf8);
                     (cluster, torn) = (start + space, false);
                 }
-                let class = bidi_class(c);
-                if class != BidiClass::NSM {
-                    direction = match class {
-                        BidiClass::L => Some('\u{200e}'),
-                        BidiClass::R | BidiClass::AL => Some('\u{200f}'),
-                        BidiClass::EN | BidiClass::AN if piece.font.is_some() => Some('\u{200e}'),
-                        _ => None,
-                    };
+                let level = order.map_or(0, |order| order.levels[at]);
+                // Each has one font, so that the parts of a word keep their order too.
+                let begins =
+                    |last: &Stretch| order.is_some() && (last.level != level || last.fonts.last().is_none_or(|run| run.font_id != font));
+                if all.last().is_none_or(begins) {
+                    let mut new = Stretch { level, ..Default::default() };
+                    match order {
+                        Some(_) => order::begin(level).into_iter().for_each(|mark| new.add(mark, 0, Is::Mark, font)),
+                        // The text system takes the settings for signs like "!=" from the very start of the line.
+                        None => new.add('\u{200b}', 0, Is::Mark, piece.own),
+                    }
+                    all.push(new);
                 }
-                if piece.font.is_some() {
-                    add(c, if torn { cluster } else { at }, Is::Itself);
-                    continue;
+                let Some(last) = all.last_mut() else { continue };
+                match piece.font {
+                    Some(_) if order.is_some() && order::leads(c) => last.add('\u{200e}', at, Is::Itself, font),
+                    Some(_) => last.add(c, if torn { cluster } else { at }, Is::Itself, font),
+                    None => {
+                        // The space becomes a box. A mark after it mustn't join it.
+                        last.add(' ', cluster, Is::Missing, font);
+                        last.add('\u{200e}', cluster, Is::Mark, font);
+                        torn = true;
+                    }
                 }
-                // A space has no direction. Between two invisible marks it gets that of the character, or the words beside it would change places.
-                direction.into_iter().for_each(|mark| add(mark, cluster, Is::Mark));
-                add(' ', cluster, Is::Missing);
-                direction.into_iter().for_each(|mark| add(mark, cluster, Is::Mark));
-                torn = true;
             }
-            fonts.push(FontRun { len: other.len() - start, font_id: piece.font.unwrap_or(own) });
         }
-        let mut line = self.inner.layout_line(&other, size, &fonts);
-        let listed = std::mem::take(&mut line.runs).into_iter();
-        let mut glyphs = listed.flat_map(|run| run.glyphs.into_vec().into_iter().map(move |glyph| (run.font_id, glyph))).collect();
-        let width = |text: &str, font_id| self.inner.layout_line(text, size, &[FontRun { len: text.len(), font_id }]).width;
-        turned::straighten(&other, &fonts, &mut glyphs, width);
+        all
+    }
+
+    /// One of them, with its indices in the whole text, and how wide it is.
+    fn lay(&self, stretch: &Stretch, size: Pixels, widths: &mut HashMap<FontId, Pixels>) -> (Glyphs, Pixels) {
+        let line = self.inner.layout_line(&stretch.text, size, &stretch.fonts);
+        let listed = line.runs.into_iter();
+        let mut glyphs: Glyphs = listed.flat_map(|run| run.glyphs.into_vec().into_iter().map(move |glyph| (run.font_id, glyph))).collect();
         // Where a box is and how much wider than the space it is. Everything on its right moves.
         let mut wider: Vec<(Pixels, Pixels)> = vec![];
-        let mut widths = HashMap::new();
         glyphs.retain_mut(|(font, glyph)| {
-            let (index, is) = back.get(glyph.index).copied().unwrap_or((text.len(), Is::Itself));
+            let Some((index, is)) = stretch.back.get(glyph.index).copied() else { return false };
             glyph.index = index;
             if is == Is::Missing {
                 let more = *widths.entry(*font).or_insert_with(|| self.wider(*font, glyph.id, size));
@@ -321,11 +371,7 @@ impl Letters {
                 glyph.position.x += wider[last].1;
             }
         }
-        // As high as with its own fonts alone, so that it doesn't lie lower or higher than its neighbours.
-        let mut own: Vec<_> = runs.iter().map(|run| FontRun { len: 1, font_id: run.font_id }).collect();
-        own.dedup();
-        let alone = self.inner.layout_line(&"m".repeat(own.len()), size, &own);
-        LineLayout { runs: in_runs(glyphs), width: line.width + sum, len: text.len(), ascent: alone.ascent, descent: alone.descent, ..line }
+        (glyphs, line.width + sum)
     }
 
     /// How much wider the box of a font is than another glyph.
@@ -353,18 +399,50 @@ impl Letters {
         let _ = std::thread::Builder::new().name("fonts".into()).spawn(read);
     }
 
+    /// GPUI puts the paragraphs of a line one after the other, each with its own direction, and so do we. What ends one stands alone.
+    fn paragraphs(&self, text: &str, size: Pixels, runs: &[FontRun]) -> LineLayout {
+        let mut line = LineLayout { font_size: size, len: text.len(), ..Default::default() };
+        let (mut glyphs, mut start): (Glyphs, _) = (vec![], 0);
+        while let Some(first) = text[start..].chars().next() {
+            let end = text[start..].find(order::ends).filter(|end| *end > 0).map_or(text.len(), |end| start + end);
+            let end = if order::ends(first) { start + first.len_utf8() } else { end };
+            let of = |(at, run): (Range<usize>, &FontRun)| {
+                let len = at.end.min(end).checked_sub(at.start.max(start))?;
+                Some(FontRun { len, font_id: run.font_id })
+            };
+            let next = self.line(&text[start..end], size, &parts(text, runs).filter_map(of).collect::<Vec<_>>());
+            for run in next.runs {
+                glyphs.extend(run.glyphs.into_vec().into_iter().map(|mut glyph| {
+                    glyph.index += start;
+                    glyph.position.x += line.width;
+                    (run.font_id, glyph)
+                }));
+            }
+            line.width += next.width;
+            (line.ascent, line.descent) = (line.ascent.max(next.ascent), line.descent.max(next.descent));
+            start = end;
+        }
+        LineLayout { runs: in_runs(glyphs), ..line }
+    }
+
     fn line(&self, text: &str, size: Pixels, runs: &[FontRun]) -> LineLayout {
         let mut state = self.state();
         if self.usual(text, runs, &state) {
             drop(state);
             return self.inner.layout_line(text, size, runs);
         }
+        if text.contains(order::ends) && text.chars().nth(1).is_some() {
+            drop(state);
+            return self.paragraphs(text, size, runs);
+        }
         let mut pieces = self.pieces(text, runs, &mut state);
-        if !matches!(state.known, Known::All(_)) {
-            let strange = pieces.iter().filter(|p| p.font.is_none()).map(|p| text[p.at.clone()].chars().count()).sum::<usize>();
+        let strange = pieces.iter().filter(|p| p.font.is_none()).map(|p| text[p.at.clone()].chars().count()).sum::<usize>();
+        if strange > 0 && !matches!(state.known, Known::All(_)) {
             if strange <= FEW && !state.searches.is_zero() {
                 let start = Instant::now();
-                let line = self.inner.layout_line(text, size, runs);
+                pieces.iter_mut().for_each(|piece| piece.font = Some(piece.font.unwrap_or(piece.own)));
+                let turns = order::turns(text);
+                let line = if turns { self.compose(text, size, runs, &pieces) } else { self.inner.layout_line(text, size, runs) };
                 state.searches = state.searches.saturating_sub(start.elapsed());
                 return line;
             }
@@ -393,12 +471,12 @@ fn in_runs(glyphs: Glyphs) -> Vec<ShapedRun> {
     runs.into_iter().map(|(font_id, glyphs)| ShapedRun { font_id, glyphs: ShapedGlyphs::from_vec(glyphs) }).collect()
 }
 
-fn add(pieces: &mut Vec<Piece>, len: usize, font: Option<FontId>) {
+fn add(pieces: &mut Vec<Piece>, len: usize, own: FontId, font: Option<FontId>) {
     match pieces.last_mut() {
-        Some(last) if last.font == font => last.at.end += len,
+        Some(last) if (last.own, last.font) == (own, font) => last.at.end += len,
         last => {
             let start = last.map_or(0, |last| last.at.end);
-            pieces.push(Piece { at: start..start + len, font });
+            pieces.push(Piece { at: start..start + len, own, font });
         }
     }
 }

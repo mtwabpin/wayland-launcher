@@ -7,7 +7,7 @@ use crate::manifest::{self, Manifest};
 use crate::outside::Shown;
 use crate::pace::Pace;
 use crate::page::Message;
-use crate::places::{For, Place, Places};
+use crate::places::{For, Place, Places, Queue, Turn};
 use crate::process::{End, Spawner, Wake};
 use crate::run::{Limits, Run, Stop};
 use crate::{keys, kolahal, manage};
@@ -186,6 +186,7 @@ pub struct Host {
     pub spawner: Spawner,
     pub places: Arc<Places>,
     pub pace: Pace,
+    queue: Arc<Queue>,
     pub turns: Turns,
     pub shown: Shown,
     /// Plugins whose lists another plugin has changed. They hear of it.
@@ -211,8 +212,11 @@ pub struct Host {
     pub bell: Arc<Wake>,
 }
 
+/// From here on the user reads why nothing happens.
+const LONG: Duration = Duration::from_secs(3);
+
 /// For how long somebody has to wait.
-pub fn about(time: Duration) -> String {
+fn about(time: Duration) -> String {
     match time.as_secs() + 1 {
         s @ 0..100 => format!("about {s} s"),
         s => format!("about {} minutes", s.div_ceil(60)),
@@ -261,6 +265,7 @@ impl Host {
             spawner: Spawner::new(worker),
             places: Arc::default(),
             pace: Pace::default(),
+            queue: Arc::default(),
             turns: Turns::default(),
             shown: Shown::default(),
             changed: Mutex::default(),
@@ -803,23 +808,30 @@ impl Host {
 
     // ---------- runs ----------
 
-    /// Before a plugin takes one of the few places it waits until it doesn't owe the launcher any time, see pace.rs. Others can run meanwhile.
-    /// `tell` hears how long that may take.
-    pub fn turn(&self, plugin: &Plugin, wake: &Arc<Wake>, most: Duration, tell: impl FnOnce(Duration)) -> Result<(), Stop> {
+    /// Before a plugin takes one of the few places for what the user has started, it waits until it doesn't owe the launcher any time, see pace.rs,
+    /// and with little left of what it may use also until the one before is done. Others can run meanwhile. `tell` hears when that takes long.
+    pub fn turn(&self, plugin: &Plugin, wake: &Arc<Wake>, most: Duration, tell: impl FnOnce(String)) -> Result<Turn, Stop> {
         self.watch(&plugin.id, wake);
-        let (end, mut tell) = (Instant::now() + most, Some(tell));
+        let (turn, end, mut tell) = (self.queue.join(&plugin.id, wake), Instant::now() + most, Some(tell));
         loop {
-            let (wait, now) = (self.pace.uses(&plugin.id, Duration::ZERO), Instant::now());
-            if wait.is_zero() {
-                return Ok(());
+            let (wait, now) = (self.pace.owes(&plugin.id), Instant::now());
+            let first = !self.pace.low(&plugin.id) || turn.is_first();
+            if wait.is_zero() && first {
+                return Ok(turn);
             }
-            if now + wait > end {
-                return Err(Stop::NoStart(format!("it has kept the launcher busy. Try again in {}", about(wait))));
+            if now + wait >= end {
+                let again = if first { format!("in {}", about(wait)) } else { "when its other commands are done".into() };
+                return Err(Stop::NoStart(format!("it has kept the launcher busy. Try again {again}")));
             }
-            if let Some(tell) = tell.take() {
-                tell(wait);
+            let when = if first { format!("in {}", about(wait)) } else { "when its command before this one is done".into() };
+            if (!first || wait > LONG)
+                && let Some(tell) = tell.take()
+            {
+                tell(format!("{} has kept the launcher busy, and starts {when}", plugin.name()));
             }
-            wake.sleep((now + wait).min(now + Duration::from_secs(1)));
+            // The end of the one before rings.
+            let next = now + Duration::from_secs(1);
+            wake.sleep(if first { next.min(now + wait) } else { next });
             if wake.stopped() || !self.current(plugin) || plugin.ready().is_err() {
                 return Err(Stop::Worker(End::Stopped));
             }

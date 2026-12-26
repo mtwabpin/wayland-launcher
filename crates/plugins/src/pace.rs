@@ -30,6 +30,20 @@ impl Pace {
     pub fn uses(&self, plugin: &str, time: Duration) -> Duration {
         launcher_core::lock(&self.0).uses(plugin, time, Instant::now())
     }
+    /// How long it would have to wait now, without using anything.
+    pub fn owes(&self, plugin: &str) -> Duration {
+        let mut all = launcher_core::lock(&self.0);
+        all.come_back(Instant::now());
+        all.wait(plugin)
+    }
+    /// Has it used so much of its stock that its runs go one after the other? Beside each other they would all have to wait before they are done.
+    pub fn low(&self, plugin: &str) -> bool {
+        self.used(plugin) > STOCK / 2
+    }
+    /// What it has used and hasn't got back yet.
+    pub fn used(&self, plugin: &str) -> Duration {
+        launcher_core::lock(&self.0).all.get(plugin).copied().unwrap_or_default()
+    }
 }
 
 impl Used {
@@ -38,11 +52,12 @@ impl Used {
         if !self.all.contains_key(plugin) {
             self.all.insert(plugin.into(), Duration::ZERO);
         }
-        let all = self.all.len() as f64;
-        let mine = self.all.get_mut(plugin).expect("just put there");
-        *mine += time;
-        let over = mine.saturating_sub(STOCK);
-        if over.is_zero() { over } else { (over + STEP).mul_f64(all / SHARE) }
+        *self.all.get_mut(plugin).expect("just put there") += time;
+        self.wait(plugin)
+    }
+    fn wait(&self, plugin: &str) -> Duration {
+        let over = self.all.get(plugin).map_or(Duration::ZERO, |used| used.saturating_sub(STOCK));
+        if over.is_zero() { over } else { (over + STEP).mul_f64(self.all.len() as f64 / SHARE) }
     }
     /// In equal parts for all that have used something. What one doesn't need goes to the others.
     fn come_back(&mut self, now: Instant) {
