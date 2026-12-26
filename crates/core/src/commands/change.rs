@@ -74,7 +74,7 @@ pub fn secret(line: &str) -> bool {
     let name = rest.split(|c: char| c.is_whitespace() || c == '=').next().unwrap_or_default();
     match word {
         "config" => keys::find(name).is_some_and(Key::guarded) || (!exists(name) && rest.contains("://")),
-        "alias" => rest.contains("://") && keys::KEYS.iter().any(|k| k.guarded() && rest.contains(k.name)),
+        "alias" => rest.contains("://") && keys::all().any(|k| k.guarded() && rest.contains(k.name)),
         _ => false,
     }
 }
@@ -242,7 +242,7 @@ impl Own {
             false => format!("There is no {} yet, so nothing is changed there.", paths::short(&file)),
         });
         let row = |name: String| vec![name.clone(), shown(&loaded.config, &name), origin(&loaded, &name).into()];
-        let mut rows: Vec<Vec<String>> = keys::KEYS.iter().map(|k| row(k.name.into())).collect();
+        let mut rows: Vec<Vec<String>> = keys::all().map(|k| row(k.name.into())).collect();
         rows.extend(loaded.config.searches.keys().map(|name| row(format!("{SEARCHES}.{name}"))));
         rows.push(vec!["aliases".into(), loaded.config.aliases.len().to_string(), String::new()]);
         out.block(Block::Table { head: vec!["Setting".into(), "Value".into(), "From".into()], rows });
@@ -421,7 +421,7 @@ impl Own {
         let known = start.is_empty() || exists(rest) || ["reload", "reset", "set", "get"].contains(&rest);
         // “idle” finds “wallpaper.idle”.
         let fits = |name: &str| name != start && (name.starts_with(&start) || name.split('.').skip(1).any(|part| part.starts_with(&start)));
-        let mut names: Vec<(String, &str)> = keys::KEYS.iter().map(|k| (k.name.to_string(), k.label)).collect();
+        let mut names: Vec<(String, &str)> = keys::all().map(|k| (k.name.to_string(), k.label)).collect();
         names.extend(loaded.config.searches.keys().map(|s| (format!("{SEARCHES}.{s}"), "A search")));
         let one = |(name, label): (String, &str)| {
             let score = if known { EXACT - 1 } else { EXACT + 1 };

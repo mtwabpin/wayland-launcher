@@ -65,7 +65,7 @@ pub struct Loaded {
 ///   "notice": 1234
 /// }
 /// ```
-/// - `settings`: by the names in `keys::KEYS`, and "searches." with the user's name for it. `value` is what config.toml would have, as `check` returned
+/// - `settings`: by the names in `keys::all`, and "searches." with the user's name for it. `value` is what config.toml would have, as `check` returned
 ///   it: true, 5, 0.5, "text" or ["a", "b"]. `instead_of` is what config.toml said then, null if nothing.
 /// - `theme`: the one of `settings` again, only for a launcher from before there were others. Whoever writes this file in another way can leave it out.
 /// - `aliases`: only those that were made with the command. They come before those in config.toml.
@@ -138,7 +138,7 @@ impl Settings {
                     read_config(name, &text, &mut out);
                 }
                 // Perhaps it says that something is off.
-                None if out.problems.len() > before => keys::KEYS.iter().for_each(|key| out.doubt(key)),
+                None if out.problems.len() > before => keys::all().for_each(|key| out.doubt(key)),
                 None => {}
             }
             if folder == self.folder() && out.problems.len() == before {
@@ -512,7 +512,7 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                 }
             }
         } else if !within.is_empty() {
-            let all = || keys::KEYS.iter().filter(|k| k.name.split_once('.').is_some_and(|(table, _)| table == name));
+            let all = || keys::all().filter(|k| k.name.split_once('.').is_some_and(|(table, _)| table == name));
             let Some(table) = file.table(name, value) else {
                 all().for_each(|key| out.doubt(key)); // “notifications = false”
                 continue;
@@ -529,7 +529,7 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
     }
     // Parts of a broken file are lost. What one of them may have been about is off.
     if broken {
-        keys::KEYS.iter().filter(|k| text.contains(k.name.split('.').next().unwrap_or(k.name))).for_each(|k| out.doubt(k));
+        keys::all().filter(|k| text.contains(k.name.split('.').next().unwrap_or(k.name))).for_each(|k| out.doubt(k));
     }
     out.problems = problems;
 }
@@ -765,7 +765,7 @@ mod tests {
             s.choose_settings(vec![(name.into(), None)]).unwrap();
             tested += 1;
         }
-        assert_eq!(keys::KEYS.len(), tested, "a setting is missing in this test");
+        assert_eq!(keys::all().count(), tested, "a setting is missing in this test");
     }
 
     #[test]
@@ -849,7 +849,7 @@ mod tests {
         s.choose_all(settings, aliases).unwrap();
         assert_eq!(s.read(), first);
         // Every setting is one of three kinds for the backup.
-        let count = |f: fn(&str) -> bool| keys::KEYS.iter().filter(|k| f(k.name)).count();
+        let count = |f: fn(&str) -> bool| keys::all().filter(|k| f(k.name)).count();
         assert_eq!((count(keys::careful), count(keys::never_restored)), (5, 10));
         for name in
             ["plugins", "clipboard", "catalogues", "notifications.mute", "screen_time.on", "codes", "assistant.model", "from the future"]

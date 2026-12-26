@@ -4,7 +4,7 @@ use super::Own;
 use super::change::{exists, origin, shown_as};
 use crate::config::ALWAYS_ON;
 use crate::page::{Body, Button, Card, Field, Input, Page, PageEvent, Row};
-use crate::settings::keys::{Group, KEYS, Key, Kind};
+use crate::settings::keys::{Group, Key, Kind};
 use crate::settings::{self, Loaded, SEARCHES, keys};
 use crate::{CommandInfo, Engine, Line, Tone, lock, paths};
 use serde_json::Value;
@@ -154,7 +154,7 @@ impl Open {
         if self.find.trim().is_empty() {
             match TABS[self.tab] {
                 (_, Some(group)) => {
-                    cards.extend(self.settings(&KEYS.iter().filter(|k| k.group == group).collect::<Vec<_>>(), loaded));
+                    cards.extend(self.settings(&keys::all().filter(|k| k.group == group).collect::<Vec<_>>(), loaded));
                     if group == Group::Search {
                         cards.extend(self.searches(loaded));
                     }
@@ -183,7 +183,7 @@ impl Open {
         let group = |key: &Key| TABS.iter().find(|t| t.1 == Some(key.group)).map_or("", |t| t.0);
         // “changed” finds those that are changed here.
         let words = |k: &Key| format!("{} {} {} {} {}", group(k), k.name, k.label, k.about, origin(loaded, k.name));
-        let keys: Vec<&Key> = KEYS.iter().filter(|k| has(&words(k))).collect();
+        let keys: Vec<&Key> = keys::all().filter(|k| has(&words(k))).collect();
         let mut cards = self.settings(&keys, loaded);
         if keys.iter().any(|k| k.name == "commands_off") {
             cards.push(off(loaded, commands));

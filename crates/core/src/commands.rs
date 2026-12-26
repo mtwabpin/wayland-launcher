@@ -315,7 +315,7 @@ impl Provider for Commands {
 }
 
 fn no_setting(name: &str) -> String {
-    let all = || keys::KEYS.iter().map(|k| k.name);
+    let all = || keys::all().map(|k| k.name);
     // “idle” is enough to find “wallpaper.idle”.
     let last = all().filter(|n| n.rsplit('.').next() == Some(name)).collect::<Vec<_>>();
     match if last.is_empty() { parse::closest(name, all()).into_iter().collect() } else { last }.as_slice() {
@@ -841,11 +841,11 @@ mod tests {
         for tab in 0..p.tabs.len() {
             engine.page_event(&p, PageEvent::Tab(tab));
             let p = newest(&|p| p.tab == tab);
-            seen.extend(keys::KEYS.iter().filter(|k| field(&p, k.name).is_some()).map(|k| k.name));
+            seen.extend(keys::all().filter(|k| field(&p, k.name).is_some()).map(|k| k.name));
             assert!(p.cards.len() > 1, "{tab}");
         }
         seen.insert("commands_off");
-        assert_eq!(seen.len(), keys::KEYS.len());
+        assert_eq!(seen.len(), keys::all().count());
 
         // At once: a slider, whose last value counts.
         run(&engine, "settings look");

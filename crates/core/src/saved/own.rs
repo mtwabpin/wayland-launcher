@@ -77,7 +77,7 @@ pub fn save(settings: &Settings, engine: &Engine, folder: &Path) -> Result<Optio
     let loaded = settings.read();
     let (mut config, mut kept, mut out) = (loaded.config.clone(), Kept::default(), vec![]);
     let is_address = |v: &Value| v.as_str().is_some_and(|t| t.contains("://"));
-    for key in keys::KEYS {
+    for key in keys::all() {
         let mut value = key.get(&mut config);
         if key.guarded()
             && let Value::Array(all) = &mut value
