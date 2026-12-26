@@ -188,7 +188,7 @@ in all charts together, and says how much it left out. Values of fields and opti
 | `list = rows` | `search`, `empty`. A row is text, or has `title` and any of `id`, `subtitle`, `note`, `check = false`, `buttons` |
 | `table = rows` | `head`, `sort` |
 | `chart = "line"`, `"bars"` or `"dots"` | `series = { 1, 2 }` or `{ { name = "Rain", values = { 1, 2 } } }`, `labels`, `unit`, `selected` |
-| `form = fields` | `submit`, the text of the button, or `false` for none: Enter in a field sends the form all the same. A field has `id`, `label`, `help`, `warn` and its value: `text = ""` (`hint`, `lines`), `choice = "a"` (`options = { "a", "b" }`), `switch = true`, `date = "2026-12-24"` or `slider = 5` (`min`, `max`, `step`). `file = true` lets the user choose a file: `submit` brings `{ name, text }` (4 MB, only text) or `nil`, and never where it is |
+| `form = fields` | `submit`, the text of the button, or `false` for none: Enter in a field sends the form all the same. On a switch, choice, slider or date Enter only goes to the button. A field has `id`, `label`, `help`, `warn` and its value: `text = ""` (`hint`, `lines`), `choice = "a"` (`options = { "a", "b" }`), `switch = true`, `date = "2026-12-24"` or `slider = 5` (`min`, `max`, `step`). `file = true` lets the user choose a file: `submit` brings `{ name, text }` (4 MB, only text) or `nil`, and never where it is |
 | `code = ...` | `language` |
 | `grid = ...` | Text in fixed squares, for games and clocks |
 | `image = "a.png"` | A file beside the main one, or `https://…` from one of the plugin's hosts: png, jpg, webp or gif, 4 MB at most. The page opens when they are there; one that can't be had leaves a line with the reason |
