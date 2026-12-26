@@ -522,7 +522,9 @@ impl State {
         let was = had.row.as_ref()?;
         let c = self.page.cards.iter().position(|c| Some(&c.id) == had.names.first())?;
         let rows = self.list_rows(c);
-        let all: Vec<usize> = self.shown[c].iter().copied().filter(|r| rows[*r].id == was.id).collect();
+        // A card of another kind, such as a table, shows rows as well, but none of these.
+        let called = |r: &usize| rows.get(*r).is_some_and(|row| row.id == was.id);
+        let all: Vec<usize> = self.shown[c].iter().copied().filter(called).collect();
         let nth = was.ids.iter().take(was.r).filter(|id| **id == was.id).count();
         let r = match rows.len() == was.ids.len() && all.contains(&was.r) {
             true => was.r,
@@ -1572,6 +1574,63 @@ mod tests {
             [of(ChartKind::Bars, &[]), of(ChartKind::Bars, &[0.]), of(ChartKind::Dots, &[3.]), of(ChartKind::Line, &[f32::NAN])],
             [(0., 1.), (0., 1.), (3., 4.), (0., 1.)]
         );
+    }
+
+    /// Cards without an id are called by their number, so the one in the same place can be of another kind, with other rows.
+    #[test]
+    fn any_card_takes_the_place_of_any_other() {
+        let words = |all: &[&str]| all.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let list = |rows: &[&str], search| list(rows, search).body;
+        let table = |n: usize| Body::Table { head: words(&["a", "b"]), rows: (0..n).map(|_| words(&["1", "2"])).collect(), sort: true };
+        let tiles = |n: usize| (0..n).map(|i| Tile { id: i.to_string(), title: "tile".into(), ..Tile::default() }).collect();
+        let series = |n: usize| vec![Series { name: "s".into(), values: vec![Some(1.); n] }];
+        let chart = |n: usize| {
+            let labels = (0..n).map(|i| i.to_string()).collect();
+            Body::Chart { kind: ChartKind::Bars, series: series(n), labels, unit: String::new(), selected: n.checked_sub(1) }
+        };
+        let all = || {
+            vec![
+                Body::Text(vec![]),
+                Body::Grid(vec![]),
+                list(&[], true),
+                list(&["a"], false),
+                list(&["a", "b", "a", "c"], true),
+                list(&["c", "b"], true),
+                table(0),
+                table(1),
+                table(5),
+                chart(0),
+                chart(4),
+                Body::Gallery { tiles: tiles(0), selected: None },
+                Body::Gallery { tiles: tiles(3), selected: Some(2) },
+                form(vec![("name", text("")), ("on", Input::Switch(false))]).body,
+                form(vec![]).body,
+                Body::Buttons(vec![button("a"), button("go")]),
+                Body::Buttons(vec![]),
+            ]
+        };
+        let one = |body| page(vec![card("1", 0, body)]);
+        let mut tried = 0;
+        for (was, now) in all().into_iter().flat_map(|was| all().into_iter().map(move |now| (was.clone(), now))) {
+            let stops: Vec<Stop> = open(one(was.clone())).stops().collect();
+            for (stop, how) in stops.into_iter().flat_map(|s| (0..3).map(move |how| (s, how))) {
+                let mut s = open(one(was.clone()));
+                s.focus = Some(stop);
+                if how == 2 {
+                    s.leaving(0.);
+                }
+                // Ahead and back again.
+                for body in [now.clone(), was.clone(), now.clone()] {
+                    s.replace(one(body), how > 0);
+                    assert!(s.focus.is_none_or(|f| s.stops().any(|s| s == f)), "{stop:?}, {how}: {:?} isn't there", s.focus);
+                    s.choose(&ALL);
+                    s.taken = None;
+                    press(&mut s, "space enter");
+                }
+                tried += 1;
+            }
+        }
+        assert!(tried > 1000, "{tried}");
     }
 
     /// Below the first cards there is a search, a row that can be ticked, a form and the buttons of the page.
