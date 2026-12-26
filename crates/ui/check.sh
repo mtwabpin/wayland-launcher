@@ -94,6 +94,10 @@ inside() {
   "$bin/launcher" toggle; await 3 mapped; sleep 0.3
   wtype '$ echo one; echo two'; sleep 0.2; wtype -k Return; sleep 0.8
   say "a command keeps the window" mapped; shot command
+  # Forty lines of characters that no font here has. Each is a box.
+  local boxes='' i c; for i in {0..3999}; do printf -v c "\\U$(printf %x $((0x31388 + i)))"; boxes+=$c; ((i % 100 < 99)) || boxes+=$'\n'; done
+  echo "$boxes" > "$shots/boxes"; line "\$ cat $shots/boxes"; sleep 0.8; shot boxes; line "\$ touch $shots/after-boxes"
+  say "text that no font here has doesn't hold up the window" until_yes 4 test -e "$shots/after-boxes"
   "$bin/launcher" toggle; say "toggle hides it" until_yes 3 not mapped
 
   # The log without a mouse: down from the empty prompt.
@@ -213,7 +217,7 @@ if [[ ${1:-} == inside ]]; then
   inside; echo "the end"; exit
 fi
 
-export shots; shots=$(realpath -m "${1:-$TMPDIR/ui-check}"); mkdir -p "$shots/icons"; rm -f "${shots:?}"/{started,second,again,removed,copied,pid}
+export shots; shots=$(realpath -m "${1:-$TMPDIR/ui-check}"); mkdir -p "$shots/icons"; rm -f "${shots:?}"/{started,second,again,removed,copied,pid,after-boxes}
 magick -size 1920x1080 gradient:'#3a6ea5-#d9a441' \( -size 24x24 xc:black -fill white -draw 'rectangle 0,0 11,11 rectangle 12,12 23,23' -write mpr:t +delete -size 1920x1080 tile:mpr:t \) \
   -compose blend -define compose:args=45 -composite -depth 8 "$shots/wallpaper.png"
 magick -size 256x256 radial-gradient:orange-red "$shots/icons/Firefox.png"
