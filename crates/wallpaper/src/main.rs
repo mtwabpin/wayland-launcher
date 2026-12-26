@@ -15,6 +15,8 @@ mod battery;
 mod compiler;
 mod governor;
 mod monitors;
+mod network;
+mod numbers;
 mod pace;
 mod preview;
 mod server;
@@ -26,18 +28,19 @@ use args::Args;
 use launcher_core::config::{OnBattery, Power};
 use launcher_core::ipc::Wallpaper;
 use launcher_core::theme::Theme;
-use launcher_shader::{Gallery, Look, Order, Saved, Studio, check, client, settings, size, thumbs};
+use launcher_shader::{Choice, Follow, Gallery, Look, Order, Saved, Studio, check, client, colours, settings, size, thumbs};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 const HELP: &str = "launcher-wallpaper: draws shaders as wallpaper and as images
 
   run                              show what was chosen last, on every monitor
-  set SHADER [--output NAME] [--photo FILE] [--param NAME=VALUE]...
+  set SHADER [--output NAME] [--photo FILE] [--param NAME=VALUE]... [--follow NAME=FORMULA]...
+  play SHADER [--photo FILE] [--param NAME=VALUE]...    one with “@once”, over the wallpaper
   off [--output NAME]
   pause | resume [--why REASON]
   power [--max-fps 60] [--battery still|slow|full] [--idle SECONDS]
-  values NAME=NUMBER...            live numbers for shaders that follow them
+  values NAME=NUMBER...            live numbers for shaders that follow them, in place of those from before
   send JSON                        any message, as other programs send it
   status | quit
   list                             all shaders, with their settings
@@ -79,7 +82,13 @@ fn run(command: &str, mut a: Args) -> Result<String, String> {
             a.finish()?;
             return serde_json::to_string(&monitors::list()?).map_err(|e| e.to_string());
         }
-        // These three are for the launcher itself.
+        // These are for the launcher itself.
+        "colours" => {
+            let choice = serde_json::from_str(&a.word().ok_or("“colours” needs a wallpaper as JSON")?).map_err(|e| e.to_string())?;
+            a.finish()?;
+            let made = colours::make(&Gallery::default(), &choice)?;
+            return serde_json::to_string(&made).map_err(|e| e.to_string());
+        }
         "preview" => {
             let pixels = a.flag("--pixels");
             a.finish()?;
@@ -100,11 +109,17 @@ fn run(command: &str, mut a: Args) -> Result<String, String> {
         "set" => {
             let output = a.text("--output")?;
             let (photo, pairs) = (a.text("--photo")?.map(|p| full(&p)), a.all("--param")?);
+            let follow = a.all("--follow")?;
             let shader = spec(&a.word().ok_or("Which shader? “list” shows them")?);
             let params = params(&shader, &pairs)?;
-            Wallpaper::Set { output, shader, params, photo }
+            Choice { follow: formulas(&follow)?, shader, params, photo }.message(output)
         }
-        "off" => Wallpaper::Set { output: a.text("--output")?, shader: "off".into(), params: BTreeMap::new(), photo: None },
+        "play" => {
+            let (photo, pairs) = (a.text("--photo")?.map(|p| full(&p)), a.all("--param")?);
+            let shader = spec(&a.word().ok_or("Which shader? “list” shows them")?);
+            Wallpaper::Play { params: params(&shader, &pairs)?, shader, photo }
+        }
+        "off" => Choice { shader: "off".into(), ..Choice::default() }.message(a.text("--output")?),
         "pause" => Wallpaper::Pause { why: a.text("--why")?.unwrap_or(app::USER.into()) },
         "resume" => Wallpaper::Resume { why: a.text("--why")?.unwrap_or(app::USER.into()) },
         "power" => {
@@ -152,6 +167,15 @@ fn params(shader: &str, pairs: &[String]) -> Result<BTreeMap<String, f32>, Strin
         return Ok(BTreeMap::new());
     }
     settings(&Gallery::default().find(shader)?.header(), pairs)
+}
+
+/// “size=battery * 0.02”. Without a formula it follows nothing, whatever the file says.
+fn formulas(pairs: &[String]) -> Result<BTreeMap<String, String>, String> {
+    let read = |p: &String| {
+        let (name, formula) = p.split_once('=')?;
+        (formula.is_empty() || Follow::read(formula).is_some()).then(|| (name.to_string(), formula.to_string()))
+    };
+    pairs.iter().map(|p| read(p).ok_or_else(|| format!("It looks like size=battery*0.02, not “{p}”"))).collect()
 }
 
 fn numbers(pairs: &[String]) -> Result<BTreeMap<String, f32>, String> {

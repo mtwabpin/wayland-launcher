@@ -357,7 +357,7 @@ fn themes_come_back() {
 #[test]
 fn a_theme_that_was_not_chosen() {
     let (old, new) = (World::new(""), World::new(""));
-    fs::write(old.dir.0.join("config/themes/mine.toml"), "base = \"nord\"\naccent = \"#102030\"\n").unwrap();
+    fs::write(old.dir.0.join("config/themes/mine.toml"), "base = \"nord\"\naccent = \"#a0d0f0\"\n").unwrap();
     old.engine.reload().unwrap();
     old.engine.set_setting("theme", "mine", By::Page).unwrap();
     old.engine.set_setting("wallpaper.idle", 60, By::Page).unwrap();
@@ -367,6 +367,17 @@ fn a_theme_that_was_not_chosen() {
     assert!(said.starts_with("Back: 1 setting.") && said.contains("“theme”"), "{said}");
     let said = restore(&["settings".into(), "themes".into()]);
     assert!(said.starts_with("Back: 1 theme, 1 setting") && !said.contains("“theme”"), "{said}");
+
+    // One that follows the desktop is there because of the two that it is made of.
+    fs::write(old.dir.0.join("config/themes/mine-light.toml"), "base = \"nord-light\"\n").unwrap();
+    old.engine.surround(|around| around.light = true);
+    old.engine.set_setting("theme", "mine-auto", By::Page).unwrap();
+    fs::remove_dir_all(old.folder()).unwrap();
+    fs::create_dir(old.folder()).unwrap();
+    old.commands.save(&old.folder()).unwrap();
+    restore(&["settings".into(), "themes".into()]);
+    let theme = new.engine.config().theme.clone();
+    assert_eq!((theme.name.as_str(), theme.light), ("mine-auto", false), "and what is around stays as it is here");
 }
 
 fn lines(w: &World) -> Vec<String> {
@@ -513,23 +524,34 @@ fn keys_for_codes_stay_out_of_the_log_both_ways() {
     w.engine.log(None, 1); // Until it is written.
     let db = rusqlite::Connection::open(w.dir.0.join("state/log.db")).unwrap();
     db.execute("INSERT INTO typed (line) VALUES (?1)", [format!("copy {KEY}")]).unwrap();
+    // This one is kept here, because it is for the shell.
+    const SHELL: &str = "$ git clone https://ada:hunter2@a.example/x";
+    db.execute("INSERT INTO typed (line) VALUES (?1)", [SHELL]).unwrap();
+    let out = w.engine.entry("$ git remote -v", Source::User);
+    out.text("origin https://ada:hunter2@a.example/x");
+    w.engine.finish(&out, Ok(()));
+    w.engine.log(None, 1);
     w.commands.save(&w.folder()).unwrap();
     let saved = [w.saved("log.jsonl"), w.saved("history.jsonl")].concat();
-    assert!(saved.contains("config one") && !saved.contains("ABCDEFGH"), "{saved}");
+    assert!(saved.contains("config one") && !saved.contains("ABCDEFGH") && !saved.contains("hunter2"), "{saved}");
 
     let entry = |input: &str, text: &str| {
         let blocks = vec![Block::Text(vec![Line::plain(text)])];
         let e = Entry { id: 1, at: 1, input: input.into(), source: Source::User, state: State::Done, blocks };
         format!("{}\n", serde_json::to_string(&e).unwrap())
     };
-    w.foreign("log.jsonl", &[entry("fine", "fine"), entry(KEY, ""), entry("x", "OTPauth-migration://offline?data=x")].concat());
+    w.foreign(
+        "log.jsonl",
+        &[entry("fine", "fine"), entry(KEY, ""), entry("x", "OTPauth-migration://offline?data=x"), entry("https://ada:x@a.example", "")]
+            .concat(),
+    );
     w.foreign("history.jsonl", &format!("\"fine\"\n\"{}\"\n", KEY.replace('o', "\\u006f")));
     let said = w.restore(&["log", "history"]).unwrap();
-    assert!(said.contains("1 entry of the log, 1 typed line, without 3 that can't be used"), "{said}");
+    assert!(said.contains("1 entry of the log, 1 typed line, without 4 that can't be used"), "{said}");
     // What no backup has stays here.
     assert_eq!(
         (lines(&w), w.engine.history(9)),
-        (vec!["note".to_string(), "fine".into()], vec!["fine".to_string(), format!("copy {KEY}")])
+        (vec!["$ git remote -v".to_string(), "note".into(), "fine".into()], vec!["fine".to_string(), SHELL.into(), format!("copy {KEY}")])
     );
 }
 
@@ -624,7 +646,7 @@ fn plain_item() -> crate::Item {
 fn full() -> World {
     const KEY: &str = "otpauth://totp/example?secret=ABCDEFGH";
     let w = World::new("[aliases]\nfile = \"help\"\n");
-    fs::write(w.dir.0.join("config/themes/both.toml"), "base = \"nord\"\naccent = \"#101010\"\n").unwrap();
+    fs::write(w.dir.0.join("config/themes/both.toml"), "base = \"nord\"\naccent = \"#c0c0c0\"\n").unwrap();
     let _ = w.engine.reload();
     ["config one", "alias mine = $ ls", "alias shared = calc 1"].iter().for_each(|l| w.run(l));
     w.settings().choose_alias("code", Some(&format!("copy {KEY}"))).unwrap();
@@ -653,8 +675,8 @@ fn full() -> World {
     w.foreign("log.jsonl", &format!("{e}\n{e}\n"));
     w.foreign("history.jsonl", "\"theirs\"\n\"config one\"\n");
     fs::create_dir(w.folder().join("themes")).unwrap();
-    w.foreign("themes/both.toml", "base = \"nord\"\naccent = \"#202020\"\n");
-    w.foreign("themes/new.toml", "base = \"nord\"\naccent = \"#303030\"\n");
+    w.foreign("themes/both.toml", "base = \"nord\"\naccent = \"#d0d0d0\"\n");
+    w.foreign("themes/new.toml", "base = \"nord\"\naccent = \"#e0e0e0\"\n");
     w
 }
 const EVERYTHING: [&str; 6] = ["settings", "set:searches.evil", "themes", "aliases", "log", "history"];
@@ -669,7 +691,7 @@ fn undo_brings_back_exactly_what_was_there() {
     let inputs = |all: &[Vec<Value>]| all.iter().map(|r| format!("{:?}", r[2])).collect::<Vec<_>>().join(" ");
     let log = inputs(&after.0);
     assert!(log.contains("theirs") && log.contains("mail") && log.contains("note") && !log.contains("rows"), "{log}");
-    assert!(w.settings().read().own_aliases.contains_key("code"), "the one with a key stays");
+    assert!(w.settings().read(&crate::theme::Around::default()).own_aliases.contains_key("code"), "the one with a key stays");
     assert!(after.3.len() == 2 && after.1 != before.1 && after.2 != before.2);
 
     let (two, keep) = w.keep("two");
@@ -693,10 +715,10 @@ fn undo_leaves_what_the_user_did_since() {
     w.commands.restore(&w.folder(), &EVERYTHING.map(String::from), &keep).unwrap();
     ["alias new = calc 4", "alias later = calc 5"].iter().for_each(|l| w.run(l));
     w.engine.set_setting("results", 6, By::Page).unwrap();
-    fs::write(w.dir.0.join("config/themes/new.toml"), "base = \"nord\"\naccent = \"#404040\"\n").unwrap();
+    fs::write(w.dir.0.join("config/themes/new.toml"), "base = \"nord\"\naccent = \"#f0f0f0\"\n").unwrap();
     let said = w.commands.undo(&one, &w.keep_somewhere()).unwrap().unwrap();
     assert!(said.contains("“new.toml”, “new” stay, because you have changed them since"), "{said}");
-    let (now, l) = (w.all(), w.settings().read());
+    let (now, l) = (w.all(), w.settings().read(&crate::theme::Around::default()));
     assert_eq!((&now.0[..before.0.len()], now.0.len() - before.0.len()), (&before.0[..], 2));
     assert_eq!((l.config.results, l.config.searches.contains_key("evil"), l.own_aliases["new"].as_str()), (11, false, "calc 4"));
     assert_eq!(l.own_aliases.keys().collect::<Vec<_>>(), ["code", "later", "mine", "new", "shared"]);

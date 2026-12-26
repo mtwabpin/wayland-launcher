@@ -8,6 +8,7 @@ use crate::engine::only_the_user;
 use crate::provider::{Call, CommandInfo, Found, Output, Provider, Query};
 use crate::saved::undo::Keep;
 use crate::settings::{self, Loaded, Settings, keys};
+use crate::theme::{self, Around};
 use crate::{Action, Activation, Block, Choice, Engine, Entry, Icon, Item, Kind, Line, NAME, PageEvent, Source, Tone};
 use crate::{config::Config, parse, paths, saved, watch};
 use std::path::Path;
@@ -48,7 +49,7 @@ impl Default for Commands {
 
 impl Commands {
     pub fn new(settings: Settings) -> Commands {
-        let state = Mutex::new(State { loaded: settings.read(), reported: None });
+        let state = Mutex::new(State { loaded: settings.read(&Around::default()), reported: None });
         Commands(Arc::new(Own { engine: OnceLock::new(), settings, state, before: Mutex::default(), page: Default::default() }))
     }
     /// What to start the engine with.
@@ -65,7 +66,7 @@ impl Own {
     /// Read the settings and tell everyone if they are different, or in any case. Mistakes go into the log once.
     fn apply(&self, engine: &Engine, in_any_case: bool) -> Vec<String> {
         let mut state = self.state.lock().unwrap();
-        let loaded = self.settings.read();
+        let loaded = self.settings.read(&engine.around());
         self.settings.forget(&loaded);
         if in_any_case || loaded.config != *engine.config() {
             engine.set_config(loaded.config.clone());
@@ -106,13 +107,7 @@ impl Own {
         let Loaded { themes, config, .. } = self.state.lock().unwrap().loaded.clone();
         if what.is_empty() {
             let items = themes.iter().map(|t| {
-                let note = if t.name == config.theme.name {
-                    "In use"
-                } else if t.light {
-                    "Light"
-                } else {
-                    "Dark"
-                };
+                let note = if t.name == config.theme.name { "In use" } else { t.about() };
                 let run = Action::Run(format!("theme {}", t.name));
                 item(format!("theme:{}", t.name), t.name.clone(), note, Kind::Command, 0, run)
             });
@@ -125,7 +120,7 @@ impl Own {
             let names: Vec<_> = themes.iter().map(|t| t.name.as_str()).collect();
             return Err(match parse::closest(&name, names.iter().copied()) {
                 Some(c) => format!("There is no theme “{name}”. Did you mean “{c}”?"),
-                None => format!("There is no theme “{name}”. There are: {}", names.join(", ")),
+                None => format!("There is no theme “{name}”. There are: {}", theme::names(&themes)),
             });
         }
         only_the_user(out)?;
@@ -209,6 +204,10 @@ impl Provider for Commands {
             let problems = own.apply(&*own.engine()?, true);
             if problems.is_empty() { Ok(()) } else { Err(format!("{}\nEverything else applies.", problems.join("\n"))) }
         });
+        // A provider that started earlier may have found out already what a theme can follow.
+        if e.around() != Around::default() {
+            self.0.apply(&e, false);
+        }
         let own = self.0.clone();
         e.on_setting(move |name, value| {
             let written = value.to_string();
@@ -532,21 +531,47 @@ mod tests {
         assert_eq!((engine.history(9).len(), run("history").1.as_str()), (0, "Nothing yet."));
     }
 
+    /// The desktop and the wallpaper have a thread each, and both can change at the same moment.
+    #[test]
+    fn the_last_change_around_wins() {
+        let (_dir, engine, _events, _commands) = start();
+        assert_eq!(run(&engine, "theme wallpaper auto").1, "Theme is now wallpaper-auto.");
+        for round in 1..=40u32 {
+            let pair = |n: u32| {
+                [false, true].map(|light| theme::Theme { light, bg: round << 8 | n << 1 | light as u32, ..theme::Theme::plain(light) })
+            };
+            let (light, both) = (round % 2 == 0, std::sync::Barrier::new(2));
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    both.wait();
+                    [!light, light].into_iter().for_each(|light| engine.surround(|around| around.light = light));
+                });
+                s.spawn(|| {
+                    both.wait();
+                    [1, 2].into_iter().for_each(|n| engine.surround(|around| around.wallpaper = Some(Box::new(pair(n)))));
+                });
+            });
+            let theme = engine.config().theme.clone();
+            assert_eq!((theme.light, theme.bg), (light, pair(2)[light as usize].bg), "round {round}");
+        }
+    }
+
     #[test]
     fn a_key_never_becomes_an_alias_or_a_setting() {
         let (dir, engine, _events, _commands) = start();
         for line in [
             "codes add otpauth://totp/a?secret=b", "HXDMVJECJJWSRB3H", "help | copy otpauth://totp/a",
-            "config calendar.sources https://a.example/key",
+            "config calendar.sources https://a.example/key", "feeds add https://ada:hunter2@a.example",
         ] {
             let (state, text) = run(&engine, &format!("alias x = {line}"));
             assert!(state != State::Done && text.contains("private") && !text.contains(line), "{line}: {text}");
             assert!(engine.secret(&format!("alias x = {line}")) && engine.history(9).is_empty(), "{line}");
         }
         assert!(!engine.config().aliases.contains_key("x"));
-        for line in
-            ["font.mono HXDMVJECJJWSRB3H", "files.folders + ~/HXDMVJECJJWSRB3H", "searches.x https://a.example/HXDMVJECJJWSRB3H?q=%s"]
-        {
+        for line in [
+            "font.mono HXDMVJECJJWSRB3H", "files.folders + ~/HXDMVJECJJWSRB3H", "searches.x https://a.example/HXDMVJECJJWSRB3H?q=%s",
+            "searches.x https://ada:hunter2@a.example/?q=%s",
+        ] {
             let (state, _) = run(&engine, &format!("config {line}"));
             assert!(matches!(&state, State::Failed(e) if e.contains("looks like a key")), "{line}: {state:?}");
         }
@@ -554,6 +579,10 @@ mod tests {
             !fs::read_dir(dir.0.join("state")).into_iter().flatten().flatten().any(|f| fs::read(f.path()).is_ok_and(|t| !t.is_empty()))
         );
         assert_eq!(run(&engine, "alias x = help w").0, State::Done);
+        // A line for the shell can have a password. The line that says so is private all the same.
+        let line = "alias y = $ curl https://ada:hunter2@a.example";
+        assert!(run(&engine, line).0 == State::Done && engine.config().aliases["y"].ends_with("@a.example"));
+        assert!(engine.secret(line) && !engine.keeps(line) && engine.keeps("y"));
     }
 
     #[test]
@@ -561,10 +590,19 @@ mod tests {
         let (_dir, engine, _events, commands) = start();
         let run = |line: &str| run(&engine, line);
         let list = run("theme").1;
-        assert!(list.starts_with("gruvbox\ngruvbox-light\nnord\nrose-pine\n"), "{list}");
+        assert!(list.starts_with("gruvbox\ngruvbox-light\ngruvbox-auto\nnord\n"), "{list}");
         assert_eq!(run("theme Gruvbox Light").1, "Theme is now gruvbox-light.");
         assert!(engine.config().theme.light);
         assert!(run("theme nrod").1.contains("Did you mean “nord”?"));
+
+        // One that follows the desktop changes with it, and the others don't.
+        let light = |light| engine.surround(|around| around.light = light);
+        light(true);
+        assert_eq!(run("theme nord auto").1, "Theme is now nord-auto.");
+        assert!(engine.config().theme.light);
+        light(false);
+        assert!(!engine.config().theme.light);
+        assert_eq!(run("theme gruvbox light").0, State::Done);
 
         // What an alias stands for is taken as it is written.
         assert_eq!(run("alias both = help w && timer 1 | $ cat 'x").0, State::Done);
@@ -600,8 +638,8 @@ mod tests {
             all.sort_by_key(|i| -i.score);
             all.into_iter().map(|i| i.title).collect()
         };
-        assert_eq!(titles("theme ro"), ["theme rose-pine", "theme ro"]);
-        assert_eq!(titles("theme gruvbox"), ["theme gruvbox", "theme gruvbox-light"]);
+        assert_eq!(titles("theme ro"), ["theme rose-pine", "theme rose-pine-light", "theme rose-pine-auto", "theme ro"]);
+        assert_eq!(titles("theme nord"), ["theme nord", "theme nord-light", "theme nord-auto"]);
         // Short words are in too many descriptions.
         assert_eq!((titles("the"), titles("colo")), (vec!["theme".to_string()], vec!["theme".to_string()]));
     }
@@ -660,7 +698,7 @@ mod tests {
             ["files.folders", "searches.gh", "web_search"].iter().all(|n| changed.contains(n)) && !changed.contains("glass"),
             "{changed}"
         );
-        assert_eq!(*engine.config(), commands.0.settings.read().config);
+        assert_eq!(*engine.config(), commands.0.settings.read(&engine.around()).config);
         assert!(run("config reset all").starts_with("Nothing is changed here"));
         assert_eq!(run("undo").lines().count(), changed.lines().count() - 1, "all of them are one step");
 

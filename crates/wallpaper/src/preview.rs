@@ -16,6 +16,8 @@ const MAX: u32 = 4096;
 const SHARE: f64 = 0.4;
 /// Someone who moves on to another shader within this time only gets its small picture. Longer than a held key takes to repeat.
 const BROWSING: Duration = Duration::from_millis(60);
+/// Seconds between the end of one that plays only once and its next beginning.
+const PAUSE: f64 = 1.0;
 
 struct Compiled {
     source: Source,
@@ -169,7 +171,7 @@ impl Preview {
             let look = Look::from(&scene.theme);
             let ready = photo::load_for(r, &c.shader, c.photo_file.as_deref(), 2 * size.0.max(size.1)).and_then(|photo| {
                 c.photo = photo;
-                r.cost(&c.shader, &frame(scene, &look, &c, START))
+                r.cost(&c.shader, &frame(scene, &look, &c, c.shader.header.moment()))
             });
             match ready {
                 Ok(cost) => c.cost = cost,
@@ -178,8 +180,8 @@ impl Preview {
                     return Err(e);
                 }
             }
+            self.clock = (c.shader.header.start(), Instant::now());
             self.compiled = Some(c);
-            self.clock = (START, Instant::now());
         }
         self.buffers(size)?;
         let c = self.compiled.as_ref().unwrap();
@@ -241,8 +243,12 @@ impl Preview {
         // After a pause it goes on where it was.
         let now = Instant::now();
         self.clock = (self.clock.0 + (now - self.clock.1).as_secs_f64().min(0.25), now);
+        // One that plays only once begins again after a moment, for as long as somebody looks.
+        if c.shader.header.once.is_some_and(|all| self.clock.0 > all + PAUSE) {
+            self.clock.0 = 0.0;
+        }
         let look = Look::from(&scene.theme);
-        let frame = frame(scene, &look, c, if scene.fps > 0.0 { self.clock.0 } else { c.shader.header.still.unwrap_or(START) });
+        let frame = frame(scene, &look, c, if scene.fps > 0.0 { self.clock.0 } else { c.shader.header.moment() });
         p.canvas.bind(r);
         r.draw_gently(&c.shader, &frame, Part { x: 0, y: 0, width: frame.width, height: frame.height }, false)?;
         match &p.shared[p.next] {

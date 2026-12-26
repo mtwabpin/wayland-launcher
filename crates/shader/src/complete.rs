@@ -9,11 +9,11 @@ use launcher_core::entry::clean;
 
 /// What a shader can use without declaring it.
 #[rustfmt::skip]
-const OFFERED: [(&str, &str); 21] = [
+const OFFERED: [(&str, &str); 25] = [
     ("resolution", "vec2"), ("time", "float"), ("date", "vec4"), ("dark", "float"), ("scale", "float"), ("battery", "float"),
     ("photo", "sampler2D"), ("photoSize", "vec2"), ("bg", "vec4"), ("surface", "vec4"), ("fg", "vec4"), ("dim", "vec4"), ("accent", "vec4"),
     ("good", "vec4"), ("warn", "vec4"), ("error", "vec4"), ("info", "vec4"), ("pointer", "vec2"), ("pointerAge", "float"), ("pressed", "float"),
-    ("_mouse", "vec4"),
+    ("_mouse", "vec4"), ("progress", "float"), ("charging", "float"), ("day", "float"), ("night", "float"),
 ];
 
 /// Names from Shadertoy, so that many shaders from there work as they are.

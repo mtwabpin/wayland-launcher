@@ -15,7 +15,7 @@ fn nobody_can_switch_on_what_is_not_there_yet() {
     let dir = std::env::temp_dir().join(format!("later-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("config.toml"), "glass = 0.2\ncodes = true\n[assistant]\non = true\n").unwrap();
-    let all = Settings::new(vec![dir.clone()], dir.join("state")).read();
+    let all = Settings::new(vec![dir.clone()], dir.join("state")).read(&Default::default());
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!((all.config.glass, all.config.codes, all.config.assistant.on), (0.2, false, false));
     assert_eq!(all.problems.len(), 2, "it says so: {:?}", all.problems);

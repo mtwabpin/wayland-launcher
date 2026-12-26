@@ -3,7 +3,8 @@
 use crate::wake::Wake;
 use khronos_egl as gl_api;
 use launcher_shader::egl::{Api, Egl, load_gl};
-use launcher_shader::{Choice, Frame, Gallery, Look, Photo, Pointer, Renderer, START, Shader, Source, careful, date, photo};
+use launcher_shader::follow::numbers;
+use launcher_shader::{Choice, Frame, Gallery, Look, Photo, Pointer, Renderer, Shader, Source, careful, date, photo};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -24,7 +25,9 @@ impl From<&Choice> for Key {
 pub struct Job {
     pub id: u64,
     pub key: Key,
-    pub params: BTreeMap<String, f32>,
+    /// Its settings, and the values that they follow.
+    pub choice: Choice,
+    pub values: BTreeMap<String, f32>,
     pub look: Look,
     /// The biggest monitor it is for, in pixels.
     pub size: (u32, u32),
@@ -89,18 +92,19 @@ impl Compiler {
 fn compile(r: &Renderer, gallery: &Gallery, job: &Job) -> Result<Compiled, String> {
     let source = gallery.find(&job.key.shader)?;
     let shader = r.compile(&source)?;
+    let params = numbers(&shader.header, &job.choice.params, &job.choice.follow, &job.values);
     let load = || -> Result<(Option<Photo>, f64), String> {
         let file = photo::chosen(&job.key.shader, job.key.photo.as_deref());
         let photo = photo::load_for(r, &shader, file.as_deref(), 2 * job.size.0.max(job.size.1))?;
         let frame = Frame {
             width: job.size.0,
             height: job.size.1,
-            time: START,
+            time: shader.header.moment(),
             date: date(None),
             scale: 1.0,
             look: &job.look,
-            params: &job.params,
-            values: &BTreeMap::new(),
+            params: &params,
+            values: &job.values,
             photo: photo.as_ref(),
             pointer: Pointer::default(),
         };

@@ -54,8 +54,8 @@ fn lines(path: &Path) -> Result<impl FnMut(&str) -> Result<(), String> + use<>, 
 }
 
 /// An entry as a line of a backup. None: no backup has it, and so none takes its place here either. What still runs isn't in one, and neither are
-/// notifications of other apps: those are the words of others, and the user agreed to keep them here, not to take them along. What has a key for
-/// 2FA codes in it is only here because an older launcher kept it.
+/// notifications of other apps: those are the words of others, and the user agreed to keep them here, not to take them along. What has a key or a
+/// password in it is only here because an older launcher kept it, or because it was a line for the shell.
 fn line(r: &Row) -> Option<String> {
     let part = |i| r.get_ref(i).ok().and_then(|v| v.as_str().ok());
     let e = Entry {
@@ -263,7 +263,7 @@ impl Change<'_> {
             let mut all = self.step.prepare("SELECT n, line FROM typed").map_err(text)?;
             let mut rows = all.query([]).map_err(text)?;
             while let Some(r) = rows.next().map_err(text)? {
-                // An old one with a key: no backup has it.
+                // One with a key or a password: no backup has it.
                 if r.get::<_, String>(1).is_ok_and(|line| !holds_key(&line)) {
                     self.goes(r.get(0).map_err(text)?)?;
                 }

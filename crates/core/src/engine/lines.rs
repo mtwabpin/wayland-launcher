@@ -59,7 +59,7 @@ impl Engine {
     }
 
     fn reveals(&self, line: &str, aliases: &Aliases, left: &mut usize) -> bool {
-        crate::secrets::holds_key(line) || (crate::secrets::could_hold_key(line) && self.any_private(line, aliases, left))
+        crate::secrets::line_holds_key(line) || (crate::secrets::could_hold_key(line) && self.any_private(line, aliases, left))
     }
 
     /// Goes through the commands as `run_text` does. A line that is broken, or that runs too many of them, only fails, but it would be saved too.

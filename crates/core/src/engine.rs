@@ -115,6 +115,7 @@ pub struct Engine {
     at_end: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     status: Mutex<Vec<Status>>,
     values: Mutex<BTreeMap<String, f32>>,
+    around: Mutex<crate::theme::Around>,
 }
 
 type Reload = dyn Fn() -> Result<(), String> + Send + Sync;
@@ -250,6 +251,7 @@ impl Engine {
             at_end: Mutex::default(),
             status: Mutex::default(),
             values: Mutex::default(),
+            around: Mutex::default(),
             providers,
         });
         let me = Arc::downgrade(&engine);
@@ -522,6 +524,24 @@ impl Engine {
     }
     pub fn on_reload(&self, action: impl Fn() -> Result<(), String> + Send + Sync + 'static) {
         *self.on_reload.lock().unwrap() = Some(Arc::new(action));
+    }
+
+    /// What a theme can follow, as it is now.
+    pub fn around(&self) -> crate::theme::Around {
+        self.around.lock().unwrap().clone()
+    }
+    /// It is different now: the desktop wants light programs, or the wallpaper has other colours. Reads the settings again if that is so. Not from
+    /// `Provider::configure`, which is told about new settings while others wait, and not on the window's thread.
+    pub fn surround(&self, change: impl FnOnce(&mut crate::theme::Around)) {
+        let mut around = self.around.lock().unwrap();
+        let before = around.clone();
+        change(&mut around);
+        let other = *around != before;
+        drop(around);
+        if other {
+            // What is wrong with the settings was said when they were read first.
+            let _ = self.reload();
+        }
     }
 
     /// The window is about to show.

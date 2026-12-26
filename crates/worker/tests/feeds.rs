@@ -543,6 +543,73 @@ fn opml() {
     assert_eq!((&feed["url"], &feed["tags"]), (&json!("https://b.example.org"), &json!(["tech-more"])));
 }
 
+/// The list of websites is in every backup, and every program of the user can read it. So no password gets there, by none of the ways in.
+#[test]
+fn an_address_with_a_password() {
+    let (l, websites) = launcher(5);
+    websites.set("a.example.org", good("A", 1));
+    let word = "hunter2";
+    let has = |what: &str| {
+        let sql = "SELECT count(*) FROM store WHERE instr(value, ?1) OR instr(key, ?1)";
+        assert_eq!(database(&l).query_row(sql, [word], |r| r.get::<_, i64>(0)).unwrap(), 0, "it is stored after {what}");
+    };
+    let refused = |e: &str| assert!(e.contains("can't follow an address with a name or password") && !e.contains(word), "{e}");
+    for address in [
+        "https://ada:hunter2@a.example.org/feed", "ada:hunter2@a.example.org", "http://hunter2@a.example.org",
+        "feed://ada:hunter2@a.example.org",
+    ] {
+        for line in ["feeds add", "feeds show", "feeds import"] {
+            if line != "feeds import" || address.starts_with("https:") {
+                refused(&l.error(&format!("{line} {address}")));
+            }
+        }
+        has(address);
+    }
+    // One that can't be read as an address at all.
+    for address in ["https://ada:hun/ter2@a.example.org", "https:/ada:hunter2@a.example.org", "https:///ada:hunter2@a.example.org"] {
+        let e = l.error(&format!("feeds add {address}"));
+        assert!(!e.contains("hunter2") && !e.contains("ter2"), "{e}");
+    }
+    // In the list of another reader, also as its name. The others are taken.
+    let list = [
+        "https://ada:hunter2@a.example.org/feed", "http://ada:hunter2@a.example.org", "https://ada:h/hunter2@a.example.org",
+        "https:///ada:hunter2@a.example.org",
+    ];
+    let list: String = list.iter().map(|a| format!(r#"<outline text="{a}" xmlUrl="{a}"/>"#)).collect();
+    let good = r#"<outline text="A" xmlUrl="https://a.example.org"/><outline text="B" xmlUrl="https://b.example.org:443/@ada.rss"/>"#;
+    let p = open(&l);
+    let p = send(&l, &p, PageEvent::Tab(WEBSITES));
+    let p = send(&l, &p, PageEvent::Button("import".into()));
+    let p = send(&l, &p, submit("import", &[("opml", json!(format!("<opml>{list}{good}</opml>")))]));
+    let Body::Text(said) = &p.cards[0].body else { panic!("{p:?}") };
+    let said = said[0].text();
+    assert_eq!(said, "Added 2 websites, 2 with a name or password in the address, which has no safe place here, 2 without a right address");
+    has("the list");
+    assert!(!l.text("feeds export").contains(word));
+    // In the settings of a website.
+    let p = open(&l);
+    let p = send(&l, &p, PageEvent::Tab(WEBSITES));
+    let p = press(&l, &p, "feeds", "A", "settings");
+    let values = ["name", "tags"].map(|n| (n, json!(""))).into_iter().chain([
+        ("url", json!("https://ada:hunter2@a.example.org")),
+        ("every", json!("Every hour")),
+        ("notify", json!(false)),
+        ("loud", json!(true)),
+    ]);
+    let p = send(&l, &p, submit("settings", &values.collect::<Vec<_>>()));
+    let Body::Text(said) = &p.cards[0].body else { panic!("{p:?}") };
+    refused(&said[0].text());
+    has("the settings");
+
+    // One that is in the store all the same, as from a backup, loses it with the next look for news.
+    let old = "https://ada:hunter2@a.example.org/x";
+    store(&l, "feed/000000000009", &json!({ "url": old, "title": old, "tags": [], "error": null }));
+    l.text("fetch");
+    has("the next look");
+    let feed = stored(&l, "feed/000000000009");
+    assert_eq!((&feed["url"], feed["title"].as_str().unwrap().contains('@')), (&json!("https://a.example.org/x"), false));
+}
+
 /// What version 1.0 has stored. It knew only when the user looked the last time.
 #[test]
 fn the_feeds_of_the_first_version() {
@@ -631,7 +698,7 @@ fn an_update_that_asks_for_more() {
     let toml = std::fs::read_to_string(from.join("plugin.toml")).unwrap();
     let old: Vec<&str> = toml.lines().filter(|l| !l.starts_with("notify = ")).collect();
     assert_eq!(old.len() + 1, toml.lines().count());
-    std::fs::write(to.join("plugin.toml"), old.join("\n").replace("version = \"1.1.0\"", "version = \"1.0.0\"")).unwrap();
+    std::fs::write(to.join("plugin.toml"), old.join("\n").replace("version = \"1.2.0\"", "version = \"1.0.0\"")).unwrap();
     let patience = Duration::from_secs(5);
     let l = Launcher::beside(Some(dir.join("shipped")), dir, Http::with_server(at), common::worker(), patience);
     l.text("plugin add feeds");

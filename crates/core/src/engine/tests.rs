@@ -456,9 +456,15 @@ fn what_never_reaches_the_disk() {
     let dir = crate::testing::Folder::new();
     let (store, problem) = crate::Database::open(&dir.0);
     assert_eq!(problem, None);
-    let aliases = [("l", "look"), ("ll", "echo 1 && l"), ("loop", "loop2 && loop2"), ("loop2", "echo 2")]
-        .map(|(a, b)| (a.to_string(), b.to_string()))
-        .into();
+    let aliases = [
+        ("l", "look"),
+        ("ll", "echo 1 && l"),
+        ("loop", "loop2 && loop2"),
+        ("loop2", "echo 2"),
+        ("shell", "$ curl https://ada:plover@a.example"),
+    ]
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .into();
     let config = crate::config::Config { aliases, ..Default::default() };
     let (engine, rx) = Engine::new(config, Arc::new(store), vec![Arc::new(Echo), Arc::new(Secret)]);
     for line in [
@@ -466,6 +472,9 @@ fn what_never_reaches_the_disk() {
         "echo 1 && && l xyzzy", " echo xyzzy", "lo\u{1}ok xyzzy", "\u{1} echo xyzzy",
         // Whatever the command is: a key leaves no trace.
         "echo xyzzy HXDMVJECJJWSRB3H", "$ echo xyzzy -b hxdmvjecjjwsrb3h | sort", "loop xyzzy hxdm vjec jjws rb3h",
+        // So does an address with a password, also in what an alias gets, and in the line of an alias.
+        "echo https://ada:xyzzy@a.example/feed", "echo 1 && echo \"ftp://:xyzzy@a.example\"", "loop https://ada:xyzzy@a.example",
+        "alias x = $ curl https://ada:xyzzy@a.example",
     ] {
         let clean = line.replace('\u{1}', "");
         assert!(!engine.keeps(&clean), "{line}");
@@ -474,7 +483,11 @@ fn what_never_reaches_the_disk() {
         }
     }
     // In another place the word means nothing. A shell and an alias take the whole line as it is.
-    for line in ["echo look plugh", "echo \"1 && look plugh\"", "loop plugh", "$ echo && look plugh", "alias x = echo && look plugh"] {
+    // What is for the shell is kept, as shells do. An alias for such a line is no reason to hide its name.
+    for line in [
+        "echo look plugh", "echo \"1 && look plugh\"", "loop plugh", "$ echo && look plugh", "alias x = echo && look plugh",
+        "$ curl https://ada:plover@a.example | sort", "shell",
+    ] {
         assert!(engine.keeps(line) && !engine.has_key(line), "{line}");
         done(&rx, engine.submit(line).unwrap());
     }
@@ -501,10 +514,10 @@ fn what_never_reaches_the_disk() {
     assert!(out.private() && out.scratch().private() && !engine.entry("a", Source::Timer).private());
     engine.finish(&engine.private_entry("xyzzy", Source::Timer), Ok(()));
     engine.shared.store.flush();
-    assert_eq!(engine.history(20).len(), 5);
+    assert_eq!(engine.history(20).len(), 7);
     let files: Vec<Vec<u8>> = std::fs::read_dir(&dir.0).unwrap().map(|f| std::fs::read(f.unwrap().path()).unwrap()).collect();
     let on_disk = |word: &str| files.iter().any(|f| f.windows(word.len()).any(|w| w == word.as_bytes()));
-    assert!(on_disk("plugh") && !on_disk("xyzzy"));
+    assert!(on_disk("plugh") && on_disk("ada:plover@") && !on_disk("xyzzy"));
 }
 
 /// Perhaps a password that was meant for another window. The store notes all that it ever gets, because what is deleted later can stay in
@@ -742,7 +755,10 @@ fn what_all_providers_share() {
     assert_eq!(engine.request("reminders", &json!(null)), Err("nobody here has reminders".into()));
 
     // Never on the disk and never for a plugin, wherever it stands in the line.
-    for line in ["otpauth://totp/x?secret=ABC", "$ echo 'OTPAUTH://x'", "echo a | cat && qr otpauth-migration://offline?data=x"] {
+    for line in [
+        "otpauth://totp/x?secret=ABC", "$ echo 'OTPAUTH://x'", "echo a | cat && qr otpauth-migration://offline?data=x",
+        "feeds add https://ada:x@a.example",
+    ] {
         assert!(engine.secret(line) && !engine.keeps(line), "{line}");
     }
     assert!(!engine.secret(" what is otpauth"));

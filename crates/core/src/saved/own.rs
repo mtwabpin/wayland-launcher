@@ -7,7 +7,7 @@ use super::undo::{self, Keep, Wanted};
 use super::{amount, has_key, listing, log, read, write};
 use crate::secrets::holds_key;
 use crate::settings::{self, Changed, Choice, New, Settings, keys};
-use crate::theme::Theme;
+use crate::theme::{Around, LIGHT, Theme, following};
 use crate::{Engine, Event, Found, paths};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -111,7 +111,7 @@ fn scrub(text: &str, but: &[&str], calendars: &[String]) -> Option<String> {
 
 /// The text says what was left out besides what every backup leaves out.
 pub fn save(settings: &Settings, engine: &Engine, folder: &Path) -> Result<Option<String>, String> {
-    let loaded = settings.read();
+    let loaded = settings.read(&engine.around());
     let (mut config, mut kept, mut out) = (loaded.config.clone(), Kept::default(), vec![]);
     let is_address = |v: &Value| v.as_str().is_some_and(|t| t.contains("://"));
     for key in keys::all() {
@@ -167,7 +167,7 @@ pub fn save(settings: &Settings, engine: &Engine, folder: &Path) -> Result<Optio
     let before = kept.aliases.len();
     kept.aliases.retain(|_, line| !holds_key(line));
     if kept.aliases.len() < before {
-        out.push(format!("{} with a key for 2FA codes", amount(before - kept.aliases.len(), "alias", "aliases")));
+        out.push(format!("{} with a key or a password", amount(before - kept.aliases.len(), "alias", "aliases")));
     }
     write(&folder.join(SETTINGS), &text(&kept)?)?;
     let themes = theme_files(&own.join(THEMES))?;
@@ -224,16 +224,16 @@ struct Plan {
 }
 
 impl Plan {
-    /// Its themes, as far as a setting can name them.
+    /// Its themes, as far as a setting can name them. Only the names count, and those of light ones end like this if they are one of a pair.
     fn coming(&self) -> Vec<Theme> {
-        let named = |(file, _): &(String, Vec<u8>)| Theme { name: file.trim_end_matches(".toml").into(), ..Theme::default() };
-        self.themes.iter().map(named).collect()
+        let named = |name: &str| Theme { name: name.into(), light: name.ends_with(LIGHT), ..Theme::default() };
+        self.themes.iter().map(|(file, _)| named(file.trim_end_matches(".toml"))).collect()
     }
 }
 
 /// `with_themes`: those of the backup come too, so its settings can name them.
 fn plan(settings: &Settings, engine: &Engine, folder: &Path, with_themes: bool) -> Result<Plan, String> {
-    let (now, mut plan) = (settings.read(), Plan::default());
+    let (now, mut plan) = (settings.read(&Around::default()), Plan::default());
     for (name, data) in theme_files(&folder.join(THEMES))? {
         let path = settings.folder().join(THEMES).join(&name);
         if fs::read(&path).is_ok_and(|old| old == data) {
@@ -254,7 +254,8 @@ fn plan(settings: &Settings, engine: &Engine, folder: &Path, with_themes: bool) 
         return Err(format!("{SETTINGS} has more settings than there can be"));
     }
     let coming = if with_themes { plan.coming() } else { vec![] };
-    let themes: Vec<Theme> = now.themes.iter().cloned().chain(coming).collect();
+    let mut themes: Vec<Theme> = now.themes.iter().cloned().chain(coming).collect();
+    following(&mut themes, &Around::default());
     let commands: BTreeSet<String> = engine.commands().into_iter().map(|c| c.name).chain(now.config.commands_off.iter().cloned()).collect();
     let mut config = now.config.clone();
     for (name, value) in kept.settings {
@@ -376,7 +377,7 @@ pub fn look(settings: &Settings, engine: &Engine, folder: &Path) -> Result<Vec<F
         out.push(found(&format!("{CHOOSE}{name}"), called(name), all(value, "\n"), careful(name)));
     }
     if let Some(aliases) = &plan.aliases {
-        let now = settings.read().own_aliases;
+        let now = settings.read(&Around::default()).own_aliases;
         // Those with a key are ours, and only stay.
         let lines: Vec<String> =
             aliases.iter().filter(|(_, line)| !holds_key(line)).map(|(name, line)| format!("{name} = {line}")).collect();
@@ -431,7 +432,7 @@ fn by_hand(names: &[String]) -> String {
 /// The pieces that were chosen, all of them or none.
 pub fn restore(settings: &Settings, engine: &Engine, folder: &Path, wanted: &[String], keep: &Keep) -> Result<Option<String>, String> {
     let wants = |id: &str| wanted.iter().any(|w| w == id);
-    let (plan, now) = (plan(settings, engine, folder, wants("themes"))?, settings.read());
+    let (plan, now) = (plan(settings, engine, folder, wants("themes"))?, settings.read(&engine.around()));
     let mut done = vec![];
 
     let themes: Vec<Wanted> = plan.themes.iter().filter(|_| wants("themes")).map(|(name, data)| theme(settings, name, data)).collect();

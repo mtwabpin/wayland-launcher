@@ -3,8 +3,11 @@
 mod backup;
 mod events;
 
+use crate::follow::{clock, followed, let_follow, numbers};
 use crate::{
-    Choice, Gallery, Look, Saved, client,
+    Choice, Follow, Gallery, Look, Param, Saved, client,
+    colours::{self, Colours},
+    date,
     gallery::{Entry, is_shader},
     page, settings, size,
     thumbs::{self, Small},
@@ -13,8 +16,9 @@ use crate::{
 use launcher_core::config::Config;
 use launcher_core::ipc::Wallpaper;
 use launcher_core::saved::undo::Keep;
+use launcher_core::theme::Theme;
 use launcher_core::{
-    Action, Activation, Block, Call, CommandInfo, Engine, Icon, Item, Kind, Line, Output, PageEvent, Provider, Query, Tone, paths,
+    Action, Activation, Block, Call, CommandInfo, Engine, Event, Icon, Item, Kind, Line, Output, PageEvent, Provider, Query, Tone, paths,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -37,13 +41,15 @@ const LISTED: i32 = 1490;
 #[derive(Default)]
 pub struct Shaders {
     shared: Arc<Shared>,
-    /// To the thread that talks to the wallpaper, because nothing here may wait for it.
-    jobs: OnceLock<Sender<Job>>,
+    /// To the thread that talks to the wallpaper, because nothing here may wait for it. It ends when this is gone.
+    jobs: OnceLock<Arc<Sender<Job>>>,
 }
 
 #[derive(Default)]
 struct Shared {
     engine: OnceLock<Weak<Engine>>,
+    /// The same, for what that thread and others find out themselves.
+    jobs: OnceLock<Weak<Sender<Job>>>,
     gallery: Gallery,
     /// What the wallpaper remembers, somewhere else in tests.
     state: Option<PathBuf>,
@@ -55,6 +61,10 @@ struct Shared {
     values: Mutex<BTreeMap<String, f32>>,
     /// They have changed, and a job for that is on its way. No second one is needed.
     news: AtomicBool,
+    /// Those that the wallpaper has kept from before this start. They count only for a moment, see `EARLY`.
+    kept: Mutex<BTreeMap<String, f32>>,
+    /// For which wallpaper there are colours, see `colours`.
+    coloured: Mutex<Option<String>>,
     monitors: Mutex<Vec<Monitor>>,
     /// The window was opened since they were looked up.
     old_monitors: AtomicBool,
@@ -94,10 +104,15 @@ enum Job {
     Monitors,
     /// The numbers of plugins have changed. What they are when this is done counts.
     Values,
+    /// Another wallpaper is on, or another photo.
+    Colours,
 }
 
 /// At most ten times a second the wallpaper hears of new numbers. It goes there softly anyway, and a plugin can give thousands.
 const BETWEEN: Duration = Duration::from_millis(100);
+/// So long after the start of the launcher the numbers from before still count. By then each plugin that gives one at the start has had its turn, and a
+/// wallpaper with three boats for three todos doesn't lose them for a moment at each login.
+const EARLY: Duration = Duration::from_secs(10);
 
 /// Puts off the job for the numbers until its time has come. The others don't wait for it.
 #[derive(Default)]
@@ -106,20 +121,23 @@ struct Pace {
     last: Option<Instant>,
     /// There are new ones.
     waits: bool,
+    /// Then those from before the start are over.
+    early: Option<Instant>,
 }
 
 impl Pace {
     /// None: the launcher ends.
     fn next(&mut self, todo: &Receiver<Job>) -> Option<Job> {
         loop {
-            let left = self.last.map_or(Duration::ZERO, |last| (last + BETWEEN).saturating_duration_since(Instant::now()));
-            let job = match self.waits {
-                false => todo.recv().ok()?,
-                true if left.is_zero() => {
-                    *self = Pace { last: Some(Instant::now()), waits: false };
+            let paced = self.waits.then(|| self.last.map_or_else(Instant::now, |last| last + BETWEEN));
+            let job = match paced.into_iter().chain(self.early).min() {
+                None => todo.recv().ok()?,
+                Some(at) if at <= Instant::now() => {
+                    let early = self.early.filter(|early| *early > Instant::now());
+                    *self = Pace { last: Some(Instant::now()), waits: false, early };
                     return Some(Job::Values);
                 }
-                true => match todo.recv_timeout(left) {
+                Some(at) => match todo.recv_timeout(at.saturating_duration_since(Instant::now())) {
                     Ok(job) => job,
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => return None,
@@ -150,6 +168,8 @@ impl Provider for Shaders {
         let (jobs, todo) = channel();
         let shared = self.shared.clone();
         if std::thread::Builder::new().name("wallpaper".into()).spawn(move || shared.work(&todo)).is_ok() {
+            let jobs = Arc::new(jobs);
+            let _ = self.shared.jobs.set(Arc::downgrade(&jobs));
             let _ = self.jobs.set(jobs);
         }
     }
@@ -179,8 +199,8 @@ impl Provider for Shaders {
             ),
             (
                 "shader",
-                "list | set <setting>=<value> | export <name>",
-                "Shaders: all of them, settings of the wallpaper, and images made from them",
+                "list | set <setting>=<value> | follow <setting> <value> | play <name> | export <name>",
+                "Shaders: all of them, settings of the wallpaper and what they follow, one that plays once, and images made from them",
             ),
         ]
         .map(|(name, usage, about)| CommandInfo { name: name.into(), usage: usage.into(), about: about.into() })
@@ -234,7 +254,9 @@ impl Provider for Shaders {
             ("shader", [] | ["list"]) => self.shared.show_list(out),
             ("wallpaper", args) | ("shader", ["set", args @ ..]) => self.shared.set(args, out),
             ("shader", ["export", args @ ..]) => self.shared.export(args, out),
-            (_, [other, ..]) => Err(format!("“shader {other}” isn't a command. There are: shader list, shader set, shader export")),
+            ("shader", ["follow", args @ ..]) => self.shared.follow(args, out),
+            ("shader", ["play", args @ ..]) => self.shared.play(args, out),
+            (_, [other, ..]) => Err(format!("“shader {other}” isn't a command. There are: shader list, set, follow, play and export")),
             _ => Err("This can't be run".into()),
         }
     }
@@ -375,11 +397,16 @@ impl Shared {
         while let Some(job) = pace.next(todo) {
             match job {
                 Job::Settings(new) => {
-                    let old = config.replace(new.clone());
                     self.read_shaders(&new);
                     self.keep();
-                    match old {
-                        None => self.begin(&new),
+                    // The colours first, or the wallpaper would fade to the plain ones and then to its own.
+                    self.colours(&new);
+                    let new = self.engine().map_or(new, |e| e.config());
+                    match config.replace(new.clone()) {
+                        None => {
+                            self.begin(&new);
+                            pace.early = (!launcher_core::lock(&self.kept).is_empty()).then(|| Instant::now() + EARLY);
+                        }
                         Some(old) if client::running() => {
                             if old.theme != new.theme {
                                 self.say(&Wallpaper::Theme { theme: new.theme.clone() });
@@ -406,12 +433,18 @@ impl Shared {
                 Job::Values => {
                     // Before they are read: what changes from now on needs another job.
                     self.news.store(false, SeqCst);
+                    if pace.early.is_none() {
+                        launcher_core::lock(&self.kept).clear();
+                    }
                     if client::running() {
-                        // They are all that there are now: one that isn't among them was taken back.
-                        let values = launcher_core::lock(&self.values).clone();
-                        self.say(&Wallpaper::Values { values });
+                        self.say(&Wallpaper::Values { values: self.numbers() });
+                    }
+                    let known = self.page.lock().unwrap().is_some().then(|| self.known());
+                    if let Some(known) = known {
+                        self.update(|p| if p.new_values(known) { vec![p.preview(), p.settings()] } else { vec![] });
                     }
                 }
+                Job::Colours => config.iter().for_each(|c| self.colours(c)),
             }
         }
     }
@@ -444,9 +477,15 @@ impl Shared {
 
     /// At the start of the launcher: finds the wallpaper that still runs, or starts the one the user has chosen.
     fn begin(self: &Arc<Shared>, config: &Config) {
-        if client::running() {
+        let running = client::running();
+        let status: Option<Value> =
+            running.then(|| client::ask(&Wallpaper::Status).ok()).flatten().and_then(|s| serde_json::from_str(&s).ok());
+        let mut kept = status.as_ref().map_or_else(|| self.saved().values, |s| floats(&s["values"]));
+        // The others it finds out itself.
+        kept.retain(|name, v| name.contains('.') && v.is_finite());
+        *launcher_core::lock(&self.kept) = kept;
+        if running {
             // After an update the old version would stay until the next login.
-            let status = client::ask(&Wallpaper::Status).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
             let theirs = status.and_then(|s| Some(PathBuf::from(s["program"].as_str()?)));
             match client::program().canonicalize() {
                 Ok(ours) if theirs.is_some_and(|t| t != ours) => client::quit(),
@@ -463,10 +502,25 @@ impl Shared {
         self.say(&Wallpaper::Theme { theme: config.theme.clone() });
         self.say(&Wallpaper::Power { power: config.wallpaper.clone() });
         self.say(&self.pause_or_resume());
-        let values = self.values.lock().unwrap().clone();
-        if !values.is_empty() {
-            self.say(&Wallpaper::Values { values });
-        }
+        // Also when there are none: it may still have one of a plugin that is gone.
+        self.say(&Wallpaper::Values { values: self.numbers() });
+    }
+
+    /// The numbers of plugins. These are all that there are now: one that isn't among them was taken back.
+    fn numbers(&self) -> BTreeMap<String, f32> {
+        let mut all = launcher_core::lock(&self.kept).clone();
+        all.extend(launcher_core::lock(&self.values).clone());
+        all
+    }
+
+    /// All values there are: what the wallpaper finds out itself, if it runs, the time of day, and what plugins say.
+    fn known(&self) -> BTreeMap<String, f32> {
+        let mut all: BTreeMap<String, f32> = clock(date(None)[3]).map(|(name, v)| (name.to_string(), v)).into();
+        let status = client::ask(&Wallpaper::Status).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
+        // Those of plugins may have changed since it heard of them.
+        all.extend(floats(&status["values"]).into_iter().filter(|(name, _)| !name.contains('.')));
+        all.extend(self.numbers());
+        all
     }
 
     /// Starts the wallpaper process if there is none. It stays when the launcher ends.
@@ -521,7 +575,7 @@ impl Shared {
 
     /// Reads the shaders, if there is something new.
     fn read_shaders(self: &Arc<Shared>, config: &Config) {
-        let look = Look::from(&config.theme);
+        let look = Look::from(&steady(&config.theme));
         let now = Some((self.gallery.stamp(), look.clone()));
         // Held to the end: whoever asks meanwhile wants the new list.
         let mut seen = self.seen.lock().unwrap();
@@ -557,7 +611,7 @@ impl Shared {
     /// Has the missing small pictures made, once for each set of shaders and photos, and each theme.
     fn picture(self: Arc<Shared>) {
         let Some(engine) = self.engine() else { return };
-        let theme = engine.config().theme.clone();
+        let theme = steady(&engine.config().theme);
         drop(engine);
         let others = self.page.lock().unwrap().as_ref().map(page::State::others).unwrap_or_default();
         let of_others = others.iter().filter_map(|o| Small::find(&self.gallery, o, &Look::from(&theme)));
@@ -595,7 +649,7 @@ impl Shared {
         };
         let block = out.block(items());
         // The first time, those of the user's own shaders take a moment.
-        thumbs::request(&self.gallery, &engine.config().theme, &[], || out.set(block, items()))
+        thumbs::request(&self.gallery, &steady(&engine.config().theme), &[], || out.set(block, items()))
     }
 
     fn set(self: &Arc<Shared>, args: &[&str], out: &Output) -> Result<(), String> {
@@ -612,26 +666,29 @@ impl Shared {
             if !saved.any() {
                 return Err("There is no wallpaper to turn off".into());
             }
-            Wallpaper::Set { output, shader: "off".into(), params: BTreeMap::new(), photo: None }
+            Choice { shader: "off".into(), ..Choice::default() }.message(output)
         } else if words.is_empty() {
             // Settings for what is on now. The others stay as they are.
-            let now = match &output {
-                Some(o) => saved.wanted(o),
-                None => saved.all.as_ref().filter(|c| !c.off()).or(saved.monitors.values().find(|c| !c.off())),
-            };
-            let now = now.ok_or("There is no wallpaper yet. “wallpaper koi” shows one")?;
-            let mut params = now.params.clone();
-            params.extend(settings(&self.gallery.find(&now.shader)?.header(), &pairs)?);
-            Wallpaper::Set { output, shader: now.shader.clone(), params, photo: photo.take().or(now.photo.clone()) }
+            let mut now = current(&saved, output.as_deref())?.clone();
+            let new = settings(&self.gallery.find(&now.shader)?.header(), &pairs)?;
+            // A number ends what a setting follows.
+            now.follow.retain(|name, _| !new.contains_key(name));
+            now.params.extend(new);
+            now.photo = photo.take().or(now.photo);
+            now.message(output)
         } else {
             let shader = spec(&self.list.lock().unwrap(), &words);
             let shader =
                 shader.ok_or_else(|| format!("There is no wallpaper called “{}”. “wallpaper” alone shows them all", words.join(" ")))?;
             let params = settings(&self.gallery.find(&shader)?.header(), &pairs)?;
-            Wallpaper::Set { output, shader, params, photo }
+            Choice { shader, params, photo, ..Choice::default() }.message(output)
         };
         drop(engine);
-        let problems = self.show(&message)?;
+        self.put_on(&message, out)
+    }
+
+    fn put_on(self: &Arc<Shared>, message: &Wallpaper, out: &Output) -> Result<(), String> {
+        let problems = self.show(message)?;
         if !problems.is_empty() {
             out.text(&problems);
         }
@@ -643,6 +700,130 @@ impl Shared {
         Ok(())
     }
 
+    /// `shader follow`, `shader follow boats todo.open`, `shader follow speed battery * 0.02`, `shader follow speed off`.
+    fn follow(self: &Arc<Shared>, args: &[&str], out: &Output) -> Result<(), String> {
+        let (args, output) = match args {
+            [args @ .., "on", monitor] => (args, Some(monitor.to_string())),
+            _ => (args, None),
+        };
+        let mut now = current(&self.saved(), output.as_deref())?.clone();
+        let (header, known) = (self.gallery.find(&now.shader)?.header(), self.known());
+        let Some((name, words)) = args.split_first() else {
+            if header.params.is_empty() {
+                return Err("This wallpaper has no settings that could follow something".into());
+            }
+            let numbers = numbers(&header, &now.params, &now.follow, &known);
+            let row = |p: &Param| {
+                let follows = followed(p, &now.params, &now.follow).map(|f| f.to_string()).unwrap_or_default();
+                vec![p.id.clone(), numbers.get(&p.id).map(|v| short(*v)).unwrap_or_default(), follows]
+            };
+            let head = ["Setting", "Now", "Follows"].map(String::from).into();
+            out.block(Block::Table { head, rows: header.params.iter().map(row).collect() });
+            let known: Vec<String> = known.iter().take(100).map(|(name, v)| format!("{name} {}", short(*v))).collect();
+            out.dim(&format!("Values now: {}.", known.join(", ")));
+            let first = &header.params[0].id;
+            out.dim(&format!("“shader follow {first} battery” lets one follow a value, and “shader follow {first} off” ends it."));
+            return Ok(());
+        };
+        let Some(p) = header.params.iter().find(|p| p.id == *name) else {
+            let names: Vec<&str> = header.params.iter().map(|p| p.id.as_str()).collect();
+            return Err(format!("This wallpaper has no setting “{name}”, only {}", names.join(", ")));
+        };
+        let to = match words {
+            [] => Some(p.follow.clone().ok_or_else(|| format!("What should it follow? For example: shader follow {name} battery"))?),
+            ["off"] => None,
+            words => {
+                let text = words.join(" ");
+                let wrong = || format!("“{text}” isn't something to follow. It looks like battery, todo.open, or battery * 0.02 + 1");
+                Some(Follow::plain(&text, p).ok_or_else(wrong)?)
+            }
+        };
+        let said = match &to {
+            Some(f) if known.contains_key(&f.value) => format!("{name} follows {f}."),
+            Some(f) => format!("{name} will follow {f} as soon as there is such a value."),
+            None => format!("{name} follows nothing now."),
+        };
+        let_follow(&mut now, p, to);
+        self.put_on(&now.message(output), out)?;
+        out.text(&said);
+        Ok(())
+    }
+
+    /// `shader play hearts`: over the wallpaper, once.
+    fn play(self: &Arc<Shared>, args: &[&str], out: &Output) -> Result<(), String> {
+        let mut photo = args.iter().find_map(|a| a.strip_prefix("photo=")).map(full);
+        let args = args.iter().filter(|a| !a.starts_with("photo="));
+        let (pairs, words): (Vec<&str>, Vec<&str>) = args.partition(|a| a.contains('=') && !a.contains('/'));
+        let list = self.list.lock().unwrap().clone();
+        let Some(shader) = spec(&list, &words).filter(|_| !words.is_empty()) else {
+            let all: Vec<&str> = list.iter().filter(|e| e.0.header.once.is_some()).map(|e| e.0.id.as_str()).collect();
+            let there =
+                if all.is_empty() { "There is none yet: it is one with “// @once 6” in its file".into() } else { all.join(", ") };
+            return Err(format!("Which one that plays once? {there}"));
+        };
+        let header = self.gallery.find(&shader)?.header();
+        if header.once.is_none() {
+            return Err(format!(
+                "“{}” doesn't play once, it goes on for ever. “wallpaper {}” puts it on",
+                words.join(" "),
+                words.join(" ")
+            ));
+        }
+        if !self.saved().any() {
+            return Err("It plays over the wallpaper, and there is none. “wallpaper koi” shows one".into());
+        }
+        let engine = self.engine().ok_or("The launcher is about to end")?;
+        self.ensure(&engine.config())?;
+        let problems = client::ask(&Wallpaper::Play { params: settings(&header, &pairs)?, shader, photo: photo.take() })?;
+        if !problems.is_empty() {
+            out.text(&problems);
+        }
+        // Behind the window nobody would see it, and the wallpaper stands still.
+        engine.send(Event::Hide);
+        Ok(())
+    }
+
+    /// The theme can have the colours of the wallpaper. Then they are worked out once for each wallpaper, by the process that can draw it, and
+    /// remembered: at the next start of the launcher nothing is drawn.
+    fn colours(&self, config: &Config) {
+        if !config.theme.follows.wallpaper {
+            return;
+        }
+        let saved = self.saved();
+        // One that took the wallpaper down isn't drawn here either.
+        let Some(choice) = current(&saved, None).ok().filter(|c| !saved.trying.refuses(&c.shader)) else {
+            *self.coloured.lock().unwrap() = None;
+            return self.surround(None);
+        };
+        let of = colours::key(&self.gallery, choice);
+        if *self.coloured.lock().unwrap() == Some(of.clone()) {
+            return;
+        }
+        // One that can't be drawn isn't tried again and again.
+        *self.coloured.lock().unwrap() = Some(of.clone());
+        let made = colours::remembered(&of).or_else(|| {
+            let made = colours::request(choice).ok()?;
+            colours::remember(&of, &made);
+            Some(made)
+        });
+        self.surround(made);
+    }
+
+    /// Another wallpaper is on, and the theme in use may have its colours.
+    fn other_colours(&self, engine: &Engine) {
+        if engine.config().theme.follows.wallpaper
+            && let Some(jobs) = self.jobs.get().and_then(Weak::upgrade)
+        {
+            let _ = jobs.send(Job::Colours);
+        }
+    }
+
+    fn surround(&self, colours: Option<Colours>) {
+        if let Some(engine) = self.engine() {
+            engine.surround(|around| around.wallpaper = colours.map(|c| c.0));
+        }
+    }
+
     /// Has the wallpaper show something else, and says what is wrong with it.
     fn show(self: &Arc<Shared>, message: &Wallpaper) -> Result<String, String> {
         let engine = self.engine().ok_or("The launcher is about to end")?;
@@ -651,6 +832,7 @@ impl Shared {
         if !self.saved().any() {
             client::quit(); // Nothing left to show.
         }
+        self.other_colours(&engine);
         Ok(problems)
     }
 
@@ -704,6 +886,7 @@ impl Shared {
             sizes.push((1920, 1080));
         }
         let theme = serde_json::to_string(&engine.config().theme).map_err(|e| e.to_string())?;
+        // An image has the colours of the theme, as the wallpaper itself.
         for (w, h) in &sizes {
             let size = format!("{w}x{h}");
             let to = target(file.as_deref(), &shader, &size, sizes.len() > 1);
@@ -729,6 +912,31 @@ impl Shared {
         }
         Ok(())
     }
+}
+
+/// What is on now, on one monitor or on any.
+fn current<'a>(saved: &'a Saved, output: Option<&str>) -> Result<&'a Choice, String> {
+    let now = match output {
+        Some(o) => saved.wanted(o),
+        None => saved.all.as_ref().filter(|c| !c.off()).or(saved.monitors.values().find(|c| !c.off())),
+    };
+    now.ok_or_else(|| "There is no wallpaper yet. “wallpaper koi” shows one".into())
+}
+
+/// The small pictures of the shaders don't take part when the theme has the colours of the wallpaper: with each new wallpaper all of them would
+/// have to be drawn again.
+fn steady(theme: &Theme) -> Theme {
+    if theme.follows.wallpaper { Theme::plain(theme.light) } else { theme.clone() }
+}
+
+fn floats(values: &Value) -> BTreeMap<String, f32> {
+    values.as_object().into_iter().flatten().filter_map(|(name, v)| Some((name.clone(), v.as_f64()? as f32))).collect()
+}
+
+/// A number for people: 0.25, and not 0.25000012.
+fn short(v: f32) -> String {
+    let text = format!("{v:.2}");
+    if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').into() } else { text }
 }
 
 /// Whether the wallpaper process ended against its will: killed by a signal, with the code of a panic, or after a reset of the graphics
@@ -767,10 +975,8 @@ mod tests {
 
     fn shaders() -> Shaders {
         let state = Some("/nowhere/wallpaper.json".into());
-        let s = Shaders {
-            shared: Arc::new(Shared { gallery: Gallery { folders: vec![] }, state, ..Shared::default() }),
-            jobs: OnceLock::new(),
-        };
+        let s =
+            Shaders { shared: Arc::new(Shared { gallery: Gallery { folders: vec![] }, state, ..Shared::default() }), ..Shaders::default() };
         s.shared.read_shaders(&Config::default());
         s
     }
@@ -780,20 +986,25 @@ mod tests {
         let (s, (jobs, todo)) = (shaders(), channel());
         let give = |n: f32| s.values(&BTreeMap::from([("tides.high".into(), n)]));
         give(1.0); // Before the start.
-        s.jobs.set(jobs).unwrap();
+        s.jobs.set(Arc::new(jobs)).unwrap();
         (0..1000).for_each(|n| give(n as f32));
         assert!(matches!(todo.try_recv(), Ok(Job::Values)) && todo.try_recv().is_err(), "one for all of them");
         assert_eq!(s.shared.values.lock().unwrap()["tides.high"], 999.0);
 
         // The wallpaper has just heard of some, so the next have to wait. What comes after them doesn't.
         let start = Instant::now();
-        let mut pace = Pace { last: Some(start + Duration::from_secs(1)), waits: false };
+        let mut pace = Pace { last: Some(start + Duration::from_secs(1)), ..Pace::default() };
         s.tell(Job::Values);
         s.tell(Job::Window);
         s.tell(Job::Monitors);
         assert!(matches!(pace.next(&todo), Some(Job::Window)) && matches!(pace.next(&todo), Some(Job::Monitors)));
         assert!(matches!(pace.next(&todo), Some(Job::Values)), "also when nothing comes after them");
         assert!(start.elapsed() >= Duration::from_secs(1) + BETWEEN);
+        // Those from before the start end by themselves, once, and don't hold up new ones.
+        let mut pace = Pace { early: Some(Instant::now() + Duration::from_millis(300)), ..Pace::default() };
+        s.tell(Job::Values);
+        assert!(matches!(pace.next(&todo), Some(Job::Values)) && pace.early.is_some());
+        assert!(matches!(pace.next(&todo), Some(Job::Values)) && pace.early.is_none() && todo.try_recv().is_err());
         drop(s);
         assert!(pace.next(&todo).is_none());
     }
@@ -852,6 +1063,11 @@ mod tests {
     }
 
     #[test]
+    fn numbers_for_people() {
+        assert_eq!([0.25000012, 100.0, 3.0, 0.1 + 0.2, -0.5, 0.0].map(short), ["0.25", "100", "3", "0.3", "-0.5", "0"]);
+    }
+
+    #[test]
     fn only_some_ends_are_crashes() {
         // As `wait` gives them: a signal, or the code in the second byte.
         let ends = [libc::SIGSEGV, libc::SIGKILL, 101 << 8, client::NOT_BACK << 8, 0, 1 << 8, 124 << 8].map(ExitStatus::from_raw);
@@ -880,6 +1096,9 @@ mod tests {
         assert!(run("shader set speed=1").contains("no wallpaper yet"));
         assert!(run("wallpaper off").contains("no wallpaper to turn off"));
         assert!(run("shader dance").contains("shader list"));
+        assert!(run("shader follow speed battery").contains("no wallpaper yet"));
+        assert!(run("shader play").contains("Which one that plays once"));
+        assert!(run("shader play koi").contains("“koi” doesn't play once"));
         assert!(run("shader export").contains("Which shader"));
         assert!(run("shader export koi --size 5").contains("3840x2160"));
         assert!(run("shader export koi --fast").contains("--transparent"));

@@ -7,7 +7,8 @@ wallpapers. "Launcher" is a working title.
 - **Search** for apps (most used first), open windows and commands. `pin`, `hide` and `rename` change what an app is called and where it shows
 - **Type** a sum (`18 * 1.21`), a conversion (`5 ft 3 in to cm`), a date (`next friday`), or `$` and a shell command. Answers and output stay in the log
 - **The log:** `/parcel @yesterday` searches it by words, day, kind or plugin, and what you type after `/` is never saved. `log only plugins` shows one
-  kind, `log all` everything again. A line that begins with a space isn't saved, and neither is one in which it recognises a key for 2FA codes
+  kind, `log all` everything again. A line that begins with a space isn't saved, and neither is one in which it recognises a key for 2FA codes or an
+  address with a password
 - **Files:** `find tax` looks for names of files and folders in Documents, Downloads, Pictures, Music, Videos and Desktop. `find` alone says how to
   choose others. The names are only in memory, never on the disk
 - **Commands** for timers and a stopwatch, open windows, media players, themes, aliases. `help` lists them all, and `help louder` finds one by what it does.
@@ -18,6 +19,8 @@ wallpapers. "Launcher" is a working title.
   reminders. `cal` shows a month. Calendars are only read, never changed
 - **Settings:** each can be changed from the prompt (`config glass 0.2`, `font size 1.2`) or on the page `settings`, and `undo` takes it back. The launcher never writes
   `config.toml`: your change counts until that file says something else
+- **Themes:** nine, each dark and light. `theme nord-auto` follows the light or dark setting of the desktop, and `theme wallpaper` takes its colours from the
+  wallpaper. Your own go into `~/.config/launcher/themes`. A colour that nobody could read there is made lighter or darker, and `config` says which
 - **Backup:** `backup now` puts settings, aliases, log, reminders and plugins with their data into one file, daily or weekly if you like. `backup restore`
   shows first what is in it and what it replaces, and `backup undo` brings back exactly what was replaced, for 7 days or until the next restore.
   Recognised passwords and keys stay out. Everything else is in the file as it is, also what plugins have stored, and nothing in it is encrypted.
@@ -33,6 +36,8 @@ wallpapers. "Launcher" is a working title.
   They go into `~/.local/share/launcher/shaders`, or `wallpaper ~/sky.frag` shows one from anywhere. `.frag` and `.glsl` are GLSL with a `mainImage`,
   as on Shadertoy, and `.agsl` are Android's, such as those of Kolahal: their sliders work too, the battery is the computer's, and what only a phone
   has stands still. Effects on the text of a page say that a desktop has none behind them
+  A setting can follow a value: with `wallpaper koi`, `shader follow koi todo.open` shows a fish for each
+  todo, three at most. `shader play hearts` plays a file with `@once 6` in it once, over the wallpaper
 - **By keyboard:** `↓` in the empty prompt goes into the log, `→` at the end of the line lists what else can be done with a result
 - **Plugins**, still experimental, for todos, notes, the weather, news and currencies, or your own. Each runs in a sandbox, after you agreed to what
   it asks for. They can have a database, dates in your agenda, planned runs and a line above the log. Keys for websites stay in your keyring: the
