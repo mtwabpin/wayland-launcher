@@ -240,6 +240,17 @@ fn mistakes() {
             (r#"{"title":"x","cards":[{"form":[{"id":"a","slider":1,"min":2,"max":2}]}]}"#, "min must be below max"),
             (r#"{"title":"x","cards":[{"form":[{"id":"a","date":"soon"}]}]}"#, "isn't a date"),
             (r#"{"title":"x","every":0.001}"#, "0.03 at least"),
+            (r#"{"title":"x","cards":[{"buttons":{"id":"a"}}]}"#, "card 1: buttons must be a list"),
+            (r#"{"title":"x","cards":[{"buttons":[{"id":"a","name":"A"}]}]}"#, "“name” isn't known here"),
+            (
+                r#"{"title":"x","cards":[{"buttons":[{"id":"a","label":"A"}]},{"buttons":[{"id":"a","label":"B"}]}]}"#,
+                "two buttons have the id “a”",
+            ),
+            (
+                r#"{"title":"x","cards":[{"buttons":[{"id":"a","label":"A"}]}],"buttons":[{"id":"a","label":"B"}]}"#,
+                "two buttons have the id “a”",
+            ),
+            (r#"{"title":"x","back":"a"}"#, "back = “a” must be the id of one of its buttons"),
             (r#"{"title":"x","cards":[{"chart":"pie"}]}"#, "pie"),
         ] {
             let e = l.error(&format!("bad '{page}'"));
@@ -250,6 +261,57 @@ fn mistakes() {
         let others = l.others.lock().unwrap();
         // The page of the failed command was closed again.
         assert!(others.iter().any(|e| matches!(e, Event::ClosePage { .. })));
+    }
+}
+
+const SPLIT: [(&str, &str); 2] = [
+    (
+        "main.lua",
+        r#"command("split", function() page.open { title = "Split", back = "back", buttons = { { id = "back", label = "Back" } },
+        cards = { { stat = 1 }, { id = "do", buttons = { { id = "open", label = "Open\27[31m\n" }, { id = "clear", label = "Clear", tone = "error" } } } },
+        on = { button = function(id)
+          if id == "clear" then page.card("do", { buttons = { { id = "undo", label = "Undo" } } })
+          elseif id == "undo" then page.card("do", { buttons = { { id = "back", label = "Mine" } } })
+          else page.open { title = id .. " " .. tostring(pcall(open, "https://example.org")), cards = {} } end end } } end)"#,
+    ),
+    (
+        "main.js",
+        r#"command("split", () => page.open({ title: "Split", back: "back", buttons: [{ id: "back", label: "Back" }],
+        cards: [{ stat: 1 }, { id: "do", buttons: [{ id: "open", label: "Open\x1b[31m\n" }, { id: "clear", label: "Clear", tone: "error" }] }],
+        on: { button: id => {
+          if (id === "clear") page.card("do", { buttons: [{ id: "undo", label: "Undo" }] });
+          else if (id === "undo") page.card("do", { buttons: [{ id: "back", label: "Mine" }] });
+          else { let ok = true; try { open("https://example.org"); } catch { ok = false; } page.open({ title: `${id} ${ok}`, cards: [] }); } } } }))"#,
+    ),
+];
+
+/// Buttons in the middle of a page, and the one that leads back. Escape presses that one, so it gives no right that a press gives.
+#[test]
+fn buttons_in_a_card() {
+    for code in SPLIT {
+        let l = Launcher::new(folder(), Http::default());
+        l.install("split", "[[command]]\nname = 'split'\n[permissions.open]\nwhy = 'x'\n", &[code]);
+        l.text("plugin allow split");
+        let labels = |c: &Card| if let Body::Buttons(all) = &c.body { all.iter().map(|b| b.label.clone()).collect() } else { vec![] };
+        let press = |p: &Page, id: &str| l.engine.page_event(p, PageEvent::Button(id.into()));
+        l.engine.submit("split");
+        let p = page(&l);
+        assert_eq!((labels(&p.cards[1]), p.back.as_deref()), (vec!["Open[31m".to_string(), "Clear".into()], Some("back")), "{}", code.0);
+        press(&p, "clear");
+        assert_eq!(labels(&card(&l)), ["Undo"], "{}", code.0);
+        press(&p, "undo");
+        let said = |p: &Page| if let Body::Text(l) = &p.cards[0].body { l[0].text() } else { String::new() };
+        assert!(said(&page(&l)).contains("page.card: two buttons have the id “back”"), "{}", code.0);
+        l.engine.page_event(&p, PageEvent::Back("back".into()));
+        assert_eq!(page(&l).title, "back false", "{}", code.0);
+        // The page may have changed while the event was on its way: what the window says counts, and not what the page has now.
+        l.engine.submit("split");
+        l.engine.page_event(&page(&l), PageEvent::Back("open".into()));
+        assert_eq!(page(&l).title, "open false", "{}", code.0);
+        l.engine.submit("split");
+        let p = page(&l);
+        press(&p, "open");
+        assert_eq!(page(&l).title, "open true", "{}", code.0);
     }
 }
 

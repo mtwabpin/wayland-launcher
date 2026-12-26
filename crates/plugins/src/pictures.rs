@@ -2,7 +2,7 @@
 //! its limits. A picture that can't be had leaves a line in its place, not a page that doesn't open.
 use crate::api::{REQUESTS, allowed, once_more};
 use crate::run::{Run, Stop};
-use crate::{files, keys};
+use crate::{files, keys, pace};
 use launcher_http as http;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,6 +71,7 @@ pub fn get(run: &mut Run, cards: &[Value]) -> Result<Result<(), String>, Stop> {
             Ok(sent) => sent,
             Err(e) => return Ok(Err(e)),
         };
+        run.costs(pace::price("http.get")); // The threads that get them are not the one that `slowly` counts.
         all.push((address, request, rules, sent));
     }
     let host = run.host.clone();

@@ -8,8 +8,10 @@ use launcher_core::Activation;
 use launcher_core::entry::clean;
 use launcher_wire::{self as wire, Event, Start};
 use serde_json::Value;
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 /// How much one event may use.
@@ -164,6 +166,10 @@ pub struct Run {
     total: Duration,
     /// When the processor time of this thread gets here, the launcher has worked long enough for the event at hand.
     enough: Duration,
+    /// Until where the launcher's work for this plugin is counted, see pace.rs: a thread, and its processor time then.
+    counted: (ThreadId, Duration),
+    /// What other threads did for it, and isn't counted yet.
+    elsewhere: Cell<Duration>,
 }
 
 #[derive(Default)]
@@ -244,6 +250,8 @@ impl Run {
             end: Instant::now(),
             total: Duration::ZERO,
             enough: Duration::ZERO,
+            counted: (std::thread::current().id(), ours()),
+            elsewhere: Cell::default(),
         };
         let may = |id| plugin.manifest.as_ref().is_some_and(|m| m.permissions.check(&plugin.choice(), id).is_ok());
         let header = plugin.manifest.as_ref().and_then(|m| m.kolahal.as_ref());
@@ -269,6 +277,7 @@ impl Run {
         self.may()?; // The worker of an open page can have started long ago.
         let mut looked = Instant::now();
         (self.end, self.total) = (Instant::now() + limits.total, limits.total);
+        self.rest()?;
         // What the launcher does for the plugin counts as the plugin's work, or a loop of large questions would be free.
         let used = |w: &Worker| w.used() + ours();
         let (before, mut waited) = (used(&self.worker), Duration::ZERO);
@@ -312,6 +321,7 @@ impl Run {
                     looked = Instant::now();
                     self.enough = (before + limits.work + GRACE).saturating_sub(self.worker.used());
                     let answer = if kind == wire::CALL { api::answer(self, &body)? } else { base::answer(self, &body)? };
+                    self.rest()?;
                     // A worker that doesn't read its answers is stopped by the same clock.
                     let until = self.end.min(Instant::now() + limits.work * PATIENCE);
                     let sent = match &answer {
@@ -348,6 +358,42 @@ impl Run {
         Err(seen.map_or_else(Stop::Unknown, |()| Stop::Worker(End::Stopped)))
     }
 
+    /// Something that it asked for costs more than the time of this thread.
+    pub fn costs(&self, time: Duration) {
+        self.elsewhere.set(self.elsewhere.get() + time);
+    }
+    /// Count what the launcher has done for this plugin since the last time. Returns how long it has to wait for that.
+    fn count(&mut self) -> Duration {
+        let now = (std::thread::current().id(), ours());
+        let before = std::mem::replace(&mut self.counted, now);
+        // The thread of an open page is another one than that of the command which has opened it.
+        let here = if before.0 == now.0 { now.1.saturating_sub(before.1) } else { Duration::ZERO };
+        self.host.pace.uses(&self.plugin.id, here + self.elsewhere.take())
+    }
+    /// The plugin waits if it has used more than it gets. That is part of the time that the event at hand may take, and not of its work.
+    fn rest(&mut self) -> Result<(), Stop> {
+        let wait = self.count();
+        let (until, mut looked) = (Instant::now() + wait, Instant::now());
+        while Instant::now() < until {
+            let due = self.screen.due();
+            self.wake.sleep(due.into_iter().fold(until.min(self.end).min(looked + LOOK), Instant::min));
+            if let Some(stop) = self.stopped() {
+                return Err(stop);
+            }
+            if due.is_some_and(|d| d <= Instant::now()) {
+                self.screen.flush();
+            }
+            if self.left().is_zero() {
+                return Err(Stop::TimeLimit(self.total));
+            }
+            if looked.elapsed() >= LOOK {
+                self.may()?;
+                looked = Instant::now();
+            }
+        }
+        Ok(())
+    }
+
     /// How long something the plugin asked for may take at most.
     pub fn left(&self) -> Duration {
         self.end.saturating_duration_since(Instant::now())
@@ -365,11 +411,14 @@ impl Run {
     /// Do something slow on another thread, so that stopping the run doesn't have to wait for it.
     pub fn slowly<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Result<T, Stop> {
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tx.send(work()));
+        std::thread::spawn(move || tx.send((work(), ours())));
         let mut looked = Instant::now();
         loop {
             match rx.recv_timeout(Duration::from_millis(10)) {
-                Ok(v) => return Ok(v),
+                Ok((v, time)) => {
+                    self.costs(time);
+                    return Ok(v);
+                }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(Stop::Error("this part of the launcher crashed".into()));
                 }
@@ -382,5 +431,11 @@ impl Run {
                 Err(_) => {}
             }
         }
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.count(); // What came of it was shown since the last time.
     }
 }

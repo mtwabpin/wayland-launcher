@@ -9,6 +9,9 @@ const KEEP = 100; // of one feed
 const ROOM = 3600 << 10; // bytes for all articles and their marks, and for what the search sees. The launcher keeps 5 MB for a plugin.
 const SEARCHED = 600 << 10;
 
+// “https://name:password@www.example.org”: what stands before the name of the website. All that is kept here goes into every backup.
+const LOGIN = /^https:\/\/[^/\\?#]*@/i;
+
 const feeds = () => store.all("feed").map(({ key, value }) => ({ ...value, tags: value.tags ?? [], key }));
 const name = f => f.name || f.title || f.url;
 const news = key => store.get("news:" + key) ?? [];
@@ -92,9 +95,16 @@ function visit() {
   store.set("marked", now);
 }
 
+// Such an address can still be in the store, for example from a backup. No website is ever asked with it, so only this part goes.
+function forget() {
+  const bare = text => (text ?? "").replace(LOGIN, "https://");
+  for (const f of feeds().filter(f => LOGIN.test(f.url))) change(f.key, { url: bare(f.url), title: bare(f.title), next: 0 });
+}
+
 // The user comes from version 1.0, for the first time or after going back to it: then these two times differ. What was there when they
 // looked at the page of that version is read.
 function upgrade() {
+  forget();
   const visited = store.get("visited") ?? 0, marked = store.get("marked") ?? 0;
   if (visited === marked) return;
   const all = feeds().map(f => f.key), gone = key => !all.includes(key.slice(key.indexOf(":") + 1));
@@ -106,4 +116,4 @@ function upgrade() {
   store.set("marked", visited);
 }
 
-module.exports = { feeds, name, news, change, put, trim, remove, restore, visit, upgrade };
+module.exports = { LOGIN, feeds, name, news, change, put, trim, remove, restore, visit, upgrade };

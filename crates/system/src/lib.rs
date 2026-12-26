@@ -1,16 +1,30 @@
 //! What the computer can say about itself without root: details of an app, room on the disks, data that went over the network.
 //! It only looks, and only when somebody asks.
 #![deny(clippy::print_stderr)] // Use `launcher_core::complain`.
+mod ask;
 mod device;
+mod disks;
+mod fetch;
+mod flatpak;
+mod folders;
 mod info;
+mod installs;
+mod look;
+mod network;
+mod nix;
+mod processes;
+mod storage;
 #[cfg(test)]
 mod testing;
+mod traces;
+mod words;
 mod world;
 
 use launcher_apps::Details;
 use launcher_core::{Call, CommandInfo, Output, Provider};
 use serde_json::Value;
-use std::sync::Mutex;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use world::World;
 
@@ -19,10 +33,12 @@ pub type AppOf = Box<dyn Fn(&str) -> Result<Details, String> + Send + Sync>;
 
 /// So long an answer about the computer stays as it is.
 const KEEP: Duration = Duration::from_secs(2);
+/// To find an app among those that are installed.
+const APPS: Duration = Duration::from_secs(8);
 
 pub struct System {
-    app_of: AppOf,
-    world: World,
+    app_of: Arc<AppOf>,
+    world: Arc<World>,
     battery: Known,
     network: Known,
 }
@@ -46,7 +62,16 @@ impl Known {
 
 impl System {
     pub fn new(app_of: AppOf) -> System {
-        System { app_of, world: World::current(), battery: Known::default(), network: Known::default() }
+        System { app_of: Arc::new(app_of), world: Arc::new(World::current()), battery: Known::default(), network: Known::default() }
+    }
+}
+
+impl System {
+    /// It looks for new apps first, in all folders that the system names, and one of those can be on another computer.
+    fn app(&self, text: String, out: &Output) -> Result<Details, String> {
+        let app_of = self.app_of.clone();
+        let app = self.world.looks.look(Path::new("apps"), self.world.patience.min(APPS), out, &mut |_| {}, move |_| app_of(&text));
+        app.unwrap_or_else(|_| Err("the folders with the apps don’t answer. One of them may be on another computer".into()))
     }
 }
 
@@ -56,9 +81,22 @@ impl Provider for System {
     }
 
     fn commands(&self) -> Vec<CommandInfo> {
-        [("info", "<app>", "Where an app comes from, what it starts and what else it offers")]
-            .map(|(name, usage, about)| CommandInfo { name: name.into(), usage: usage.into(), about: about.into() })
-            .into()
+        [
+            ("info", "<app>", "Where an app comes from, whether it runs, and how much room it takes"),
+            ("storage", "[<folder>]", "Room on the disks, and what takes the most in your home folder. Nothing is deleted"),
+            ("data", "[today | week | month]", "What went over the network"),
+            ("installs", "[<number>]", "Apps that came, went and changed, on NixOS"),
+            ("fetch", "", "This computer in a few lines"),
+        ]
+        .map(|(name, usage, about)| CommandInfo { name: name.into(), usage: usage.into(), about: about.into() })
+        .into()
+    }
+
+    /// `storage` and `info` show paths and names in the home folder, and `info` also what an app starts, which can be a private address in the web. So these
+    /// lines and what comes out of them are only in memory: not in the log on the disk, not in the history, not in a backup, and no plugin hears of them.
+    /// `data`, `installs` and `fetch` stay in the log. What is in them, and why that is plain enough, stands at the beginning of their files.
+    fn private(&self, command: &str) -> bool {
+        matches!(command.split_whitespace().next(), Some("storage" | "info"))
     }
 
     /// For plugins, see `device` in plugins/api.rs.
@@ -71,8 +109,13 @@ impl Provider for System {
     }
 
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
+        let (world, text) = (&self.world, call.args.join(" "));
         match call.name.as_str() {
-            "info" => info::show(&(self.app_of)(&call.args.join(" "))?, out),
+            "info" => info::show(world, &self.app(text, out)?, out),
+            "storage" => storage::show(world, &text, out)?,
+            "data" => network::show(world, &text, out)?,
+            "installs" => installs::show(world, &text, out)?,
+            "fetch" => fetch::show(world, out),
             other => return Err(format!("“{other}” isn't a command here")),
         }
         Ok(())
@@ -80,36 +123,4 @@ impl Provider for System {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    use std::sync::atomic::Ordering::Relaxed;
-
-    #[test]
-    fn a_loop_does_not_read_the_files_each_time() {
-        let t = testing::Folder::new("loop");
-        let battery = |level: &str| {
-            t.file("sys/class/power_supply/BAT0/type", "Battery\n");
-            t.file("sys/class/power_supply/BAT0/capacity", level);
-        };
-        battery("80");
-        let system = System { world: t.world(), ..System::new(Box::new(|_| Err("nobody".into()))) };
-        let ask = |what: &str| system.answer(what, &Value::Null).unwrap().unwrap();
-        let reads = || system.world.reads.load(Relaxed);
-        let start = Instant::now();
-        let (level, way) = (json!({ "level": 80, "charging": false }), json!({ "online": false, "metered": null }));
-        assert_eq!((ask("device.battery"), ask("device.network")), (level.clone(), way.clone()));
-        let once = reads();
-        assert!(once > 0);
-        battery("79");
-        for _ in 0..5000 {
-            assert!(ask("device.network") == way && (ask("device.battery") == level || start.elapsed() >= KEEP));
-        }
-        // On a very busy computer this may have taken longer than an answer stays.
-        let times = 1 + (start.elapsed().as_millis() / KEEP.as_millis()) as usize;
-        assert!(reads() <= once * times, "{} reads, {once} for one look, {times} looks", reads());
-        std::thread::sleep(KEEP);
-        assert_eq!(ask("device.battery")["level"], 79, "it isn't kept for ever");
-        assert!(system.answer("device.name", &Value::Null).is_none());
-    }
-}
+mod tests;

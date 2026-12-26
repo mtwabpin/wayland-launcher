@@ -13,7 +13,7 @@ launcher. The rows about plugins were gone through again on 2026-12-26 for `drop
   guesses, made before anybody looked into the work itself.
 - **Drop:** the version it is planned for. In brackets: nobody asked for it by name, this is a proposal. *later*: useful, but in no drop yet.
 
-In all 327 rows: 145 are there, 62 partly, 73 are missing, and 47 are left out. The rows differ much in size, so this says little about the work left.
+In all 327 rows: 147 are there, 65 partly, 68 are missing, and 47 are left out. The rows differ much in size, so this says little about the work left.
 
 Places in Kolahal are below `app/src/main/java/com/mtwabpin/kolahal/`. Its commands are declared in `commands/CommandCatalog.kt` and
 `commands/ControlSpecs.kt`, and run in the files named above each table.
@@ -29,7 +29,7 @@ In Kolahal: `terminal/commands/AppCommands.kt`, `ActivityCommands.kt`, `UsageCom
 | `open -` | Back to the app before the last one | left out | Proposed: the compositor has a key for it. `focus` and `windows` in `desktop/windows.rs` | | |
 | `activity <app>` | Lists the inner screens of an app | left out | Proposed: apps on Linux have no such screens | | |
 | `apps` | All apps as a grid or a list | there | `apps` in `apps/commands.rs` | | |
-| `info <app>` | Opens the page about an app | missing | | Its package, version, size, command and desktop file. Small, `apps` | 10 |
+| `info <app>` | Opens the page about an app | there | `system/info.rs`: where it comes from (a package of Nix, Flatpak, or a desktop file of yours), version, what it starts, whether it runs, and how much room it and its folders take. In the log, not on a page | | |
 | `uninstall <app>` | Removes an app | left out | Proposed: on NixOS the configuration says what is installed. `info` can say where an app comes from | | |
 | `hide`, `unhide` | Keeps an app out of lists and search | there | `apps/commands.rs` | | |
 | `pin`, `unpin` | Favorites come first | there | `apps/commands.rs` | | |
@@ -38,8 +38,8 @@ In Kolahal: `terminal/commands/AppCommands.kt`, `ActivityCommands.kt`, `UsageCom
 | `usage [<days>]`, `usage <app>`, `usage yesterday` | Screen time for each app | missing | | Which window has the focus, counted only here, off at first. Medium, `desktop` | 11 |
 | `usage week`, `month`, `year`, `summary` | The same over longer times | missing | | Sums for each day in the same database. Small after the row above | 11 |
 | `gui usage` | A page with charts of it | missing | Cards for charts are there, `ui/page/chart.rs` | A page. Small after the rows above | 11 |
-| `storage` | Free space, the largest apps, apps not used for long | missing | | Free space of each disk, large folders. Apps not opened for long are in `apps/memory.rs`. Medium, `desktop`, `apps` | 10 |
-| `installs` | Apps that were added or removed lately | missing | `apps/desktop.rs` sees each change of the list | Remember what came and went. Small, `apps` | later |
+| `storage` | Free space, the largest apps, apps not used for long | partly | `storage`, `storage <folder>` in `system/storage.rs`: free space of each disk, and the largest folders. It deletes nothing. How much one app takes is in `info` | Apps not opened for long, from `apps/memory.rs`. Small, `apps`, `system` | later |
+| `installs` | Apps that were added or removed lately | partly | `installs` in `system/installs.rs`: what came, went and changed between the versions of a NixOS system or profile that are still there | Other distributions, and what Flatpak installed. Medium, `system` | later |
 
 ### People
 In Kolahal: `terminal/commands/PeopleCommands.kt`, `ReplyCommands.kt`, data in `contacts/` and `calls/`.
@@ -111,7 +111,7 @@ In Kolahal: `terminal/commands/ControlCommands.kt` and `control/`.
 | `screen-timeout` | When the screen goes off | left out | Proposed: the compositor or the shell decides that, each in its own settings | | |
 | `wifi`, `bt` | Opens the phone's page for it | there | More than there: `wifi`, `vpn`, `bluetooth` in `desktop/network.rs` connect too | | |
 | `nfc` | Opens the phone's page for it | left out | Decided | | |
-| `data today`, `month`, `week` | How much data each app used | missing | | For each network, not for each app, because that needs root. Counts since the start are in `/sys`. Medium, `desktop` | 10 |
+| `data today`, `month`, `week` | How much data each app used | partly | `data` in `system/network.rs`: for each network card, not for each app, because that needs root. Days, weeks and months only when `vnstat` runs, otherwise since the start of the computer | | |
 | `toggles` | All switches with their state | missing | Each command shows its own | One list: Wi-Fi, Bluetooth, VPN, sound, power profile. Small, `desktop` | (10) |
 
 ### Productivity
@@ -215,14 +215,14 @@ In Kolahal: `terminal/commands/ShaderCommands.kt`, `SystemCommands.kt`, `Wallpap
 
 | Command | What it does there | State | Here | To do | Drop |
 |---|---|---|---|---|---|
-| `theme <name>` | 13 themes, each dark and light | partly | 4, and your own in files, `core/theme.rs` | The others, each with both, following the desktop's dark mode (the portal says it). Small, `core`, `desktop` | 10 |
-| `theme material-you` | Colors from the wallpaper | missing | | From the picture or shader that is on, readable on both. Medium, `core`, `shader` | 10 |
+| `theme <name>` | 13 themes, each dark and light | there | 9, each dark and light, `core/theme.rs`. `theme nord-auto` follows the desktop, `desktop/appearance.rs`. Your own in files: what can't be read there is made lighter or darker, `core/theme/readable.rs` | | |
+| `theme material-you` | Colors from the wallpaper | there | `theme wallpaper`, also with `-light` and `-auto`, from the picture or shader that is on, `shader/colours.rs` | | |
 | `font`, `font import`, `font sans` | The font | partly | `core/commands/font.rs`, `ui/look.rs`: one for the prompt and the log, one for texts, and the size, from the installed fonts | `font import`: a font file goes into `~/.local/share/fonts` by hand | (10) |
 | `shader <name>` | A picture behind the log, or an effect over the text | partly | As the wallpaper. Nothing in the window itself | Behind the log it would cost power each time the window is open. A question for the owner | later |
 | `shader set`, `reset` | The parameters of a shader | there | `shader set` in `shader/provider.rs`, a button on the page | | |
 | `shader set <name> <image>` | A photo in it | there | `shader/photo.rs` | | |
-| `shader follow`, `values` | A parameter follows the battery, todos, a plugin | partly | What the file says, `follow` in `shader/header.rs`: battery, charging, and numbers of plugins such as `weather.rain` | Choose it on the page, and more values. Medium, `shader`, `wallpaper` | 10 |
-| `shader play`, `words` | One that plays once, also when a notification has a word | missing | `shader/agsl.rs` shows such a one standing still | Over everything, without catching the mouse. The words only after notifications. Medium, `wallpaper`, `shader` | 10 |
+| `shader follow`, `values` | A parameter follows the battery, todos, a plugin | there | `shader follow boats todo.open`, also with a sum such as `battery * 0.02`, or on the page, `shader/follow.rs` | | |
+| `shader play`, `words` | One that plays once, also when a notification has a word | partly | `shader play hearts`: over the wallpaper, behind the windows, `play` in `shader/provider.rs` | Over the windows too, without catching the mouse. The words only after notifications. Small, `wallpaper` | later |
 | `shader get` | The catalogue of shaders | missing | Copy a file into the folder, `shader/gallery.rs` | As `plugin get` does it. Small, `shader` | (10) |
 | `shader check`, `save`, `rm`, `reload` | Work with your own | partly | Each new file is tried by itself, `shader/check.rs`, and the page says what is wrong | `shader check` with line numbers. Small, `shader` | (10) |
 | `shader edit` | Opens the code | missing | | As decided for `edit`, it opens the owner's editor. Small, `shader` | (10) |
@@ -245,7 +245,7 @@ In Kolahal: `widgets/`, `ui/widgets/`, `ui/tty/`, `unlock/`, and `SystemCommands
 | `tour` | Explains the app page by page | partly | An empty log shows lines to try, `ui/examples.rs` | | later |
 | `source` | Opens the website of the code | missing | | One line on the settings page. Small, `core` | later |
 | `unlocks` | How often the phone was unlocked | left out | Decided | | |
-| `fetch` | The computer and the launcher in a few lines | missing | | Small, `desktop` | (10) |
+| `fetch` | The computer and the launcher in a few lines | there | `system/fetch.rs`, without the names of the user and the computer | | |
 | `allow` | The permissions that Android gives | left out | Proposed: Linux has none for programs like this. Plugins have their own | | |
 | `crashes` | Reports of crashes | missing | Only the journal has them | They must not hold typed text. Small, `core` | later |
 | `home` | Makes it the home app | left out | Proposed: the key in the compositor does that | | |
@@ -295,7 +295,7 @@ can't show, and [KOLAHAL-TRIED.txt](KOLAHAL-TRIED.txt) has a line for each.
 | Web files on a page (`@web`) | 8 | HTML with scripts on a card | left out | Proposed: a browser inside the launcher is large, and a new way in for others. The plan says "later, if plugins need it" | Five plugins don't run without it, games and lessons, and three lose a part | |
 | `tty.screen` | 7 | A screen of letters, with frames and keys | there | A page with one card `grid`, `worker/kolahal/screen.rs`: 80 × 25, every key but Escape, 30 pictures a second at most | | |
 | `shader.give` | 1 | A value that a wallpaper follows | partly | `give` in `plugins/outside.rs`, `Shaders::values` in `shader/provider.rs`: numbers, at most ten changes a second. `weather.rain` is the name for the plugin from Kolahal too | Words as values, and names with `_`. No shared plugin uses them. Small | later |
-| `shader.play`, `shader.redraw` | 0 | Plays one once, draws one again | missing | | With `shader play` | 10 |
+| `shader.play`, `shader.redraw` | 0 | Plays one once, draws one again | missing | `shader play` is only for the user | A function with a permission. No shared plugin uses it. Small, `plugins` | later |
 | `shader.picture` | 3 | A picture of a shader with words on it | partly | `shader export` for the user, not for plugins | Medium, `shader`, `plugins` | (10) |
 
 **Kinds of cards**, with how many of the 103 have one as their widget: `list` 23, `stat` 11, `chart` 8, `progress` 5, `text` 4, `deck` 4, `versus` 3,
@@ -395,7 +395,7 @@ In Kolahal: `data/Keys.kt`, shown by `ui/settings/SettingsScreen.kt`, described 
 | The screen itself | All settings with search, and a filter for changed ones | there | `settings <words>`, `settings changed` | | |
 | Header (`header.*`) | Clock, battery, network, memory at the top of home, 27 keys | left out | Proposed: Noctalia's bar shows all of that all the time | | |
 | `clock.24h` | 24-hour clock | partly | Always 24 hours. Dates follow `LC_TIME`, `american` in `tools/dates.rs` | Small, `tools` | later |
-| Appearance (`theme.*`, `font.*`) | Theme, always dark, font, size | partly | `theme`, `glass`, `font.mono`, `font.sans`, `font.size` | Light and dark by themselves, colors from the wallpaper: see `theme` | 10 |
+| Appearance (`theme.*`, `font.*`) | Theme, always dark, font, size | there | `theme`, `glass`, `font.mono`, `font.sans`, `font.size`. Each theme can be the dark one, the light one, or follow the desktop | | |
 | Your own themes (`ui/settings/ThemeBuilder.kt`) | Choose each color on a screen | partly | A file for each theme, used as soon as it is saved, `core/settings.rs` | Fields for colors on a page. Medium | later |
 | Shaders (`screen.shader*`) | Pictures a second, still, react to touch, fade | there | `wallpaper` with `max_fps`, `battery`, `idle`, and Animate on the page | | |
 | Screensaver (`screen.saver*`) | | left out | Proposed, see the commands | | |
@@ -457,10 +457,10 @@ isn't finished there and is off at first.
 | Feature | State | Here | To do | Drop |
 |---|---|---|---|---|
 | Description, reminder at the time, sorting, order by hand, filter by tag (`ui/todo/`) | partly | A reminder at the time, tags | Description, order by hand. Small, `plugins/todo` | later |
-| Checklists, bullets, numbers and links in a note (`ui/notes/`) | missing | Plain text, `plugins/notes/main.lua` | Checklists. Medium, `plugins/notes`, `ui` for ticking | (10) |
-| "Add to Notes" from another app | partly | Text from any program goes in with `launcher run "note …"` | An example in the documents. Small | (10) |
+| Checklists, bullets, numbers and links in a note (`ui/notes/`) | partly | Lines with `- [ ]` can be ticked off, on the page and with `notes list`. The rest is plain text, `plugins/notes/main.lua` | Bullets, numbers and links. Medium, `ui` | later |
+| "Add to Notes" from another app | there | [examples/add-to-notes](examples/add-to-notes), a script to copy: the text that is selected in any program, with a key of the compositor, and text files from “Open with” of a file manager. It hands the text over in quotes, `note "…"`, with a backslash before each `"` and `\` in it, so nothing in the text counts as a command | | |
 | Pictures, preview with summary, saved articles, search (`ui/feeds/`) | partly | Summary, saved articles, search | Pictures. Medium, `plugins/feeds` | later |
-| Feeds with a name and password in the address | missing | Refused, `check` in `crates/http` | With `secrets.get`, never shown. Small, `plugins/feeds` | (10) |
+| Feeds with a name and password in the address | missing | Refused with the reason, and nothing of it is kept, `plugins/feeds` | It needs a key for each website, typed on a page of the launcher. Medium, `crates/plugins` | later |
 
 ### Plugins
 | Feature | State | Here | To do | Drop |
@@ -476,8 +476,8 @@ isn't finished there and is off at first.
 ### Look, shaders and wallpaper
 | Feature | State | Here | To do | Drop |
 |---|---|---|---|---|
-| Header lines `@param`, `@image`, `@follow`, `@fps`, `@once` (`shader/ShaderMeta.kt`) | there | `shader/header.rs`, `shader/agsl.rs` for Android's shaders | `@once` with one-shot shaders | 10 |
-| Values to follow: battery, charging, day, night, todos (`shader/ShaderValues.kt`) | partly | Battery, charging, and what plugins give. A shader knows the time of day by itself | Todos. Small, `shader` | 10 |
+| Header lines `@param`, `@image`, `@follow`, `@fps`, `@once` (`shader/ShaderMeta.kt`) | there | `shader/header.rs`, `shader/agsl.rs` for Android's shaders | | |
+| Values to follow: battery, charging, day, night, todos (`shader/ShaderValues.kt`) | there | Those, the network, and what plugins give, `shader/follow.rs`. Changes are smooth, `wallpaper/numbers.rs` | | |
 | Values from unlock counts and screen time (`shader/UsageValues.kt`) | left out | Decided for unlocks. Screen time with its part | | 11 |
 | Touch and tilt | partly | The mouse on an empty part of the desktop, no tilt | | |
 | 142 shared shaders | partly | 14 come along, others as files | With `shader get`. How many of them run after the translation has to be tried | (10) |

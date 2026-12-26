@@ -1,0 +1,31 @@
+#!/bin/sh
+# Keeps text of other programs in Notes, the plugin that comes with the launcher.
+#   add-to-notes file...     each of these text files is a note. The first line is its title
+#   add-to-notes             the text that is selected at the moment, in any program. Needs wl-clipboard
+# Put this file into a folder in PATH, such as ~/.local/bin. A key of the compositor can start it, for Umbriel in config.toml:
+#   "Mod+Shift+N" = { action = "spawn add-to-notes", repeat = false }
+# add-to-notes.desktop beside it goes to ~/.local/share/applications. File managers then offer it for text files under “Open with”.
+
+keep() {
+  # All of the text goes in quotes, with a backslash before each quote and backslash in it. Never leave that out: outside of quotes a “|” ends the
+  # note, and what follows runs as a command. The space at the start keeps the line itself out of the log and the history on the disk.
+  text=$(sed 's/[\\"]/\\&/g')
+  if [ -z "$text" ]; then
+    say "There is no text to keep"
+  elif why=$(launcher run --wait " note \"$text\"" 2>&1); then
+    say "Kept in your notes"
+  else
+    say "Nothing was kept. $why"
+  fi
+}
+say() {
+  echo "$1"
+  if command -v notify-send > /dev/null; then notify-send Notes "$1"; fi
+}
+
+if [ $# = 0 ]; then
+  wl-paste --primary --no-newline | keep
+fi
+for file; do
+  keep < "$file"
+done

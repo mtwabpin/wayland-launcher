@@ -5,6 +5,7 @@ use crate::db::{Choice, Db, Step};
 use crate::files::{self, Held, User};
 use crate::manifest::{self, Manifest};
 use crate::outside::Shown;
+use crate::pace::Pace;
 use crate::page::Message;
 use crate::places::{For, Place, Places};
 use crate::process::{Spawner, Wake};
@@ -73,7 +74,8 @@ const PARTS: &str = "launcher permission keyring key password secret setting pre
     upgrade security backup restore agenda calendar cal reminder remind alarm clock timer stopwatch date time calc calculator convert app window \
     workspace focus close file find open info folder clipboard codes code alias config help history log clear undo theme font shader wallpaper \
     lock logout suspend poweroff reboot shutdown battery bluetooth wifi vpn network brightness volume sound output input mic mute play playing \
-    pause skip previous profile assistant ask screentime dictate speak say speech echo web maps wiki yt screen user account session admin root umbriel noctalia";
+    pause skip previous profile assistant ask screentime dictate speak say speech echo web maps wiki yt screen user account session admin root umbriel noctalia \
+    storage disk data installs fetch";
 
 impl Plugin {
     pub fn name(&self) -> &str {
@@ -177,6 +179,7 @@ pub struct Host {
     pub known: keys::Known,
     pub spawner: Spawner,
     places: Arc<Places>,
+    pub pace: Pace,
     pub turns: Turns,
     pub shown: Shown,
     /// Plugins whose lists another plugin has changed. They hear of it.
@@ -243,6 +246,7 @@ impl Host {
             work,
             spawner: Spawner::new(worker),
             places: Arc::default(),
+            pace: Pace::default(),
             turns: Turns::default(),
             shown: Shown::default(),
             changed: Mutex::default(),

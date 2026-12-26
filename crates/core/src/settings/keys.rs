@@ -4,7 +4,7 @@
 //! Not in it: `aliases`, which have rules of their own, and the names in `searches`, which the user makes up.
 use crate::config::{ALWAYS_ON, Config};
 use crate::parse;
-use crate::theme::Theme;
+use crate::theme::{Theme, names};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -309,10 +309,7 @@ impl Key {
                 must(&format!("{} or \"{last}\"", first.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ")))
             }
             (Kind::Theme, Value::String(s)) if themes.iter().any(|t| t.name == s) => Ok(s.into()),
-            (Kind::Theme, Value::String(s)) => {
-                let names: Vec<_> = themes.iter().map(|t| t.name.as_str()).collect();
-                Err(format!("there is no theme “{}”. There are: {}", short(&s), names.join(", ")))
-            }
+            (Kind::Theme, Value::String(s)) => Err(format!("there is no theme “{}”. There are: {}", short(&s), names(themes))),
             (Kind::Theme, _) => must("the name of a theme"),
             (Font, Value::String(s)) if name(&s) => Ok(s.into()),
             (Font, _) => must("the name of a font, or \"\" for the one of the launcher"),

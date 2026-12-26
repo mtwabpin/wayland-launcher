@@ -23,6 +23,7 @@ mod lists;
 mod manage;
 mod manifest;
 mod outside;
+mod pace;
 mod page;
 mod permissions;
 mod pictures;

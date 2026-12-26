@@ -28,15 +28,20 @@ impl Drop for Secret {
     }
 }
 
-/// Whether there is an address with the key for 2FA codes in this text, as sites show it, or the whole text is such a key. It is never kept then,
-/// wherever it was typed or copied.
+/// Whether there is an address with a password or with the key for 2FA codes in this text, as sites show it, or the whole text is such a key. It is
+/// never kept then, wherever it was typed or copied.
 pub fn holds_key(text: &str) -> bool {
-    has_address(text) || keys(text).1
+    has_address(text) || has_password(text) || keys(text).1
+}
+
+/// The same for a line that the user wants to keep, as an alias.
+pub fn line_holds_key(line: &str) -> bool {
+    has_address(line) || shows_password(line) || keys(line).1
 }
 
 /// The same for a line with other words in it. A long name with a digit can look like a key. Then the line isn't saved, which does no harm.
 pub fn names_key(line: &str) -> bool {
-    has_address(line) || keys(line).0
+    has_address(line) || shows_password(line) || keys(line).0
 }
 
 /// Whether a part of this line could be a key, or an address that has one. Only for a line that is private anyway: most addresses are no secret.
@@ -47,6 +52,22 @@ pub fn could_hold_key(line: &str) -> bool {
 fn has_address(text: &str) -> bool {
     let small = text.to_ascii_lowercase();
     ["otpauth://", "otpauth-migration://", "otpauth%3a"].iter().any(|a| small.contains(a))
+}
+
+/// A line for the shell is kept with its password, as shells do: “$ git clone https://name:password@…”. See docs/DECISIONS.md.
+fn shows_password(line: &str) -> bool {
+    !line.trim_start().starts_with('$') && has_password(line)
+}
+
+/// Whether there is an address such as “https://name:password@www.example.org” in this text, for any program. The name can be missing. What is behind
+/// the first “/” is no password, as in “http://localhost:8080/@name”. Each letter is looked at only a few times, because this runs while somebody types.
+fn has_password(text: &str) -> bool {
+    text.split("://").skip(1).any(|rest| {
+        let end = |c: char| c.is_whitespace() || c.is_control() || "/\\?#\"<>".contains(c);
+        let site = rest.split(end).next().unwrap_or_default();
+        let password = site.rsplit_once('@').and_then(|(login, _)| login.split_once(':'));
+        password.is_some_and(|(_, word)| !word.is_empty())
+    })
 }
 
 /// Is there a key somewhere in this text, and is all of it one? Sites show 16 or more letters and digits of Base32, in one piece or in groups of 4.
@@ -292,6 +313,45 @@ mod tests {
         assert!(names_key(&("HXDM VJEC JJWS RB3H ".to_string() + &"word ".repeat(60))));
         assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
         assert!(["codes add", "find tax", "", "ask sum this up in three words"].iter().all(|line| !could_hold_key(line)));
+    }
+
+    #[test]
+    fn a_password_in_an_address() {
+        for text in [
+            "https://ada:hunter2@a.example/feed", "HTTPS://ada:hunter2@a.example", "https://:hunter2@a.example",
+            "https://ada%40b.example:h%75nter%3A2@a.example:8443/x?y#z", "postgres://ada:hunter2@localhost,b.example/db",
+            "git+ssh://ada:hunter2@a.example", "smb://ada:it's@a.example", "https://ada:h@unter2@a.example",
+            "https://ada:h:unter2@a.example", "https://ada:пароль@a.example", "https://a.example/ and\nhttps://ada:hunter2@b.example",
+            "https://a.example/?to=ftp://ada:hunter2@b.example", "://://ada:hunter2@a.example",
+        ] {
+            assert!(has_password(text) && holds_key(text) && names_key(text) && line_holds_key(text), "{text}");
+            for line in [format!("feeds add {text}"), format!("web \"{text}\""), format!("x={text}&& y"), format!("copy ({text})")] {
+                assert!(names_key(&line) && could_hold_key(&line), "{line}");
+            }
+            // The user says that it is for the shell. What a backup takes along is another question.
+            for line in [format!("$ curl {text}"), format!("$curl '{text}' | sort"), format!(" $ x && y {text}")] {
+                assert!(!names_key(&line) && !line_holds_key(&line) && holds_key(&line), "{line}");
+            }
+            assert!(names_key(&format!("alias x = $ curl {text}")) && names_key(&format!("echo $HOME {text}")));
+        }
+        for text in [
+            "", "://", "://@", "://:@", "mailto:ada@a.example", "mailto:ada:x@a.example", "git@a.example:ada/x.git",
+            "ssh://git@a.example:22/x", "https://ada@a.example", "https://ada:@a.example", "http://localhost:8080/@name",
+            "http://localhost:8080?mail=ada@a.example", "http://localhost:8080#ada@a.example", "http://[::1]:8080/@name", "a://b c:d@e",
+            "a://b:c\nd@e", r#"{"url":"https://a.example:80","mail":"ada@a.example"}"#, "<https://a.example:80>ada@a.example",
+            "12:30 lunch with @ada, see https://a.example",
+        ] {
+            assert!(!has_password(text) && !holds_key(text) && !names_key(text), "{text}");
+        }
+        // The rules for the other keys don't change behind a “$”.
+        assert!(names_key("$ qr otpauth://totp/a?secret=b") && names_key("$ x https://ada:hunter2@a.example HXDMVJECJJWSRB3H"));
+        let start = std::time::Instant::now();
+        for long in ["://", "a:b", "https://a:", "://:@", "@", " ", "https://a.example:80/@b "] {
+            assert!(!has_password(&long.repeat(300_000)), "{long}");
+        }
+        assert!(!has_password(&("https://".to_string() + &"a:".repeat(500_000))));
+        assert!(has_password(&("https://".to_string() + &"a:@".repeat(500_000))));
+        assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
     }
 
     #[test]

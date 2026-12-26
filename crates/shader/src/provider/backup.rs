@@ -2,7 +2,7 @@
 //! own files: only where they are is written down.
 use super::{Shared, full};
 use crate::gallery::{BUILTIN, Gallery, is_shader};
-use crate::{Choice, Saved, client};
+use crate::{Choice, Follow, Saved, client};
 use launcher_core::entry::clean;
 use launcher_core::saved::undo::{self, Keep, Next, Wanted};
 use launcher_core::{Found, paths, saved};
@@ -85,7 +85,10 @@ fn shaders(folder: &Path) -> Result<Vec<String>, String> {
 /// Is this a wallpaper that can be shown? The answer says whether it comes with the launcher.
 fn known(choice: &Choice, gallery: &Gallery) -> Result<bool, String> {
     let shader = &choice.shader;
-    if clean(shader) != *shader || shader.len() > 4000 || choice.params.len() > 200 || choice.params.values().any(|v| !v.is_finite()) {
+    let numbers = choice.params.len() <= 200 && choice.params.values().all(|v| v.is_finite());
+    // Values only arrive, so a setting that follows one switches nothing on. An empty text means that it follows nothing.
+    let follows = choice.follow.len() <= 200 && choice.follow.values().all(|f| f.is_empty() || Follow::read(f).is_some());
+    if clean(shader) != *shader || shader.len() > 4000 || !numbers || !follows {
         return Err("something in it makes no sense".into());
     }
     if choice.off() {
@@ -304,11 +307,13 @@ impl Shared {
             (saved.all, saved.monitors, saved.still) = (kept.all.clone(), kept.monitors.clone(), kept.still);
             saved.save_on_disk(&self.file()).map(|()| saved)
         };
-        if let Some(engine) = self.engine()
-            && saved.as_ref().map_or_else(|_| self.saved().any(), Saved::any)
-            && let Err(e) = self.ensure(&engine.config())
-        {
-            launcher_core::complain(e);
+        if let Some(engine) = self.engine() {
+            if saved.as_ref().map_or_else(|_| self.saved().any(), Saved::any)
+                && let Err(e) = self.ensure(&engine.config())
+            {
+                launcher_core::complain(e);
+            }
+            self.other_colours(&engine);
         }
         saved.map(drop)
     }
@@ -332,7 +337,8 @@ mod tests {
         Arc::new(Shared { gallery: Gallery { folders }, state: Some(dir.join("state/wallpaper.json")), ..Shared::default() })
     }
     fn choice(shader: &str) -> Choice {
-        Choice { shader: shader.into(), params: [("speed".into(), 0.5)].into(), photo: None }
+        let follow = [("speed".into(), "todo.open * 0.1".into()), ("size".into(), String::new())].into();
+        Choice { shader: shader.into(), params: [("speed".into(), 0.5)].into(), photo: None, follow }
     }
 
     /// Shaders of one MB each in a folder of a backup, or of somebody.
@@ -464,6 +470,11 @@ mod tests {
         for bad in [secret.to_str().unwrap(), "photo:/dev/zero", "photo:/nowhere.png", "../secret", "k\u{202e}oi", "color:#12", ""] {
             put(FILE, &serde_json::to_string(&Kept { all: Some(choice(bad)), ..Kept::default() }).unwrap());
             assert!(here.plan(&folder).unwrap().choice.is_none(), "{bad}");
+        }
+        for (follow, fits) in [("battery / 20", true), ("battery and more", false)] {
+            let all = Some(Choice { follow: [("speed".into(), follow.into())].into(), ..choice("koi") });
+            put(FILE, &serde_json::to_string(&Kept { all, ..Kept::default() }).unwrap());
+            assert_eq!(here.plan(&folder).unwrap().choice.is_some(), fits, "{follow}");
         }
         for bad in ["", "3", &"[".repeat(100_000), r#"{"all":{"shader":"koi","params":{"speed":"x"}}}"#] {
             put(FILE, bad);

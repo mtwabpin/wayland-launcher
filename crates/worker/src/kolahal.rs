@@ -323,10 +323,11 @@ impl Engine {
                 Some(page) => page.notice = s.log.first().unwrap_or_default(),
                 // Nothing to show: then what it wrote is the page.
                 None => {
-                    let said = cards::pieces(s.log.text());
-                    let said = if s.log.first().is_some() { said } else { json!([{ "text": "Nothing to show", "tone": "dim" }]) };
                     let mut view = View { title: s.header.title.clone(), ..View::default() };
-                    view.put("", json!({ "text": said }));
+                    match s.log.first() {
+                        Some(_) => view.text("", s.log.text()),
+                        None => view.put("", json!({ "text": [{ "text": "Nothing to show", "tone": "dim" }] })),
+                    }
                     return s.open(view);
                 }
             },
@@ -562,7 +563,7 @@ impl State {
                 view.put("", json!({ "text": page.lacks, "tone": "dim" }));
             }
             if self.pages.len() > 1 {
-                view.button(Action { what: What::Back, label: "Back".into(), form: None, danger: false, above: false }, "normal");
+                view.back("Back");
             }
         } else {
             return host("page.close", vec![]).map(drop).map_err(Fault::Error);
@@ -572,7 +573,7 @@ impl State {
 
     fn open(&mut self, view: View) -> Result<(), Fault> {
         let mut page = json!({
-            "title": view.title, "cards": view.cards, "buttons": view.buttons, "tabs": view.tabs, "tab": view.tab,
+            "title": view.title, "cards": view.cards, "buttons": view.buttons, "back": view.back, "tabs": view.tabs, "tab": view.tab,
         });
         if let Some(every) = view.every {
             page["every"] = every.into();

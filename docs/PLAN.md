@@ -132,6 +132,8 @@ is open**, so it can update one card instead of redrawing everything. Text is sh
 - **Entry point:** `void mainImage(out vec4 color, in vec2 p)`, the convention Shadertoy uses, so many examples need little change.
 - **Header comments** set name, author, licence, frame rate and parameters. Parameters get sliders and choices.
 - **Inputs:** time, date, size, scale, pointer, theme colors, battery, one photo, and values from plugins (rain today, open todos).
+  A setting can follow one of these values, in the file (`@follow battery / 20`) or chosen by the user. `@once 6` plays for six seconds and then
+  stands still.
 - **Wallpaper:** its own process, one background surface per monitor, a different shader per monitor if wanted.
 - **Images:** `shader export aurora --size 3840x2160 --at 12s -o aurora.png` renders any shader, or a shader applied to a photo, to a file.
   The image can be the wallpaper too, on any desktop.
@@ -249,6 +251,7 @@ your home folder was closed to them. Since `drop-8` only you can, and it closes 
 | Animated wallpapers drain the battery | Still picture by default on battery |
 | `exec` weakens the sandbox | Named programs only, clear warning, off by default |
 | Text is hard to read over a picture | The panel gets its own contrast treatment, not just a theme color |
+| A theme that nobody can read | Each color of a theme file or a wallpaper is measured where it is loaded, and made lighter or darker if it has to be, just as far as needed |
 
 ## 11. Decisions for the owner
 Decided on 2026-12-24: our code is GPL-3.0-or-later. That also allows porting code or tests from Kolahal's app, which is GPL-3.0.
@@ -295,6 +298,8 @@ As of 2026-12-26. Nothing here stops daily use.
 **Small things**
 - `clipboard` and Enter copies again what is copied already. The second row would be the better choice.
 - A plugin's page whose first field is far down opens scrolled to it, so its beginning is above. `Page Up` or the wheel shows it.
+- A setting of a shader that follows a number of a plugin, such as `todo.open`, only has it once the plugin has run. After a start of the launcher the
+  last number counts for 10 seconds, then the value of the setting itself. Better: ask the plugin, but only when a shader follows its number.
 - The buttons of all cards of a page from Kolahal stand together at the bottom, where nobody can tell which belongs to which card.
 - Two sessions of the same user share the file with the reminders, and each writes its whole list. So a reminder from one is lost when the other
   one sets or ends a reminder after it. One can also ring in both.
@@ -311,6 +316,11 @@ As of 2026-12-26. Nothing here stops daily use.
 - The agenda learns of the todos in a restored backup at their next change, or at 9:00.
 - An alias with a name like `/x` counts more than the search of the log for x.
 - `find` shows folders with the icon of a file, and a single letter takes 0.15 s with 200,000 names.
+- `storage` counts files that share their data on the disk (reflinks) each in full, and doesn't look into file systems that are mounted below a folder.
+- `installs` knows only the versions of a system or profile that are still there, and neither Flatpak nor other distributions. `data` can't say what one
+  app had: that needs root.
+- `info` finds folders of an app by their name, so one with another name is missing. For a page that a browser shows
+  as an app it often can't tell whether it runs.
 - A plugin's timer still runs twice when the same user has a launcher in two sessions and both wake in the same second. A run is only noted at its
   end: noted at its start, one that is cut off by switching the computer off would be skipped.
 - In an open window that is busy, what is typed right after `launcher show <text>` can be handled before the text: then the text takes its place, or it
@@ -327,3 +337,5 @@ As of 2026-12-26. Nothing here stops daily use.
 **Never tried**
 - Several monitors with the window, a touch screen, a screen reader, input methods, compositors other than Umbriel.
 - The five plugins with their real websites for a longer time, a full disk, a real program for file dialogs.
+- `info` with a real Flatpak app, `data` with real counts of `vnstat`, and `storage` with btrfs or a real folder on another computer. A folder that never
+  answers was only tried with a stand-in.

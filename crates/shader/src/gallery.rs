@@ -195,7 +195,7 @@ mod tests {
         // The settings of an Android shader say something else in the same words.
         let pond = g.find("pond").unwrap();
         assert!(pond.is_agsl() && !pond.builtin && pond.header() == list.iter().find(|e| e.id == "pond").unwrap().header);
-        assert_eq!(pond.header().params[0].follow, Some(("battery".into(), 0.1)));
+        assert_eq!(pond.header().params[0].follow, crate::Follow::read("battery * 0.1"));
         let before = g.stamp();
         std::fs::write(dir.join("a/new.frag"), "").unwrap();
         assert_ne!(before, g.stamp());

@@ -6,6 +6,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
 use zbus::connection::Builder;
+use zbus::proxy::CacheProperties;
 use zbus::{Connection, DynamicType, OwnedVariant, Type, Variant, fdo};
 
 #[derive(Clone, Debug)]
@@ -74,6 +75,11 @@ impl Bus {
     }
     pub async fn set(&self, (service, path, interface): Place<'_>, name: &str, value: Variant<'_>) -> zbus::Result<()> {
         self.call((service, path, "org.freedesktop.DBus.Properties"), "Set", &(interface, name, value)).await
+    }
+    /// To hear of what changes there.
+    pub async fn proxy(&self, (service, path, interface): Place<'static>) -> zbus::Result<zbus::Proxy<'static>> {
+        let proxy = zbus::proxy::Builder::new(&self.0).destination(service).path(path).interface(interface);
+        proxy.cache_properties(CacheProperties::No).build().await
     }
     pub async fn names(&self) -> zbus::Result<Vec<String>> {
         self.call(("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus"), "ListNames", &()).await
