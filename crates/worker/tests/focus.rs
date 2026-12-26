@@ -5,12 +5,26 @@ mod common;
 #[path = "../../ui/src/page/fit.rs"]
 mod fit;
 #[allow(dead_code)]
+#[path = "../../ui/src/page/same.rs"]
+mod same;
+/// Where things are. Here all of the page is in sight.
+#[allow(dead_code)]
+mod sight {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Side {
+        Here,
+        Above,
+        Below,
+    }
+}
+#[allow(dead_code)]
 #[path = "../../ui/src/page/state.rs"]
 mod state;
 use common::{Launcher, folder};
 use launcher_core::Event;
 use launcher_core::page::{Body, PageEvent};
 use launcher_plugins::Http;
+use sight::Side;
 use state::{Did, State, Stop};
 
 /// An open page as the window has it.
@@ -28,11 +42,12 @@ impl Window {
         l.run("plugin reload");
         l.text("plugin allow tides");
         l.engine.submit("gui tides").unwrap();
-        let state = State::new(l.wait(new_page));
+        let mut state = State::new(l.wait(new_page));
+        state.choose(&|_| Side::Here);
         Window { l, state }
     }
     fn key(&mut self, key: &str) -> Option<PageEvent> {
-        match self.state.key(false, false, key) {
+        match self.state.key(false, false, key, &|_| Side::Here) {
             Did::Send(event) => Some(event),
             _ => None,
         }
@@ -40,7 +55,8 @@ impl Window {
     /// Send it, and show the page that comes of it.
     fn send(&mut self, event: PageEvent) {
         self.l.engine.page_event(&self.state.page, event);
-        self.state.replace(self.l.wait(new_page));
+        self.state.replace(self.l.wait(new_page), true);
+        self.state.choose(&|_| Side::Here);
     }
     fn enter(&mut self) {
         let event = self.key("enter").unwrap_or_else(|| panic!("Enter does nothing at {}", self.at()));
