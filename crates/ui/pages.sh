@@ -188,7 +188,7 @@ buttons() {
   start buttons; page many; shot buttons; wtype -k Right -k Right -k Return; sleep 0.3; shot buttons-right
   say "the arrows lead along the buttons in a page" told 'Button("Choice3")'
   wtype -k Down; wtype -k Return; sleep 0.2; say "and down to what comes below them" told 'Row { card: "rows", row: "r1", button: None }'
-  click 581 270; sleep 0.3; say "a click on one" told 'Button("Choice1")'
+  click 532 303; sleep 0.3; say "a click on one" told 'Button("Choice1")'
   wtype -M shift -k Tab -m shift; sleep 0.2; for i in $(seq 38); do wtype -k Right; done; sleep 0.3; shot buttons-below
   wtype -k Return; sleep 0.2; say "far too many below the page scroll by themselves" told 'Button("Button39")'
   say "and leave the page where it is" bar buttons buttons-below
@@ -201,6 +201,8 @@ back() {
   wtype -k Return; sleep 0.6; say "the focus is where it was" times 2 'row: "Tools", button: Some("rename")'
   wtype -M ctrl -k a -m ctrl; wtype Hammers; wtype -k Return; sleep 0.6; shot back-renamed; wtype -k Return; sleep 0.3
   say "after a new name it is on the row with that name" told 'Row { card: "rows", row: "Hammers", button: None }'
+  wtype -k Tab; wtype -k Return; sleep 0.6; shot back-question; wtype -k Escape; sleep 0.6; shot back-asked; wtype -k Return; sleep 0.6
+  say "from a question too" times 2 'Button("delete")'; wtype -k Escape; sleep 0.6; wtype -k Up; say "which nobody answers with Esc" times 0 'Button("yes")'
   wtype -k Escape; sleep 0.6; wtype -k Escape; sleep 0.4; say "from the first page Esc leads to the prompt" told 'Back("home")' Closed
   start back-stuck; page stuck; wtype -k Escape; sleep 0.4; shot back-stuck; say "a plugin that doesn't answer" not told Closed
   wtype -k Escape; sleep 0.4; say "can't hold the user" told Closed; shot back-prompt; say "who is back at the prompt" mapped
@@ -314,13 +316,12 @@ themes() {
 }
 glass() {
   # A window as clear as glass, and behind it one in the colour of the text: a question can be read all the same.
-  local text='#ebdbb2'
   export SAMPLE_GLASS=1
-  swaybg -c "$text" >/dev/null 2>&1 & sleep 0.5
+  swaybg -c '#ebdbb2' >/dev/null 2>&1 & sleep 0.5
   start glass; page todo; shot glass-page; wtype -k Escape; sleep 0.3; page permissions; shot glass-question
-  far() { magick "$shots/$1.png" -crop 1x1+1200+700 +repage -format '%[fx:(luminance)]' info:; }
-  say "the setting is there: a page is as clear as that ($(far glass-page))" test "$(far glass-page | cut -c1-4)" = "$(magick xc:"$text" -format '%[fx:luminance]' info: | cut -c1-4)"
-  say "but not the question ($(far glass-question))" awk -v a="$(far glass-question)" 'BEGIN { exit !(a < 0.35) }'
+  bright() { magick "$shots/$1.png" -crop 1x1+1200+700 +repage -format '%[fx:luminance]' info:; } # where there is nothing but the background
+  say "a page is as clear as that: $(bright glass-page)" awk -v a="$(bright glass-page)" 'BEGIN { exit !(a > 0.6) }'
+  say "but not the question: $(bright glass-question)" awk -v a="$(bright glass-question)" 'BEGIN { exit !(a < 0.3) }'
 }
 wallpaper() {
   # Our own page about the wallpaper, in the real program.

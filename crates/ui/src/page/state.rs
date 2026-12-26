@@ -1551,6 +1551,15 @@ mod tests {
         s.replace(rename("new"), true);
         s.leaving(0.);
         assert_eq!((s.replace(shelf(&["z", "a", "new", "c"]), true), s.focus), (Came::Back(0.), Some(RowButton(0, 2, 1))));
+        // From a question that is only a title, on which nothing has the focus.
+        s.leaving(80.);
+        assert_eq!(
+            (s.replace(Page { title: "Delete new?".into(), buttons: vec![button("yes")], ..page(vec![]) }, true), s.focus),
+            (Came::Next, None)
+        );
+        s.choose(&ALL);
+        s.leaving(0.);
+        assert_eq!((s.replace(shelf(&["z", "a", "new", "c"]), true), s.focus), (Came::Back(80.), Some(RowButton(0, 2, 1))));
         // The next part, with the button that was pressed for it.
         s.focus = Some(Button(0));
         s.leaving(300.);

@@ -71,7 +71,8 @@ fn little(old: &HashSet<u64>, new: &HashSet<u64>) -> bool {
 /// The page has turned: somebody who reads it wants to begin at its beginning.
 pub fn turned(old: &Page, new: &Page) -> bool {
     let known = |c: &Card| old.cards.iter().any(|o| o.id == c.id);
-    let Some(first) = new.cards.first() else { return false };
+    // Only a title and buttons: "Delete Tools?".
+    let Some(first) = new.cards.first() else { return old.title != new.title };
     // Something new above all the rest, such as what went wrong, has to be seen as well.
     if !known(first) {
         return true;
@@ -179,5 +180,7 @@ mod tests {
         assert!(turned(&words, &wrong), "it may be far above what is seen");
         assert!(!turned(&wrong, &words));
         assert!(!turned(&words, &page("Words", vec![])));
+        let ask = page("Delete Haus?", vec![]);
+        assert!(turned(&words, &ask) && turned(&ask, &words), "a question without a text");
     }
 }
