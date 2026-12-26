@@ -245,6 +245,9 @@ impl Timers {
 
     pub fn run(self: &Arc<Self>, call: &Call, out: &Output) -> Result<(), String> {
         let (command, rest) = (call.name.as_str(), call.rest.trim());
+        if [rest, &call.line].into_iter().any(launcher_core::secrets::names_key) {
+            return Err("there is a key in this line, and timers and reminders are kept in a file. So nothing was saved".into());
+        }
         if let Some(verb) = commands::verb(command, rest) {
             match self.act(verb, call, out) {
                 Err(No::Miss(_)) if commands::is_whole(command, rest) => {} // "cancel the gym at 6pm"

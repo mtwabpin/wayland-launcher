@@ -534,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_never_becomes_an_alias() {
+    fn a_key_never_becomes_an_alias_or_a_setting() {
         let (dir, engine, _events, _commands) = start();
         for line in [
             "codes add otpauth://totp/a?secret=b", "HXDMVJECJJWSRB3H", "help | copy otpauth://totp/a",
@@ -545,6 +545,7 @@ mod tests {
             assert!(engine.secret(&format!("alias x = {line}")) && engine.history(9).is_empty(), "{line}");
         }
         assert!(!engine.config().aliases.contains_key("x"));
+        assert!(matches!(run(&engine, "config font.mono HXDMVJECJJWSRB3H").0, State::Failed(e) if e.contains("looks like a key")));
         assert!(
             !fs::read_dir(dir.0.join("state")).into_iter().flatten().flatten().any(|f| fs::read(f.path()).is_ok_and(|t| !t.is_empty()))
         );

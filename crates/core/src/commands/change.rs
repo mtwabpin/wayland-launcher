@@ -92,6 +92,8 @@ impl Own {
             }
             if value.is_null() {
                 None
+            } else if value.as_str().is_some_and(crate::secrets::names_key) {
+                return Err("this looks like a key, and settings are kept in a file. So nothing was saved".into());
             } else {
                 let value = settings::check(name, value, &loaded.themes, written)?;
                 if loaded.doubtful.contains(name) {

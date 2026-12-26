@@ -35,10 +35,19 @@ pub fn holds_key(text: &str) -> bool {
     small.contains("otpauth://") || small.contains("otpauth-migration://") || small.contains("otpauth%3a") || is_key(text.trim())
 }
 
-/// Whether a part of this line could be a key, or an address that has one. Only for a line that is private anyway, since a long name can look like it.
+/// The same for a line with other words in it: one of them is such a key, or its end in groups of 4 is. A long name with a digit can look like
+/// one. Then the line isn't saved, which does no harm.
+pub fn names_key(line: &str) -> bool {
+    let words = line.split(|c: char| c.is_whitespace() || "\"'`=,;|&<>()".contains(c));
+    // This runs while somebody types, and a pasted line can be long. No key is.
+    let starts = |i: usize| line.len() - i <= 200 && line[..i].ends_with([' ', '"', '\'', '=']);
+    let ends = line.char_indices().filter(|(i, _)| starts(*i)).map(|(i, _)| line[i..].trim_end_matches(['"', '\'']));
+    holds_key(line) || words.chain(ends).any(is_key)
+}
+
+/// Whether a part of this line could be a key, or an address that has one. Only for a line that is private anyway: most addresses are no secret.
 pub fn could_hold_key(line: &str) -> bool {
-    let ends = line.char_indices().filter(|(i, _)| line[..*i].ends_with(' ')).map(|(i, _)| &line[i..]);
-    line.contains("://") || line.split_whitespace().chain(ends).any(is_key)
+    line.contains("://") || names_key(line)
 }
 
 /// A key alone, as sites show it: 16 or more letters and digits of Base32, all in one case, in one piece or in groups of 4. Small letters count only
@@ -158,6 +167,28 @@ mod tests {
         ] {
             assert!(could_hold_key(line), "{line}");
         }
+        for line in [
+            "$ oathtool --totp -b HXDMVJECJJWSRB3H", "echo HXDMVJECJJWSRB3H|codes add", "x --totp=hxdmvjecjjwsrb3h",
+            "echo 'HXDM VJEC JJWS RB3H'", "web GEZDGNBVGY3TQOJQGEZDGNBVGY======", "remind 10m codes add HXDM VJEC JJWS RB3H",
+            "help OTPAUTH%3A%2F%2Ftotp", "\"HXDMVJECJJWSRB3H\"",
+        ] {
+            assert!(names_key(line), "{line}");
+        }
+        for line in [
+            "open ~/holidaypictures23.jpg",
+            "git show a5de9448bf57bf87cb0732a875321a189701bc31",
+            "https://a.example/watch?v=HXDMVJECJJ",
+            "note sign here",
+            "echo 4539 5787 6362 1486",
+            "$ ls /nix/store/0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p20",
+            "internationalization = 2",
+            "é=é 'é",
+        ] {
+            assert!(!names_key(line), "{line}");
+        }
+        let start = std::time::Instant::now();
+        assert!(!names_key(&"abcd ".repeat(200_000)) && names_key(&("abcd ".repeat(200_000) + "HXDM VJEC JJWS RB3H")));
+        assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
         assert!(["codes add", "find tax", "", "ask sum this up in three words"].iter().all(|line| !could_hold_key(line)));
     }
 
