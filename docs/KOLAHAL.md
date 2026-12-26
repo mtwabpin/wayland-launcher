@@ -12,7 +12,8 @@ in Kolahal's guide. This page says what is different here.
 
 - **Where they come from:** the launcher has a list of all 103, made from one commit of kolahal-scripts, with a checksum for each file. Only
   `plugin get` and `plugin update` with a name ask GitHub, and a file that isn't exactly the one in the list isn't used. A newer list comes with a newer
-  launcher. `plugin update habits back` returns to the version before. A folder of your own works too: `plugin add ~/code/habits`.
+  launcher. `plugin update habits back` returns to the version before. One that comes back from a backup asks for its permissions again, and still
+  gets updates. A folder of your own works too: `plugin add ~/code/habits`.
 - **The header** (`-- @uses internet`, `// @every 1h`) becomes a normal manifest, which you read and agree to like that of any other plugin. When a
   new version wants more, you are asked again. What the header doesn't say is refused, with a line that names what is missing.
 - **Names:** the folder has the name of the plugin. A name that can't be a command here, or that this launcher or one of its plugins has already,
@@ -20,7 +21,8 @@ in Kolahal's guide. This page says what is different here.
 - **A plugin has the rights of any plugin here, no more.** Without `@connects` it may ask every website, but no computer in your own network,
   so a program on this computer can't be asked either.
 - **A run** is the whole file from top to bottom, as in Kolahal. A tap, a form, a timer and a widget that shows itself again are new runs with an
-  `event`. A tap that shows no new page writes its first line above the page.
+  `event`. A tap that shows no new page writes its first line above the page. Only a run that you started may open a link or copy something, so a
+  timer can't.
 - **Widgets** are pages: `gui habits` opens the widget when a plugin has no page. There is no place where several of them stay.
 - **Cards** are made of the ones that this launcher has: a sky card is its times and a line, a versus card is a table. A deck shows its other side
   after Enter. A picture comes from the websites of `@connects`. A card with a web page (`web`) or a shader only shows its words.

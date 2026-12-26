@@ -7,6 +7,7 @@
 //!
 //! Whatever comes back has to ask for its permissions again, also a plugin that has them here: its new data may be somebody else's, and could tell
 //! it to send something to another place. Only `backup undo` brings permissions back: that is the plugin that had them, with its own code and data.
+use crate::catalogue;
 use crate::db::{Choice, DATES, DATES_SIZE, Date, PLANS, STORE_LIMIT, Step};
 use crate::files::Held;
 use crate::host::Host;
@@ -346,7 +347,10 @@ fn data(db: &Step, id: &str, here: &Here) -> Result<(Data, Result<Vec<u8>, Strin
     let rows = q.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(text)?;
     for row in rows {
         let (name, value) = row.map_err(text)?;
-        if serde_json::from_str::<IgnoredAny>(&value).is_ok() {
+        if name.starts_with('@') {
+            // What the launcher itself remembers. Only which plugin of the list this is goes along.
+            data.settings.extend(catalogue::portable(id, &name, &value).map(|v| (name, v)));
+        } else if serde_json::from_str::<IgnoredAny>(&value).is_ok() {
             data.settings.insert(name, value);
         }
     }
@@ -497,7 +501,10 @@ fn fits(setting: &Setting, value: &str) -> bool {
 fn fit(data: &mut Data, manifest: &Manifest) {
     // Ours has no secrets. A stranger could give a plugin their own account to send everything to.
     data.without_secrets();
+    let from = |(name, value): (&String, &String)| Some((name.clone(), catalogue::portable(&manifest.id, name, value)?));
+    let from: Vec<_> = data.settings.iter().filter_map(from).collect();
     data.settings.retain(|name, value| manifest.settings.iter().any(|s| s.name == *name && fits(s, value)));
+    data.settings.extend(from);
     let mut room = STORE_LIMIT;
     data.store.retain(|key, value| {
         let size = key.len() + value.len() + 64;
@@ -618,7 +625,7 @@ fn found(id: &str, m: &Manifest, (installs, here): (bool, bool), data: &Data, ba
     }];
     text.push(format!(
         "{} and {}",
-        saved::amount(data.settings.len(), "setting", "settings"),
+        saved::amount(data.settings.keys().filter(|name| !name.starts_with('@')).count(), "setting", "settings"),
         saved::amount(data.store.len(), "entry", "entries")
     ));
     if !data.dates.is_empty() {

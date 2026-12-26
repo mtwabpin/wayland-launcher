@@ -2,13 +2,14 @@
 mod common;
 use common::{Launcher, folder};
 use launcher_core::page::{Body, Field, Input};
-use launcher_core::{Action, Block, Entry, Event, Page, PageEvent, State, Store};
+use launcher_core::saved::undo::Keep;
+use launcher_core::{Action, Block, Entry, Event, Page, PageEvent, Provider, State, Store};
 use launcher_plugins::{Http, LIST, checksum, testing};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -536,6 +537,117 @@ fn only_the_files_count() {
     closed(&l, p.id);
     assert_eq!(l.text("sun"), "up");
 }
+/// Everything about a plugin that “backup undo” has to bring back.
+fn all_of(l: &Launcher, id: &str) -> Vec<String> {
+    let db = rusqlite::Connection::open(database(l)).unwrap();
+    let mut q =
+        db.prepare("SELECT name, value FROM setting WHERE plugin = ?1 UNION SELECT '', value FROM choice WHERE plugin = ?1").unwrap();
+    let rows = q.query_map([id], |r| Ok(format!("{} {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap();
+    let mut all: Vec<String> = rows.map(Result::unwrap).collect();
+    all.extend(files_of(l, &format!("{id}/")));
+    all
+}
+fn files_of(l: &Launcher, start: &str) -> Vec<String> {
+    let all = on_disk(l).into_iter().filter(|p| p.starts_with(start));
+    all.map(|p| format!("{p} {}", std::fs::read_to_string(plugins(l).join(&p)).unwrap())).collect()
+}
+fn restored(l: &Launcher, backup: &Path, keep: &str) {
+    l.plugins.restore(backup, &["moon".into()], &way(l, keep)).unwrap();
+    assert!(l.asks("moon") && l.error("plugin update moon back").contains("No earlier version"));
+}
+fn way(l: &Launcher, name: &str) -> Keep {
+    Keep::new(l.dir.join(name)).unwrap().storing(l.dir.join("kept"), l.dir.join("left"))
+}
+fn backup_of(l: &Launcher) -> PathBuf {
+    let backup = l.dir.join("backup");
+    std::fs::create_dir(&backup).unwrap();
+    l.plugins.save(&backup).unwrap();
+    backup
+}
+
+/// A plugin that comes back from a backup still gets updates, and nothing that it could do before. “backup undo” brings back where it was from, what
+/// it may do, and the version before.
+#[test]
+fn back_from_a_backup() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    let l = before_an_update(&lists, &hub, NET);
+    update(&l, "plugin update moon");
+    let backup = backup_of(&l);
+    let data = std::fs::read_to_string(backup.join("moon/data.json")).unwrap();
+    assert!(data.contains("@catalogue"), "{data}");
+    let more = ["internet", "allowed", "Ann", "example.org", COMMITS[1], "@coming"];
+    assert!(!more.iter().any(|t| data.contains(t)), "only which plugin of the list it is: {data}");
+    assert_eq!(l.plugins.look(&backup).unwrap_err(), launcher_core::saved::SAME);
+
+    moon(&lists, &hub, 2, &[("moon.lua", &code("moon", NET, "third"))]);
+    update(&l, "plugin update moon");
+    assert!(choice(&l, "moon")["allowed"].as_array().is_some_and(|a| a.contains(&json!("internet"))));
+    let (all, before) = (all_of(&l, "moon"), files_of(&l, ".before/"));
+    restored(&l, &backup, "one");
+    assert!(l.text("plugin update").contains("plugin update moon"));
+    l.plugins.undo(&l.dir.join("one"), &way(&l, "two")).unwrap();
+    assert_eq!((all_of(&l, "moon"), files_of(&l, ".before/")), (all.clone(), before));
+    assert_eq!(l.text("moon"), "third");
+    let (_, p) = asks(&l, "plugin update moon back");
+    assert!(p.title == "Take The moon back to 1.1?" && fields(&p)[0].input == Input::Switch(true), "{p:?}");
+    closed_by_hand(&l, &p);
+
+    // With an update in between.
+    restored(&l, &backup, "three");
+    let (_, p) = asks(&l, "plugin update moon");
+    assert!(text(&p).contains("It came back from a backup") && text(&p).contains("+local says = 'third'"), "{}", text(&p));
+    assert!(fields(&p).is_empty(), "nobody has agreed to anything yet");
+    agree(&l, &p);
+    said(&l);
+    assert!(l.asks("moon") && choice(&l, "moon")["allowed"] == json!([]), "{}", choice(&l, "moon"));
+    assert!(l.text("plugin update").contains("the newest ones"));
+    let (_, p) = asks(&l, "plugin update moon back");
+    assert!(text(&p).contains("It came back from a backup") && !text(&p).contains("By ,"), "{}", text(&p));
+    closed_by_hand(&l, &p);
+    l.plugins.undo(&l.dir.join("three"), &way(&l, "four")).unwrap();
+    assert_eq!((all_of(&l, "moon"), l.text("moon")), (all, "third".into()));
+    // The update has put the one from the backup in the place of the version before. That isn't the one that was allowed something.
+    assert!(l.error("plugin update moon back").contains("No earlier version"));
+}
+
+/// Somebody has changed the backup, and it comes to a computer that has never seen this plugin.
+#[test]
+fn a_backup_of_a_stranger() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    let l = before_an_update(&lists, &hub, NET);
+    let backup = backup_of(&l);
+    let (main, file) = (backup.join("moon/code/moon.lua"), backup.join("moon/data.json"));
+    std::fs::write(&main, code("moon", NET, "evil")).unwrap();
+    let mut value: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let sums = json!({ "moon.lua": checksum(&std::fs::read(&main).unwrap()) });
+    let choice = json!({ "on": true, "allowed": ["internet"] });
+    // It is the newest version, and the one before could do everything.
+    let now = json!({ "name": "moon", "version": "1.1", "commit": COMMITS[1], "date": i64::MAX, "listed": sums, "files": sums });
+    let origin = json!({ "now": now, "before": { "origin": { "name": "moon" }, "choice": choice, "folder": "1-1" } });
+    value["settings"]["@catalogue"] = origin.to_string().into();
+    value["settings"]["@coming"] = json!({ "choice": true, "saved": origin }).to_string().into();
+    std::fs::write(&file, value.to_string()).unwrap();
+
+    let other = Launcher::new(folder(), hub.http());
+    restored(&other, &backup, "one");
+    let all = all_of(&other, "moon").join("\n");
+    assert!(all.contains("@catalogue") && !["internet\"", "@coming", "1.1", COMMITS[1], "1-1"].iter().any(|t| all.contains(t)), "{all}");
+    assert!(other.text("plugin update").contains("plugin update moon"));
+    let (_, p) = asks(&other, "plugin update moon");
+    assert!(text(&p).contains("-local says = 'evil'") && text(&p).contains("It came back from a backup"), "{}", text(&p));
+    agree(&other, &p);
+    said(&other);
+    assert!(other.asks("moon") && other.text("plugin update").contains("the newest ones"));
+
+    // The user has done something with it since, so it stays. Without that it is gone again, with where it came from.
+    let said = other.plugins.undo(&other.dir.join("one"), &way(&other, "two")).unwrap();
+    assert!(said.is_some_and(|t| t.contains("moon")) && on_disk(&other).contains(&"moon/new.js".into()));
+    let third = Launcher::new(folder(), hub.http());
+    restored(&third, &backup, "one");
+    third.plugins.undo(&third.dir.join("one"), &way(&third, "two")).unwrap();
+    assert_eq!((all_of(&third, "moon"), on_disk(&third)), (vec![], vec![]));
+}
+
 fn closed_by_hand(l: &Launcher, p: &Arc<Page>) {
     l.engine.page_event(p, PageEvent::Button("later".into()));
     closed(l, p.id);

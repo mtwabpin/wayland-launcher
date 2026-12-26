@@ -62,6 +62,8 @@ struct Before {
     origin: Origin,
     /// What the user had allowed it.
     choice: Choice,
+    /// The stamp of its folder. “backup undo” can bring all of this back when a later update has already put another one there.
+    folder: String,
 }
 
 impl Origin {
@@ -77,6 +79,13 @@ impl Origin {
             listed: listed(entry),
             files: files.iter().map(|(p, t)| (p.clone(), list::checksum(t.as_bytes()))).collect(),
         }
+    }
+    /// Who made it and where it came from.
+    fn about(&self) -> String {
+        if self.commit.is_empty() {
+            return RETURNED.into();
+        }
+        format!("By {}, licence {}, from github.com/{} at {:.7}", self.author, self.licence, self.repository, self.commit)
     }
     /// The files that the user has changed, added or deleted.
     fn edited(&self, tree: &Tree) -> Vec<String> {
@@ -111,8 +120,16 @@ fn saved(host: &Host, id: &str) -> Option<Saved> {
 /// What a backup may have of the settings under a name with “@”: which plugin of the list this is, and nothing else. The version before the last
 /// update has a choice of permissions with it, and what a backup claims about the files may come from a stranger.
 pub fn portable(id: &str, name: &str, value: &str) -> Option<String> {
-    let saved: Saved = serde_json::from_str(value).ok().filter(|_| name == ORIGIN)?;
-    let name = saved.now.name;
+    // No more of it is read than this: as tables, a long list of files takes many times the memory of its text.
+    #[derive(Deserialize)]
+    struct Named {
+        name: String,
+    }
+    #[derive(Deserialize)]
+    struct Whose {
+        now: Named,
+    }
+    let name = serde_json::from_str::<Whose>(value).ok().filter(|_| name == ORIGIN)?.now.name;
     let known = crate::kolahal::id(&name)? == id && List::ours().ok()?.find(&name).is_some();
     let now = Origin { name, ..Origin::default() };
     known.then(|| serde_json::to_string(&Saved { now, before: None }).ok()).flatten()
@@ -385,12 +402,8 @@ pub fn knows(name: &str) -> bool {
 pub fn origin(host: &Host, p: &Plugin) -> Vec<Line> {
     let Some(s) = saved(host, &p.id).filter(|_| ours(host, p)) else { return vec![] };
     let o = &s.now;
-    if o.commit.is_empty() {
-        return vec![dim(RETURNED)];
-    }
-    let from = format!("By {}, licence {}, from github.com/{} at {:.7}", o.author, o.licence, o.repository, o.commit);
-    let mut lines = vec![dim(&from)];
-    let edited = disk::read(&p.folder).map(|t| o.edited(&t)).unwrap_or_default();
+    let mut lines = vec![dim(&o.about())];
+    let edited = if o.commit.is_empty() { vec![] } else { disk::read(&p.folder).map(|t| o.edited(&t)).unwrap_or_default() };
     if !edited.is_empty() {
         lines.push(dim(&format!("You changed: {}", edited.join(", "))));
     }
@@ -459,7 +472,8 @@ pub fn update(host: &Arc<Host>, args: &[&str], press: u64, out: &Output) -> Resu
 /// The version before the last update as it lies on the disk, and what it may do.
 fn earlier(host: &Host, p: &Plugin, saved: &Saved) -> Result<(Version, Choice), String> {
     let folder = disk::before(&host.folder, &p.id);
-    let before = saved.before.clone().filter(|_| folder.is_dir()).ok_or_else(|| format!("no earlier version of {} is kept", p.name()))?;
+    let before = saved.before.clone().filter(|b| !b.folder.is_empty() && files::stamp_at(&folder) == b.folder);
+    let before = before.ok_or_else(|| format!("no earlier version of {} is kept", p.name()))?;
     let tree = disk::read(&folder)?;
     if !tree.others.is_empty() {
         let (others, at) = (tree.others.join(", "), launcher_core::paths::short(&folder));
@@ -662,7 +676,7 @@ impl Offer {
         let mut text: Vec<Line> = problem.iter().map(|p| Line::toned(p, Tone::Error)).collect();
         text.extend(self.summary());
         let o = &self.new.origin;
-        text.push(dim(&format!("By {}, licence {}, from github.com/{} at {:.7}", o.author, o.licence, o.repository, o.commit)));
+        text.push(dim(&o.about()));
         // Whoever hasn't agreed to anything yet is asked as for a new plugin, after the update.
         let fields = if self.choice.agreed.is_some() { ask::fields(&self.new.manifest, &self.base) } else { vec![] };
         let mut cards =
@@ -719,7 +733,7 @@ impl Offer {
         disk::tidy(&host.folder);
         let draft = Draft::write(&host.folder, &self.new.files)?;
         let stamp = files::stamp_at(&draft.folder);
-        let before = Before { origin: self.saved.now.clone(), choice: self.choice.clone() };
+        let before = Before { origin: self.saved.now.clone(), choice: self.choice.clone(), folder: self.plugin.stamp.clone() };
         let mut saved = Saved { now: self.new.origin.clone(), before: Some(before) };
         let note = Note { id: id.clone(), from: self.plugin.stamp.clone(), to: stamp.clone() };
         Step { note, choice: agreed.is_some(), saved: saved.clone() }.begin(host, &draft)?;
@@ -792,6 +806,8 @@ mod tests {
         assert!(!["exec", "\"x\"", "\"b\"", "9"].iter().any(|t| left.contains(t)), "{left}");
         assert_eq!(serde_json::from_str::<Saved>(&left).unwrap().now, Origin { name: "weather".into(), ..Origin::default() });
         assert_eq!(says("k-weather", ORIGIN, &left), Some(left.clone()), "the second time it is the same");
+        let only_the_name = r#"{"now":{"name":"weather","files":7},"before":[{}]}"#;
+        assert_eq!(says("k-weather", ORIGIN, only_the_name), Some(left), "nothing else is even read");
         let strange = r#"{"now":{"name":"no-such-plugin"}}"#;
         for (id, name, value) in [
             ("tides", ORIGIN, full),
