@@ -27,6 +27,7 @@ unicode-bidi = { version = "=0.3.18", default-features = false, features = ["har
 unicode-script = "=0.5.9"
 unicode-segmentation = "=1.14.0"
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 # Only for the names of two types in what GPUI asks of its platform.
 futures-channel = "=0.3.34"
 smallvec = "=1.16.7"
