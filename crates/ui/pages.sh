@@ -290,6 +290,7 @@ load() {
   say "which doesn't take it back" bar busy-wheel busy-later
   wtype -k Right; sleep 0.3; shot busy-key; say "but a key does" not bar busy-later busy-key
   start long; page long; sleep 0.5; shot long; wtype n; say "far too much text doesn't hold up the window" until_yes 1 told 'Key("n")'
+  start boxes; page boxes; sleep 0.5; shot boxes; wtype n; say "nor does text that no font here has" until_yes 3 told 'Key("n")'
   start waves; page waves; sleep 0.5; shot waves
   local took; took=$(for i in 1 2 3; do wtype -k Down; answer n; done | sort -n | head -1)
   say "nor do far too many charts: a key takes $took ms" test "$took" -lt 250

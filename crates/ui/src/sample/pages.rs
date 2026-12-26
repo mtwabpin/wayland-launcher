@@ -259,6 +259,12 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
                 ..page(&"long ".repeat(50_000), 1, vec![card("text", "", 0, text), card("code", "", 0, code), card("lines", "", 0, lines)])
             }
         }
+        "boxes" => {
+            // Characters that no font here has: the newest ideographs.
+            let line = |i: u32| (0..100).filter_map(|n| char::from_u32(0x31388 + i * 100 + n)).collect::<String>();
+            let text = Body::Text((0..40).map(|i| Line::plain(&line(i))).collect());
+            Page { keys: vec![("n".into(), "New".into())], ..page("Boxes", 1, vec![card("text", &line(0), 0, text)]) }
+        }
         "waves" => {
             let values: Vec<_> = (0..2000).map(|i| Some((i as f32 * 0.01).sin())).collect();
             let series = |n: usize| Series { name: format!("Wave {n}"), values: values.clone() };

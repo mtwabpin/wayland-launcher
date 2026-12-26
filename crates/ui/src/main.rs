@@ -4,6 +4,7 @@ mod examples;
 mod home;
 mod icons;
 mod keys;
+mod letters;
 mod log;
 mod look;
 mod menu;
@@ -17,7 +18,7 @@ mod status;
 mod wanted;
 mod wayland;
 
-use gpui_kit::{QuitMode, layer_shell::KeyboardInteractivity, prelude::*};
+use gpui_kit::{Application, QuitMode, layer_shell::KeyboardInteractivity, prelude::*};
 use icons::Icons;
 use keys::{Found, Keys};
 use launcher_core::{Engine, Event, NAME};
@@ -170,7 +171,8 @@ fn main() {
     let (icons, news) = Icons::new();
     let events = on_time(reports, engine.clone(), wanted.clone(), keys.clone(), first_text, icons.clone());
     let keyboard = args.keyboard.unwrap_or(if keys.is_some() { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::OnDemand });
-    let app = gpui_kit::application().with_assets(look::Assets).with_quit_mode(QuitMode::Explicit);
+    let (platform, redraw) = letters::platform();
+    let app = Application::with_platform(platform).with_assets(look::Assets).with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         gpui_kit::init(cx);
         look::fonts(cx);
@@ -218,6 +220,12 @@ fn main() {
             while let Ok(()) = news.recv().await {
                 while news.try_recv().is_ok() {} // One new frame for all of them.
                 cx.update(|cx| drawing.update(cx, |_, cx| cx.notify()));
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            while let Ok(()) = redraw.recv().await {
+                cx.update(letters::again);
             }
         })
         .detach();
