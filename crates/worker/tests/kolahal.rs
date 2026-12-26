@@ -7,7 +7,7 @@ use launcher_plugins::{Http, kolahal};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Puts the plugin into the folder, as it comes from Kolahal: only its own file. It has to be allowed.
@@ -362,6 +362,75 @@ fn a_word_that_is_taken() {
     // `gui` opens the pages of plugins like these, so nobody else can have it.
     l.install("shapes", "[[command]]\nname = \"gui\"\n", &[("main.lua", "")]);
     assert!(l.run("plugin").text().contains("“gui” belongs to the launcher"), "{}", l.run("plugin").text());
+}
+
+/// Hears what plugins give to shaders.
+#[derive(Default)]
+struct Listens(Mutex<BTreeMap<String, f32>>);
+impl Provider for Listens {
+    fn id(&self) -> &str {
+        "listens"
+    }
+    fn values(&self, values: &BTreeMap<String, f32>) {
+        *self.0.lock().unwrap() = values.clone();
+    }
+}
+impl Listens {
+    fn now(&self) -> String {
+        self.0.lock().unwrap().iter().map(|(name, v)| format!("{name} {v}")).collect::<Vec<_>>().join(", ")
+    }
+}
+const GIVES: &str = "-- @title Weather\n-- @gives rain, snow\nif args[1] then shader.give('snow', nil) return end\n\
+    shader.give('rain', 0.6) shader.give('snow', 0.25) log('given')";
+
+/// Shaders made for Kolahal follow “weather.rain”, so that is its name here too, although that plugin is “k-weather” beside our own.
+#[test]
+fn numbers_for_shaders() {
+    let heard = Arc::new(Listens::default());
+    let l = Launcher::among(vec![heard.clone()], folder(), Http::default());
+    install_as(&l, "k-weather", "weather.lua", GIVES);
+    install(&l, "k-tides.lua", "-- @title Tides\n-- @gives high\nshader.give('high', 1) log('given')");
+    for plugin in ["k-weather", "k-tides"] {
+        l.text(&format!("plugin allow {plugin}"));
+        assert_eq!(l.text(plugin), "given");
+    }
+    // The other one has this name in Kolahal as well.
+    assert_eq!(heard.now(), "k-tides.high 1, weather.rain 0.6, weather.snow 0.25");
+    l.text("k-weather dry");
+    assert_eq!(heard.now(), "k-tides.high 1, weather.rain 0.6");
+    l.text("plugin disable k-weather");
+    assert_eq!(heard.now(), "k-tides.high 1");
+}
+
+/// Our own “weather” gives “rain” as well. Its number is its own, whoever comes first and whoever goes first.
+#[test]
+fn a_number_belongs_to_one_plugin() {
+    let both = "k-weather.rain 0.6, weather.rain 0.9, weather.snow 0.25";
+    for (order, off) in
+        [(["weather", "k-weather"], "weather"), (["k-weather", "weather"], "k-weather"), (["k-weather", "weather"], "weather")]
+    {
+        let heard = Arc::new(Listens::default());
+        let l = Launcher::among_all(None, vec![heard.clone()], folder(), Http::default());
+        install_as(&l, "k-weather", "weather.lua", GIVES);
+        let sky = "command('sky', function(args) if args[1] then give('rain', tonumber(args[1])) else give('rain') end return 'given' end)";
+        l.install("weather", "[[command]]\nname = \"sky\"\n", &[("main.lua", sky)]);
+        for plugin in order {
+            l.text(&format!("plugin allow {plugin}"));
+            assert_eq!(l.text(if plugin == "weather" { "sky 0.9" } else { plugin }), "given");
+        }
+        assert_eq!(heard.now(), both, "{order:?}");
+        // Neither moves the other one.
+        l.text("k-weather");
+        assert_eq!(heard.now(), both, "{order:?}");
+        l.text("sky 0.3");
+        assert_eq!(heard.now(), both.replace("0.9", "0.3"), "{order:?}");
+        l.text("sky"); // Without a value it is taken back, and the name is free.
+        assert_eq!(heard.now(), "weather.rain 0.6, weather.snow 0.25", "{order:?}");
+        l.text("sky 0.9");
+        l.text(&format!("plugin disable {off}"));
+        let left = if off == "weather" { "weather.rain 0.6, weather.snow 0.25" } else { "weather.rain 0.9" };
+        assert_eq!(heard.now(), left, "{order:?}, {off} is off");
+    }
 }
 
 /// In milliseconds, as in Kolahal. A run that only waits ends as one whose server says nothing: after 25 seconds.

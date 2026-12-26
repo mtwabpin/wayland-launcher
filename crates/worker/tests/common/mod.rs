@@ -68,19 +68,12 @@ impl Launcher {
     }
     /// With the official plugins, and with other parts of the launcher after them.
     pub fn among(more: Vec<Arc<dyn Provider>>, dir: PathBuf, http: Http) -> Launcher {
+        Launcher::among_all(Some(shipped()), more, dir, http)
+    }
+    pub fn among_all(shipped: Option<PathBuf>, more: Vec<Arc<dyn Provider>>, dir: PathBuf, http: Http) -> Launcher {
         let home = dir.join("home");
         let user = User::new(|name| (name == "HOME").then(|| home.clone().into()), dir.join("etc"));
-        Launcher::start(
-            user,
-            Some(shipped()),
-            dir,
-            http,
-            worker(),
-            Duration::from_secs(5),
-            Arc::default(),
-            Arc::new(InMemory::default()),
-            more,
-        )
+        Launcher::start(user, shipped, dir, http, worker(), Duration::from_secs(5), Arc::default(), Arc::new(InMemory::default()), more)
     }
     /// End it and start a new one with the same files and log. The plugins in the folder “shipped” come with it.
     pub fn again(self, between: impl FnOnce(&Path)) -> Launcher {

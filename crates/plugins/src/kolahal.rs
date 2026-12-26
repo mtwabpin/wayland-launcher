@@ -139,6 +139,10 @@ fn permission(uses: &str) -> Option<&'static str> {
 pub fn id(name: &str) -> Option<String> {
     [name.to_string(), format!("{EXTRA}{name}")].into_iter().find(|n| is_word(n) && !TAKEN.contains(&n.as_str()))
 }
+/// Back again: the name in Kolahal of the plugin that has this id here.
+pub fn name_there(id: &str) -> &str {
+    id.strip_prefix(EXTRA).filter(|name| self::id(name).as_deref() == Some(id)).unwrap_or(id)
+}
 const EXTRA: &str = "k-";
 /// The plugins that come with the launcher and their commands, `gui`, and what Kolahal's collection calls like a command of the launcher: see
 /// `assembly/tests/names.rs`.

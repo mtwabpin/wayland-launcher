@@ -11,7 +11,7 @@ use launcher_core::entry::clean;
 use launcher_core::{Due, DueKind, Engine, Line, Source, Tone};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,12 +26,45 @@ const DAY: i64 = 86_400_000;
 
 /// What each plugin shows now, so that it can be taken away with the plugin.
 #[derive(Default)]
-pub struct Shown(Mutex<BTreeMap<String, Things>>);
+pub struct Shown(Mutex<Everything>);
+
+#[derive(Default)]
+struct Everything {
+    /// By id.
+    plugins: BTreeMap<String, Things>,
+    /// What the engine knows of their numbers, by the names for shaders.
+    given: BTreeMap<String, f32>,
+}
 
 #[derive(Default)]
 struct Things {
     line: bool,
-    numbers: BTreeSet<String>,
+    numbers: BTreeMap<String, f32>,
+    /// The name in Kolahal, for one that has to have another one here.
+    there: Option<String>,
+}
+
+impl Everything {
+    /// All numbers under the names that shaders follow. One made for Kolahal follows “weather.rain”, also where that plugin has to be “k-weather”. But no
+    /// plugin changes a number of another one: while the plugin that really is “weather” gives its own, that of “k-weather” is “k-weather.rain”.
+    fn numbers(&self) -> BTreeMap<String, f32> {
+        let mut all = BTreeMap::new();
+        for (id, things) in &self.plugins {
+            for (name, value) in &things.numbers {
+                let free = |there: &&str| self.plugins.get(*there).is_none_or(|owner| !owner.numbers.contains_key(name));
+                let plugin = things.there.as_deref().filter(free).unwrap_or(id);
+                all.insert(format!("{plugin}.{name}"), *value);
+            }
+        }
+        all
+    }
+    /// After any change. One of them can move the number of another plugin.
+    fn tell(&mut self, engine: &Engine) {
+        let now = self.numbers();
+        self.given.keys().filter(|name| !now.contains_key(*name)).for_each(|name| engine.give(name, None));
+        now.iter().filter(|(name, value)| self.given.get(*name) != Some(value)).for_each(|(name, value)| engine.give(name, Some(*value)));
+        self.given = now;
+    }
 }
 
 impl Host {
@@ -44,18 +77,18 @@ impl Host {
         }
         plugin.ready()?;
         let engine = self.engine().upgrade().ok_or("the launcher is ending")?;
-        change(&engine, all.entry(plugin.id.clone()).or_default())
+        change(&engine, all.plugins.entry(plugin.id.clone()).or_default())?;
+        all.tell(&engine);
+        Ok(())
     }
     /// The plugin is gone, switched off or paused.
     pub fn take_back(&self, id: &str) {
         let mut all = launcher_core::lock(&self.shown.0);
-        let (Some(things), Some(engine)) = (all.remove(id), self.engine().upgrade()) else { return };
+        let (Some(things), Some(engine)) = (all.plugins.remove(id), self.engine().upgrade()) else { return };
         if things.line {
             engine.status(ID, id, None);
         }
-        for name in things.numbers {
-            engine.give(&format!("{id}.{name}"), None);
-        }
+        all.tell(&engine);
     }
 }
 
@@ -111,15 +144,18 @@ fn give(run: &mut Run, a: &Args) -> Result<Value, String> {
         None => None,
         Some(_) => Some(a.number(1, "value")? as f32).filter(|v| v.is_finite()),
     };
-    run.host.show(&run.plugin, |engine, things| {
+    let id = &run.plugin.id;
+    let of_kolahal = run.plugin.manifest.as_ref().is_some_and(|m| m.kolahal.is_some());
+    let there = Some(crate::kolahal::name_there(id)).filter(|there| of_kolahal && there != id).map(String::from);
+    run.host.show(&run.plugin, |_, things| {
+        things.there = there;
         match value {
-            Some(_) if things.numbers.len() >= NUMBERS && !things.numbers.contains(&name) => {
+            Some(_) if things.numbers.len() >= NUMBERS && !things.numbers.contains_key(&name) => {
                 return Err(format!("give: a plugin can have {NUMBERS} numbers at most"));
             }
-            Some(_) => drop(things.numbers.insert(name.clone())),
-            None => drop(things.numbers.remove(&name)),
-        }
-        engine.give(&format!("{}.{name}", run.plugin.id), value);
+            Some(value) => things.numbers.insert(name, value),
+            None => things.numbers.remove(&name),
+        };
         Ok(())
     })?;
     Ok(Value::Null)
