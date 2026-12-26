@@ -233,6 +233,13 @@ impl State {
         }
     }
 
+    /// The button that leads back, if there is one on this page. Nothing but Escape itself leads away from the launcher's own question.
+    pub fn back(&self) -> Option<String> {
+        let id = self.page.back.as_ref().filter(|_| self.page.by != PERMISSIONS)?;
+        let inside = (0..self.page.cards.len()).flat_map(|c| self.card_buttons(c));
+        self.page.buttons.iter().chain(inside).any(|b| b.id == *id).then(|| id.clone())
+    }
+
     // ---------- changes from the plugin ----------
 
     /// A new version of the page. What the user typed, chose and focused stays. `answer`: to what the user did last, and nothing was done since.
@@ -1573,5 +1580,17 @@ mod tests {
         assert_eq!(s.replace(ask("Something else"), false), Came::Next, "whatever the reason is that it comes");
         s.choose(&ALL);
         assert_eq!((s.focus, s.guarded()), (None, true));
+    }
+
+    #[test]
+    fn the_way_back() {
+        let mut p = page(vec![card("b", 0, Body::Buttons(vec![button("inside")]))]);
+        p.buttons = vec![button("home")];
+        for (back, there) in [("home", true), ("inside", true), ("gone", false), ("", false)] {
+            p.back = Some(back.into());
+            assert_eq!(open(p.clone()).back().is_some(), there, "{back}");
+        }
+        (p.back, p.by) = (Some("home".into()), PERMISSIONS.into());
+        assert_eq!(open(p).back(), None, "Escape is a no to the launcher's own question, and nothing else");
     }
 }

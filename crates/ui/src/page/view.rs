@@ -72,7 +72,7 @@ impl Panel {
         });
         let foot = match open.asleep {
             true => hints(&[("Tab", "use this page"), ("Esc", "close it")], &look),
-            false => foot(open, &look),
+            false => foot(open, !self.page_left_once, &look),
         };
         // Over everything: the click that takes the page does nothing else, whatever lies there.
         let take = div().id("take").absolute().inset_0().block_mouse_except_scroll().cursor_pointer();
@@ -463,14 +463,15 @@ fn line(state: &State, key: &str, what: &str, look: &Look) -> Div {
     line.text_size(px(14.)).child(title).child(by).child(key).child(what)
 }
 
-fn foot(open: &Open, look: &Look) -> Div {
+/// `first`: Escape hasn't been pressed just now.
+fn foot(open: &Open, first: bool, look: &Look) -> Div {
     let state = &open.state;
     let page = &state.page;
     // While something is typed, a letter is a letter.
     let typing = state.focus.is_some_and(|s| state.typing(s).is_some());
     let named: Vec<(String, &str)> =
         page.keys.iter().filter(|k| !typing || k.0.starts_with("ctrl-")).map(|(k, t)| (key_name(k), t.as_str())).collect();
-    let mut all = vec![("Esc", "back to the prompt")];
+    let mut all = vec![("Esc", if first && state.back().is_some() { "back" } else { "back to the prompt" })];
     all.extend(state.hint());
     all.extend(named.iter().map(|(k, t)| (k.as_str(), *t)));
     let all_keys = state.takes_all();

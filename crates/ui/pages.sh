@@ -6,7 +6,7 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
-parts=(question late todo held form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters search tabs sight next buttons)
+parts=(question late todo held form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters search tabs sight next buttons back)
 limit=70 # Seconds for one part.
 
 question() {
@@ -192,6 +192,21 @@ buttons() {
   wtype -M shift -k Tab -m shift; sleep 0.2; for i in $(seq 38); do wtype -k Right; done; sleep 0.3; shot buttons-below
   wtype -k Return; sleep 0.2; say "far too many below the page scroll by themselves" told 'Button("Button39")'
   say "and leave the page where it is" bar buttons buttons-below
+}
+back() {
+  # Escape goes one step back, and the second one in a row always to the prompt.
+  start back; page shelf; shot back; wtype -k Down -k Down -k Right; sleep 0.2; shot back-focus; wtype -k Return; sleep 0.6; shot back-form
+  say "a button of a row opens a form" told 'button: Some("rename")'
+  wtype -k Escape; sleep 0.6; shot back-again; say "Esc presses the button that leads back" told 'Button("cancel")'; say "and closes nothing" not told Closed
+  wtype -k Return; sleep 0.6; say "the focus is where it was" times 2 'row: "Tools", button: Some("rename")'
+  wtype -M ctrl -k a -m ctrl; wtype Hammers; wtype -k Return; sleep 0.6; shot back-renamed; wtype -k Return; sleep 0.3
+  say "after a new name it is on the row with that name" told 'Row { card: "rows", row: "Hammers", button: None }'
+  wtype -k Escape; sleep 0.6; wtype -k Escape; sleep 0.4; say "from the first page Esc leads to the prompt" told 'Button("home")' Closed
+  start back-stuck; page stuck; wtype -k Escape; sleep 0.4; shot back-stuck; say "a plugin that doesn't answer" not told Closed
+  wtype -k Escape; sleep 0.4; say "can't hold the user" told Closed; shot back-prompt; say "who is back at the prompt" mapped
+  start back-loop; page loop; wtype -k Escape; sleep 0.5; wtype -k Escape; sleep 0.4; say "nor one that always shows one more page" told Closed
+  start back-arrow; page stuck; click 473 191; sleep 0.4; say "the arrow at the top does the same" told 'Button("home")'; say "at first" not told Closed
+  click 473 191; sleep 0.4; say "and leads to the prompt then" told Closed
 }
 search() {
   local l

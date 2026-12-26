@@ -276,6 +276,7 @@ impl Panel {
 
     /// The window hides. The text fields belong to it, and a password isn't for whoever shows the next one.
     pub fn page_hidden(&mut self) {
+        self.page_left_once = false;
         for open in [&mut self.page, &mut self.behind].into_iter().flatten() {
             open.unseen = true;
             open.state.forget_secrets();
@@ -401,6 +402,7 @@ impl Panel {
         let Some(open) = &mut self.page else { return false };
         open.touched = true;
         if open.state.takes_all() && named(key).as_deref() != Some("escape") {
+            self.page_left_once = false;
             // None of them does anything else, also those without a name.
             named(key).into_iter().for_each(|name| self.page_tell(PageEvent::Key(name)));
             return true;
@@ -413,6 +415,7 @@ impl Panel {
         let early = open.unseen && matches!(key.key.as_str(), "enter" | "space");
         let side = |s| sides.get(&s).copied().filter(|side| !early || *side != Side::Here).unwrap_or(Side::Below);
         let did = open.state.key(m.control, m.shift, &key.key, &side);
+        self.page_left_once &= did == Did::Close;
         // The key that opens the launcher may still be held. We have no shortcuts with it, so a letter is a letter.
         if did == Did::Pass
             && m.platform
@@ -428,6 +431,7 @@ impl Panel {
 
     /// Something on the page was clicked.
     fn page_click(&mut self, stop: Stop, act: impl FnOnce(&mut State) -> Did, window: &mut Window, cx: &mut Context<Self>) {
+        self.page_left_once = false;
         if let Some(open) = self.page.as_mut().filter(|o| !o.state.guarded()) {
             (open.state.focus, open.state.fresh, open.touched) = (Some(stop), false, true);
             let did = act(&mut open.state);
@@ -441,7 +445,7 @@ impl Panel {
             Did::Nothing => {}
             Did::Send(event) => self.page_tell(event),
             Did::Close => {
-                self.page_close(true, Some(window), cx);
+                self.page_leave(window, cx);
                 return true;
             }
             Did::Scroll(by) => {
@@ -459,6 +463,19 @@ impl Panel {
         self.page_sync(window, cx);
         self.page_reveal();
         true
+    }
+
+    /// Escape, or the arrow at the top: to where the user came from, if the page has a button for that. The second time in a row it leads to the prompt,
+    /// whatever has come of the first, so that no plugin can hold the user.
+    fn page_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let back = self.page.as_ref().and_then(|o| o.state.back()).filter(|_| !self.page_left_once);
+        let Some(button) = back else {
+            self.engine.typed(); // A page that is still on its way comes too late.
+            return self.page_close(true, Some(window), cx);
+        };
+        self.page_left_once = true;
+        self.page_tell(PageEvent::Button(button));
+        cx.notify();
     }
 
     /// The plugin gets what was typed before it gets anything else.
@@ -487,6 +504,7 @@ impl Panel {
     /// Back to the prompt, or to the page that has been waiting.
     pub fn page_close(&mut self, tell: bool, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let awake = self.awake();
+        self.page_left_once = false;
         self.page_end(tell, cx);
         self.page = self.behind.take();
         self.page_pictures(cx);
@@ -549,6 +567,7 @@ impl Panel {
         let Some(stop) = open.state.find(name) else { return };
         if open.state.text(stop) != text {
             // Somebody types, perhaps into a field that has been scrolled away.
+            self.page_left_once = false;
             (open.reveal, open.touched) = (true, true);
         }
         if open.state.typed(stop, text) {
