@@ -5,7 +5,7 @@
 # of what is typed earlier only the first letters may be missing, which the program below then has.
 # GAPS="0 10 20 40": only counts, in ROUNDS rounds for each number, how often a letter so many milliseconds after a real launcher key (Super+D)
 # goes to the program below. That is the time the compositor needs to start the command.
-# ONLY=replaced, held, texts, unseen or between: just this part.
+# ONLY=replaced, held, texts, unseen, between or presses: just this part.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
@@ -81,6 +81,7 @@ inside() {
   texts
   unseen
   between
+  presses
 
   if ! made_for_tests hang; then
     echo "  skipped  a launcher that hangs: only a development build can be told to"
@@ -232,6 +233,101 @@ between() {
   say "and nothing goes to the program below" untouched
   "$bin/launcher" quit; until_yes 10 ended $pid || true
 }
+# A key that is held down presses once, however a layout makes the sign and whatever else happens meanwhile: rather one press too few than one too many. The
+# keys come from samples/keyboard.py, which has real layouts, and the pages are the made-up ones of sample/pages.rs.
+presses() {
+  local remove='Row { card: "tasks", row: "call", button: Some("remove") }' said=$out/presses pid= allow='page Submit' change='page Change' again got before
+  mkdir -p "$out/files"; export XCOMPOSEFILE=$out/compose LC_CTYPE=en_US.UTF-8
+  printf 'include "%%L"\n<Multi_key> <a> <space> : "two signs"\n' > "$XCOMPOSEFILE"
+  type() { python3 -I "$root/crates/ui/samples/keyboard.py" "$@"; }
+  heard() { grep -cF -- "$1" "$said" || true; }
+  sample() {
+    [[ -z $pid ]] || { kill "$pid"; wait "$pid" || true; } 2>/dev/null
+    "$bin/launcher-ui" --seconds 90 --show --sample "$out/files" "$@" > "$said" 2>&1 & pid=$!
+    until_yes 15 there launcher; sleep 0.5
+  }
+  page() { wtype "page $1"; sleep 0.2; wtype -k Return; sleep 0.7; }
+  toggle() { touch "$out/files/toggle"; until_yes 5 "$@"; }
+  repeat() { local i; for ((i = 0; i < $1; i++)); do echo "${@:2}"; done; }
+  # gives NUMBER TEXT WHAT LAYOUT KEYS...: how often the page hears WHAT when these keys are typed.
+  gives() {
+    before=$(heard "$3"); type "${@:4}"; sleep 0.3; got=$(($(heard "$3") - before))
+    say "$2: $got of $1" test "$got" = "$1"
+  }
+
+  sample; page todo; wtype -k Down -k Down -k Right; sleep 0.2
+  gives 20 "twenty quick spaces" "$remove" us $(repeat 20 SPCE)
+  gives 20 "twenty quick Enters" "$remove" us $(repeat 20 RTRN)
+  gives 1 "a space held down" "$remove" us +SPCE 1000 -SPCE
+  gives 1 "Enter held down" "$remove" us +RTRN 1000 -RTRN
+  gives 1 "the Enter of the number pad held down" "$remove" us +KPEN 1000 -KPEN
+  gives 2 "both Enter keys, and the first goes up first" "$remove" us +RTRN 300 +KPEN 100 -RTRN 1000 -KPEN
+  gives 2 "Enter while a space is held" "$remove" us +SPCE 900 +RTRN 900 -RTRN 300 -SPCE
+  gives 1 "a space held while Shift goes down and up" "$remove" us +SPCE 700 +LFSH 700 -LFSH 700 -SPCE
+  gives 1 "a space held while the layout changes" "$remove" us +SPCE 700 =de:neo 900 -SPCE
+  type us +SPCE 2000 -SPCE & again=$!; sleep 0.8
+  gives 3 "three spaces of one keyboard while another holds one" "$remove" de SPCE SPCE SPCE; wait $again
+  gives 1 "and then one that is held" "$remove" de +SPCE 1000 -SPCE
+
+  local layout key
+  for layout in us:intl/AC11 de/AE12 de:neo/AE12; do
+    key=${layout#*/} layout=${layout%/*}
+    gives 0 "$layout: three signs made of a dead key and a space" "$remove" $layout $(repeat 3 "$key" SPCE)
+    gives 1 "$layout: then a space held down" "$remove" $layout +SPCE 1000 -SPCE
+    gives 1 "$layout: a dead key, and Enter held down" "$remove" $layout "$key" +RTRN 1000 -RTRN
+    gives 0 "$layout: a dead key and a space that is held" "$remove" $layout "$key" +SPCE 1000 -SPCE
+  done
+  gives 0 "Compose: a sign that ends with a space" "$remove" us::compose:ralt $(repeat 3 RALT AE11 SPCE)
+  gives 0 "Compose: one of your own, held" "$remove" us::compose:ralt RALT AC01 +SPCE 1000 -SPCE
+  gives 1 "Compose: then a space held down" "$remove" us::compose:ralt +SPCE 1000 -SPCE
+  gives 3 "Neo: three times the Enter on P" "$remove" de:neo $(repeat 3 +LVL5 AB04 -LVL5)
+  gives 1 "Neo: that Enter held down" "$remove" de:neo +LVL5 +AB04 1000 -AB04 -LVL5
+  gives 1 "Neo: held, and Mod4 goes up first" "$remove" de:neo +LVL5 +AB04 700 -LVL5 900 -AB04
+  gives 0 "Neo: the zero on the space bar" "$remove" de:neo +LVL5 SPCE SPCE +SPCE 1000 -SPCE -LVL5
+  gives 1 "a key of the page held down" 'Key("n")' us +AB06 1000 -AB06
+  gives 3 "and pressed three times" 'Key("n")' us AB06 AB06 AB06
+
+  # The window goes and comes while the key is down.
+  before=$(heard "$remove"); type us +SPCE 3000 -SPCE & again=$!; sleep 0.4; toggle gone; sleep 0.3; toggle there launcher; wait $again; sleep 0.3
+  got=$(($(heard "$remove") - before)); say "a space held while the window goes and comes: $got of 1" test $got = 1
+  gives 1 "and a new one" "$remove" us SPCE
+
+  # In the prompt, and in fields.
+  wtype -k Escape; sleep 0.3; wtype '$ a'; type us +SPCE 1000 -SPCE; wtype b; sleep 0.2; type us +RTRN 1000 -RTRN; sleep 0.3
+  say "a space held down in the prompt goes on" grep -qE '^ran \$ a {5,}b$' "$said"
+  say "and Enter held down runs the line once" test "$(grep -c '^ran \$ a' "$said")" = 1
+  page form; wtype -k Tab; sleep 0.2; type us RTRN +RTRN 1000 -RTRN; sleep 0.6
+  lines() { grep 'field: "note"' "$said" | tail -1 | grep -oF '\n' | wc -l; }
+  say "in a field with more lines two Enters are two lines, also when one is held: $(($(lines) - 1))" test "$(lines)" = 3
+  wtype -k Escape; sleep 0.3
+  for got in one two three four; do wtype "\$ $got"; sleep 0.2; wtype -k Return; sleep 0.3; done
+  wtype -k Down; sleep 0.2; type us +DELE 1000 -DELE; sleep 0.3; wtype -k Return; sleep 0.3; wtype -k Return; sleep 0.3
+  say "Delete held down in the log removes one entry" test "$(grep -c '^ran \$ three' "$said")" = 2
+
+  sample; page game
+  gives 1 "a game: space held down" 'Key("space")' us +SPCE 1000 -SPCE
+  gives 1 "and its other key" 'Key("r")' us +AD04 1000 -AD04
+  sample; page screen; before=$(heard 'Key("a")'); type us +AC01 1000 -AC01; got=$(($(heard 'Key("a")') - before))
+  say "but a page that gets every key gets it as often as it comes: $got" test $got -gt 5
+
+  # Nothing that is held agrees to a question, wherever the focus goes.
+  sample; wtype 'page permissions'; sleep 0.2; type de:neo +LVL5 +AB04 2500 -AB04 -LVL5; sleep 0.2; say "the Enter that brought a question doesn't agree" test "$(heard "$allow")" = 0
+  type us +SPCE 2500 -SPCE & again=$!; sleep 0.8; click 483 313; wait $again; sleep 0.2
+  say "a click on a switch while a space is held: only the click counts" test "$(heard "$change")" = 1
+  gives 1 "a real one still does it" "$change" us SPCE
+  type us +RTRN 2500 -RTRN & again=$!; sleep 0.8; click 483 313; wait $again; sleep 0.2; say "and Enter held down doesn't agree" test "$(heard "$allow")" = 0
+
+  # What comes before the window is on the screen: letters are for the page, but nobody can have seen what an Enter or a space would press.
+  if made_for_tests slow; then
+    sample --slow 1200; page todo; wtype -k Down -k Down -k Right; sleep 0.2; toggle gone; sleep 0.3; before=$(heard "$remove") got=$(heard 'Key("n")')
+    touch "$out/files/toggle"; sleep 0.5; type us SPCE RTRN AB06 SPCE RTRN AB06; until_yes 8 there launcher; sleep 3
+    say "Enter and space from before the window is there press nothing" test "$(heard "$remove")" = "$before"
+    say "but its own keys arrive: $(($(heard 'Key("n")') - got)) of 2" test "$(heard 'Key("n")')" = $((got + 2))
+    gives 1 "and the next space presses" "$remove" us SPCE
+  else echo "  skipped  keys from before the window is there: only a development build can be slow on purpose"; fi
+  kill "$pid"; wait "$pid" 2>/dev/null || true; unset XCOMPOSEFILE LC_CTYPE
+}
+click() { wlrctl pointer move -9999 -9999; wlrctl pointer move $(($1 * 4 / 5)) $(($2 * 4 / 5)); wlrctl pointer click left; } # a pixel of a screenshot
 # Does it know this option? A package doesn't, nor does a version from before the option. It ends at once then, the next command starts one without it,
 # and everything would seem to work.
 made_for_tests() { ("$bin/launcher-ui" "--$1" 2>&1 || true) | grep -q 'needs a value'; }

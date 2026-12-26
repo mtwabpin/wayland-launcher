@@ -1,11 +1,18 @@
 //! Settings in a shader's comments: `// @fps 20`, `// @param birds 0..7 = 5 Birds`, `// @param fit fill|edges|whole = edges Photo`.
+use crate::START;
+use crate::follow::Follow;
 use crate::tokens::is_name;
 use launcher_core::entry::clean;
+use std::ops::RangeInclusive;
 
 /// More settings than anybody would look through.
 const MOST: usize = 100;
 /// Mistakes that are said. Nobody reads more at once, and a file can have one in each line.
 const PROBLEMS: usize = 20;
+
+/// How long something can take that plays only once, in seconds.
+const ONCE: RangeInclusive<f64> = 0.5..=60.0;
+const MIDDLE: f64 = 0.45;
 
 /// Why a shader with `needs_page` shows nothing.
 pub const NO_PAGE: &str = "It changes the text on the page behind it, and behind a wallpaper there is nothing.";
@@ -21,8 +28,8 @@ pub struct Param {
     pub label: String,
     /// Names for the values 0, 1, 2 and so on. Empty for a slider.
     pub choices: Vec<String>,
-    /// `@follow battery` or `@follow weather.rain * 0.1`: the live value it tracks until the user picks one, and a factor for it.
-    pub follow: Option<(String, f32)>,
+    /// `@follow battery` or `@follow weather.rain * 0.1`: the live value it tracks until the user picks a number.
+    pub follow: Option<Follow>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -36,6 +43,8 @@ pub struct Header {
     pub animated: bool,
     /// The moment that makes the best single picture, in seconds.
     pub still: Option<f64>,
+    /// It plays one time, for so many seconds, and then stands still. `progress` goes from 0 to 1 in that time.
+    pub once: Option<f64>,
     /// It takes a photo: the label for the choice.
     pub photo: Option<String>,
     /// Without the photo there is nothing to see.
@@ -51,6 +60,21 @@ impl Header {
     /// Whether there is a picture without anything else.
     pub fn draws_alone(&self) -> bool {
         !self.needs_photo && !self.needs_page
+    }
+
+    /// Where its clock starts, in seconds.
+    pub fn start(&self) -> f64 {
+        if self.once.is_some() { 0.0 } else { START }
+    }
+
+    /// The moment for a single picture. One that plays only once mostly begins and ends with nothing, so then it is the middle.
+    pub fn moment(&self) -> f64 {
+        self.still.unwrap_or(self.once.map_or(START, |all| MIDDLE * all))
+    }
+
+    /// How much of it is over at this time, from 0 to 1.
+    pub fn progress(&self, time: f64) -> f64 {
+        self.once.map_or(MIDDLE, |all| (time / all).clamp(0.0, 1.0))
     }
 
     pub fn parse(source: &str) -> Header {
@@ -78,6 +102,10 @@ impl Header {
                 "fps" => match value.parse::<f64>() {
                     Ok(f) if f > 0.0 && f <= 1000.0 => h.fps = Some(f),
                     _ => problem(format!("@fps needs a number above 0, not “{value}”")),
+                },
+                "once" => match value.parse::<f64>() {
+                    Ok(f) if ONCE.contains(&f) => h.once = Some(f),
+                    _ => problem(format!("@once needs a time from {} to {} seconds, not “{value}”", ONCE.start(), ONCE.end())),
                 },
                 "still" => match value.parse::<f64>() {
                     Ok(f) if (0.0..1e6).contains(&f) => h.still = Some(f),
@@ -122,7 +150,7 @@ fn param(s: &str) -> Option<Param> {
     let (range, rest) = (range.trim(), rest.trim());
     let (default, about) = rest.split_once(' ').unwrap_or((rest, ""));
     let (about, follow) = match about.split_once("@follow") {
-        Some((about, f)) => (about, Some(follow(f)?)),
+        Some((about, f)) => (about, Some(Follow::read(f)?)),
         None => (about, None),
     };
     let choices: Vec<String> = if range.contains('|') { range.split('|').map(|c| clean(c.trim())).collect() } else { vec![] };
@@ -136,13 +164,6 @@ fn param(s: &str) -> Option<Param> {
     let p = Param { id: id.into(), min, max, default, integer, label: label(about, id), choices, follow };
     let named = is_name(id) && !id.starts_with("gl_") && !id.starts_with('_') && !p.choices.iter().any(String::is_empty);
     (named && p.min.is_finite() && p.max.is_finite() && p.min <= p.max && (p.min..=p.max).contains(&p.default)).then_some(p)
-}
-
-fn follow(s: &str) -> Option<(String, f32)> {
-    let (name, factor) = s.split_once('*').unwrap_or((s, "1"));
-    let name = name.trim();
-    (!name.is_empty() && !name.contains(char::is_whitespace) && clean(name) == name)
-        .then_some((name.into(), factor.trim().parse().ok().filter(|f: &f32| f.is_finite())?))
 }
 
 #[cfg(test)]
@@ -169,8 +190,21 @@ mod tests {
         assert_eq!((fit.default, fit.max, fit.label.as_str()), (1.0, 2.0, "Photo"));
         assert_eq!((fit.read("Whole"), fit.read("0")), (Ok(2.0), Ok(0.0)));
         assert_eq!(fit.read("3").unwrap_err(), "“fit” is one of fill, edges, whole, not “3”");
-        assert_eq!(wet.follow, Some(("weather.rain".into(), 0.1)));
+        assert_eq!(wet.follow, Follow::read("weather.rain * 0.1"));
         assert!(wet.read("nan").is_err() && wet.read("7").is_err());
+    }
+
+    #[test]
+    fn one_that_plays_once() {
+        let h = Header::parse("// @once 4");
+        assert_eq!((h.start(), h.moment(), [-1.0, 1.0, 4.0, 9.0].map(|t| h.progress(t))), (0.0, 1.8, [0.0, 0.25, 1.0, 1.0]));
+        assert_eq!(Header::parse("// @once 4\n// @still 3").moment(), 3.0);
+        for wrong in ["", "soon", "0", "-1", "1e9", "nan"] {
+            let h = Header::parse(&format!("// @once {wrong}"));
+            assert_eq!((h.once, h.problems.len(), h.start()), (None, 1, START), "{wrong}");
+        }
+        let other = Header::default();
+        assert_eq!((other.moment(), other.progress(0.0)), (START, MIDDLE));
     }
 
     #[test]

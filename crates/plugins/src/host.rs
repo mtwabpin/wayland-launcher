@@ -73,7 +73,8 @@ const PARTS: &str = "launcher permission keyring key password secret setting pre
     upgrade security backup restore agenda calendar cal reminder remind alarm clock timer stopwatch date time calc calculator convert app window \
     workspace focus close file find open info folder clipboard codes code alias config help history log clear undo theme font shader wallpaper \
     lock logout suspend poweroff reboot shutdown battery bluetooth wifi vpn network brightness volume sound output input mic mute play playing \
-    pause skip previous profile assistant ask screentime dictate speak say speech echo web maps wiki yt screen user account session admin root umbriel noctalia";
+    pause skip previous profile assistant ask screentime dictate speak say speech echo web maps wiki yt screen user account session admin root umbriel noctalia \
+    storage disk data installs fetch";
 
 impl Plugin {
     pub fn name(&self) -> &str {

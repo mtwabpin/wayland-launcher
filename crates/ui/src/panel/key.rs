@@ -4,7 +4,6 @@ use super::{Came, Panel, careful};
 use crate::examples::{self, Did};
 use crate::log::items;
 use crate::wanted::is_there;
-use crate::wayland::Once;
 use gpui_kit::{prelude::*, *};
 use launcher_core::find::is_search;
 use launcher_core::{Action, Activation, Item, Kind, Source, State};
@@ -42,18 +41,74 @@ fn answered_enough(key: &str, control: bool, prompt: Prompt) -> bool {
     }
 }
 
+/// A key that is held down comes again and again. GPUI knows that, but tells it only to the listeners of the window (`Panel::told`), which come after the
+/// place where a key can still be kept from the prompt (`Panel::key`). So a key that presses something is taken there, and does it here.
+#[derive(Default)]
+pub(super) struct Asked {
+    /// Taken by `key` just now.
+    key: Option<Keystroke>,
+    /// The one that comes now has been looked at: it is for the text field with the focus.
+    pass: bool,
+}
+
 impl Panel {
-    /// True when the key was ours.
+    /// Every key, before the prompt gets it. True when it isn't for the prompt.
     pub(super) fn key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.asked.key = None;
+        if self.asked.pass || self.window.as_ref().is_none_or(|w| w.handle != window.window_handle()) {
+            return false;
+        }
+        // One that goes on to the next window too: there it counts as pressed.
+        if self.presses(key) || self.is_before(window) {
+            self.asked.key = Some(key.clone());
+            return true;
+        }
+        self.act(key, window, cx)
+    }
+
+    /// Right after `key`, the same key once more with the word whether it is held down. That one does nothing.
+    pub(super) fn told(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let taken = self.asked.key.take().filter(|key| !event.is_held && *key == event.keystroke);
+        if let Some(key) = taken
+            && !self.act(&key, window, cx)
+        {
+            let me = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                let pass = |on, cx: &mut App| drop(me.update(cx, |this, _| this.asked.pass = on));
+                pass(true, cx);
+                window.dispatch_keystroke(key, cx);
+                pass(false, cx);
+            });
+        }
+    }
+
+    /// Whether this key starts, sends, chooses or deletes something, so that it takes a finger that comes down. Keys that type or move may be held.
+    fn presses(&self, key: &Keystroke) -> bool {
+        if key.modifiers.alt || key.modifiers.function {
+            return false; // We have none with these.
+        }
+        match key.key.as_str() {
+            "enter" => true,
+            "delete" if !self.awake() => self.entry.is_some(), // The next entry is chosen then.
+            _ => self.page_presses(key),
+        }
+    }
+
+    /// The launcher was hidden and shown again, and this window was busy meanwhile and still has the keyboard: keys are for the next one.
+    fn is_before(&self, window: &Window) -> bool {
+        let now = self.wanted.now();
+        self.window.as_ref().is_some_and(|w| w.handle == window.window_handle() && now > w.turn) && is_there(now)
+    }
+
+    /// Does what the key is for. True when it was ours.
+    fn act(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(open) = &mut self.window {
             open.pointing = false;
         }
         let Some(open) = self.window.as_ref().filter(|w| w.handle == window.window_handle()) else { return false };
-        // The launcher was hidden and shown again, and this window was busy meanwhile and still had the keyboard: the key is for the next one.
-        let now = self.wanted.now();
-        if !self.blind && now > open.turn && is_there(now) {
+        if !self.blind && self.is_before(window) {
             crate::trace_key("the window before", key);
-            self.earlier.push((now, Came::Key(key.clone())));
+            self.earlier.push((self.wanted.now(), Came::Key(key.clone())));
             return true;
         }
         if !self.blind {
@@ -64,14 +119,13 @@ impl Panel {
             crate::trace("held back");
             std::thread::sleep(self.slow);
         }
-        // An Enter held down counts once, and none counts for a text that nobody can have read yet.
-        let held = |key| !self.blind && self.wayland.as_ref().is_some_and(|w| !w.pressed(key));
-        if key.key == "enter" && (held(Once::Enter) || self.unread()) {
+        // None counts for a text that nobody can have read yet.
+        if key.key == "enter" && self.unread() {
             return true;
         }
-        // The same for a space that presses something on a page: after "Delete" the focus is on the "Delete" of the next row. Asked for each space, also
-        // for those that are typed.
-        if key.key == "space" && held(Once::Space) && self.awake() && self.page_is_pressed() {
+        // Put together with a space after a dead key or with Compose, it is a sign, and nothing here takes that.
+        let sign = key.key == "space" && key.key_char.as_deref().is_some_and(|typed| typed != " ");
+        if sign && self.awake() && self.page_is_pressed() {
             return true;
         }
         if self.awake() {
@@ -305,20 +359,21 @@ impl Panel {
             // As if it had been typed into the window, once this one is drawn and can take it. By then a text may have closed the page.
             let (key, me) = (key.clone(), cx.weak_entity());
             return window.defer(cx, move |window, cx| {
-                let gone = me
-                    .update(cx, |p, cx| {
-                        !p.awake() && {
+                let done = me
+                    .update(cx, |p, cx| match p.awake() {
+                        true => p.page_unseen(&key),
+                        false => {
                             p.caught(&key, window, cx);
                             true
                         }
                     })
                     .unwrap_or(true);
-                if !gone {
+                if !done {
                     window.dispatch_keystroke(key, cx);
                 }
             });
         }
-        if self.window.is_none() || self.key(key, window, cx) {
+        if self.window.is_none() || self.act(key, window, cx) {
             return;
         }
         let mut text = self.text.clone();

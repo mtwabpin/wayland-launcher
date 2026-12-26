@@ -6,7 +6,7 @@ here=$(dirname "$(readlink -f "$0")") root=$(readlink -f "$here/../../..")
 bin=${BIN:-${CARGO_TARGET_DIR:-$root/target}/debug} wall=$bin/launcher-wallpaper
 if [[ -z ${INSIDE:-} ]]; then
   [[ -x $wall && -x $bin/examples/testwin ]] || { echo "build it first, see above"; exit 1; }
-  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes logout dark heavy change pointer provider values again page})
+  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes logout dark heavy change once play follow colours pointer provider values kept again page})
   tmp=$(mktemp -d) bad=0
   export BIN=$bin INSIDE=1 root here
   printf '%s\n' "${sections[@]}" | xargs -P "${AT_ONCE:-3}" -I{} bash -c '"$root/tools/nested" -t 60 -c "$here/nested.toml" -- "$here/nested.sh" {} > "'"$tmp"'/{}" 2>&1; echo $? > "'"$tmp"'/{}.code"'
@@ -240,6 +240,61 @@ printf 'void mainImage(out vec4 c, in vec2 p) { float x = p.x; while (true) x = 
 e=$("$wall" set "$HOME/endless.frag" 2>&1); r=$?; echo "      endless loop: code $r $e"; yes "an endless loop does no harm" '.screens|length==1' '.screens[0]|"\(.shader|split("/")|last)"'
 stop ;;
 
+once)
+echo "== one that plays once"
+printf '// @param green 0.0..1.0 = 0.0 Green\n// @once 2\n// @fps 30\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(progress, green, 0, 1); }\n' > "$shaders/dawn.frag"
+at() { magick "$HOME/$1.png" -format '%[pixel:p{9,9}]' info:; }
+start; "$wall" power --idle 0 --max-fps 60; "$wall" set dawn; sleep 0.8; yes "it plays" '.screens[0]|.time>0 and .time<2' '.screens[0].time'
+until_is "to its end" '.screens[0].time==2' '.screens[0].time'; sleep 0.3; picture o1; check "whose picture stays" "$(magick "$HOME/o1.png" -format '%[fx:p{9,9}.r==1]' info:)" "$(at o1)"; still "and costs nothing"
+"$wall" set dawn --param green=1; sleep 0.5; picture o2; check "a setting changes only the end" "$(get 'if .screens[0].time==2 then 1 else 0 end') && $(magick "$HOME/o2.png" -format '%[fx:p{9,9}.r==1&&p{9,9}.g==1]' info:)" "$(at o2)"
+"$wall" set dawn --param green=1; sleep 0.6; yes "chosen once more it plays again" '.screens[0]|.time>0 and .time<2' '.screens[0].time'
+"$wall" pause --why panel; sleep 0.2; a=$(get '.screens[0].time'); sleep 0.5; b=$(get '.screens[0].time'); "$wall" resume --why panel; check "waits for the window" "$a == $b && $a < 2" "$a and $b"; until_is "and goes on" '.screens[0].time==2' '.screens[0].time'
+"$wall" pause; "$wall" set koi; sleep 1; "$wall" set dawn; until_is "with Animate off there is only the end" '.screens[0]|.shader=="dawn" and .time==2' '.screens[0]|[.shader,.time]'; sleep 1; picture o3; check "as a picture" "$(magick "$HOME/o3.png" -format '%[fx:p{9,9}.r==1]' info:)" "$(at o3)"; still "that stands still"
+stop ;;
+
+play)
+echo "== one that plays over the wallpaper"
+printf '// @once 1.5\n// @fps 30\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(0, 0, 1, 1) * step(p.x, resolution.x / 2.) * step(progress, .99); }\n' > "$shaders/wave.frag"
+left() { magick "$HOME/$1.png" -format '%[pixel:p{99,99}]' info:; }; right() { magick "$HOME/$1.png" -format '%[pixel:p{1800,99}]' info:; }
+start; "$wall" power --idle 0 --max-fps 60; e=$("$wall" play wave 2>&1); check "not without a wallpaper" "$(grep -c 'no wallpaper' <<< "$e")" "$e"
+"$wall" set color:#400000; sleep 1; "$wall" play wave; sleep 0.6; yes "it plays" '.screens[0].plays=="wave" and .screens[0].shader=="color:#400000"' '.screens[0]|[.plays,.shader]'; picture v1
+check "over the wallpaper, which shows through" "$(magick "$HOME/v1.png" -format '%[fx:p{99,99}.b==1&&p{99,99}.r==0&&p{1800,99}.b==0&&p{1800,99}.r>0.2]' info:)" "left $(left v1), right $(right v1)"
+until_is "until it ends" '.screens[0].plays==null' '.screens[0].plays'; sleep 0.3; picture v2; check "then all is as before" "$(magick "$HOME/v2.png" -format '%k' info:) == 1" "$(left v2)"; still "and stands still"
+check "it isn't remembered" "$(jq 'if .all.shader=="color:#400000" and .unproven=={} then 1 else 0 end' "$state")" "$(jq -c '[.all.shader,.unproven]' "$state")"
+e=$("$wall" play koi 2>&1); check "one without an end" "$(grep -c 'goes on for ever' <<< "$e")" "$e"; printf '// @once 2\nvoid mainImage(out vec4 c, in vec2 p) { c = nothing; }\n' > "$shaders/bad.frag"
+e=$("$wall" play bad 2>&1); check "one with a mistake" "$(grep -c 'bad' <<< "$e")" "$(tr '\n' ' ' <<< "$e" | cut -c1-100)"; yes "harms nothing" '.screens[0]|.shader=="color:#400000" and (.instead|not)' '.screens[0].shader'
+"$wall" set earth; sleep 2; "$wall" play wave; "$wall" play wave; sleep 0.5; picture v3; check "over a heavy one, twice at once" "$(magick "$HOME/v3.png" -format '%[fx:p{99,99}.b==1]' info:)" "left $(left v3), right $(right v3)"; until_is "that ends too" '.screens[0].plays==null' '.screens[0].plays'
+"$wall" pause; e=$("$wall" play wave 2>&1); check "not with Animate off" "$(grep -c 'stands still' <<< "$e")" "$e"; stop ;;
+
+follow)
+echo "== settings that follow a value"
+printf '// @param level 0.0..1.0 = 0.5 Level @follow box.full\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(level, 0, 0, 1); }\n' > "$shaders/level.frag"
+{ cat "$shaders/level.frag" | sed 's/c = vec4(level, 0, 0, 1)/c = vec4(level, fract(time), 0, 1)/'; echo '// @fps 20'; } > "$shaders/wave.frag"
+red() { picture "$1"; magick "$HOME/$1.png" -format '%[fx:p{9,9}.r]' info:; }; now='.screens[0].numbers.level'
+start; "$wall" power --idle 0 --max-fps 60; "$wall" set level; sleep 1; yes "the number of the file, without a value" "$now==0.5" "$now"
+"$wall" values box.full=1; sleep 0.35; m=$(red f1); sleep 1; check "a large step fades" "$m > 0.5 && $m < 1 && $(red f2) == 1" "red $m, then $(red f2)"; still "and stands still again"
+get . > /dev/null; for _ in {1..10}; do "$wall" values box.full=1; done; sleep 0.3; yes "the same once more draws nothing" '.screens[0].frames==0' '.screens[0].frames'
+"$wall" values box.full=0.98; sleep 0.4; yes "a small step is one picture" ".screens[0].frames==1 and ($now-0.98|fabs)<0.001" "[.screens[0].frames,$now]"
+"$wall" set level --follow 'level=battery*0.01'; sleep 1.2; yes "the user lets it follow the battery" "($now-0.9|fabs)<0.001" "$now"
+"$wall" set level --follow level=day; yes "or the time of day" "$now==1 or ($now>0 and $now<1)" "$now"; "$wall" set level --follow level=network; yes "or the network" ". as \$s|$now==\$s.values.network" "[$now,.values.network]"
+"$wall" set level --follow level=; yes "or nothing" "$now==0.5" "$now"; "$wall" set level --param level=0.25; yes "a number ends it" "$now==0.25" "$now"
+"$wall" set wave; sleep 1; "$wall" values box.full=0; sleep 0.9; a=$(get "$now"); moving "one that moves takes no picture more" 18 21; check "and glides" "$a > 0.05 && $a < 0.95" "$a on the way"; until_is "to the new number" "$now==0" "$now"
+"$wall" values box.full=0.75 other.thing=3; stop; check "what it follows is kept" "$(jq 'if .values=={"box.full":0.75} then 1 else 0 end' "$state")" "$(jq -c .values "$state")"; check "for nobody else" "$(stat -c %a "$state") == 600" "$(stat -c %a "$state")"
+start; until_is "and there again at the next start" "$now==0.75" "$now"; "$wall" values box.lid=1; until_is "a value that is taken back" "$now==0.5" "$now"; stop ;;
+
+colours)
+echo "== a theme with the colours of the wallpaper"
+magick -size 800x500 gradient:'#0b1e3a-#3f7fc0' -fill '#ff9a3c' -draw 'circle 600,120 640,120' "$HOME/dark.png"; magick -size 800x500 gradient:'#f6e7d2-#f2a65e' "$HOME/bright.png"; magick -size 800x500 gradient:'#202020-#d0d0d0' "$HOME/grey.png"
+theme() { say colours; }; is() { local t; for _ in {1..100}; do t=$(theme); grep -q -- "$2" <<< "$t" && break; sleep 0.1; done; check "$1" "$(grep -c -- "$2" <<< "$t")" "$t"; }
+of() { "$wall" colours "{\"shader\":\"photo:$HOME/$1.png\"}" | jq -r ".[$2]|[.bg,.accent]|@tsv" | awk '{printf "%06x %06x\n",$1,$2}'; }
+launcher; sleep 0.5; say "theme wallpaper-light" > /dev/null; is "without a wallpaper: plain, and light" '^wallpaper-light light'; plain=$(theme); say "theme wallpaper" > /dev/null; is "or dark" '^wallpaper dark'
+say "wallpaper $HOME/dark.png" > /dev/null; is "a dark picture" "$(of dark 0)"; say "wallpaper $HOME/bright.png" > /dev/null; is "a bright one" "$(of bright 0)"
+say "theme wallpaper-light" > /dev/null; is "the light theme of the same" "^wallpaper-light light $(of bright 1)"; say "wallpaper $HOME/grey.png" > /dev/null; is "one without colour" "$(of grey 1)"
+pid=$(get .pid); sleep 1.5; still "and nothing goes on after that"
+exec 3>&-; wait $who; file=$XDG_CACHE_HOME/launcher/wallpaper-colours.json; before=$(stat -c %Y.%i "$file"); rm "$HOME/in"; launcher; is "known at the next start" "$(of grey 1)"; check "without another picture" "$([[ $(stat -c %Y.%i "$file") == "$before" ]] && echo 1)" "$(stat -c %y "$file")"
+say "wallpaper koi" > /dev/null; is "a shader has some too" "$("$wall" colours '{"shader":"koi"}' | jq -r '.[1]|.accent' | xargs printf '%06x')"; say "wallpaper off" > /dev/null; is "off: plain again" "$plain"
+exec 3>&-; wait $who ;;
+
 change)
 echo "== changes are soft"
 start; "$wall" power --idle 0 --max-fps 60; "$wall" set color:#000000; sleep 1.2; "$wall" set color:#ffffff; sleep 0.35; picture mid; sleep 1; picture end
@@ -258,7 +313,7 @@ say "wallpaper koi speed=0.5" > /dev/null; pid=$(get .pid); until_is "a command 
 say "shader set koi=1" > /dev/null; until_is "a setting, the others stay" '.screens[0].params=={"koi":1,"speed":0.5}' '.screens[0].params'
 echo open >&3; until_is "stands still while the window is open" '.paused==["panel"]' '.paused'; still "really"; echo close >&3; until_is "and goes on" '.paused==[]' '.paused'
 for _ in {1..30}; do echo open; echo close; done >&3; sleep 1.5; until_is "the last of many wins" '.paused==[]' '.paused'
-picture p1; echo "theme light" >&3; sleep 2; picture p2; check "follows the theme" "$(differs p1 p2) > 0.05" "differs by $(differs p1 p2)"
+picture p1; say "theme gruvbox-light" > /dev/null; sleep 2; picture p2; check "follows the theme" "$(differs p1 p2) > 0.05" "differs by $(differs p1 p2)"
 echo "      $(say '?wallpaper koi' | cut -c1-150)"; echo "      $(say 'wallpaper dance')"; say "wallpaper $HOME/bad.jpg" | sed 's/^/      /'
 t=$(say "shader list" | tail -n +2 | wc -l); check "a list with small pictures" "$t >= 14 && $(ls "$XDG_CACHE_HOME/launcher/shaders" | wc -l) >= 13" "$t shaders, $(ls "$XDG_CACHE_HOME/launcher/shaders" | wc -l) pictures"
 check "found with its picture" "$(say '?koi' | grep -c 'File(')" "$(say '?koi' | head -1 | cut -c1-60)"
@@ -287,8 +342,15 @@ printf '// @fps 60\n// @param wet 0.0..1.0 = 0.2 Wet @follow weather.rain\nvoid 
 "$wall" power --idle 0 --max-fps 10; "$wall" set wet; sleep 2; flood 5 0.9; sleep 1.5; sample 2; check "a flood of them: no more pictures than the limit" "$n >= 5 && $n <= 21" "$n frames in 2 s at 10, GPU $gpu ms/s"; sent 100; grey "the last one counts" 0.9
 "$wall" pause --why test; sleep 1; flood 3 0.3; sleep 0.5; sample 1.5; check "none while it is paused" "$n == 0 && $gpu < 1" "$n frames in 1.5 s, GPU $gpu ms/s"; sent 60; "$wall" resume --why test; grey "and what counts when it goes on is the last" 0.3
 "$wall" power --idle 0 --max-fps 30; "$wall" set moves; sleep 2; sample 2; alone=$n; flood 4 0.6; sleep 1; sample 2; check "one that moves draws none for them" "$n >= 50 && $n <= 62" "$n frames in 2 s at 30, $alone without numbers, GPU $gpu ms/s"; sent 80; grey "and shows them" 0.6
-sleep 1; "$wall" values weather.rain=0.1; sleep 0.3; picture g; m=$(magick "$HOME/g.png" -format '%[fx:mean]' info:); check "one alone is still a soft change" "$m > 0.13 && $m < 0.58" "mean $m on the way from 0.6 to 0.1"; grey "to the end" 0.1
+sleep 1; "$wall" values weather.rain=0.1; sleep 0.6; picture g; m=$(magick "$HOME/g.png" -format '%[fx:mean]' info:); check "one alone is still a soft change" "$m > 0.13 && $m < 0.58" "mean $m on the way from 0.6 to 0.1"; sleep 1; grey "to the end" 0.1
 "$wall" quit; exec 3>&-; wait $who ;;
+kept)
+echo "== numbers of plugins, and another start of the launcher"
+printf '// @param wet 0.0..1.0 = 0.2 Wet @follow weather.rain\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(vec3(wet), 1); }\n' > "$shaders/wet.frag"
+grey() { local m; sleep 1.2; picture g; m=$(magick "$HOME/g.png" -format '%[fx:mean]' info:); check "$1" "$m > $2 - 0.02 && $m < $2 + 0.02" "mean $m"; }
+launcher; sleep 0.5; echo "give weather.rain 0.9" >&3; say "wallpaper wet" > /dev/null; grey "a plugin gives one" 0.9; pid=$(get .pid); exec 3>&-; wait $who; rm "$HOME/in"; launcher; start=$SECONDS
+sleep 2; grey "it stays while the plugin has had no turn yet" 0.9; sleep $((12 - SECONDS + start)); grey "but not for ever" 0.2; yes "in the same wallpaper" ".pid==$pid" .pid; still "which stands still"
+echo "give weather.rain 0.6" >&3; grey "and a new one counts again" 0.6; "$wall" quit; exec 3>&-; wait $who ;;
 again)
 echo "== the wallpaper crashes under the launcher"
 mkdir -p "$(dirname "$state")"; echo '{"all":{"shader":"koi"}, "mon' > "$state"; launcher; sleep 1; l=$(say log); check "a damaged file: the log says why there is none" "$(grep -c "can't be read.*wallpaper-damaged-.*choose one" <<< "$l")" "$l"

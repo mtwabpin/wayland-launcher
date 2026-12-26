@@ -1,6 +1,7 @@
 //! The page “Wallpaper”: a gallery, a preview, settings and buttons. Only what is on it; `provider` does what the user asks for there.
+use crate::follow::{Follow, OWN, followed, label, let_follow, numbers};
 use crate::gallery::Entry;
-use crate::header::NO_PAGE;
+use crate::header::{NO_PAGE, Param};
 use crate::{Choice, Saved, photo, thumbs::Small};
 use launcher_core::page::{Body, Button, Card, Field, Input, Page, Picture, Tile};
 use launcher_core::{Line, Tone};
@@ -12,6 +13,12 @@ pub const ID: u64 = 1;
 const EVERY: &str = "All monitors";
 /// The shader that shows a picture of the user's.
 const PHOTO: &str = "photo";
+/// Two fields for all settings together: which one, and what it follows. One for each would make the page twice as long. No setting can have
+/// such a name.
+const WHICH: &str = "@which";
+const VALUE: &str = "@value";
+const NO_SETTING: &str = "Choose a setting";
+const NO_VALUE: &str = "Nothing";
 
 /// What a change on the page means for the rest.
 #[derive(Debug, PartialEq)]
@@ -19,6 +26,10 @@ pub enum Change {
     Nothing,
     /// Of the shader: the preview is another one now.
     Look,
+    /// The same, and the settings say something else.
+    Follow,
+    /// Only the settings do.
+    Settings,
     Monitor,
     Moves(bool),
 }
@@ -39,6 +50,10 @@ pub struct State {
     changed: BTreeMap<String, Choice>,
     /// Part of the names of the settings, so that after a reset they are new ones for the window and it forgets what was set before.
     round: u32,
+    /// The same for single settings, which have another number now that the user didn't set.
+    turns: BTreeMap<String, u32>,
+    /// The setting whose value to follow the user looks at.
+    which: Option<String>,
     message: Option<(String, Tone)>,
 }
 
@@ -60,6 +75,8 @@ impl State {
             sent: 0,
             changed: BTreeMap::new(),
             round: 0,
+            turns: BTreeMap::new(),
+            which: None,
             message: None,
         };
         if !s.saved.monitors.is_empty() {
@@ -126,7 +143,32 @@ impl State {
 
     pub fn select(&mut self, index: usize) {
         self.at = index.min(self.list.len().saturating_sub(1));
-        self.message = None;
+        (self.message, self.which) = (None, None);
+    }
+
+    /// True when the shader the user looks at shows something else now.
+    pub fn new_values(&mut self, values: BTreeMap<String, f32>) -> bool {
+        let before = self.numbers();
+        self.values = values;
+        let after = self.numbers();
+        for (id, _) in after.iter().filter(|(id, v)| before.get(*id) != Some(*v)) {
+            *self.turns.entry(id.clone()).or_default() += 1;
+        }
+        before != after
+    }
+
+    /// The settings that aren't as the file has them.
+    pub fn changed_numbers(&self) -> BTreeMap<String, f32> {
+        let mut all = self.numbers();
+        let params = self.entry().map(|e| e.header.params.as_slice()).unwrap_or_default();
+        all.retain(|id, v| params.iter().any(|p| p.id == *id && p.default != *v));
+        all
+    }
+
+    /// The settings of the shader the user looks at, as they are now.
+    fn numbers(&self) -> BTreeMap<String, f32> {
+        let choice = self.choice();
+        self.entry().map(|e| numbers(&e.header, &choice.params, &choice.follow, &self.values)).unwrap_or_default()
     }
 
     pub fn select_id(&mut self, id: &str) {
@@ -183,8 +225,8 @@ impl State {
             Choice { photo: None, .. } if e.header.needs_photo => Err("Choose a photo first, in the settings below.".into()),
             _ if e.header.needs_page => Err(NO_PAGE.into()),
             // As the command `wallpaper` does it, so that both mean the same picture.
-            Choice { photo: Some(p), params, .. } if e.id == PHOTO => {
-                Ok(Choice { shader: format!("photo:{}", p.display()), params, photo: None })
+            Choice { photo: Some(p), params, follow, .. } if e.id == PHOTO => {
+                Ok(Choice { shader: format!("photo:{}", p.display()), params, photo: None, follow })
             }
             c => Ok(c),
         }
@@ -192,9 +234,10 @@ impl State {
 
     pub fn reset(&mut self) {
         let Choice { shader, photo, .. } = self.choice();
-        self.changed.insert(shader.clone(), Choice { shader, photo, params: BTreeMap::new() });
+        self.changed.insert(shader.clone(), Choice { shader, photo, ..Choice::default() });
         self.round += 1;
-        self.message = None;
+        self.turns.clear();
+        (self.message, self.which) = (None, None);
     }
 
     pub fn change(&mut self, field: &str, value: &Value) -> Change {
@@ -209,12 +252,27 @@ impl State {
         // A late one may belong to the shader before.
         let mut parts = field.splitn(3, '/');
         let (round, name, param) = (parts.next(), parts.next(), parts.next());
+        let param = param.map(|p| p.split_once(':').map_or(p, |(p, _)| p));
         let mut choice = self.choice();
         if round != Some(&self.round.to_string()) || name != Some(&choice.shader) {
             return Change::Nothing;
         }
-        let Some(e) = self.entry() else { return Change::Nothing };
+        let Some(e) = self.entry().cloned() else { return Change::Nothing };
+        let mut change = Change::Look;
         match (param, value) {
+            (Some(WHICH), Value::String(label)) => {
+                self.which = e.header.params.iter().find(|p| named(p, &e.header.params) == label).map(|p| p.id.clone());
+                *self.turns.entry(VALUE.into()).or_default() += 1;
+                return Change::Settings;
+            }
+            (Some(VALUE), Value::String(label)) => {
+                let Some(p) = e.header.params.iter().find(|p| Some(&p.id) == self.which.as_ref()) else { return Change::Nothing };
+                let now = followed(p, &choice.params, &choice.follow);
+                let Some(to) = self.offers(p, now.as_ref()).into_iter().find(|o| o.0 == *label) else { return Change::Nothing };
+                let_follow(&mut choice, p, to.1);
+                *self.turns.entry(p.id.clone()).or_default() += 1;
+                change = Change::Follow;
+            }
             (Some("photo"), Value::String(path)) => {
                 choice.photo = (!path.trim().is_empty()).then(|| crate::provider::full(path));
                 if e.id == PHOTO {
@@ -228,6 +286,12 @@ impl State {
                     v => v.as_f64().map(|v| (v as f32).clamp(p.min, p.max)),
                 };
                 let Some(number) = number else { return Change::Nothing };
+                if followed(p, &choice.params, &choice.follow).is_some() {
+                    let_follow(&mut choice, p, None);
+                    // The settings say so. Its own field stays the same one: the user has it in the hand.
+                    *self.turns.entry(VALUE.into()).or_default() += 1;
+                    change = Change::Follow;
+                }
                 choice.params.insert(p.id.clone(), number);
             }
             _ => return Change::Nothing,
@@ -235,7 +299,21 @@ impl State {
         self.changed.insert(choice.shader.clone(), choice);
         self.message = None;
         self.new_pictures();
-        Change::Look
+        change
+    }
+
+    /// What a setting can follow, and what it is called: nothing, the values of the launcher, those of plugins, and what it follows now if
+    /// that is something else.
+    fn offers(&self, p: &Param, now: Option<&Follow>) -> Vec<(String, Option<Follow>)> {
+        let plugins = self.values.keys().filter(|v| v.contains('.')).map(String::as_str).take(50);
+        let known = OWN.iter().map(|o| o.0).chain(plugins).filter_map(|v| Some((label(v).to_string(), Some(Follow::plain(v, p)?))));
+        let mut all: Vec<_> = std::iter::once((NO_VALUE.to_string(), None)).chain(known).collect();
+        for f in now.into_iter().chain(&p.follow) {
+            if !all.iter().any(|o| o.1.as_ref() == Some(f)) {
+                all.push((f.to_string(), Some(f.clone())));
+            }
+        }
+        all
     }
 
     // ---------- cards ----------
@@ -297,6 +375,10 @@ impl State {
         if !by.is_empty() {
             lines.push(Line::toned(&by.join(", "), Tone::Dim));
         }
+        if let Some(seconds) = h.once {
+            let text = format!("It plays once, for {seconds} seconds. “shader play {}” shows it over the wallpaper that is on", e.id);
+            lines.push(Line::toned(&text, Tone::Dim));
+        }
         if let Some((text, tone)) = &self.message {
             lines.extend(text.lines().map(|l| Line::toned(l, *tone)));
         }
@@ -311,7 +393,12 @@ impl State {
             Some(p) => format!("{} photo:{}", c.shader, p.display()),
             None => c.shader,
         };
-        card("preview", 1, "", Body::Shader { source, params: c.params })
+        // Those that aren't as the file has them, or follow something.
+        let mut params = self.numbers();
+        let own = |p: &Param| c.params.contains_key(&p.id) || followed(p, &c.params, &c.follow).is_some();
+        let all = self.entry().map(|e| e.header.params.as_slice()).unwrap_or_default();
+        params.retain(|id, _| all.iter().any(|p| p.id == *id && own(p)));
+        card("preview", 1, "", Body::Shader { source, params })
     }
 
     pub fn settings(&self) -> Card {
@@ -324,24 +411,48 @@ impl State {
             field("monitor", "Where", String::new(), Input::Choice { value: self.monitor.clone().unwrap_or(EVERY.into()), options });
         }
         if let Some(e) = self.entry() {
-            let name = |param: &str| format!("{}/{}/{param}", self.round, e.id);
+            let name = |param: &str| match self.turns.get(param) {
+                None => format!("{}/{}/{param}", self.round, e.id),
+                Some(turn) => format!("{}/{}/{param}:{turn}", self.round, e.id),
+            };
             if e.header.photo.is_some() || e.header.needs_photo {
                 let path = choice.photo.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
                 field(&name("photo"), e.header.photo.as_deref().unwrap_or("Photo"), String::new(), Input::File(path));
             }
+            let numbers = self.numbers();
             for p in &e.header.params {
-                let own = choice.params.get(&p.id);
-                let live = p.follow.as_ref().filter(|_| own.is_none());
-                let value =
-                    own.copied().or_else(|| live.and_then(|(value, factor)| Some(self.values.get(value)? * factor))).unwrap_or(p.default);
-                let value = value.clamp(p.min, p.max);
-                let help = live.map(|(value, _)| format!("Follows “{value}” until you change it")).unwrap_or_default();
+                let value = numbers.get(&p.id).copied().unwrap_or(p.default);
+                let help = followed(p, &choice.params, &choice.follow).map(|f| match self.values.contains_key(&f.value) {
+                    true => format!("Follows “{}” until you change it", label(&f.value)),
+                    false => format!("Will follow “{}” as soon as it is known", label(&f.value)),
+                });
+                let help = help.unwrap_or_default();
                 let input = if p.choices.is_empty() {
                     Input::Slider { value, min: p.min, max: p.max, step: if p.integer { 1.0 } else { step(p.max - p.min) } }
                 } else {
                     Input::Choice { value: p.choices[(value as usize).min(p.choices.len() - 1)].clone(), options: p.choices.clone() }
                 };
                 field(&name(&p.id), &p.label, help, input);
+            }
+            if !e.header.params.is_empty() {
+                let which = e.header.params.iter().find(|p| Some(&p.id) == self.which.as_ref());
+                let names = e.header.params.iter().map(|p| named(p, &e.header.params).to_string());
+                let options = std::iter::once(NO_SETTING.to_string()).chain(names).collect();
+                let value = which.map_or(NO_SETTING, |p| named(p, &e.header.params)).into();
+                let help = if which.is_some() { "" } else { "The battery, the time of day, or what a plugin says" };
+                field(&name(WHICH), "Follow a value", help.into(), Input::Choice { value, options });
+                if let Some(p) = which {
+                    let now = followed(p, &choice.params, &choice.follow);
+                    let offers = self.offers(p, now.as_ref());
+                    let value = offers.iter().find(|o| o.1 == now).map_or(NO_VALUE, |o| &o.0).to_string();
+                    let options = offers.into_iter().map(|o| o.0).collect();
+                    field(
+                        &name(VALUE),
+                        &format!("“{}” follows", named(p, &e.header.params)),
+                        String::new(),
+                        Input::Choice { value, options },
+                    );
+                }
             }
             if self.saved.any() {
                 let help =
@@ -352,6 +463,11 @@ impl State {
         let title = if fields.is_empty() { "" } else { "Settings" };
         card("settings", 1, title, Body::Form { fields, submit: String::new() })
     }
+}
+
+/// What a setting is called among the others. Two can have the same label.
+fn named<'a>(p: &'a Param, all: &[Param]) -> &'a str {
+    if all.iter().filter(|o| o.label == p.label).count() > 1 { &p.id } else { &p.label }
 }
 
 /// About a hundred steps, of a size people would choose.
@@ -366,7 +482,7 @@ fn card(id: &str, column: u8, title: &str, body: Body) -> Card {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Gallery, Look};
+    use crate::{Gallery, Header, Look};
     use launcher_core::theme::Theme;
     use serde_json::json;
 
@@ -388,7 +504,7 @@ mod tests {
     }
 
     fn choice(shader: &str, params: &[(&str, f32)]) -> Choice {
-        Choice { shader: shader.into(), params: params.iter().map(|(k, v)| (k.to_string(), *v)).collect(), photo: None }
+        Choice { shader: shader.into(), params: params.iter().map(|(k, v)| (k.to_string(), *v)).collect(), ..Choice::default() }
     }
     fn fields(s: &State) -> Vec<(String, Input)> {
         let Body::Form { fields, .. } = s.settings().body else { panic!() };
@@ -437,6 +553,67 @@ mod tests {
         assert_eq!(s.at, s.list.len() - 1);
         assert!(!state(&[], Saved::default()).page().cards.is_empty());
         State::new(vec![], vec![], Saved::default(), BTreeMap::new()).page();
+    }
+
+    #[test]
+    fn a_setting_follows_a_value() {
+        let header = Header::parse(
+            "// @param boats 0..7 = 5 Boats\n// @param fog 0.0..1.0 = 0.5 Fog @follow weather.rain\n// @param b 0..1 = 1 Fog",
+        );
+        let small = Small::find(&Gallery { folders: vec![] }, "koi", &Look::from(&Theme::default())).unwrap();
+        let e = Entry { id: "sea".into(), title: "Sea".into(), header, path: None };
+        let values = [("battery".to_string(), 50.0), ("todo.open".into(), 3.0)].into();
+        let mut s = State::new(vec![(e, small)], vec![], Saved { all: Some(choice("sea", &[])), ..Saved::default() }, values);
+        let field = |s: &State, id: &str| fields(s).into_iter().find(|f| f.0 == id).map(|f| f.1);
+        let options = |s: &State, id: &str| match field(s, id) {
+            Some(Input::Choice { value, options }) => (value, options),
+            other => panic!("{id}: {other:?} in {:?}", fields(s)),
+        };
+        let slider = |s: &State, id: &str| match field(s, id) {
+            Some(Input::Slider { value, .. }) => value,
+            other => panic!("{id}: {other:?} in {:?}", fields(s)),
+        };
+        let help = |s: &State| {
+            let Body::Form { fields, .. } = s.settings().body else { panic!() };
+            fields.into_iter().map(|f| f.help).collect::<Vec<_>>()
+        };
+        assert_eq!(help(&s)[1], "Will follow “weather.rain” as soon as it is known");
+        assert_eq!(options(&s, "0/sea/@which"), (NO_SETTING.into(), [NO_SETTING, "Boats", "fog", "b"].map(String::from).into()));
+        assert!(field(&s, "0/sea/@value").is_none() && s.change("0/sea/@value", &json!("Battery")) == Change::Nothing);
+        assert_eq!(s.change("0/sea/@which", &json!("Boats")), Change::Settings);
+        let (now, all) = options(&s, "0/sea/@value:1");
+        assert_eq!((now.as_str(), all.join(" ").as_str()), (NO_VALUE, "Nothing Battery Charging Time of day Night Network todo.open"));
+        // Its field is another one for the window, which would else show the number from before.
+        assert_eq!(s.change("0/sea/@value:1", &json!("todo.open")), Change::Follow);
+        assert_eq!((slider(&s, "0/sea/boats:1"), s.wish().unwrap().follow["boats"].as_str()), (3.0, "todo.open"));
+        assert!(matches!(s.preview().body, Body::Shader { params, .. } if params["boats"] == 3.0));
+        s.change("0/sea/@value:1", &json!("Battery"));
+        assert_eq!((slider(&s, "0/sea/boats:2"), help(&s)[0].as_str()), (4.0, "Follows “Battery” until you change it"));
+        assert!(s.new_values([("battery".to_string(), 100.0)].into()) && !s.new_values([("battery".to_string(), 100.0)].into()));
+        assert_eq!(slider(&s, "0/sea/boats:3"), 7.0);
+        // The user takes the slider: it follows nothing any more, and stays the same field while it is held.
+        assert_eq!(s.change("0/sea/boats:3", &json!(2)), Change::Follow);
+        assert_eq!(s.change("0/sea/boats:3", &json!(1)), Change::Look);
+        assert_eq!((slider(&s, "0/sea/boats:3"), s.wish().unwrap()), (1.0, choice("sea", &[("boats", 1.0)])));
+        assert_eq!(options(&s, "0/sea/@value:2").0, NO_VALUE);
+        // What the file lets follow can be stopped, and comes back.
+        s.change("0/sea/@which", &json!("fog"));
+        assert_eq!(options(&s, "0/sea/@value:3"), ("weather.rain".into(), [&all[..6], &["weather.rain".into()]].concat()));
+        s.change("0/sea/@value:3", &json!(NO_VALUE));
+        assert_eq!(s.wish().unwrap().follow["fog"], "");
+        s.change("0/sea/@value:3", &json!("weather.rain"));
+        assert!(s.wish().unwrap().follow.is_empty());
+        s.reset();
+        assert_eq!((s.wish().unwrap(), field(&s, "1/sea/@value:3")), (choice("sea", &[]), None));
+    }
+
+    #[test]
+    fn one_that_plays_once_says_so() {
+        let small = Small::find(&Gallery { folders: vec![] }, "koi", &Look::from(&Theme::default())).unwrap();
+        let e = Entry { id: "hearts".into(), title: "Hearts".into(), header: Header::parse("// @once 6.5"), path: None };
+        let s = State::new(vec![(e, small)], vec![], Saved::default(), BTreeMap::new());
+        let Body::Text(lines) = s.about().body else { panic!() };
+        assert!(lines.iter().any(|l| l.text().starts_with("It plays once, for 6.5 seconds. “shader play hearts”")), "{lines:?}");
     }
 
     #[test]

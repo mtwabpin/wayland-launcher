@@ -63,6 +63,8 @@ pub struct Look {
     pub bg: Hsla,
     /// The background of the panel, which lets some of the desktop through.
     pub glass: Hsla,
+    /// The same for a question of the launcher, such as one for permission. It can be read whatever is behind the window: `solidity`.
+    pub solid: Hsla,
     pub surface: Hsla,
     pub fg: Hsla,
     pub dim: Hsla,
@@ -107,6 +109,14 @@ pub fn fonts(cx: &App) {
     }
 }
 
+fn glass(config: &Config) -> f32 {
+    if config.glass.is_finite() { config.glass.clamp(0., 1.) } else { 0. }
+}
+/// How solid the background of a question is: as the user wants it, but never less than its text needs over the brightest and the darkest window.
+fn solidity(config: &Config) -> f32 {
+    (1. - glass(config)).max(config.theme.solid())
+}
+
 /// True when the letters are others than before.
 pub fn apply(config: &Config, cx: &mut App) -> bool {
     let font = &config.font;
@@ -118,7 +128,8 @@ pub fn apply(config: &Config, cx: &mut App) -> bool {
     let (bg, fg) = (color(t.bg), color(t.fg));
     let look = Look {
         bg,
-        glass: bg.opacity(1. - config.glass.clamp(0., 1.)),
+        glass: bg.opacity(1. - glass(config)),
+        solid: bg.opacity(solidity(config)),
         surface: color(t.surface),
         fg,
         dim: color(t.dim),
@@ -147,6 +158,7 @@ pub fn apply(config: &Config, cx: &mut App) -> bool {
         c.accent_foreground = look.fg;
         c.caret = look.accent;
         c.primary = look.accent;
+        c.primary_foreground = look.bg;
         c.selection = look.accent.opacity(0.3);
         c.scrollbar = transparent_black();
         c.scrollbar_thumb = look.surface;
@@ -202,7 +214,15 @@ impl AssetSource for Assets {
 
 #[cfg(test)]
 mod tests {
-    use super::same;
+    use super::{same, solidity};
+    use launcher_core::config::Config;
+
+    #[test]
+    fn a_question_is_solid_whatever_the_glass() {
+        let with = |glass: f32| solidity(&Config { glass, ..Config::default() });
+        assert_eq!(with(0.), 1.);
+        assert!(with(1.) > 0.5 && with(1.) == Config::default().theme.solid() && with(f32::NAN) == 1.);
+    }
 
     #[test]
     fn a_font_is_found_by_its_name() {

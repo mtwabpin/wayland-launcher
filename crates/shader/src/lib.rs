@@ -19,6 +19,8 @@ pub mod renderer;
 // Both use these: where shaders come from, what their text says, what was chosen, and how the two programs talk to each other.
 pub mod agsl;
 pub mod client;
+pub mod colours;
+pub mod follow;
 pub mod gallery;
 pub mod header;
 pub mod photo;
@@ -28,6 +30,7 @@ pub mod thumbs;
 pub mod tokens;
 
 pub use export::{Order, Studio};
+pub use follow::Follow;
 pub use gallery::{Gallery, Source};
 pub use header::{Header, Param};
 pub use preview::{Preview, Scene, Shot};

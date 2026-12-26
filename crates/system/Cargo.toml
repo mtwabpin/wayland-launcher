@@ -10,4 +10,12 @@ publish.workspace = true
 launcher-core.workspace = true
 launcher-apps.workspace = true
 rustix.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+# The version that other parts of the launcher have, with the same features.
+jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-zoneinfo"] }
+
+[dev-dependencies]
+# Mounts a folder that never answers, see tests.rs.
+async-channel.workspace = true
+libc.workspace = true
