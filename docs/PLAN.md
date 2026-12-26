@@ -230,7 +230,7 @@ control, Nix. All start at once, whatever milestone they belong to. The interfac
 | `drop-7` | What the [review of the architecture](ARCHITECTURE-REVIEW.md) found: faults first, then easier reading. `drop-7.1`: what is typed right after the launcher opens no longer lands in the program below |
 | `drop-8` | Daily use: searching the log, backup, agenda, repeating reminders, a settings page, fonts, more web searches |
 | `drop-9` | Kolahal's plugins run here, and a catalogue to get them from |
-| `drop-10` | Depth: todos, notes, feeds, themes, shaders that follow a value, app details, disk space, data use |
+| `drop-10` | Depth: nine themes and the wallpaper's colors, shaders that follow a value, app details, disk space, data use, checklists, pages that open at their beginning |
 | `drop-11` | Sensitive things, each off until the user switches it on: notifications, screen time, 2FA codes, speech, an assistant |
 
 **Update to `drop-8` if others have an account on your computer:** up to `drop-7.1` they could read what your plugins had stored (`plugins.sqlite`), unless
@@ -297,10 +297,8 @@ As of 2026-12-26. Nothing here stops daily use.
 
 **Small things**
 - `clipboard` and Enter copies again what is copied already. The second row would be the better choice.
-- A plugin's page whose first field is far down opens scrolled to it, so its beginning is above. `Page Up` or the wheel shows it.
 - A setting of a shader that follows a number of a plugin, such as `todo.open`, only has it once the plugin has run. After a start of the launcher the
   last number counts for 10 seconds, then the value of the setting itself. Better: ask the plugin, but only when a shader follows its number.
-- The buttons of all cards of a page from Kolahal stand together at the bottom, where nobody can tell which belongs to which card.
 - Two sessions of the same user share the file with the reminders, and each writes its whole list. So a reminder from one is lost when the other
   one sets or ends a reminder after it. One can also ring in both.
 - The buttons of a reminder's notification do nothing any more after a day, or when more than 20 of them are open.
