@@ -1,7 +1,7 @@
 //! Colours by role, as 0xRRGGBB. The same roles go to GLSL shaders.
 //!
 //! Where the palettes come from. Their colours stand here in our nine roles, and some of them are a little lighter or darker than there, so that
-//! text can be read everywhere: the test at the end says how well, and `built_in` which ones.
+//! text can be read everywhere: `readable::OURS` says how well, and `built_in` which ones.
 //! - gruvbox: Pavel Pertsev, github.com/morhetz/gruvbox, MIT/X11
 //! - gruvbox-material: Sainnhe Park, github.com/sainnhe/gruvbox-material, MIT
 //! - nord: Sven Greb, nordtheme.com, MIT
@@ -9,6 +9,10 @@
 //! - dracula, and its light version Alucard: Zeno Rocha, draculatheme.com, MIT
 //! - solarized: Ethan Schoonover, ethanschoonover.com/solarized, MIT
 //! - green, amber and mono, and which colour of the others has which role: Kolahal, GPL-3.0
+pub mod colour;
+pub mod readable;
+
+pub use colour::contrast;
 use serde::{Deserialize, Serialize};
 
 /// A theme that was saved before there was a certain colour gets the one of the default theme for it.
@@ -54,6 +58,12 @@ impl Default for Theme {
     }
 }
 
+/// Three colours that are still as their makers gave them, although they can't be read well. What would be better: 0xe17f87 for nord, 0x767006 and
+/// 0x996101 for gruvbox-light. The user decides.
+const NORD_ERROR: u32 = 0xbf616a;
+const GRUVBOX_LIGHT_GOOD: u32 = 0x79740e;
+const GRUVBOX_LIGHT_WARN: u32 = 0xb57614;
+
 /// The dark version of a theme has the plain name.
 pub const LIGHT: &str = "-light";
 /// The one of the two that fits the desktop.
@@ -84,10 +94,12 @@ impl Theme {
         // `surface` lies behind the row that is chosen, so it stands out more here than in the originals.
         vec![
             theme("gruvbox", false, [0x1d2021, 0x3c3836, 0xfbf1c7, 0xbdae93, 0x8ec07c, 0xb8bb26, 0xfabd2f, 0xfb4934, 0x83a598]),
-            // Good and warn are 79740e and b57614 there.
-            theme("gruvbox-light", true, [0xfbf1c7, 0xebdbb2, 0x3c3836, 0x665c54, 0x3a6e4d, 0x767006, 0x996101, 0x9d0006, 0x076678]),
-            // Error is bf616a there, which nobody can read on this blue.
-            theme("nord", false, [0x2e3440, 0x434c5e, 0xeceff4, 0xb4bfd0, 0x88c0d0, 0xa3be8c, 0xebcb8b, 0xe17f87, 0x81a1c1]),
+            theme(
+                "gruvbox-light",
+                true,
+                [0xfbf1c7, 0xebdbb2, 0x3c3836, 0x665c54, 0x3a6e4d, GRUVBOX_LIGHT_GOOD, GRUVBOX_LIGHT_WARN, 0x9d0006, 0x076678],
+            ),
+            theme("nord", false, [0x2e3440, 0x434c5e, 0xeceff4, 0xb4bfd0, 0x88c0d0, 0xa3be8c, 0xebcb8b, NORD_ERROR, 0x81a1c1]),
             // The accents are those of the dark one, made darker by Kolahal.
             theme("nord-light", true, [0xeceff4, 0xd8dee9, 0x2e3440, 0x616e88, 0x357587, 0x597442, 0x8d6618, 0xb54954, 0x4a7095]),
             theme("rose-pine", false, [0x191724, 0x2f2b41, 0xe0def4, 0xa9a5c4, 0xebbcba, 0x9ccfd8, 0xf6c177, 0xeb6f92, 0xc4a7e7]),
@@ -146,36 +158,6 @@ impl Theme {
             (false, false, false) => "Dark",
         }
     }
-
-    /// Whether everything can be read: which colour can't, on which one, and how well it can. Text needs a contrast of 4.5, as the rules for
-    /// websites have it (WCAG AA). What is less important, and colours on the row that is chosen, need 3.
-    pub fn unreadable(&self) -> Vec<(&'static str, &'static str, f32)> {
-        let text = [("fg", self.fg, 4.5, 4.5), ("dim", self.dim, 3.0, 3.0)];
-        let marks = [("accent", self.accent), ("good", self.good), ("warn", self.warn), ("error", self.error), ("info", self.info)];
-        let all = text.into_iter().chain(marks.map(|(name, c)| (name, c, 4.5, 3.0)));
-        all.flat_map(|(name, c, on_bg, on_surface)| {
-            [("bg", contrast(c, self.bg), on_bg), ("surface", contrast(c, self.surface), on_surface)]
-                .into_iter()
-                .filter(|(_, is, least)| is < least)
-                .map(move |(on, is, _)| (name, on, is))
-        })
-        .collect()
-    }
-}
-
-/// How well two colours can be told apart, from 1 to 21, as the rules for websites count it.
-pub fn contrast(a: u32, b: u32) -> f32 {
-    let (a, b) = (brightness(a), brightness(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-
-/// 0 to 1, as the eye weighs red, green and blue.
-fn brightness(c: u32) -> f32 {
-    let part = |shift: u32| {
-        let v = (c >> shift & 255) as f32 / 255.0;
-        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
-    0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
 }
 
 /// All themes, in a few words: those that are pairs only once.
@@ -213,14 +195,19 @@ pub fn following(themes: &mut Vec<Theme>, around: &Around) {
 
 #[cfg(test)]
 mod tests {
+    use super::readable::{OURS, THEIRS};
     use super::*;
 
     #[test]
     fn everything_can_be_read_in_each_theme() {
-        assert!((contrast(0, 0xffffff) - 21.0).abs() < 0.001 && contrast(0x808080, 0x808080) == 1.0);
+        // These three may be as they are until the user has decided. With another number they have to be readable like all others.
+        let old = [("gruvbox-light", "good", 0x79740e), ("gruvbox-light", "warn", 0xb57614), ("nord", "error", 0xbf616a)];
         let all = Theme::built_in();
         for t in &all {
-            assert_eq!(t.unreadable(), [], "{}", t.name);
+            let mut bad = t.unreadable(&OURS);
+            bad.retain(|(name, ..)| !old.contains(&(t.name.as_str(), name, *t.clone().colour(name).unwrap())));
+            assert_eq!(bad, [], "{}", t.name);
+            assert_eq!(t.clone().make_readable(&THEIRS), None, "{}: whoever starts from it hears nothing about it", t.name);
             assert_eq!(t.light, contrast(t.bg, 0) > contrast(t.bg, 0xffffff), "{}", t.name);
             assert_eq!(t.light, t.name.ends_with(LIGHT), "{}", t.name);
             let row = contrast(t.bg, t.surface);
@@ -229,9 +216,10 @@ mod tests {
         // The first two are the plain ones, and each is there in both ways.
         assert_eq!((all[0].name.as_str(), all[1].name.as_str(), all.len()), ("gruvbox", "gruvbox-light", 18));
         assert!(all.chunks(2).all(|p| p[1].name == format!("{}{LIGHT}", p[0].name)));
-        // Nord's own red, for example, can't be read.
-        let nord = Theme { error: 0xbf616a, ..all[2].clone() };
-        assert_eq!(nord.unreadable().iter().map(|u| (u.0, u.1)).collect::<Vec<_>>(), [("error", "bg"), ("error", "surface")]);
+        // What there is to choose instead.
+        let [_, light, nord, ..] = all.as_slice() else { panic!() };
+        let new = [Theme { good: 0x767006, warn: 0x996101, ..light.clone() }, Theme { error: 0xe17f87, ..nord.clone() }];
+        assert!(new.iter().all(|t| t.unreadable(&OURS).is_empty()));
     }
 
     #[test]

@@ -478,7 +478,8 @@ impl Shared {
     /// At the start of the launcher: finds the wallpaper that still runs, or starts the one the user has chosen.
     fn begin(self: &Arc<Shared>, config: &Config) {
         let running = client::running();
-        let status: Option<Value> = running.then(|| client::ask(&Wallpaper::Status).ok()).flatten().and_then(|s| serde_json::from_str(&s).ok());
+        let status: Option<Value> =
+            running.then(|| client::ask(&Wallpaper::Status).ok()).flatten().and_then(|s| serde_json::from_str(&s).ok());
         let mut kept = status.as_ref().map_or_else(|| self.saved().values, |s| floats(&s["values"]));
         // The others it finds out itself.
         kept.retain(|name, v| name.contains('.') && v.is_finite());
@@ -974,7 +975,8 @@ mod tests {
 
     fn shaders() -> Shaders {
         let state = Some("/nowhere/wallpaper.json".into());
-        let s = Shaders { shared: Arc::new(Shared { gallery: Gallery { folders: vec![] }, state, ..Shared::default() }), ..Shaders::default() };
+        let s =
+            Shaders { shared: Arc::new(Shared { gallery: Gallery { folders: vec![] }, state, ..Shared::default() }), ..Shaders::default() };
         s.shared.read_shaders(&Config::default());
         s
     }

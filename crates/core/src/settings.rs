@@ -4,7 +4,7 @@ pub mod keys;
 
 use crate::config::Config;
 use crate::saved::undo::{self, Keep};
-use crate::theme::{Around, Theme, following};
+use crate::theme::{Around, Theme, following, readable};
 use crate::{EntryId, lock, parse, paths};
 use keys::{Key, short};
 use serde::{Deserialize, Serialize};
@@ -738,6 +738,18 @@ fn read_theme(name: String, text: &str, out: &mut Loaded) -> Theme {
             format!("{}: {} missing, so {start} fills in. `base = \"nord\"` starts from another theme", file.name, missing.join(", "));
         file.problems.push(text);
     }
+    // An error or a question of the launcher has to be readable in any theme.
+    if let Some(moved) = theme.make_readable(&readable::THEIRS) {
+        file.problems.push(format!("{}: {moved}", file.name));
+    }
+    if light == Some(!theme.is_light()) {
+        let (is, other) = if theme.is_light() { ("light", "dark") } else { ("dark", "light") };
+        file.problems.push(format!(
+            "{}: “light” says that it is a {other} theme, but its colours are those of a {is} one, so that counts",
+            file.name
+        ));
+    }
+    theme.light = theme.is_light();
     theme
 }
 
@@ -1096,6 +1108,28 @@ mod tests {
         assert_eq!(l.problems.len(), 3, "{:?}", l.problems);
         assert!(l.problems[0].starts_with("themes/dusk.toml, line 3: “bg” must be a colour such as \"#8ec07c\", not '#zz0000'"));
         assert!(l.problems[1].contains("line 4: “warm” isn't") && l.problems[2].contains("surface, fg, dim"));
+    }
+
+    #[test]
+    fn a_theme_that_nobody_could_read() {
+        let p = Place::new();
+        p.write("user/themes/sea.toml", "base = 'nord-light'\nwarn = '#ebcb8b'");
+        p.write("user/themes/night.toml", "base = 'gruvbox'\nlight = true\nfg = '#1d2021'");
+        p.write("user/themes/swap.toml", "base = 'gruvbox'\nbg = '#ffffff'\nsurface = '#eeeeee'");
+        let l = p.read("theme = 'sea'");
+        let said = [
+            "themes/night.toml: fg can't be read on bg, a lighter one is used",
+            "themes/night.toml: “light” says that it is a light theme, but its colours are those of a dark one, so that counts",
+            "themes/sea.toml: warn can't be read on bg, a darker one is used",
+            "themes/swap.toml: fg, dim, accent, good, warn and info can't be read on bg, darker ones are used",
+        ];
+        assert_eq!(l.problems, said);
+        let nord = Theme::built_in().remove(3);
+        assert_eq!(l.config.theme, Theme { name: "sea".into(), warn: l.config.theme.warn, ..nord });
+        for (name, light) in [("sea", true), ("night", false), ("swap", true)] {
+            let t = l.themes.iter().find(|t| t.name == name).unwrap();
+            assert_eq!((t.unreadable(&readable::THEIRS), t.light), (vec![], light), "{name}");
+        }
     }
 
     #[test]

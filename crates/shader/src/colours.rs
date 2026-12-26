@@ -6,6 +6,8 @@ use crate::thumbs::checksum;
 use crate::{Choice, Gallery, Look, Order, Studio, client, photo, why};
 use launcher_core::paths;
 use launcher_core::theme::Theme;
+use launcher_core::theme::colour::{from_lch as rgb, lch};
+use launcher_core::theme::readable::OURS;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -24,6 +26,17 @@ const LONGEST: Duration = Duration::from_secs(20);
 /// The dark and the light one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Colours(pub Box<[Theme; 2]>);
+
+impl Colours {
+    /// Once more, because these come from a file or another program.
+    fn readable(mut self) -> Colours {
+        for (t, light) in self.0.iter_mut().zip([false, true]) {
+            t.make_readable(&OURS);
+            t.light = light;
+        }
+        self
+    }
+}
 
 /// What the other process does, with JSON on standard output.
 pub fn make(gallery: &Gallery, choice: &Choice) -> Result<Colours, String> {
@@ -70,7 +83,7 @@ pub fn request(choice: &Choice) -> Result<Colours, String> {
     };
     let mut text = vec![];
     match child.stdout.take().filter(|_| done).map(|out| out.take(MAX_ANSWER).read_to_end(&mut text)) {
-        Some(Ok(_)) => serde_json::from_slice(&text).map_err(|e| format!("The colours of the wallpaper: {e}")),
+        Some(Ok(_)) => serde_json::from_slice(&text).map(Colours::readable).map_err(|e| format!("The colours of the wallpaper: {e}")),
         Some(Err(e)) => Err(why(&e)),
         None => Err("The colours of the wallpaper can't be found".into()),
     }
@@ -95,7 +108,7 @@ pub fn remembered(key: &str) -> Option<Colours> {
     let mut text = vec![];
     std::fs::File::open(file()).ok()?.take(MAX_ANSWER).read_to_end(&mut text).ok()?;
     let (of, colours): (String, Colours) = serde_json::from_slice(&text).ok()?;
-    (of == key).then_some(colours)
+    (of == key).then(|| colours.readable())
 }
 
 /// If that doesn't work, they are worked out again at the next start.
@@ -132,7 +145,7 @@ fn seed(pixels: &[u8]) -> Seed {
     // How much there is of each step, and how far from its middle.
     let (mut weight, mut beside, mut all, mut count) = ([0f32; STEPS], [0f32; STEPS], 0.0, 0f32);
     for p in pixels.chunks_exact(4) {
-        let [l, c, h] = lch([p[0], p[1], p[2]]);
+        let [l, c, h] = lch((p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32);
         count += 1.0;
         // What is almost black or white has a hue in numbers only.
         if c < GREY || !(0.12..0.98).contains(&l) {
@@ -204,59 +217,8 @@ fn theme(seed: Seed, light: bool) -> Theme {
     if colourful < 0.15 {
         t.accent = if light { rgb(0.20, 0.0, 0.0) } else { rgb(0.99, 0.0, 0.0) };
     }
-    readable(&mut t);
+    t.make_readable(&OURS);
     t
-}
-
-/// Makes what can't be read darker or lighter until it can.
-fn readable(t: &mut Theme) {
-    let step = if t.light { -0.01 } else { 0.01 };
-    // Each round moves one colour by a hundredth, and black and white can always be read on these backgrounds.
-    for _ in 0..9 * 100 {
-        let Some((name, ..)) = t.unreadable().first().copied() else { return };
-        let Some(colour) = t.colour(name) else { return };
-        let [l, c, h] = lch([(*colour >> 16) as u8, (*colour >> 8) as u8, *colour as u8]);
-        *colour = rgb((l + step).clamp(0.0, 1.0), c, h);
-    }
-}
-
-/// Brightness, colour and hue (OKLCH, Björn Ottosson, public domain) of red, green and blue.
-fn lch(c: [u8; 3]) -> [f32; 3] {
-    let [r, g, b] = c.map(|v| {
-        let v = v as f32 / 255.0;
-        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    });
-    let l = (0.412_221_47 * r + 0.536_332_54 * g + 0.051_445_995 * b).cbrt();
-    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
-    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
-    let a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
-    let bb = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
-    [0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s, a.hypot(bb), bb.atan2(a).to_degrees().rem_euclid(360.0)]
-}
-
-/// The other way. A colour that no screen can show loses colour, not brightness.
-fn rgb(l: f32, c: f32, h: f32) -> u32 {
-    let (sin, cos) = h.to_radians().sin_cos();
-    let linear = |c: f32| {
-        let (a, b) = (c * cos, c * sin);
-        let ll = (l + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
-        let m = (l - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
-        let s = (l - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
-        [
-            4.076_741_7 * ll - 3.307_711_6 * m + 0.230_969_94 * s,
-            -1.268_438 * ll + 2.609_757_4 * m - 0.341_319_38 * s,
-            -0.004_196_086_3 * ll - 0.703_418_6 * m + 1.707_614_7 * s,
-        ]
-    };
-    let shown = |v: &[f32; 3]| v.iter().all(|v| (-0.0005..=1.0005).contains(v));
-    let tries = (0..=20).map(|i| linear(c * (1.0 - i as f32 / 20.0)));
-    let v = tries.into_iter().find(shown).unwrap_or(linear(0.0));
-    let part = |v: f32| {
-        let v = v.clamp(0.0, 1.0);
-        let v = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
-        (v * 255.0).round() as u32
-    };
-    part(v[0]) << 16 | part(v[1]) << 8 | part(v[2])
 }
 
 #[cfg(test)]
@@ -268,30 +230,18 @@ mod tests {
         parts.iter().flat_map(|&(c, n)| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255].repeat(n)).collect()
     }
 
-    fn of_colour(c: u32) -> [f32; 3] {
-        lch([(c >> 16) as u8, (c >> 8) as u8, c as u8])
-    }
-
     /// The smaller way around the circle.
     fn apart(a: f32, b: f32) -> f32 {
         ((a - b).abs() % 360.0).min(360.0 - (a - b).abs() % 360.0)
     }
 
     #[test]
-    fn colours_go_there_and_back() {
-        for c in [0, 0xffffff, 0x1d2021, 0x8ec07c, 0xff0000, 0x0000ff, 0x123456] {
-            let [l, k, h] = of_colour(c);
-            let back = rgb(l, k, h);
-            let far = [16, 8, 0].map(|s| (c >> s & 255).abs_diff(back >> s & 255)).into_iter().max().unwrap();
-            assert!(far <= 1, "{c:06x} became {back:06x}");
-        }
-        // More colour than there is: as bright, less colourful.
-        assert!((of_colour(rgb(0.8, 0.4, 260.0))[0] - 0.8).abs() < 0.01);
-    }
-
-    #[test]
     fn everything_can_be_read_whatever_the_picture_is() {
         let mut pictures = vec![vec![], picture(&[(0, 9)]), picture(&[(0xffffff, 9)]), picture(&[(0x808080, 9)]), vec![1, 2, 3]];
+        pictures.extend([picture(&[(0xff0000, 9)]), picture(&[(0x00ff00, 1)]), picture(&[(0, 5), (0xffffff, 5)])]);
+        // Noise: every colour, everywhere.
+        let next = |n: &u32| Some(n.wrapping_mul(1664525).wrapping_add(1013904223));
+        pictures.push(std::iter::successors(Some(1u32), next).take(16000).map(|n| (n >> 24) as u8).collect());
         // Every hue: dark, middle, bright, pale and strong.
         for h in (0..360).step_by(8) {
             for (l, c) in [(0.15, 0.05), (0.3, 0.1), (0.6, 0.03), (0.6, 0.2), (0.9, 0.1), (0.97, 0.03)] {
@@ -301,11 +251,13 @@ mod tests {
         for p in &pictures {
             let Colours(both) = of(p);
             for (t, light) in both.iter().zip([false, true]) {
-                assert_eq!((t.unreadable(), t.light), (vec![], light), "{t:06x?}");
+                assert_eq!((t.unreadable(&OURS), t.light), (vec![], light), "{t:06x?}");
                 // The background stays one, and the row that is chosen can be seen.
-                assert!(if light { of_colour(t.bg)[0] > 0.93 } else { of_colour(t.bg)[0] < 0.23 }, "{t:06x?}");
+                assert!(if light { lch(t.bg)[0] > 0.93 } else { lch(t.bg)[0] < 0.23 }, "{t:06x?}");
                 assert!(contrast(t.bg, t.surface) > 1.15, "{t:06x?}");
                 assert!(contrast(t.fg, t.bg) > 10.0, "{t:06x?}");
+                // Also a question over the brightest or the darkest window.
+                assert!((0.5..0.96).contains(&t.solid()), "{} for {t:06x?}", t.solid());
             }
         }
     }
@@ -316,11 +268,11 @@ mod tests {
         let sea = of(&picture(&[(0x1f5f9f, 500), (0xff9030, 60), (0x000000, 400)]));
         let Colours(both) = &sea;
         for t in both.iter() {
-            assert!(apart(of_colour(t.accent)[2], of_colour(0x1f5f9f)[2]) < 12.0, "{t:06x?}");
-            assert!(apart(of_colour(t.info)[2], of_colour(0xff9030)[2]) < 14.0, "{t:06x?}");
-            assert!(of_colour(t.accent)[1] > 0.06 && of_colour(t.bg)[1] > 0.005, "{t:06x?}");
+            assert!(apart(lch(t.accent)[2], lch(0x1f5f9f)[2]) < 12.0, "{t:06x?}");
+            assert!(apart(lch(t.info)[2], lch(0xff9030)[2]) < 14.0, "{t:06x?}");
+            assert!(lch(t.accent)[1] > 0.06 && lch(t.bg)[1] > 0.005, "{t:06x?}");
             // These mean something, so they are the same everywhere.
-            assert!(apart(of_colour(t.error)[2], 26.0) < 6.0 && apart(of_colour(t.good)[2], 145.0) < 6.0, "{t:06x?}");
+            assert!(apart(lch(t.error)[2], 26.0) < 6.0 && apart(lch(t.good)[2], 145.0) < 6.0, "{t:06x?}");
         }
         // The same picture gives the same, and one pixel more or less changes nothing that anybody sees.
         assert_eq!(sea, of(&picture(&[(0x1f5f9f, 500), (0xff9030, 60), (0x000000, 400)])));
@@ -332,7 +284,7 @@ mod tests {
         let Colours(both) = of(&picture(&[(0x202020, 500), (0x909090, 500), (0xf0f0f0, 100)]));
         for t in both.iter() {
             for c in [t.bg, t.surface, t.fg, t.dim, t.accent, t.info] {
-                assert!(of_colour(c)[1] < 0.004, "{c:06x}");
+                assert!(lch(c)[1] < 0.004, "{c:06x}");
             }
             // It can still be told from the text beside it.
             assert!(contrast(t.accent, t.bg) > contrast(t.fg, t.bg), "{t:06x?}");
@@ -342,6 +294,6 @@ mod tests {
     #[test]
     fn a_small_red_lantern_counts_in_a_grey_night() {
         let Colours(both) = of(&picture(&[(0x23262b, 940), (0xd02818, 60)]));
-        assert!(apart(of_colour(both[0].accent)[2], of_colour(0xd02818)[2]) < 12.0, "{both:06x?}");
+        assert!(apart(lch(both[0].accent)[2], lch(0xd02818)[2]) < 12.0, "{both:06x?}");
     }
 }
