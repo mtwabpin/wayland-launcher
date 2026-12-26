@@ -108,7 +108,8 @@ asks() { # what to say about the computer
   say "clicks that go on in one place agree to nothing$on" not runs one
   sleep 0.8; wlrctl pointer click left; sleep 0.5; say "one click after a pause agrees$on" runs one; no
 
-  # Two questions, one after the other. Whoever goes on after the first has agreed to that one only.
+  # Two questions, one after the other. Whoever goes on after the first has agreed to that one only. With clicks this tests the pause. With Enter it
+  # doesn't: the second question comes without the keyboard, so that this has always been right.
   for key in click Return; do
     forget one; forget two; ask one; "$bin/launcher" run "plugin add $shots/two" >/dev/null 2>&1 || true; sleep 1; shot "both$on-$key"
     if [[ $key = click ]]; then for _ in {1..10}; do wlrctl pointer click left; sleep 0.16; done
