@@ -33,6 +33,9 @@ wallpapers. "Launcher" is a working title.
 - **Plugins**, still experimental, for todos, notes, the weather, news and currencies, or your own. Each runs in a sandbox, after you agreed to what
   it asks for. They can have a database, dates in your agenda, planned runs and a line above the log. Keys for websites stay in your keyring: the
   launcher puts them into requests to the one website that you agreed to, and takes their usual forms out of its answers
+- **Plugins of [Kolahal](https://github.com/mtwabpin/kolahal)** run here as they are, most of them: `plugin get` lists the 103 shared ones, says which run
+  here, and gets one by name. Each file is checked against a checksum that comes with the launcher, and an update shows what changes before it runs.
+  See [docs/KOLAHAL.md](docs/KOLAHAL.md)
 
 - [docs/PLAN.md](docs/PLAN.md): what it will be, and the milestones
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it is built. [docs/LEARN-RUST.md](docs/LEARN-RUST.md): a path through the code for learning Rust
@@ -126,6 +129,7 @@ Five come with it:
 | `currency` | Money, with the reference rates of central banks | the rates from frankfurter.dev; seeing what you type in the prompt, to answer `20 usd to eur`; the clipboard, only to copy a result |
 
 Type `plugin add todo` in the launcher, read what it wants, switch off what you don't like, and agree. `plugin` lists them all.
+`plugin get habits` does the same with one that was made for Kolahal. Only `plugin get` and `plugin update` with a name ask GitHub.
 To write your own, in Lua or JavaScript, see [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## Licence

@@ -34,17 +34,34 @@ in Kolahal's guide. This page says what is different here.
 - **Limits** are those of every plugin: 5 seconds of processor time for a run, 64 MB, 50 requests, 20,000 lines.
 
 ## Which of them run
-All 103 were tried on 25 December 2026, at commit `42e0448`, one after the other, with invented answers of their websites and without a window:
+All 103, as they are at `42e0448` of their repository, were tried on 26 December 2026 in the whole launcher (commit `9a57447`), one after the other.
+Each had a launcher and an empty home of its own: `plugin get`, read and agree, its main job, then its page or widget. What the main job has to
+show was written down for each before the trial, and corrected where that text was wrong and the plugin right.
 
-- **68 run**, which means that they did their main job.
+- **68 run**: their main job showed what it should.
 - **12 run without a part**, mostly numbers that only a phone has, or a page that is a web page.
 - **23 don't.** Five are web pages: `2048`, `mines`, `sudoku`, `breathe`, `math`. Seven need how long you use your apps, or how often a phone is
   unlocked: `app-time`, `data-month`, `screen-time`, `screen-time-months`, `unused-apps`, `unlock-chart`, `unlock-times`. Ten need something else that
   plugins can't have here: `notifiers`, `left-on`, `night-dnd`, `night-work`, `quick-toggles`, `charge-reminder`, `wallhaven`, `github-backup`,
   `webdav-backup`, `ollama`. And `reddit-broken` says itself that it doesn't work.
 
-[KOLAHAL-TRIED.txt](KOLAHAL-TRIED.txt) has a line for each. Whether the real websites still answer as they did when the plugins were written wasn't
-tried.
+[KOLAHAL-TRIED.txt](KOLAHAL-TRIED.txt) has a line for each. `plugin get` refuses the 23 and says why. They were put in by hand too, to see whether that is
+right. 16 say themselves what is missing, or stop there. `left-on` always says that nothing is left on, because nobody tells it about the ringer.
+`charge-reminder`, `night-dnd` and `night-work` do nothing until something happens that isn't told to plugins here, or that they may not do.
+`github-backup` and `webdav-backup` were only tried up to the question for their key; that they can't go on after it is known from their code.
+`reddit-broken` shows posts when the answers are invented, but the real Reddit refuses it.
+
+**Also used in a real window**, with the keyboard and with pictures of it: `books`, `cards`, `counter`, `elements`, `k-weather`, `lobsters`, `onthisday`,
+`puzzle`, `spent`, `split`, `tty-boot`, `tty-matrix`, `tty-top`, `weight` and `xkcd`. Of these, `books`, `tty-boot`, `tty-top` and `weight` were only seen
+a little earlier the same day, at `f7244a4`. Not every part was used: the line of `weight` needs entries of several days, and nobody has entered payments
+in `split`, chosen another city in `k-weather`, pressed the buttons of `elements` or deleted a deck in `cards`.
+
+**What this trial can't say:**
+- 35 of the 80 ask websites. They got invented answers, made after what each plugin reads. Whether the real websites still answer like that is unknown.
+  `claude`, `gemini`, `gpt`, `openrouter`, `aqi` and `youtube-subscribers` had an invented key as well.
+- `week`, `year` and `battery-life` have something to show only after days. The days before were invented and written into their own data.
+- Nobody waited for what a plugin does by itself at a certain time or every few hours. That it is started then is tested with plugins made for the tests.
+- `shopping`, `snippets` and `text-tools` do their job, but on a phone other apps can share something with them. That isn't here.
 
 ## What isn't here
 A plugin that uses one of these still loads, and `plugin info` names what is missing. The plugin gets what it would get on a phone that doesn't
