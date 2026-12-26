@@ -227,3 +227,36 @@ fn a_few_go_the_old_way_until_the_time_for_it_is_spent() {
     letters.layout_line("b\u{31388}", px(15.), &runs);
     assert!(!matches!(letters.state().known, Known::Nothing));
 }
+
+#[test]
+fn letters_join_across_fonts() {
+    // Beh joins both neighbours, alef only the one before it. Marks don't count, a letter of another script doesn't join.
+    let places = |text: &str| (0..text.len()).filter(|i| super::joined(text).get(*i) == Some(&true)).collect::<Vec<_>>();
+    assert_eq!(places("\u{628}\u{8a1}\u{628}"), [2, 5]);
+    assert_eq!(places("\u{628}\u{627}\u{628}"), [2]);
+    assert_eq!(places("\u{628}\u{64e}\u{628}"), [2, 3, 4]);
+    assert_eq!(places("\u{628}\u{5d0}\u{628}a \u{628}"), [0; 0]);
+
+    let (letters, _news) = letters();
+    read(&letters);
+    for text in ["\u{645}\u{8a0}\u{645}", "\u{628}\u{8a1}\u{628}", "\u{6af}\u{6cf}\u{631}\u{627}\u{646}\u{6cc}"] {
+        let runs = [run(&letters, "Fira Sans", text.len())];
+        if letters.pieces(text, &runs, &mut letters.state()).iter().any(|piece| piece.font.is_none()) {
+            continue; // No font of this computer has it.
+        }
+        let (ours, theirs) = (letters.layout_line(text, px(24.), &runs), letters.inner.layout_line(text, px(24.), &runs));
+        assert!((ours.width - theirs.width).abs() < px(0.1), "{text:?}: {:?} and {:?}", ours.width, theirs.width);
+    }
+}
+
+#[test]
+fn a_long_line_takes_as_long_as_it_is_long() {
+    let (letters, _news) = letters();
+    read(&letters);
+    // Marks that a font has and marks that none has in turns, and letters from the left and the right in turns.
+    for text in [format!("a{}", "\u{301}\u{10efd}".repeat(10_000)), "a\u{5d0}".repeat(10_000)] {
+        let start = std::time::Instant::now();
+        letters.layout_line(&text, px(15.), &[run(&letters, "Fira Sans", text.len())]);
+        assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    }
+}
