@@ -73,33 +73,55 @@ pub fn fetch(http: &Http, folder: &Path, id: &str, host: &str, address: &Secret,
     copy
 }
 
-/// A calendar can say where it comes from, and that is its address with the key. Such lines aren't kept.
+/// A calendar can say where it comes from, and that is its address with the key. Such a line isn't kept. From an event only the address is taken.
 fn without(text: &str, address: &Secret) -> String {
-    let whole = address.reveal();
     // Without the host, which may be written in another way.
-    let key = whole.split_once("://").and_then(|(_, rest)| rest.find('/').map(|at| &rest[at..])).unwrap_or_default();
+    let key = address.reveal().split_once("://").and_then(|(_, rest)| rest.find('/').map(|at| &rest[at..])).unwrap_or_default();
     let path = key.split('?').next().unwrap_or_default();
-    let keys: Vec<&str> = [key, path].into_iter().filter(|k| k.len() >= 10).collect();
+    // Shorter ones have no key in them, and are in many texts.
+    let long = |k: &str| k.len() >= 10;
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let (mut rest, mut event) = (text, false);
     while !rest.is_empty() {
         // One line with all that is folded into it.
-        let folded = |at: &usize| !rest[at + 1..].starts_with([' ', '\t']);
-        let end = rest.match_indices('\n').map(|(at, _)| at).find(folded).map_or(rest.len(), |at| at + 1);
-        let (line, after) = rest.split_at(end);
+        let ends = |at: &usize| !rest[at + 1..].starts_with([' ', '\t']);
+        let end = rest.match_indices('\n').map(|(at, _)| at).find(ends).map_or(rest.len(), |at| at + 1);
+        let (folded, after) = rest.split_at(end);
+        rest = after;
         let joined;
-        let whole = if line.trim_end().contains('\n') {
-            joined = line.replace("\r\n", "\n").replace("\n ", "").replace("\n\t", "");
+        let line = if folded.trim_end().contains('\n') {
+            joined = folded.replace("\r\n", "\n").replace("\n ", "").replace("\n\t", "");
             &joined
         } else {
-            line
+            folded
         };
-        if !keys.iter().any(|k| whole.contains(k)) {
-            out.push_str(line);
+        match line.trim().to_ascii_uppercase().as_str() {
+            "BEGIN:VEVENT" => event = true,
+            "END:VEVENT" => event = false,
+            _ if !event && long(path) && line.contains(path) => continue,
+            _ if event && long(key) && line.contains(key) => {
+                out.push_str(&taken_out(line, key));
+                continue;
+            }
+            _ => {}
         }
-        rest = after;
+        out.push_str(folded);
     }
     out
+}
+
+/// The key goes, but not from the address of something else that only begins like it: a page of the same website.
+fn taken_out(line: &str, key: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find(key) {
+        let after = &rest[at + key.len()..];
+        let more = after.trim_start_matches('.').starts_with(|c: char| c.is_alphanumeric() || "/_-%&=~+".contains(c));
+        out.push_str(&rest[..at]);
+        out.push_str(if more { key } else { "/" });
+        rest = after;
+    }
+    out + rest
 }
 
 type New = (String, String, String);
@@ -147,4 +169,30 @@ fn ask(http: &Http, host: &str, address: &Secret, copy: &Copy) -> Result<Option<
         value.cloned().unwrap_or_default()
     };
     Ok(Some((text.into(), header("etag"), header("last-modified"))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn its_own_address_isnt_kept() {
+        let text = |own: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nSOURCE;VALUE=URI:{own}\r\nX-A:b\r\nBEGIN:VEVENT\r\nUID:1\r\nDESCRIPTION:See {own}. Cake: \
+                 https://club.example/calendar-of-events/cake\r\nEND:VEVENT\r\nEND:VCALENDAR"
+            )
+        };
+        let clean = |own: &str, text: &str| without(text, &Secret::new(own.into()));
+        for own in ["https://club.example/calendar-of-events", "https://club.example/calendar-of-events/?ical=1&key=abc"] {
+            let expected = text("https://club.example/").replace("SOURCE;VALUE=URI:https://club.example/\r\n", "");
+            assert_eq!(clean(own, &text(own)), expected, "{own}");
+            // Folded in the middle of it.
+            let folded = text(own).replace("dar-of-ev", "dar-\r\n of-ev");
+            assert_eq!(clean(own, &folded).replace("\r\n of", "of").replace("\r\n", "\n"), expected.replace("\r\n", "\n"), "{own}");
+        }
+        // Too short for a key, and nothing at all.
+        assert_eq!(clean("https://club.example/a.ics", &text("/a.ics")), text("/a.ics"));
+        assert_eq!(clean("https://club.example", &text("https://club.example")), text("https://club.example"));
+    }
 }

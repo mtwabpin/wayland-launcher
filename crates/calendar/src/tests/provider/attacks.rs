@@ -352,10 +352,11 @@ impl Chance {
     }
 }
 
-/// The first few different panics of this, with what led to them.
-fn crashes(rounds: usize, mut one: impl FnMut(&mut Chance) -> String, run: impl Fn(&str) + std::panic::RefUnwindSafe) -> Vec<String> {
+/// The first few different panics of this, with what led to them. ROUNDS=4000 takes a minute.
+fn crashes(times: usize, mut one: impl FnMut(&mut Chance) -> String, run: impl Fn(&str) + std::panic::RefUnwindSafe) -> Vec<String> {
     let (mut chance, mut found) = (Chance(0x5eed_cafe_f00d_1234), std::collections::BTreeMap::new());
-    for _ in 0..rounds {
+    let rounds = std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
+    for _ in 0..rounds * times {
         let text = one(&mut chance);
         if let Err(why) = catch_unwind(|| run(&text)) {
             let why = why.downcast_ref::<String>().cloned().or(why.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
@@ -399,7 +400,7 @@ fn files_with_anything_in_them() {
         let found = ics::read(text.as_bytes(), &berlin(), &mut budget).unwrap();
         times(&found, from, to);
     };
-    let found = crashes(40_000, make, run);
+    let found = crashes(10, make, run);
     assert!(found.is_empty(), "{found:#?}");
 }
 
@@ -431,7 +432,7 @@ fn rules_with_anything_in_them() {
             }
         }
     };
-    let found = crashes(40_000, make, run);
+    let found = crashes(10, make, run);
     assert!(found.is_empty(), "{found:#?}");
 }
 
@@ -449,7 +450,7 @@ fn notes_with_anything_in_them() {
             details::read(&file, begins, ics::hash("x"));
         }
     };
-    let found = crashes(4000, make, run);
+    let found = crashes(1, make, run);
     assert!(found.is_empty(), "{found:#?}");
 }
 

@@ -221,7 +221,9 @@ impl Inner {
                         }
                     };
                     // It was taken away while the server was thinking about it.
-                    if !me.sources.all().0.iter().any(|s| s.id == source.id) {
+                    let (all, problems) = me.sources.all();
+                    // With a problem we may just not see it in the list.
+                    if problems.is_empty() && !all.iter().any(|s| s.id == source.id) {
                         return web::forget(&me.sources.folder, &source.id);
                     }
                     lock(&me.state).copies.insert(source.id.clone(), copy);

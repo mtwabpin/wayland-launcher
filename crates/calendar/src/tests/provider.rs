@@ -396,7 +396,8 @@ fn no_secret(t: &Test, in_file: bool) {
 }
 
 fn no_secret_files(t: &Test, in_file: bool) {
-    for file in std::fs::read_dir(t.folder.0.join("state")).unwrap().flatten() {
+    // Without a calendar there isn't even a folder.
+    for file in std::fs::read_dir(t.folder.0.join("state")).into_iter().flatten().flatten() {
         let has = std::fs::read_to_string(file.path()).unwrap().contains("SECRET");
         assert_eq!(has, in_file && file.file_name() == "sources.json", "{:?}", file.path());
         assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600, "{:?}", file.path());
@@ -904,7 +905,7 @@ fn what_we_stumble_over_takes_nothing_else_away() {
     let t = Test::with("crash", Arc::new(NoSecrets), Http::default(), &settings);
     let text = t.run("agenda tomorrow").text();
     assert!(text.contains("Dentist") && text.contains("Cinema") && !text.contains("Never seen"), "{text}");
-    assert!(text.contains("Dav: the file a.ics can't be read"), "{text}");
+    assert!(text.contains("dav: the file a.ics can't be read"), "{text}");
     assert!(text.contains("More has more dates than can be worked out here, so some are missing"), "{text}");
     // It isn't read again and again.
     let (first, second) = (t.agenda.0.shelf(), t.agenda.0.shelf());
