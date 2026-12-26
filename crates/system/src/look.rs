@@ -4,11 +4,11 @@ use crate::ask::{self, Question};
 use crate::disks::{Mount, Mounts, Way};
 use crate::world::World;
 use launcher_core::{Output, lock};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// So long nothing may be heard from a folder on another computer, or of a kind that nobody knows.
@@ -17,10 +17,17 @@ const FAR: Duration = Duration::from_secs(5);
 const NEAR: Duration = Duration::from_secs(12);
 /// For what a disk knows by heart, such as how full it is.
 const QUICK: Duration = Duration::from_secs(3);
-/// Threads for all commands together, and for one place.
+/// Threads for all commands together, and for one place. Those that nobody waits for any more don't take the room of others, but there is an end to them too.
 const MOST: usize = 32;
 const MOST_HERE: usize = 8;
+/// Whoever is told to stop does it within this time, or it isn't heard from any more.
+const LEAVES: Duration = Duration::from_secs(1);
+/// The most folders of PATH that are looked through.
+const FOLDERS: usize = 200;
 const TICK: Duration = Duration::from_millis(50);
+
+/// For the user, when it is `No::Busy`.
+pub const BUSY: &str = "too much is being looked through at the moment. Try again when some of it has ended, or stop it";
 
 /// Why there is no answer.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,7 +45,8 @@ pub struct Pulse {
     beats: AtomicU64,
     left: AtomicBool,
     silent: AtomicBool,
-    enough: AtomicBool,
+    /// By then it has to come to an end, with what it has found so far.
+    until: OnceLock<Instant>,
     pub bytes: AtomicU64,
     pub files: AtomicU64,
 }
@@ -47,14 +55,20 @@ impl Pulse {
     /// It goes on. False: it has to come to an end, because nobody waits for it any more, or because it took long enough.
     pub fn beat(&self) -> bool {
         self.beats.fetch_add(1, Relaxed);
-        !self.left() && !self.enough.load(Relaxed)
+        !self.left() && self.until.get().is_none_or(|until| Instant::now() < *until)
+    }
+    /// Changes as long as it goes on.
+    pub fn beats(&self) -> u64 {
+        self.beats.load(Relaxed)
     }
     pub fn left(&self) -> bool {
         self.left.load(Relaxed)
     }
-    #[cfg(test)]
-    pub fn stop(&self) {
-        self.enough.store(true, Relaxed);
+    /// From now on it may take this long. Only the first limit counts.
+    pub fn within(&self, most: Duration) {
+        if let Some(until) = Instant::now().checked_add(most) {
+            let _ = self.until.set(until);
+        }
     }
 }
 
@@ -72,19 +86,42 @@ impl Drop for Place {
 }
 
 impl Looks {
-    fn begin(self: &Arc<Self>, place: &Path) -> Result<Place, No> {
+    /// Err(None): somebody has stopped one here, and it hasn't ended yet.
+    fn begin(self: &Arc<Self>, place: &Path) -> Result<Place, Option<No>> {
         let mut all = lock(&self.0);
         let here = || all.iter().filter(|(p, _)| p == place);
         // Somebody still waits for this one, so another thread would only wait beside it.
         if here().any(|(_, pulse)| pulse.silent.load(Relaxed)) {
-            return Err(No::Silent);
+            return Err(Some(No::Silent));
         }
-        if all.len() >= MOST || here().count() >= MOST_HERE {
-            return Err(No::Busy);
+        if here().any(|(_, pulse)| pulse.left()) {
+            return Err(None);
+        }
+        if all.iter().filter(|(_, pulse)| !pulse.left()).count() >= MOST || all.len() >= 2 * MOST || here().count() >= MOST_HERE {
+            return Err(Some(No::Busy));
         }
         let pulse = Arc::new(Pulse::default());
         all.push((place.into(), pulse.clone()));
         Ok(Place(self.clone(), pulse))
+    }
+
+    /// Waits until those have ended that somebody has stopped at this place. Usually that takes some milliseconds. When it doesn't, the place is silent:
+    /// without this, each try that is stopped at once would leave another thread there.
+    fn turn(self: &Arc<Self>, place: &Path, out: &Output) -> Result<Place, No> {
+        let start = Instant::now();
+        loop {
+            match self.begin(place) {
+                Ok(mine) => return Ok(mine),
+                Err(Some(no)) => return Err(no),
+                Err(None) if out.stopped() => return Err(No::Stopped),
+                Err(None) if start.elapsed() < LEAVES => std::thread::sleep(Duration::from_millis(5)),
+                Err(None) => {
+                    let all = lock(&self.0);
+                    all.iter().filter(|(p, pulse)| p == place && pulse.left()).for_each(|(_, pulse)| pulse.silent.store(true, Relaxed));
+                    return Err(No::Silent);
+                }
+            }
+        }
     }
 
     /// Does this on a thread of its own. `place` is what it could wait for, and `patience` how long nothing may be heard from it. `watch` is called
@@ -97,7 +134,7 @@ impl Looks {
         watch: &mut dyn FnMut(&Pulse),
         work: impl FnOnce(&Pulse) -> T + Send + 'static,
     ) -> Result<T, No> {
-        let mine = self.begin(place)?;
+        let mine = self.turn(place, out)?;
         let pulse = mine.1.clone();
         let (send, receive) = sync_channel(1);
         let thread = move || {
@@ -115,7 +152,7 @@ impl Looks {
                 Err(RecvTimeoutError::Disconnected) => return Err(No::Silent),
                 Err(RecvTimeoutError::Timeout) => watch(&pulse),
             }
-            let beats = pulse.beats.load(Relaxed);
+            let beats = pulse.beats();
             if beats != heard {
                 (heard, since) = (beats, Instant::now());
             }
@@ -130,6 +167,11 @@ impl Looks {
         }
     }
 
+    /// Nobody else can look at anything until these are gone.
+    #[cfg(test)]
+    pub fn fill(self: &Arc<Self>) -> Vec<impl Drop + use<>> {
+        (0..MOST).map(|n| self.begin(Path::new(&format!("/busy/{n}"))).unwrap_or_else(|_| panic!("{n}"))).collect()
+    }
     #[cfg(test)]
     pub fn at_work(&self) -> usize {
         lock(&self.0).len()
@@ -142,6 +184,7 @@ pub struct Look<'a> {
     pub mounts: Arc<Mounts>,
     pub out: &'a Output,
     silent: RefCell<Vec<String>>,
+    busy: Cell<bool>,
     /// What didn't answer is told without its place.
     kept: bool,
 }
@@ -149,7 +192,7 @@ pub struct Look<'a> {
 impl Look<'_> {
     /// For a command that is private, see `System::private`: it names the places that didn't answer.
     pub fn new<'a>(world: &'a Arc<World>, out: &'a Output) -> Look<'a> {
-        Look { world, mounts: Arc::new(Mounts::read(world)), out, silent: RefCell::default(), kept: false }
+        Look { world, mounts: Arc::new(Mounts::read(world)), out, silent: RefCell::default(), busy: Cell::default(), kept: false }
     }
     /// For a command that stays in the log on the disk. Where something is mounted can have the name of a person or of a computer in it.
     pub fn kept<'a>(world: &'a Arc<World>, out: &'a Output) -> Look<'a> {
@@ -183,9 +226,11 @@ impl Look<'_> {
 
     /// The same, and after `most` it has to come to an end with what it has by then.
     pub fn briefly<T: Send + 'static>(&self, path: &Path, most: Duration, work: impl FnOnce(&Pulse) -> T + Send + 'static) -> Option<T> {
-        let start = Instant::now();
-        let mut watch = |pulse: &Pulse| pulse.enough.store(start.elapsed() > most, Relaxed);
-        self.known(self.watched(path, &mut watch, work), || self.name(path))
+        let work = move |pulse: &Pulse| {
+            pulse.within(most);
+            work(pulse)
+        };
+        self.at(path, work)
     }
 
     /// Where a path leads through all its links. It isn't asked whether anything is there.
@@ -202,6 +247,25 @@ impl Look<'_> {
         Some(way.end())
     }
 
+    /// The file that starts when an app runs this program. Err: it isn't found, but a folder where it could be doesn't answer. Each folder is asked for
+    /// itself, so that one of them holds up nobody.
+    pub fn program(&self, name: &str) -> Result<Option<PathBuf>, ()> {
+        let places = match Path::new(name) {
+            whole if whole.is_absolute() => vec![whole.into()],
+            _ if name.is_empty() || name.contains('/') => vec![],
+            _ => self.world.ask.folders().into_iter().take(FOLDERS).map(|folder| folder.join(name)).collect(),
+        };
+        let mut nobody_knows = false;
+        for place in places {
+            match self.real(&place).and_then(|real| self.at(&real.clone(), move |_| ask::runs(&real))) {
+                Some(true) => return Ok(Some(place)),
+                Some(false) => {}
+                None => nobody_knows = true,
+            }
+        }
+        if nobody_knows { Err(()) } else { Ok(None) }
+    }
+
     /// Asks a program, see `ask.rs`.
     pub fn ask(&self, question: Question) -> Option<String> {
         let name = question.program;
@@ -209,7 +273,8 @@ impl Look<'_> {
     }
 
     fn known<T>(&self, answer: Result<T, No>, name: impl FnOnce() -> String) -> Option<T> {
-        if matches!(answer, Err(No::Silent | No::Busy)) {
+        self.busy.set(self.busy.get() || matches!(answer, Err(No::Busy)));
+        if matches!(answer, Err(No::Silent)) {
             let (name, mut silent) = (name(), self.silent.borrow_mut());
             if !silent.contains(&name) {
                 silent.push(name);
@@ -218,11 +283,34 @@ impl Look<'_> {
         answer.ok()
     }
 
+    /// The error of a command that has nothing to show. `why` is only true when everything has answered.
+    pub fn nothing(&self, why: &str) -> String {
+        if self.busy() {
+            return BUSY.into();
+        }
+        self.end();
+        if self.answered() { why } else { "nobody can tell at the moment, because something doesn't answer" }.into()
+    }
+    pub fn busy(&self) -> bool {
+        self.busy.get()
+    }
+    /// Everything has said what it knows.
+    pub fn answered(&self) -> bool {
+        !self.busy() && self.silent.borrow().is_empty()
+    }
+
     /// Says what is missing. Without this line it would seem that there is nothing.
     pub fn end(&self) {
         let silent = self.silent.borrow();
-        if !silent.is_empty() && !self.out.stopped() {
-            self.out.dim(&format!("Didn’t answer in time, so something is missing here: {}", silent.join(", ")));
+        if self.out.stopped() {
+            return;
+        }
+        if !silent.is_empty() {
+            self.out.dim(&format!("Didn't answer in time, so something is missing here: {}", silent.join(", ")));
+        }
+        if self.busy.get() {
+            self.out
+                .dim("Too much is being looked through at the moment, so something is missing here. Try again when some of it has ended");
         }
     }
 }
@@ -231,6 +319,7 @@ impl Look<'_> {
 mod tests {
     use super::*;
     use crate::testing::output;
+    use launcher_core::{Engine, Event, Source, config::Config, store::Memory};
     use std::sync::mpsc::{Sender, channel};
 
     const SHORT: Duration = Duration::from_millis(100);
@@ -280,8 +369,53 @@ mod tests {
         let all = asked(100);
         assert!(all.iter().all(|(answer, _)| answer.is_err()));
         let at_work = looks.at_work();
-        assert!((MOST_HERE..=MOST).contains(&at_work), "{at_work}");
+        assert!((MOST_HERE..=2 * MOST).contains(&at_work), "{at_work}");
         drop(all);
+        until(|| looks.at_work() == 0);
+    }
+
+    /// Somebody stops it again and again at a place that is dead: one thread stays there, and nobody else is kept from looking.
+    #[test]
+    fn what_is_stopped_and_stays_is_silent() {
+        let looks = Arc::new(Looks::default());
+        let (engine, events) = Engine::new(Config::default(), Arc::new(Memory::default()), vec![]);
+        let begun = || {
+            let out = engine.entry("test", Source::User);
+            let started =
+                std::iter::from_fn(|| events.try_recv().ok()).filter_map(|e| if let Event::Entry(e) = e { Some(e.id) } else { None });
+            (started.last().unwrap(), out)
+        };
+        let mut senders = vec![];
+        let mut stopped = |place: &str| {
+            let (id, out) = begun();
+            let (send, wait) = channel::<()>();
+            senders.push(send);
+            let stop = || engine.stop(id);
+            let answer =
+                looks.look(Path::new(place), Duration::from_secs(20), &out, &mut |_| stop(), move |_| wait.recv().unwrap_or_default());
+            engine.finish(&out, Ok(()));
+            answer
+        };
+        for place in 0..20 {
+            let place = format!("/nas{place}");
+            assert_eq!(stopped(&place), Err(No::Stopped));
+            // Until now nobody can say more than that it was stopped. After a second without a sign it is known.
+            if place == "/nas0" {
+                assert_eq!([stopped(&place), stopped(&place)], [Err(No::Silent); 2]);
+            }
+        }
+        assert_eq!(looks.at_work(), 20);
+        let other = |place: &str| looks.look(Path::new(place), Duration::from_secs(20), &output(), &mut |_| {}, |_| 7);
+        assert_eq!(other("/"), Ok(7));
+        // One that ends when it is told to leaves nothing behind, and the next one has its turn.
+        for _ in 0..20 {
+            let (id, out) = begun();
+            let work = |pulse: &Pulse| while pulse.beat() {};
+            let answer = looks.look(Path::new("/"), Duration::from_secs(20), &out, &mut |_| engine.stop(id), work);
+            assert_eq!(answer, Err(No::Stopped));
+        }
+        assert_eq!(other("/"), Ok(7));
+        drop(senders);
         until(|| looks.at_work() == 0);
     }
 

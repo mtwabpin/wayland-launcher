@@ -761,7 +761,11 @@ fn what_all_providers_share() {
     ] {
         assert!(engine.secret(line) && !engine.keeps(line), "{line}");
     }
-    assert!(!engine.secret(" what is otpauth"));
+    assert!(!engine.secret(" what is otpauth") && !engine.secret_so_far(" what is otpauth"));
+    // Half of a password only counts until the line is finished, or a mistyped port would never be kept.
+    let half = "feeds add https://ada:plo";
+    assert!(engine.secret_so_far(half) && !engine.secret(half) && engine.keeps(half));
+    assert!(engine.secret_so_far("otpauth://totp/x?secret=ABC"));
 
     // Complete from the start, then a newer version in its place. The private one isn't saved.
     let app = || crate::Source::App { id: "mail".into(), name: "Mail".into() };

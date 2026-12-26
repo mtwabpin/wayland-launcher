@@ -1,7 +1,8 @@
 // The page, the commands and the timer. What is kept is in kept.js, how websites are asked in web.js.
-const { LOGIN, feeds, name, news, change, put, trim, remove, restore, visit, upgrade } = require("kept");
+const { feeds, name, news, change, put, trim, remove, restore, visit, upgrade } = require("kept");
 const { ask, find, renew, reading, waiting, plain, HALF_HOUR } = require("web");
 const opml = require("opml");
+const { LOGIN, cut, hasPassword } = require("text");
 
 const SHOWN = 200; // articles on the page. The search looks at all of them.
 const FEEDS = 200;
@@ -24,7 +25,7 @@ const hasAll = (text, words) => {
 };
 
 // An address that can be asked: with the name of a website and nothing around it, such as a password or a port.
-const RIGHT = /^https:\/\/[^\s/\\?#@:]+(:443)?([/\\?#]\S*)?$/i;
+const RIGHT = /^https:\/\/[^\s/\\?#@:%]+(:443)?([/\\?#]\S*)?$/i;
 
 const NEVER = "Never";
 const TIMES = {
@@ -43,7 +44,7 @@ function add(words) {
   if (old) return `You follow ${name(old)} already`;
   if (all.length >= FEEDS) throw new Error(`You can follow ${FEEDS} websites at most`);
   const wait = every ? Math.max(every[1] * { m: 60, h: 3600, d: 86400 }[every[2]], HALF_HOUR) : HALF_HOUR;
-  const now = time.now(), own = { url, title: (title || url).slice(0, 200), tags, every: wait, checked: now, next: now + wait * 0.9 };
+  const now = time.now(), own = { url, title: cut(title || url, 200), tags, every: wait, checked: now, next: now + wait * 0.9 };
   const key = store.add("feed", own);
   try {
     put(key, items);
@@ -54,26 +55,38 @@ function add(words) {
   return `Added ${own.title}`;
 }
 
-// The list of another feed reader, or an address where it is.
+// The name of a feed that wasn't taken, never its address: a password can be in it, also when the address is broken.
+const named = title => title && !/@|%40|:\\?\//.test(title) && !hasPassword(title) ? `“${cut(title, 60)}”` : "one without a name";
+
+// The list of another feed reader, or an address where it is. Returns lines: how many were added, and why others weren't.
 function take(text) {
-  const found = opml.read(/^\s*https:\/\/\S+\s*$/.test(text) ? ask(text.trim(), 8).body : text);
+  const { feeds: found, whole } = opml.read(text.length < 2000 && /^\s*https:\/\/\S+\s*$/.test(text) ? ask(text.trim(), 8).body : text);
   if (!found.length) throw new Error("There are no websites in it. It takes OPML, the format in which feed readers hand on their lists");
-  const urls = new Set(feeds().map(f => f.url)), left = [];
-  let added = 0;
+  const urls = new Set(feeds().map(f => f.url)), left = new Map(); // the titles for each reason
+  let added = 0, failed = 0;
   for (const f of found) {
     const url = f.url.replace(/^(http|feed):/i, "https:");
-    if (urls.has(url)) left.push("already there");
-    else if (LOGIN.test(url)) left.push("with a name or password in the address, which has no safe place here");
-    else if (!RIGHT.test(url) || url.length > 1000) left.push("without a right address");
-    else if (urls.size >= FEEDS) left.push(`too many (${FEEDS} is the most)`);
+    let why = null;
+    if (url.length > 1000) why = "the address is too long";
+    else if (urls.has(url)) why = "already there";
+    else if (LOGIN.test(url) || hasPassword(url)) why = "a name or password is in the address, and every backup has this list";
+    else if (!RIGHT.test(url)) why = "the address isn't right";
+    else if (urls.size + failed >= FEEDS) why = `${FEEDS} websites are the most`;
     else {
-      store.add("feed", { url, title: (f.title || url).slice(0, 200), tags: f.tags });
-      urls.add(url);
-      added += 1;
+      try {
+        store.add("feed", { url, title: cut(f.title && !hasPassword(f.title) ? f.title : url, 200), tags: f.tags });
+        urls.add(url);
+        added += 1;
+      } catch (e) {
+        failed += 1; // The others may still fit.
+        why = plain(e);
+      }
     }
+    if (why && !left.get(why)?.push(f.title)) left.set(why, [f.title]);
   }
-  const why = [...new Set(left)].map(w => `${left.filter(l => l === w).length} ${w}`);
-  return [`Added ${several(added, "website")}`, ...why].join(", ");
+  const not = ([why, titles]) => `${titles.length} not added, ${why}: ${list([...titles.slice(0, 3).map(named), ...titles.slice(3)])}`;
+  const rest = whole ? [] : [`Only the beginning of this list was read. ${opml.most} are the most`];
+  return [`Added ${several(added, "website")}`, ...[...left].map(not), ...rest];
 }
 
 // ---------- the page ----------
@@ -137,7 +150,7 @@ function newsCard(found, all, read) {
     const old = !!read[n.feed]?.[n.id], state = tab === ALL && !old ? "new  " : tab === NEW && old ? "read  " : "";
     const buttons = tab === SAVED ? [{ id: "forget", label: "Remove" }]
       : [{ id: "mark", label: old ? "Unread" : "Read" }, { id: "save", label: saved.has(n.id) ? "Saved" : "Save" }];
-    const subtitle = `${n.from}  ${n.text}`.slice(0, 160);
+    const subtitle = cut(`${n.from}  ${n.text}`, 160);
     return { id: n.saved ?? place(n), title: n.title, subtitle, note: state + short(n.date), buttons };
   };
   const empty = split(wanted).length ? "Nothing found" : !all.length ? "Add a website first, on the tab “Websites”"
@@ -251,7 +264,8 @@ function submit(values, card) {
     } else if (card === "import") {
       const text = values.file?.text ?? values.opml;
       if (!text.trim()) return;
-      note = { text: take(text), tone: "good" };
+      const said = take(text);
+      note = { text: said.join("\n"), tone: said.length > 1 ? "warn" : "good" };
       form = null;
       look();
     } else if (values.address.trim()) {
@@ -265,12 +279,15 @@ function submit(values, card) {
 
 function settle(old, { name, url, tags, every, notify, loud }) {
   if (!old) throw new Error("This website isn't in the list any more");
-  const values = { name: name.trim().slice(0, 200), tags: opml.tags(split(tags)), notify, quiet: !loud, off: every === NEVER };
+  if (hasPassword(name) || hasPassword(tags)) {
+    throw new Error("The list of websites is in every backup, and that is no place for a password. Take it out of the name and the tags");
+  }
+  const values = { name: cut(name.trim(), 200), tags: opml.tags(split(tags)), notify, quiet: !loud, off: every === NEVER };
   if (every !== NEVER && every !== often(old)) Object.assign(values, { every: TIMES[every], next: 0 });
   if (url.trim() !== old.url) {
     const now = find(url.trim());
     if (feeds().some(f => f.url === now.url && f.key !== form)) throw new Error("You follow this address already");
-    const title = (now.title || now.url).slice(0, 200);
+    const title = cut(now.title || now.url, 200);
     Object.assign(values, { url: now.url, title, etag: null, modified: null, error: null, failed: 0, next: 0 });
   }
   change(form, values);
@@ -280,7 +297,7 @@ function row(id, press) {
   note = null;
   if (tab === WEBSITES) {
     if (press === "delete") {
-      const label = `Bring back ${name(store.get(id) ?? {}).slice(0, 40)}`, parts = remove(id);
+      const label = `Bring back ${cut(name(store.get(id) ?? {}), 40)}`, parts = remove(id);
       back = { label, run: () => restore(id, parts) };
     } else if (press) {
       form = id;
@@ -370,7 +387,8 @@ function tick() {
     if (failed.length === all) lines.push(`No news: ${looking.error}`);
     else if (failed.length) lines.push(`No news from ${list(failed)}. The tab “Websites” says why`);
     if (late.length) lines.push(`There was no time left for ${list(late)}. Look again`);
-    if (lines.length) note = { text: lines.join("\n"), tone: "warn" };
+    // What the list of another reader brought stays there, until the user does something else.
+    if (lines.length) note = { text: [note?.text, ...lines].filter(Boolean).join("\n"), tone: "warn" };
     looking = null;
   }
   show();
@@ -407,7 +425,10 @@ const works = {
     tab = WEBSITES;
   },
   import(words, text) {
-    if (text.trim()) return `${take(text)}. The next look for news reads them`;
+    if (text.trim()) {
+      const [added, ...others] = take(text);
+      return [`${added}. The next look for news reads them`, ...others].join("\n");
+    }
     [tab, form] = [WEBSITES, "import"];
   },
   export: words => !words.length && opml.write(feeds().map(f => ({ url: f.url, title: name(f), tags: f.tags }))),
@@ -430,7 +451,7 @@ const works = {
     if (words.length !== 1 || !words[0].includes(".")) return false;
     const { title, url, items } = find(words[0]);
     out.text(title || url);
-    out.list(items.slice(0, 50).map(n => ({ title: n.title || n.link, subtitle: n.text.slice(0, 160), open: n.link })));
+    out.list(items.slice(0, 50).map(n => ({ title: n.title || n.link, subtitle: cut(n.text, 160), open: n.link })));
     return "“feeds add” follows it";
   },
 };

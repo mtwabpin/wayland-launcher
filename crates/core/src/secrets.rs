@@ -49,9 +49,22 @@ pub fn could_hold_key(line: &str) -> bool {
     line.contains("://") || names_key(line)
 }
 
+/// Whether a password in an address may be on its way. For what plugins see while somebody types: the “@” comes last, or the password is put in front
+/// of a site that is there already. A port isn't one, as in “http://localhost:8080”. It says yes too often, but only until the line is finished.
+pub fn may_become_key(line: &str) -> bool {
+    any_site(line, |site| {
+        let word = site.split_once(':').map_or("", |(_, word)| word);
+        let port = word.len() <= 5 && word.bytes().all(|b| b.is_ascii_digit());
+        // Some sites have long names as well, but nobody writes them with big letters.
+        let token = has_token(site) && (!site.contains('.') || site.bytes().any(|b| b.is_ascii_uppercase()));
+        !port || token || has_login(site)
+    })
+}
+
 fn has_address(text: &str) -> bool {
     let small = text.to_ascii_lowercase();
-    ["otpauth://", "otpauth-migration://", "otpauth%3a"].iter().any(|a| small.contains(a))
+    let forms = ["otpauth://", "otpauth%3a", "otpauth:\\/", "otpauth-migration://", "otpauth-migration%3a", "otpauth-migration:\\/"];
+    forms.iter().any(|a| small.contains(a))
 }
 
 /// A line for the shell is kept with its password, as shells do: “$ git clone https://name:password@…”. See docs/DECISIONS.md.
@@ -59,14 +72,50 @@ fn shows_password(line: &str) -> bool {
     !line.trim_start().starts_with('$') && has_password(line)
 }
 
-/// Whether there is an address such as “https://name:password@www.example.org” in this text, for any program. The name can be missing. What is behind
-/// the first “/” is no password, as in “http://localhost:8080/@name”. Each letter is looked at only a few times, because this runs while somebody types.
+/// Whether there is an address such as “https://name:password@www.example.org” in this text, for any program. The name can be missing, and a token can
+/// stand in its place. What is behind the first “/” is no password, as in “http://localhost:8080/@name”.
 fn has_password(text: &str) -> bool {
-    text.split("://").skip(1).any(|rest| {
-        let end = |c: char| c.is_whitespace() || c.is_control() || "/\\?#\"<>".contains(c);
-        let site = rest.split(end).next().unwrap_or_default();
-        let password = site.rsplit_once('@').and_then(|(login, _)| login.split_once(':'));
-        password.is_some_and(|(_, word)| !word.is_empty())
+    any_site(text, has_login)
+}
+
+/// Looks at what is between “://” and the next “/” in each address, also in one that is a part of another address or of JSON. Each letter is looked at
+/// only a few times, because this runs while somebody types.
+fn any_site(text: &str, is: impl Fn(&str) -> bool) -> bool {
+    let end = |c: char| c.is_whitespace() || c.is_control() || "/\\?#\"<>".contains(c);
+    let any = |text: &str| text.split("://").skip(1).any(|rest| is(rest.split(end).next().unwrap_or_default()));
+    any(text) || (text.contains(['%', '\\']) && any(&unwrapped(text)))
+}
+
+/// “https%3A%2F%2Fwww.example.org” and “https:\/\/www.example.org” as they are meant.
+fn unwrapped(text: &str) -> String {
+    let (bytes, mut out, mut i) = (text.as_bytes(), Vec::with_capacity(text.len()), 0);
+    while let Some(&byte) = bytes.get(i) {
+        let hex = |n: usize| bytes.get(i + n).and_then(|b| char::from(*b).to_digit(16));
+        let (byte, long) = match (byte, hex(1), hex(2)) {
+            (b'%', Some(a), Some(b)) => ((a * 16 + b) as u8, 3),
+            _ => (byte, 1),
+        };
+        while byte == b'/' && out.last() == Some(&b'\\') {
+            out.pop();
+        }
+        out.push(byte);
+        i += long;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Whether there is a password in “name:password@site”, or a token in “token@site”.
+fn has_login(site: &str) -> bool {
+    let login = site.rsplit_once('@').map_or("", |(login, _)| login);
+    login.split_once(':').is_some_and(|(_, word)| !word.is_empty()) || has_token(login)
+}
+
+/// Whether a part of this looks like a token: 20 or more letters and digits, some of each. The name of a person or of a program is no secret.
+fn has_token(text: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || "-_".contains(c))).any(|part| {
+        let digits = part.bytes().filter(u8::is_ascii_digit).count();
+        let letters = part.bytes().filter(u8::is_ascii_alphabetic).count();
+        digits > 0 && letters > 0 && digits + letters >= 20
     })
 }
 
@@ -317,13 +366,8 @@ mod tests {
 
     #[test]
     fn a_password_in_an_address() {
-        for text in [
-            "https://ada:hunter2@a.example/feed", "HTTPS://ada:hunter2@a.example", "https://:hunter2@a.example",
-            "https://ada%40b.example:h%75nter%3A2@a.example:8443/x?y#z", "postgres://ada:hunter2@localhost,b.example/db",
-            "git+ssh://ada:hunter2@a.example", "smb://ada:it's@a.example", "https://ada:h@unter2@a.example",
-            "https://ada:h:unter2@a.example", "https://ada:пароль@a.example", "https://a.example/ and\nhttps://ada:hunter2@b.example",
-            "https://a.example/?to=ftp://ada:hunter2@b.example", "://://ada:hunter2@a.example",
-        ] {
+        let list = |sign| include_str!("../tests/addresses.txt").lines().filter_map(move |l| l.strip_prefix(sign));
+        for text in list("+ ").chain(["https://a.example/ and\nhttps://ada:hunter2@b.example"]) {
             assert!(has_password(text) && holds_key(text) && names_key(text) && line_holds_key(text), "{text}");
             for line in [format!("feeds add {text}"), format!("web \"{text}\""), format!("x={text}&& y"), format!("copy ({text})")] {
                 assert!(names_key(&line) && could_hold_key(&line), "{line}");
@@ -334,24 +378,57 @@ mod tests {
             }
             assert!(names_key(&format!("alias x = $ curl {text}")) && names_key(&format!("echo $HOME {text}")));
         }
-        for text in [
-            "", "://", "://@", "://:@", "mailto:ada@a.example", "mailto:ada:x@a.example", "git@a.example:ada/x.git",
-            "ssh://git@a.example:22/x", "https://ada@a.example", "https://ada:@a.example", "http://localhost:8080/@name",
-            "http://localhost:8080?mail=ada@a.example", "http://localhost:8080#ada@a.example", "http://[::1]:8080/@name", "a://b c:d@e",
-            "a://b:c\nd@e", r#"{"url":"https://a.example:80","mail":"ada@a.example"}"#, "<https://a.example:80>ada@a.example",
-            "12:30 lunch with @ada, see https://a.example",
-        ] {
+        for text in list("- ").chain(["", "a://b:c\nd@e"]) {
             assert!(!has_password(text) && !holds_key(text) && !names_key(text), "{text}");
         }
         // The rules for the other keys don't change behind a “$”.
         assert!(names_key("$ qr otpauth://totp/a?secret=b") && names_key("$ x https://ada:hunter2@a.example HXDMVJECJJWSRB3H"));
         let start = std::time::Instant::now();
-        for long in ["://", "a:b", "https://a:", "://:@", "@", " ", "https://a.example:80/@b "] {
+        for long in ["://", "a:b", "https://a:", "://:@", "@", " ", "https://a.example:80/@b ", "%3A%2F%2F", "\\", ":\\/\\/", "%5C%5C/"] {
             assert!(!has_password(&long.repeat(300_000)), "{long}");
         }
         assert!(!has_password(&("https://".to_string() + &"a:".repeat(500_000))));
         assert!(has_password(&("https://".to_string() + &"a:@".repeat(500_000))));
-        assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
+        assert!(start.elapsed().as_millis() < 900, "{:?}", start.elapsed());
+        for key in ["otpauth-migration%3A%2F%2Foffline%3Fdata=x", r#"{"a":"otpauth:\/\/totp\/a"}"#, r"OTPAUTH-MIGRATION:\/\/x"] {
+            assert!(holds_key(key) && names_key(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_password_that_is_not_finished() {
+        // Letter by letter: nobody hears of the first one.
+        for (start, rest) in [
+            ("https://ada:", "plover@a.example"),
+            ("feeds add https://ada:", "plo/ver?@a.example/feed"),
+            ("$ curl ftp://:", "plover 1"),
+            ("http://localhost:8080 https%3A%2F%2Fada%3A", "plover%40a.example"),
+            (r#"{"a":"https:\/\/ada:"#, r#"plover@a.example"}"#),
+        ] {
+            assert!(!may_become_key(start), "{start}");
+            for i in 1..=rest.len() {
+                assert!(may_become_key(&format!("{start}{}", &rest[..i])), "{start} {i}");
+            }
+        }
+        for line in [
+            // It can be a port until the sixth digit.
+            "https://ada:123456", "https://ada:12345@", "https://ada:12345x",
+            // Put in front of a site that is there already.
+            "web https://ada:pa.example/feed", "https://ada:p@a.example", "https://ada:1@a.example", "https://ada:pa.example:8080/",
+            // A token, often as a whole and before its “@”.
+            "https://made0up1made2up3made4", "https://MADE_up-MADE_up-MADE_up-MADE_1a.example/x", "https://made0up1made2up3made4@a.example",
+        ] {
+            assert!(may_become_key(line), "{line}");
+        }
+        for line in [
+            "", "://", "https://ada", "https://ada@a.example", "https://a.example", "http://localhost:", "http://localhost:80",
+            "http://localhost:65535/a:b", "http://a.example:8080/x?y=z:w#a:b", "ssh://git@a.example:22/x", "git@a.example:ada/x.git",
+            "a://b c:d@e", "mailto:ada@a.example", "12:30 https://a.example 13:30", "remind 12:30 call ada: now",
+            "https://a-long-name-of-a-program-git-main-1a2b.a.example/", "https://a.example/made0up1made2up3made4",
+            "https://a.example/?to=https%3A%2F%2Fb.example%3A8080%2Fx",
+        ] {
+            assert!(!may_become_key(line), "{line}");
+        }
     }
 
     #[test]

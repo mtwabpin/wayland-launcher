@@ -13,7 +13,7 @@ launcher. The rows about plugins were gone through again on 2026-12-26 for `drop
   guesses, made before anybody looked into the work itself.
 - **Drop:** the version it is planned for. In brackets: nobody asked for it by name, this is a proposal. *later*: useful, but in no drop yet.
 
-In all 327 rows: 147 are there, 65 partly, 68 are missing, and 47 are left out. The rows differ much in size, so this says little about the work left.
+In all 327 rows: 153 are there, 62 partly, 65 are missing, and 47 are left out. The rows differ much in size, so this says little about the work left.
 
 Places in Kolahal are below `app/src/main/java/com/mtwabpin/kolahal/`. Its commands are declared in `commands/CommandCatalog.kt` and
 `commands/ControlSpecs.kt`, and run in the files named above each table.

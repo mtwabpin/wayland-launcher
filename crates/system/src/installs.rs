@@ -2,9 +2,9 @@
 //! the desktop files of its apps, so nothing has to be written down beforehand.
 //!
 //! The log keeps this on the disk. All of it comes from the Nix store, which every user of the computer can read, and there are only names and versions of
-//! apps in it, no paths.
+//! apps in it, no paths. A link in there can lead to a file that only its owner may read, so a desktop file outside the store is left out.
 use crate::disks::Mounts;
-use crate::look::{Look, Pulse};
+use crate::look::{BUSY, Look, Pulse};
 use crate::nix;
 use crate::words::cut;
 use crate::world::{World, read};
@@ -38,8 +38,7 @@ pub fn show(world: &Arc<World>, most: &str, out: &Output) -> Result<(), String> 
     let look = Look::kept(world, out);
     let all = generations(&look);
     if all.is_empty() {
-        look.end();
-        return Err("only NixOS and Nix keep what was installed before, so nothing is known about it here".into());
+        return Err(look.nothing("only NixOS and Nix keep what was installed before, so nothing is known about it here"));
     }
     // With many versions and a busy disk it takes some seconds.
     let at = out.block(Block::Text(vec![Line::toned(&format!("Comparing {} versions", all.len()), Tone::Dim)]));
@@ -47,8 +46,13 @@ pub fn show(world: &Arc<World>, most: &str, out: &Output) -> Result<(), String> 
     let oldest = all.first().map(|g| g.when).unwrap_or_default();
     let (there, mounts) = (world.clone(), look.mounts.clone());
     let Some(news) = look.at(&world.store(), move |pulse| news(&there, &mounts, &all, pulse)).flatten() else {
-        out.set(at, Block::Text(vec![Line::toned(if out.stopped() { "Stopped" } else { "The Nix store doesn’t answer" }, Tone::Dim)]));
-        return Ok(());
+        let stopped = Line::toned("Stopped", Tone::Dim);
+        out.set(at, Block::Text(if out.stopped() { vec![stopped] } else { vec![] }));
+        return match () {
+            () if out.stopped() => Ok(()),
+            () if look.busy() => Err(BUSY.into()),
+            () => Err("the Nix store doesn't answer".into()),
+        };
     };
     let mut left = most;
     for (when, changes) in news.into_iter().filter(|n| !n.1.is_empty()) {
@@ -82,7 +86,7 @@ fn news(world: &World, mounts: &Mounts, all: &[Generation], pulse: &Pulse) -> Op
         }
         before.insert(&generation.of, apps);
     }
-    news.sort_by_key(|n| std::cmp::Reverse(n.0));
+    news.reverse();
     Some(news)
 }
 
@@ -103,12 +107,23 @@ fn generations(look: &Look) -> Vec<Generation> {
         let (place, mounts) = (look.real(&folder)?, look.mounts.clone());
         look.at(&place.clone(), move |pulse| links(&place, &mounts, pulse))
     });
-    let mut out: Vec<Generation> = all.into_iter().flatten().flatten().collect();
-    // Two can be from the same second.
-    out.sort_by_key(|g| (g.when, g.number));
+    let mut out = in_order(all.into_iter().flatten().flatten().collect());
     let over = out.len().saturating_sub(GENERATIONS);
     out.drain(..over);
     out
+}
+
+/// The oldest first. In one profile the numbers say which that is, because the clock can have been wrong when a version was made. Between two profiles only
+/// the time can tell, and there a version is never older than the one before it.
+fn in_order(mut all: Vec<Generation>) -> Vec<Generation> {
+    all.sort_by(|a, b| (&a.of, a.number).cmp(&(&b.of, b.number)));
+    let mut newest: HashMap<PathBuf, i64> = HashMap::new();
+    all.sort_by_cached_key(|g| {
+        let when = newest.entry(g.of.clone()).or_insert(g.when);
+        *when = g.when.max(*when);
+        *when
+    });
+    all
 }
 
 fn links(folder: &Path, mounts: &Mounts, pulse: &Pulse) -> Vec<Generation> {
@@ -137,8 +152,8 @@ fn apps(world: &World, mounts: &Mounts, generation: &Path, known: &mut HashMap<P
     let folders = folders.iter().filter_map(|f| fs::read_dir(mounts.near(f, pulse)?).ok());
     for entry in folders.flat_map(|all| all.flatten().take(APPS)).take_while(|_| pulse.beat()) {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let real = if name.ends_with(".desktop") { mounts.near(&entry.path(), pulse).filter(|real| real.is_file()) } else { None };
-        let Some(real) = real else { continue };
+        let real = if name.ends_with(".desktop") { mounts.near(&entry.path(), pulse) } else { None };
+        let Some(real) = real.filter(|real| real.starts_with(world.store()) && real.is_file()) else { continue };
         let app = known.entry(real.clone()).or_insert_with(|| {
             let text = read(&real);
             // Only the first part is about the app itself, the others are about its actions.

@@ -19,6 +19,13 @@ impl Panel {
         key.key == "space" || !arrow && !key.modifiers.shift && named()
     }
 
+    /// A key is held down. As long as it is, nobody has begun to read a question of the launcher.
+    pub fn page_still_typing(&mut self) {
+        if let Some(open) = &mut self.page {
+            open.state.still_typing();
+        }
+    }
+
     /// Whether this Enter or space, which came before the window was on the screen, would press what has the focus. Nobody can have seen what that is.
     pub fn page_unseen(&self, key: &Keystroke) -> bool {
         let Some(open) = &self.page else { return false };

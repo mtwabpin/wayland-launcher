@@ -118,6 +118,23 @@ fn todo() {
     assert_eq!(said, "Ticked “Buy a cable”. “todo undo” takes it back");
 }
 
+/// An emoji is two letters for JavaScript, and half of one is no text.
+#[test]
+fn a_todo_is_never_cut_in_an_emoji() {
+    let l = launcher("todo");
+    for (letters, cut) in [(39, 39), (38, 38), (40, 40)] {
+        let text = format!("{}😀 and more", "x".repeat(letters));
+        let short = if letters == 38 { format!("{}😀", "x".repeat(cut)) } else { "x".repeat(cut) };
+        assert_eq!(l.text(&format!("todo {text} tomorrow")), format!("Added “{short}…” for tomorrow. “todo undo” takes it back"));
+    }
+    for letters in [199, 299] {
+        l.text(&format!("todo {}😀 and more tomorrow", "x".repeat(letters)));
+    }
+    let rows = rows(&open(&l, "todo"));
+    assert_eq!(rows.len(), 5);
+    assert!(rows.iter().any(|r| r.title == "x".repeat(299)));
+}
+
 #[test]
 fn todos_by_their_numbers() {
     let l = launcher("todo");
@@ -554,12 +571,148 @@ fn a_checklist_in_the_log() {
     assert_eq!(titles(&open(&l, "notes list of")), ["A list of names"]);
 }
 
+/// A press can come from a page that was drawn before the note changed.
+#[test]
+fn a_tick_changes_only_the_line_that_was_seen() {
+    let l = launcher("notes");
+    let sentence = "This line has changed or is gone, so nothing was ticked";
+    let texts = ["- [ ] milk\n- [ ] eggs", "Plain"];
+    fill(&l, "notes", "note", 2, |i| json!({ "text": texts[i - 1], "changed": i }));
+    let now = || stored(&l, "notes", "note/000000000001")["text"].clone();
+    let set = |text: &str| {
+        let value = json!({ "text": text, "changed": 9 }).to_string();
+        database(&l).execute("UPDATE store SET value = ?1 WHERE plugin = 'notes' AND key = 'note/000000000001'", [value]).unwrap();
+    };
+    let old = open(&l, "notes milk");
+    let (milk, eggs) = (lines(&old)[0].id.clone(), lines(&old)[1].id.clone());
+    let check = |row: &str| PageEvent::Check { card: "lines".into(), row: row.into(), on: true };
+    // Another program changes the note. The press on “eggs” draws the page again, and that on “milk” is on its way already.
+    set("- [ ] nuts\n- [ ] eggs");
+    let p = send(&l, &old, check(&eggs));
+    assert_eq!((now(), p.cards[2].title.as_str()), (json!("- [ ] nuts\n- [x] eggs"), "1 of 2 done"));
+    for event in [check(&milk), row("lines", &milk, None)] {
+        let p = send(&l, &old, event);
+        assert_eq!((now(), p.cards[2].title.as_str()), (json!("- [ ] nuts\n- [x] eggs"), sentence));
+    }
+    let p = send(&l, &p, check(&lines(&p)[0].id));
+    assert_eq!((now(), p.cards[2].title.as_str()), (json!("- [x] nuts\n- [x] eggs"), "2 of 2 done"));
+    // Before the page is drawn again a line is found where it is now, but not one of two with the same words.
+    set("- [ ] news\n- [ ] nuts\n- [ ] eggs");
+    let p = send(&l, &p, check(&lines(&p)[0].id));
+    assert_eq!(now(), json!("- [ ] news\n- [x] nuts\n- [ ] eggs"));
+    set("- [ ] nuts\n- [ ] nuts\n- [ ] eggs");
+    let p = send(&l, &p, check(&lines(&p)[1].id));
+    assert_eq!((now(), p.cards[2].title.as_str()), (json!("- [ ] nuts\n- [x] nuts\n- [ ] eggs"), "1 of 3 done"), "the place is the same");
+    set("- [ ] eggs\n- [ ] nuts");
+    let p = send(&l, &p, check(&lines(&p)[0].id));
+    assert_eq!((now(), p.cards[2].title.as_str()), (json!("- [ ] eggs\n- [ ] nuts"), sentence), "there were two of them");
+    // Only the end is different, behind what the page shows.
+    let long = |end: &str| format!("- [ ] {}{end}", "a".repeat(400));
+    set(&long("b"));
+    let p = send(&l, &p, PageEvent::Tab(0));
+    let row_of_b = lines(&p)[0].id.clone();
+    set(&long("c"));
+    send(&l, &p, check(&row_of_b));
+    assert_eq!(now(), json!(long("c")));
+}
+
+/// The list is gone, but not yet for the user: no note, another one, or one without a list.
+#[test]
+fn a_press_on_a_list_that_is_gone() {
+    let l = launcher("notes");
+    let sentence = "This line has changed or is gone, so nothing was ticked";
+    let texts = ["- [ ] milk\n- [ ] eggs", "Plain"];
+    fill(&l, "notes", "note", 2, |i| json!({ "text": texts[i - 1], "changed": i }));
+    let now = || stored(&l, "notes", "note/000000000001")["text"].clone();
+    let check = |row: &str| PageEvent::Check { card: "lines".into(), row: row.into(), on: true };
+    let milk = lines(&open(&l, "notes milk"))[0].id.clone();
+    for button in ["new", "delete"] {
+        let list = open(&l, "notes milk");
+        let press = |p: &Page| {
+            for event in [check(&milk), row("lines", &milk, None)] {
+                let p = send(&l, p, event);
+                assert_eq!((p.cards.len(), p.cards[2].id.as_str(), p.cards[2].title.as_str()), (3, "note", sentence), "{p:?}");
+            }
+        };
+        press(&send(&l, &list, PageEvent::Button("new".into())));
+        press(&send(&l, &list, row("list", "note/000000000002", None)));
+        if button == "delete" {
+            let list = open(&l, "notes milk");
+            press(&send(&l, &list, row("list", "note/000000000001", Some("delete"))));
+            let p = send(&l, &list, PageEvent::Button("undo".into()));
+            assert_eq!((now(), p.cards[2].title.as_str()), (json!("- [ ] milk\n- [ ] eggs"), "0 of 2 done"));
+            assert_eq!(lines(&send(&l, &p, check(&lines(&p)[0].id)))[0].check, Some(true));
+        } else {
+            assert_eq!(now(), json!("- [ ] milk\n- [ ] eggs"));
+        }
+    }
+}
+
+/// The number of the last note is free again when it is deleted.
+#[test]
+fn a_row_of_a_deleted_note() {
+    let l = launcher("notes");
+    let text = |i: usize| stored(&l, "notes", &format!("note/{i:012}"))["text"].clone();
+    let first = |line: &str| {
+        let e = l.run(line);
+        let row = e.blocks.iter().find_map(|b| if let launcher_core::Block::List(rows) = b { rows.first().cloned() } else { None });
+        row.unwrap_or_else(|| panic!("{e:?}"))
+    };
+    let press = |row: &launcher_core::Item| {
+        l.activate(row);
+        l.wait(|e| if let Event::Entry(e) = e { (e.state != State::Running).then(|| e.state.clone()) } else { None })
+    };
+    let gone = |row: &launcher_core::Item| {
+        let state = press(row);
+        assert!(matches!(&state, State::Failed(e) if e.contains("doesn't fit any more")), "{state:?}");
+    };
+    let delete = |key: &str| {
+        let p = open(&l, "notes");
+        send(&l, &p, row("list", key, Some("delete")))
+    };
+    l.text("note Keep\n- [ ] tea");
+    l.text("note Shopping\n- [ ] milk");
+    let (tea, milk) = (first("notes list tea"), first("notes list milk"));
+    delete("note/000000000002");
+    gone(&milk);
+    l.text("note Shopping\n- [ ] milk");
+    assert_eq!(text(2), json!("Shopping\n- [ ] milk"), "the new one has the old number");
+    gone(&milk);
+    assert_eq!(text(2), json!("Shopping\n- [ ] milk"));
+    // Rows of the new one, and of others, go on.
+    let newer = first("notes list milk");
+    assert_eq!((press(&newer), text(2)), (State::Done, json!("Shopping\n- [x] milk")));
+    assert_eq!((press(&tea), text(1)), (State::Done, json!("Keep\n- [x] tea")));
+
+    // Brought back it is the same note, unless another one has its number by now. That one was there never before.
+    let p = delete("note/000000000002");
+    gone(&newer);
+    send(&l, &p, PageEvent::Button("undo".into()));
+    let open_again = first("notes list milk");
+    assert_eq!((press(&newer), press(&open_again), text(2)), (State::Done, State::Done, json!("Shopping\n- [ ] milk")));
+    let p = delete("note/000000000002");
+    l.text("note Shopping\n- [ ] milk");
+    send(&l, &p, PageEvent::Button("undo".into()));
+    assert_eq!((text(2), text(3)), (json!("Shopping\n- [ ] milk"), json!("Shopping\n- [ ] milk")));
+    gone(&newer);
+    gone(&milk);
+    assert_eq!((text(2), text(3)), (json!("Shopping\n- [ ] milk"), json!("Shopping\n- [ ] milk")));
+
+    // When more were deleted than the plugin remembers, nobody knows, and so nothing is ticked.
+    let tea = first("notes list tea");
+    let sql =
+        "UPDATE store SET value = json_set(value, '$.count', json_extract(value, '$.count') + 600) WHERE plugin = 'notes' AND key = 'gone'";
+    assert_eq!(database(&l).execute(sql, []).unwrap(), 1);
+    gone(&tea);
+}
+
 /// Texts can come from anywhere. None may take longer than a run has.
 #[test]
 fn long_checklists() {
     let l = launcher("notes");
     let texts = [
         "- [ ] a\n".repeat(60_000),
+        (0..60_000).map(|i| format!("- [ ] {i}\n")).collect(),
         format!("- [ ] {}b\n- [ ] c", " ".repeat(200_000)),
         format!("{}- [ ] d", "\n".repeat(200_000)),
         format!("- [ ] {}", "e ".repeat(100_000)),
@@ -573,7 +726,7 @@ fn long_checklists() {
         let e = l.run("notes list");
         assert_eq!(e.state, State::Done, "{i}");
         if e.text().starts_with("No note has") {
-            assert_eq!(i, 4);
+            assert_eq!(i, 5);
             continue;
         }
         let p = open(&l, "notes note/000000000001");
@@ -647,7 +800,7 @@ fn a_plugin_is_found_by_its_name() {
     assert_eq!((found.len(), found[0].title.as_str()), (1, "Add Weather"));
     l.activate(&found[0]);
     let p = page(&l);
-    assert_eq!((p.by.as_str(), p.title.as_str()), ("Permissions", "Allow Weather?"));
+    assert_eq!((p.by.as_str(), p.title.as_str()), ("Permissions", "Allow “Weather”?"));
     assert!(matches!(&p.cards[0].body, Body::Text(t) if t.iter().any(|l| l.text() == "weather 1.0.0, comes with the launcher")));
     l.engine.page_event(&p, PageEvent::Button("later".into()));
     l.engine.submit("plugin add weather"); // The second time leads to the same place.
