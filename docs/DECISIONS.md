@@ -11,7 +11,10 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **What begins with `$` is always a shell line, and is kept**, even if it was a password: `$` says "run this", and a shell keeps it too.
 - **A line with an address that has a password in it is private**, `https://name:password@…` for any kind of address, like one with a key for 2FA codes:
   it isn't saved, no plugin sees it while it is typed, and it can't become a setting or an alias. Behind a `$` it is kept, by the rule above, but no
-  backup takes it along.
+  backup takes it along. The usual forms are recognised, not all of them: with or without a name, a long token in place of the name, and both also
+  as a part of another address (`%3A%2F%2F`) or of JSON (`:\/\/`). Not `https:/…`, and no password with a `/` or `?` in it.
+- **While somebody types, plugins see nothing from the first letter of such a password on**, though the `@` that makes it one comes last. Only up to
+  five digits could be a port, as in `http://localhost:8080`, so those they see. This says nothing about the finished line: it is kept if it has no password.
 - **A private timer or reminder stays in the file of timers**, or a restart would lose it, but nothing about it goes into the saved log. While
   one is pending, listing and stopping timers isn't saved either, because the answer has its name in it.
 - **What is typed and not sent yet never reaches the disk through the launcher**, because it may be half a password: the error of a plugin's search is
