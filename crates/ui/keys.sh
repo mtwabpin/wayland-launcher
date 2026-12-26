@@ -329,6 +329,11 @@ presses() {
 
   # Nothing that is held agrees to a question, wherever the focus goes.
   sample; wtype 'page permissions'; sleep 0.2; type de:neo +LVL5 +AB04 2500 -AB04 -LVL5; sleep 0.2; say "the Enter that brought a question doesn't agree" test "$(heard "$allow")" = 0
+  for got in 1 2 3 4; do
+    wtype -k Escape; sleep 0.3; wtype 'page permissions'; sleep 0.2; type us RTRN $(repeat 60 DOWN 15 RTRN 15)
+  done
+  say "nor does somebody who types arrows and Enter on, without a look" test "$(heard "$allow")" = 0
+  sleep 0.7
   type us +SPCE 2500 -SPCE & again=$!; sleep 0.8; click 483 313; wait $again; sleep 0.2
   say "a click on a switch while a space is held: only the click counts" test "$(heard "$change")" = 1
   gives 1 "a real one still does it" "$change" us SPCE

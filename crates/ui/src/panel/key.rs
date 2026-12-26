@@ -79,6 +79,9 @@ impl Panel {
 
     /// Right after `key`, the same key once more with the word whether it is held down. That one does nothing.
     pub(super) fn told(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.is_held {
+            self.page_still_typing();
+        }
         let taken = self.asked.key.take().filter(|key| !event.is_held && *key == event.keystroke);
         if let Some(key) = taken
             && !self.act(&key, window, cx)

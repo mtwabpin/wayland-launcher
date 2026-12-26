@@ -196,6 +196,13 @@ impl State {
         self.page.by == PERMISSIONS && self.seen.is_none_or(|s| s.elapsed() < GUARD)
     }
 
+    /// Somebody types on, so they haven't read the question yet: its time begins again.
+    pub fn still_typing(&mut self) {
+        if self.guarded() {
+            self.seen = self.seen.map(|_| Instant::now());
+        }
+    }
+
     /// Every key is for the page. Only somebody who has clicked on a field for typing types there.
     pub fn takes_all(&self) -> bool {
         self.page.all_keys && self.page.by != PERMISSIONS && self.focus.is_none_or(|s| self.typing(s).is_none())
@@ -774,6 +781,7 @@ impl State {
             return Did::Close;
         }
         if self.guarded() {
+            self.still_typing();
             return Did::Nothing;
         }
         let tabs = self.page.tabs.len();
@@ -1565,6 +1573,30 @@ mod tests {
         s.leaving(0.);
         let tab = Page { tabs: s.page.tabs.clone(), tab: 1, ..shelf(&["1", "2", "3"]) };
         assert_eq!([s.replace(tab.clone(), true), s.replace(tab, true)], [Came::Next, Came::Same]);
+    }
+
+    #[test]
+    fn who_types_on_has_not_read_the_question() {
+        let mut s = open(Page { by: PERMISSIONS.into(), ..page(vec![form(vec![("net", Input::Switch(true))])]) });
+        s.still_typing();
+        assert!(s.seen.is_none(), "its time begins on the screen");
+        s.seen();
+        let later = |s: &mut State, by| s.seen = s.seen.map(|t| t - by);
+        for name in ["down", "enter", "a", "space", "tab"] {
+            later(&mut s, GUARD * 3 / 4); // Together far more than the time that is needed.
+            assert!(s.guarded());
+            press(&mut s, name);
+        }
+        later(&mut s, GUARD * 3 / 4);
+        s.still_typing(); // A key that is held down.
+        later(&mut s, GUARD * 3 / 4);
+        assert!(s.guarded());
+        assert_eq!(s.key(false, false, "escape", &ALL), Did::Close, "a no counts at once");
+        later(&mut s, GUARD);
+        s.still_typing();
+        assert!(!s.guarded(), "it has been read");
+        press(&mut s, "tab enter");
+        assert_eq!(s.focus, Some(Submit(0)));
     }
 
     #[test]
