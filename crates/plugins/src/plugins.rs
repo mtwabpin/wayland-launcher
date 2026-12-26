@@ -432,7 +432,7 @@ impl Plugins {
         if call.name == manage::COMMAND {
             return manage::run(&self.host, call, out);
         }
-        if call.name == kolahal::GUI {
+        if kolahal::READY && call.name == kolahal::GUI {
             return self.gui(call, out);
         }
         let gone = || format!("no plugin has the command “{}” any more", call.name);

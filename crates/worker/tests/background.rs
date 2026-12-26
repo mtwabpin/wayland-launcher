@@ -360,3 +360,23 @@ fn a_timer_opens_and_copies_nothing() {
     assert!(text.starts_with("falsefalse") && text.contains("only in what the user has started"), "{text}");
     assert!(l.text("go").starts_with("truetrue"));
 }
+
+/// Shared plugins of Kolahal come with drop-9: until then their header gives them nothing.
+#[test]
+fn a_folder_without_plugin_toml_is_no_plugin() {
+    let dir = folder();
+    let l = Launcher::new(dir.clone(), Http::default());
+    let own = dir.join("launcher/plugins/tides");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("tides.lua"), "-- @title Tides\n-- @uses internet\nprint('low')").unwrap();
+    l.run("plugin reload");
+    for line in ["tides", "gui tides", "plugin allow tides"] {
+        let e = l.run(line);
+        assert!(matches!(e.state, State::Failed(_)), "{line}: {}", e.text());
+    }
+    assert!(!l.text("plugin").contains("Tides"), "{}", l.text("plugin"));
+    // And nobody else is kept from using the name of a command that is for them.
+    l.install("own", "[[command]]\nname = 'gui'\n", &[("main.lua", "command('gui', function() return 'mine' end)")]);
+    l.text("plugin allow own");
+    assert_eq!(l.text("gui"), "mine");
+}

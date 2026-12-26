@@ -132,10 +132,15 @@ const EXTRA: &str = "k-";
 /// The plugins that come with the launcher and their commands, and `gui`.
 const TAKEN: [&str; 7] = ["currency", "feeds", "gui", "note", "notes", "todo", "weather"];
 
+/// The functions that such a plugin calls come with drop-9. Until then a folder without plugin.toml isn't a plugin. Only the tests in here
+/// know it already.
+pub(crate) const READY: bool = cfg!(test);
+
 /// plugin.toml, or without one the header of the file with the name of the folder. With plugin.toml, that alone counts.
 pub fn manifest(held: &Held, folder: &str) -> Result<Manifest, String> {
     match held.manifest() {
         Ok(text) => crate::manifest::parse(&text),
+        Err(error) if !READY => Err(error),
         Err(error) => headed(folder, |file| held.code(file).ok()).unwrap_or(Err(error)),
     }
 }
