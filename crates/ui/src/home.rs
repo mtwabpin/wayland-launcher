@@ -44,6 +44,8 @@ impl Panel {
         let look = Look::of(cx);
         match self.listed().row(row) {
             Row::Pins if self.found().is_some() => div().h(px(8.)).into_any_element(),
+            Row::Pins if self.folded() => self.fold_line(&look, cx).into_any_element(),
+            Row::Empty if self.folded() && self.found().is_none() => div().into_any_element(),
             Row::Pins => self.pinned(&look, window, cx),
             Row::Empty => match self.search_silence() {
                 Some(text) => div().px(px(18.)).pb(px(18.)).text_color(look.dim).child(text).into_any_element(),

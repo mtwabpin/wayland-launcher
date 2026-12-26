@@ -249,6 +249,7 @@ impl Panel {
             let last = (!self.history.is_empty()).then_some(("↑", "last command"));
             let help = Some(("help", "everything you can type"));
             let (down, help) = match self.log.entries.is_empty() {
+                _ if self.folded() => (Some(("↓", "show it all")), help),
                 false => (Some(("↓", "the log")), help),
                 true if !self.examples().is_empty() => (Some(("↓", "the examples")), None), // "help" is one of them.
                 true => (None, help),

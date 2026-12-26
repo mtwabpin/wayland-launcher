@@ -239,6 +239,7 @@ impl Panel {
             (false, false, "escape") => self.hide(window, cx),
             (false, false, "up") | (true, false, "p") if list => self.step(false, !m.control, cx),
             (false, false, "down") | (true, false, "n") if list => self.step(true, !m.control, cx),
+            (false, false, "down") if self.text.trim().is_empty() && self.found().is_none() && self.folded() => self.unfold(cx),
             (false, false, "down")
                 if self.text.is_empty() && self.recalled.is_none() && !above && self.found().is_none() && self.status.step(true) =>
             {
@@ -277,7 +278,8 @@ impl Panel {
                 }
             }
             (true, false, "c") if !selection => {
-                if let Some(id) = self.log.running() {
+                // Not one that nobody can see.
+                if let Some(id) = self.fold.log().unwrap_or(&self.log).running() {
                     let engine = self.engine.clone();
                     cx.background_executor().spawn(async move { engine.stop(id) }).detach();
                 }
@@ -500,7 +502,7 @@ impl Panel {
     }
 
     fn next_pin(&mut self, right: bool) {
-        let n = self.pins.len();
+        let n = if self.folded() { 0 } else { self.pins.len() };
         self.pin = match self.pin {
             _ if n == 0 => None,
             None => Some(if right { 0 } else { n - 1 }),

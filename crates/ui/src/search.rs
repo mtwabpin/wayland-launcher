@@ -66,15 +66,17 @@ impl Panel {
     }
     /// The log as it is on the screen: all of it, or what was found.
     pub fn listed(&self) -> &Log {
-        self.found().map_or(&self.log, |s| &s.log)
+        self.found().map(|s| &s.log).or(self.fold.log()).unwrap_or(&self.log)
     }
     pub fn listed_mut(&mut self) -> &mut Log {
         let which = self.which();
-        self.searches.found[which as usize].as_mut().map_or(&mut self.log, |s| &mut s.log)
+        let found = self.searches.found[which as usize].as_mut().map(|s| &mut s.log);
+        found.or(self.fold.log_mut()).unwrap_or(&mut self.log)
     }
     /// Every log there is, for what happens to an entry wherever it is shown.
     pub fn logs(&mut self) -> impl Iterator<Item = &mut Log> {
-        std::iter::once(&mut self.log).chain(self.searches.found.iter_mut().flatten().map(|s| &mut s.log))
+        let found = self.searches.found.iter_mut().flatten().map(|s| &mut s.log);
+        std::iter::once(&mut self.log).chain(self.fold.log_mut()).chain(found)
     }
     /// Whether the log takes the place of the results, because the prompt has a search in it. What can follow after "@" is a result as any other.
     pub fn searching(&self) -> bool {
