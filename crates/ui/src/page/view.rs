@@ -209,14 +209,20 @@ impl Panel {
                 let button = (!submit.is_empty()).then(|| self.page_button(open, Stop::Submit(c), submit, Tone::Accent, false, look, cx));
                 div().flex().flex_col().gap(px(12.)).children(all).children(button.map(|b| div().flex().child(b))).into_any_element()
             }
-            Body::Buttons(_) => div().into_any_element(),
+            Body::Buttons(all) => {
+                let one = |(i, b): (usize, &Button)| self.page_button(open, Stop::CardButton(c, i), &b.label, b.tone, true, look, cx);
+                let all: Vec<_> = all.iter().enumerate().map(one).collect();
+                div().flex().flex_wrap().gap(px(8.)).children(all).into_any_element()
+            }
             Body::Image(_) | Body::Gallery { .. } | Body::Chart { .. } | Body::Grid(_) | Body::Shader { .. } => {
                 self.page_graphic(open, c, width, look, window, cx)
             }
         };
         let title = (!card.title.is_empty())
             .then(|| div().mb(px(6.)).text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(card.title.clone()));
-        div().children(title).child(body).into_any_element()
+        // Buttons belong to what is above them, and stand a little closer to it.
+        let close = matches!(card.body, Body::Buttons(_)) && card.title.is_empty();
+        div().when(close, |d| d.mt(px(-8.))).children(title).child(body).into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]

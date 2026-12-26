@@ -6,7 +6,7 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
-parts=(question late todo held form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters search tabs sight next)
+parts=(question late todo held form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters search tabs sight next buttons)
 limit=70 # Seconds for one part.
 
 question() {
@@ -181,6 +181,17 @@ next() {
   wtype -k Return; sleep 0.3; say "and nothing out of sight is pressed there" not told 'Row|previous'
   wheel 300; shot next-wheel; wtype g; sleep 0.5; shot next-news
   say "news doesn't scroll it to the beginning" not bar next next-news
+}
+buttons() {
+  # In the page, below what they belong to. And far too many of them.
+  local i
+  start buttons; page many; shot buttons; wtype -k Right -k Right -k Return; sleep 0.3; shot buttons-right
+  say "the arrows lead along the buttons in a page" told 'Button("Choice3")'
+  wtype -k Down; wtype -k Return; sleep 0.2; say "and down to what comes below them" told 'Row { card: "rows", row: "r1", button: None }'
+  click 581 270; sleep 0.3; say "a click on one" told 'Button("Choice1")'
+  wtype -M shift -k Tab -m shift; sleep 0.2; for i in $(seq 38); do wtype -k Right; done; sleep 0.3; shot buttons-below
+  wtype -k Return; sleep 0.2; say "far too many below the page scroll by themselves" told 'Button("Button39")'
+  say "and leave the page where it is" bar buttons buttons-below
 }
 search() {
   local l

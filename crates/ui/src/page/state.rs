@@ -4,7 +4,7 @@ use super::sight::Side;
 use super::{fit, same};
 use jiff::{ToSpan, civil::Date};
 use launcher_core::Tone;
-use launcher_core::page::{Body, Card, ChartKind, Field as FormField, Input, Page, PageEvent};
+use launcher_core::page::{Body, Button as PageButton, Card, ChartKind, Field as FormField, Input, Page, PageEvent};
 use launcher_core::secrets::Secret;
 use serde_json::Value;
 use std::cmp::Ordering;
@@ -30,6 +30,8 @@ pub enum Stop {
     Gallery(usize),
     Field(usize, usize),
     Submit(usize),
+    /// A button in the middle of the page.
+    CardButton(usize, usize),
     /// A button of the page itself.
     Button(usize),
 }
@@ -215,12 +217,20 @@ impl State {
         let good = |s: &Stop| match *s {
             Head(..) => false,
             Button(b) => self.page.buttons[b].tone == Tone::Accent,
+            CardButton(c, b) => self.card_buttons(c).get(b).is_some_and(|b| b.tone != Tone::Error),
             _ => true,
         };
         let any = !self.page.all_keys && self.page.by != PERMISSIONS;
         let first = || self.places.iter().map(|p| p.stop).filter(good).find(here).filter(|_| any);
         self.focus = self.focus.filter(here).or_else(first);
         self.focus != before
+    }
+
+    fn card_buttons(&self, c: usize) -> &[PageButton] {
+        match self.page.cards.get(c).map(|c| &c.body) {
+            Some(Body::Buttons(all)) => all,
+            _ => &[],
+        }
     }
 
     // ---------- changes from the plugin ----------
@@ -354,6 +364,7 @@ impl State {
             }
             Head(c, n) | Line(c, n) => vec![card(c), n.to_string()],
             Field(c, f) => vec![card(c), self.field(c, f).map(|f| f.id.clone()).unwrap_or_default()],
+            CardButton(c, b) => vec![card(c), self.card_buttons(c).get(b).map(|b| b.id.clone()).unwrap_or_default()],
             Button(b) => vec![self.page.buttons.get(b).map(|b| b.id.clone()).unwrap_or_default()],
         }
     }
@@ -376,7 +387,10 @@ impl State {
     /// The same thing by its names.
     fn find_stop(&self, old: Stop, names: &[String]) -> Option<Stop> {
         let alike = |p: &&Place| std::mem::discriminant(&p.stop) == std::mem::discriminant(&old);
-        self.places.iter().filter(alike).map(|p| p.stop).find(|s| self.names(*s) == names)
+        let all = || self.places.iter().filter(alike).map(|p| p.stop);
+        // A button is known by its id wherever it stands.
+        let button = || all().find(|s| matches!(s, CardButton(..)) && self.names(*s).last() == names.last());
+        all().find(|s| self.names(*s) == names).or_else(button)
     }
     /// What stands in this place now, if it is in the same card.
     fn near(&self, at: usize, names: &[String]) -> Option<Stop> {
@@ -445,6 +459,7 @@ impl State {
                             add(group, 0, Submit(c));
                         }
                     }
+                    Body::Buttons(all) => (0..all.len()).for_each(|b| add(group, 0, CardButton(c, b))),
                     _ => {}
                 }
             }
@@ -695,6 +710,10 @@ impl State {
                 Did::Send(PageEvent::Submit { card: id.clone(), values })
             }
             Button(b) => Did::Send(PageEvent::Button(self.page.buttons[b].id.clone())),
+            CardButton(c, b) => match self.card_buttons(c).get(b) {
+                Some(b) => Did::Send(PageEvent::Button(b.id.clone())),
+                None => Did::Nothing,
+            },
             Gallery(c) => match &self.page.cards[c] {
                 Card { id, body: Body::Gallery { tiles, selected }, .. } => match selected.and_then(|i| tiles.get(i)) {
                     Some(tile) => Did::Send(PageEvent::Row { card: id.clone(), row: tile.id.clone(), button: None }),
@@ -950,7 +969,7 @@ impl State {
             Head(..) | Line(..) => "to the table",
             Chart(_) => "to the chart",
             Gallery(_) => "to the pictures",
-            Button(_) => "to the buttons",
+            CardButton(..) | Button(_) => "to the buttons",
         })
     }
 
@@ -970,7 +989,7 @@ impl State {
             Head(..) => ("Enter", "sort"),
             Search(_) => ("Enter", "first one"),
             Line(..) => return None,
-            RowButton(..) | Submit(_) | Button(_) => ("Enter", "press"),
+            RowButton(..) | Submit(_) | CardButton(..) | Button(_) => ("Enter", "press"),
             Field(c, f) => match &self.field(c, f)?.input {
                 Input::Switch(_) => ("Space", "switch"),
                 Input::Choice { .. } | Input::Slider { .. } => ("← →", "change"),
@@ -1417,6 +1436,11 @@ mod tests {
         assert_eq!(first(&p, |s| matches!(s, Button(_))), Some(Button(1)));
         p.by = PERMISSIONS.into();
         assert_eq!(first(&p, |_| true), None);
+        let of = |tone| page(vec![card("b", 0, Body::Buttons(vec![PageButton { tone, ..button("one") }, button("two")]))]);
+        assert_eq!(
+            [first(&of(Tone::Normal), |_| true), first(&of(Tone::Error), |_| true)],
+            [Some(CardButton(0, 0)), Some(CardButton(0, 1))]
+        );
     }
 
     #[test]
@@ -1473,6 +1497,30 @@ mod tests {
         assert_eq!([s.tab_goes(&ALL), s.tab_goes(&below)], [Some("to the search"), Some("to the form")]);
         assert_eq!((s.key(false, true, "tab", &below), s.focus), (Did::Nothing, Some(Row(1, 0))));
         assert_eq!(s.tab_goes(&ALL), None);
+    }
+
+    #[test]
+    fn buttons_in_the_page() {
+        let inside = |ids: &[&str]| card("inside", 0, Body::Buttons(ids.iter().map(|i| button(i)).collect()));
+        let mut all = page(vec![list(&["a"], false), inside(&["add", "sort", "all"]), form(vec![("name", text(""))])]);
+        all.columns = 1;
+        let mut s = open(all);
+        let pressed = |id: &str| Did::Send(PageEvent::Button(id.into()));
+        assert_eq!((press(&mut s, "down"), s.focus), (Did::Nothing, Some(CardButton(1, 0))));
+        assert_eq!(
+            [press(&mut s, "enter"), press(&mut s, "right space"), press(&mut s, "right right enter")],
+            ["add", "sort", "all"].map(pressed)
+        );
+        assert_eq!([press(&mut s, "left"), press(&mut s, "up")], [Did::Nothing, Did::Nothing]);
+        assert_eq!(s.focus, Some(Row(0, 0)));
+        assert_eq!((press(&mut s, "tab right"), s.focus), (Did::Nothing, Some(CardButton(1, 1))));
+        // The same button by its id, also when there is another one before it, or when it is in another card.
+        s.card(inside(&["new", "add", "sort"]));
+        assert_eq!(s.focus, Some(CardButton(1, 2)));
+        let mut other = inside(&["sort"]);
+        other.id = "other".into();
+        s.replace(page(vec![inside(&["new"]), other]), false);
+        assert_eq!(s.focus, Some(CardButton(1, 0)));
     }
 
     #[test]
