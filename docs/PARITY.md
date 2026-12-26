@@ -13,7 +13,7 @@ launcher. The rows about plugins were gone through again on 2026-12-26 for `drop
   guesses, made before anybody looked into the work itself.
 - **Drop:** the version it is planned for. In brackets: nobody asked for it by name, this is a proposal. *later*: useful, but in no drop yet.
 
-In all 327 rows: 145 are there, 62 partly, 73 are missing, and 47 are left out. The rows differ much in size, so this says little about the work left.
+In all 327 rows: 147 are there, 65 partly, 68 are missing, and 47 are left out. The rows differ much in size, so this says little about the work left.
 
 Places in Kolahal are below `app/src/main/java/com/mtwabpin/kolahal/`. Its commands are declared in `commands/CommandCatalog.kt` and
 `commands/ControlSpecs.kt`, and run in the files named above each table.
@@ -29,7 +29,7 @@ In Kolahal: `terminal/commands/AppCommands.kt`, `ActivityCommands.kt`, `UsageCom
 | `open -` | Back to the app before the last one | left out | Proposed: the compositor has a key for it. `focus` and `windows` in `desktop/windows.rs` | | |
 | `activity <app>` | Lists the inner screens of an app | left out | Proposed: apps on Linux have no such screens | | |
 | `apps` | All apps as a grid or a list | there | `apps` in `apps/commands.rs` | | |
-| `info <app>` | Opens the page about an app | missing | | Its package, version, size, command and desktop file. Small, `apps` | 10 |
+| `info <app>` | Opens the page about an app | there | `system/info.rs`: where it comes from (a package of Nix, Flatpak, or a desktop file of yours), version, what it starts, whether it runs, and how much room it and its folders take. In the log, not on a page | | |
 | `uninstall <app>` | Removes an app | left out | Proposed: on NixOS the configuration says what is installed. `info` can say where an app comes from | | |
 | `hide`, `unhide` | Keeps an app out of lists and search | there | `apps/commands.rs` | | |
 | `pin`, `unpin` | Favorites come first | there | `apps/commands.rs` | | |
@@ -38,8 +38,8 @@ In Kolahal: `terminal/commands/AppCommands.kt`, `ActivityCommands.kt`, `UsageCom
 | `usage [<days>]`, `usage <app>`, `usage yesterday` | Screen time for each app | missing | | Which window has the focus, counted only here, off at first. Medium, `desktop` | 11 |
 | `usage week`, `month`, `year`, `summary` | The same over longer times | missing | | Sums for each day in the same database. Small after the row above | 11 |
 | `gui usage` | A page with charts of it | missing | Cards for charts are there, `ui/page/chart.rs` | A page. Small after the rows above | 11 |
-| `storage` | Free space, the largest apps, apps not used for long | missing | | Free space of each disk, large folders. Apps not opened for long are in `apps/memory.rs`. Medium, `desktop`, `apps` | 10 |
-| `installs` | Apps that were added or removed lately | missing | `apps/desktop.rs` sees each change of the list | Remember what came and went. Small, `apps` | later |
+| `storage` | Free space, the largest apps, apps not used for long | partly | `storage`, `storage <folder>` in `system/storage.rs`: free space of each disk, and the largest folders. It deletes nothing. How much one app takes is in `info` | Apps not opened for long, from `apps/memory.rs`. Small, `apps`, `system` | later |
+| `installs` | Apps that were added or removed lately | partly | `installs` in `system/installs.rs`: what came, went and changed between the versions of a NixOS system or profile that are still there | Other distributions, and what Flatpak installed. Medium, `system` | later |
 
 ### People
 In Kolahal: `terminal/commands/PeopleCommands.kt`, `ReplyCommands.kt`, data in `contacts/` and `calls/`.
@@ -111,7 +111,7 @@ In Kolahal: `terminal/commands/ControlCommands.kt` and `control/`.
 | `screen-timeout` | When the screen goes off | left out | Proposed: the compositor or the shell decides that, each in its own settings | | |
 | `wifi`, `bt` | Opens the phone's page for it | there | More than there: `wifi`, `vpn`, `bluetooth` in `desktop/network.rs` connect too | | |
 | `nfc` | Opens the phone's page for it | left out | Decided | | |
-| `data today`, `month`, `week` | How much data each app used | missing | | For each network, not for each app, because that needs root. Counts since the start are in `/sys`. Medium, `desktop` | 10 |
+| `data today`, `month`, `week` | How much data each app used | partly | `data` in `system/network.rs`: for each network card, not for each app, because that needs root. Days, weeks and months only when `vnstat` runs, otherwise since the start of the computer | | |
 | `toggles` | All switches with their state | missing | Each command shows its own | One list: Wi-Fi, Bluetooth, VPN, sound, power profile. Small, `desktop` | (10) |
 
 ### Productivity
@@ -245,7 +245,7 @@ In Kolahal: `widgets/`, `ui/widgets/`, `ui/tty/`, `unlock/`, and `SystemCommands
 | `tour` | Explains the app page by page | partly | An empty log shows lines to try, `ui/examples.rs` | | later |
 | `source` | Opens the website of the code | missing | | One line on the settings page. Small, `core` | later |
 | `unlocks` | How often the phone was unlocked | left out | Decided | | |
-| `fetch` | The computer and the launcher in a few lines | missing | | Small, `desktop` | (10) |
+| `fetch` | The computer and the launcher in a few lines | there | `system/fetch.rs`, without the names of the user and the computer | | |
 | `allow` | The permissions that Android gives | left out | Proposed: Linux has none for programs like this. Plugins have their own | | |
 | `crashes` | Reports of crashes | missing | Only the journal has them | They must not hold typed text. Small, `core` | later |
 | `home` | Makes it the home app | left out | Proposed: the key in the compositor does that | | |
