@@ -5,7 +5,7 @@
 # of what is typed earlier only the first letters may be missing, which the program below then has.
 # GAPS="0 10 20 40": only counts, in ROUNDS rounds for each number, how often a letter so many milliseconds after a real launcher key (Super+D)
 # goes to the program below. That is the time the compositor needs to start the command.
-# ONLY=replaced, held, texts, unseen, between or presses: just this part.
+# ONLY=replaced, held, texts, unseen, between, presses or cells: just this part.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
@@ -81,7 +81,7 @@ inside() {
   texts
   unseen
   between
-  presses
+  presses; cells
 
   if ! made_for_tests hang; then
     echo "  skipped  a launcher that hangs: only a development build can be told to"
@@ -233,6 +233,25 @@ between() {
   say "and nothing goes to the program below" untouched
   "$bin/launcher" quit; until_yes 10 ended $pid || true
 }
+# Characters that are blocks fill their cells and nothing else: 20 by 10 of them are one rectangle in one color, without gaps.
+cells() {
+  local said=$out/cells pid= color size part
+  mkdir -p "$out/files"; sample; page blocks; grim -t ppm "$out/blocks.ppm"
+  color=$(magick "$out/blocks.ppm" -format '%[hex:p{960,560}]' info:)
+  # All that isn't this color goes black, and then the black edge around it.
+  size=$(magick "$out/blocks.ppm" -fill black +opaque "#$color" -fill white -opaque "#$color" -trim +repage -format '%w %h %[fx:mean]' info:)
+  read -r -a part <<< "$size"
+  say "blocks are one rectangle, 20 by 10 cells: ${part[0]} x ${part[1]} pixels, filled ${part[2]}" \
+    test "$((part[0] % 20)) $((part[1] % 10)) ${part[2]} $((part[0] > 200))" = "0 0 1 1"
+  kill "$pid"; wait "$pid" || true
+}
+# A window with the made-up pages of sample/pages.rs, and one of these. Whoever calls them has `said`, where it writes to, and `pid`.
+sample() {
+  [[ -z $pid ]] || { kill "$pid"; wait "$pid" || true; } 2>/dev/null
+  "$bin/launcher-ui" --seconds 90 --show --sample "$out/files" "$@" > "$said" 2>&1 & pid=$!
+  until_yes 15 there launcher; sleep 0.5
+}
+page() { wtype "page $1"; sleep 0.2; wtype -k Return; sleep 0.7; }
 # A key that is held down presses once, however a layout makes the sign and whatever else happens meanwhile: rather one press too few than one too many. The
 # keys come from samples/keyboard.py, which has real layouts, and the pages are the made-up ones of sample/pages.rs.
 presses() {
@@ -241,12 +260,6 @@ presses() {
   printf 'include "%%L"\n<Multi_key> <a> <space> : "two signs"\n' > "$XCOMPOSEFILE"
   type() { python3 -I "$root/crates/ui/samples/keyboard.py" "$@"; }
   heard() { grep -cF -- "$1" "$said" || true; }
-  sample() {
-    [[ -z $pid ]] || { kill "$pid"; wait "$pid" || true; } 2>/dev/null
-    "$bin/launcher-ui" --seconds 90 --show --sample "$out/files" "$@" > "$said" 2>&1 & pid=$!
-    until_yes 15 there launcher; sleep 0.5
-  }
-  page() { wtype "page $1"; sleep 0.2; wtype -k Return; sleep 0.7; }
   toggle() { touch "$out/files/toggle"; until_yes 5 "$@"; }
   repeat() { local i; for ((i = 0; i < $1; i++)); do echo "${@:2}"; done; }
   # gives NUMBER TEXT WHAT LAYOUT KEYS...: how often the page hears WHAT when these keys are typed.

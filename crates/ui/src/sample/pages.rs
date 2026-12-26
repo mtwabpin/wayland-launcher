@@ -275,6 +275,8 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
                 ..page("As many charts as a plugin can send", 2, (0..50).map(|i| card(&format!("c{i}"), "Waves", i % 2, chart())).collect())
             }
         }
+        "signs" => page("Signs", 1, vec![card("signs", "", 0, Body::Grid(super::grids::signs()))]),
+        "blocks" => page("Blocks", 1, vec![card("blocks", "", 0, Body::Grid(super::grids::blocks()))]),
         "game" => {
             let edge = |l: &str, r: &str| Line::toned(&format!("{l}{}{r}", "─".repeat(40)), Tone::Dim);
             let line = |y: usize| {

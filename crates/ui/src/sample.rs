@@ -1,4 +1,5 @@
 //! Made-up apps and commands for `check.sh`, so that the window can be tried without the other parts. Not in release builds.
+mod grids;
 mod pages;
 
 use launcher_core::{
