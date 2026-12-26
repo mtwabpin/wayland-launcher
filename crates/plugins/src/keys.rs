@@ -416,7 +416,7 @@ pub fn command(host: &Arc<Host>, p: &Arc<Plugin>, args: &[&str], press: u64, out
     }
     match args {
         [] | [_] => {
-            show(host, p, press, None);
+            show(host, p, press);
             Ok(())
         }
         [name, "remove"] => {
@@ -436,7 +436,18 @@ pub fn typed(host: &Host, line: &str) -> bool {
     !matches!(more, [] | [_] | [_, "remove"]) || more.first().is_some_and(|n| !name(n))
 }
 
-fn show(host: &Arc<Host>, p: &Arc<Plugin>, press: u64, problem: Option<String>) {
+/// Whether this is the sentence for a computer without a keyring. The calendar tells it apart in the same way.
+fn nobody(problem: &str) -> bool {
+    problem.starts_with("there is no keyring")
+}
+/// Why a key is still in the keyring. "There is no keyring to keep it in" would be the wrong answer to that.
+fn still(problem: String) -> String {
+    if nobody(&problem) { "no keyring is running now".into() } else { problem }
+}
+
+fn show(host: &Arc<Host>, p: &Arc<Plugin>, press: u64) {
+    // Without a keyring the user reads that before they type a key, and not after it. This never asks them anything.
+    let problem = host.secrets.locked(&owner(&p.id)).err().filter(|e| nobody(e)).map(crate::plugins::sentence);
     let shown = (p.stamp.clone(), wanted(p).to_vec());
     let id = p.id.clone();
     let handler: Handler = Arc::new(move |host, page, event, activation| {
@@ -577,6 +588,10 @@ fn host_of(text: &str) -> Option<String> {
 
 fn set(host: &Arc<Host>, p: &Arc<Plugin>, name: &str, site: &str, key: &Secret) -> Result<(), String> {
     let (owner, entry) = (owner(&p.id), entry(name, site));
+    // Where nobody can keep it, there is nothing to write down, and nothing to tidy up later.
+    if let Some(e) = host.secrets.locked(&owner).err().filter(|e| nobody(e)) {
+        return Err(e);
+    }
     // Written down first, then the key, and only then it counts. Whatever ends this in the middle, `forget` still finds all of it.
     host.db.to_keyring(&p.id, &entry)?;
     host.secrets.set(&owner, &entry, key)?;
@@ -603,7 +618,8 @@ fn sweep(host: &Host, id: &str, names: &[String], press: u64) -> u64 {
         return press;
     }
     let (done, press) = removed(host, id, press, || clear(host, id, old));
-    if let (Err(e), Some(engine)) = (done, host.engine().upgrade()) {
+    // Without a keyring the page has said so already.
+    if let (Some(e), Some(engine)) = (done.err().filter(|e| !nobody(e)), host.engine().upgrade()) {
         let text = format!(
             "A key of “{}” that isn't used any more is still in your keyring: {e}. The next change of this key tries again",
             clean(id)
@@ -616,8 +632,8 @@ fn sweep(host: &Host, id: &str, names: &[String], press: u64) -> u64 {
 fn remove(host: &Host, p: &Plugin, name: &str) -> Result<(), String> {
     host.decide(p, |c| drop(c.keys.remove(name)))?;
     host.db.empty_cache(&p.id);
-    let still = |e| format!("the plugin can't use “{name}” any more, but it is still in your keyring: {e}");
-    clear(host, &p.id, |e| e.rsplit_once('@').is_some_and(|(n, _)| n == name)).map_err(still)
+    let left = |e| format!("the plugin can't use “{name}” any more, but it is still in your keyring: {}", still(e));
+    clear(host, &p.id, |e| e.rsplit_once('@').is_some_and(|(n, _)| n == name)).map_err(left)
 }
 
 /// Delete these from the keyring.
@@ -636,7 +652,7 @@ pub fn forget(host: &Host, id: &str) -> Option<String> {
     if host.db.in_keyring(id).is_ok_and(|all| all.is_empty()) {
         return None;
     }
-    let e = removed(host, id, 0, || clear(host, id, |_| true)).0.err()?;
+    let e = still(removed(host, id, 0, || clear(host, id, |_| true)).0.err()?);
     let which = host.db.in_keyring(id).unwrap_or_default().join(", ");
     Some(format!("its keys are still in your keyring ({which}): {e}. Nothing can use them. “plugin forget {} yes” tries again", clean(id)))
 }
