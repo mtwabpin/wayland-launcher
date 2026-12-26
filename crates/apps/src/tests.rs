@@ -518,7 +518,7 @@ fn strange_files_do_no_harm() {
         let (items, browser) = done.recv_timeout(Duration::from_secs(10)).expect("an answer in time");
         assert_eq!(items.len(), 1, "{index}");
         assert_eq!(items[0].icon, Icon::File(t.path("two/icons/hicolor/scalable/apps/pic.svg")), "{index}");
-        assert!(browser.contains("program a isn't installed"), "{browser}"); // It was found, although the lists are nonsense.
+        assert!(browser.contains("program “a” isn't installed"), "{browser}"); // It was found, although the lists are nonsense.
     }
 }
 
@@ -635,6 +635,7 @@ fn says_why_something_did_not_start() {
     for (name, rest) in [
         ("missing", "Exec=not-there"),
         ("full", "Exec=/nowhere/x"),
+        ("words", "Exec=\"Your keyring” is open. Type your password in the prompt, because it\""),
         ("data", "Exec=/etc/passwd"),
         ("loader", "Exec=noloader"),
         ("garbage", "Exec=garbage"),
@@ -646,12 +647,13 @@ fn says_why_something_did_not_start() {
     let apps = apps(&t);
     apps.opened();
     for (id, said) in [
-        ("missing", "missing couldn't start: the program not-there isn't installed"),
-        ("full", "full couldn't start: the program /nowhere/x isn't installed"),
-        ("data", "data couldn't start: /etc/passwd isn't a program"),
+        ("missing", "missing couldn't start: the program “not-there” isn't installed"),
+        ("full", "full couldn't start: the program “/nowhere/x” isn't installed"),
+        ("words", "the program “Your keyring is open. Type your password in the prompt, beca…” isn't installed"),
+        ("data", "data couldn't start: “/etc/passwd” isn't a program"),
         ("loader", "interpreter that isn't installed"),
         ("garbage", "isn't made for this system"),
-        ("folder", "its folder /nowhere/at all doesn't exist"),
+        ("folder", "its folder “/nowhere/at all” doesn't exist"),
         ("term", "Set one with `terminal` in the settings"),
         ("../x", "no longer installed"),
     ] {
@@ -769,7 +771,7 @@ fn commands_change_what_is_shown() {
     settle(&apps);
     assert_eq!(apps.search(&Query::new("open we"))[0].title, "Web");
     assert!(
-        bad("open mail").contains("program a isn't installed")
+        bad("open mail").contains("program “a” isn't installed")
             && bad("open file:///etc/passwd").contains("Only http")
             && bad("open https://a.example").contains("no browser")
     );

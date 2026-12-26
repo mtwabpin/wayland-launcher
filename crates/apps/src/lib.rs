@@ -379,8 +379,8 @@ fn start_app(
     let mut args = exec::expand(exec, &exec::Fields { icon: &app.icon, name: &app.name, file: &file, opens })?;
     let path = ours.dirs("PATH", "");
     let mut program = exec::find(&args[0], &path).map_err(|missing| match missing {
-        exec::Missing::NotThere => format!("the program {} isn't installed", args[0]),
-        exec::Missing::NotAProgram => format!("{} isn't a program", args[0]),
+        exec::Missing::NotThere => format!("the program {} isn't installed", named(&args[0])),
+        exec::Missing::NotAProgram => format!("{} isn't a program", named(&args[0])),
     })?;
     if app.terminal {
         // The full path, so that a terminal can't take the program for one of its own options.
@@ -399,11 +399,18 @@ fn start_app(
     start::detached(&start, place).map_err(|failed| explain(failed, &program, &dir))
 }
 
+/// A word from the file of an app, in a sentence of the launcher. Such a word can be a sentence too, so the quotes are only ours.
+fn named(word: &str) -> String {
+    let mut text = word.chars().filter(|c| !"“”".contains(*c) && !c.is_control());
+    let start: String = text.by_ref().take(60).collect();
+    format!("“{start}{}”", if text.next().is_some() { "…" } else { "" })
+}
+
 fn explain(failed: start::Failed, program: &Path, dir: &Path) -> String {
-    let program = program.display();
+    let (program, dir) = (named(&program.to_string_lossy()), named(&dir.to_string_lossy()));
     match failed {
-        start::Failed::Folder(e) if e.kind() == ErrorKind::NotFound => format!("its folder {} doesn't exist", dir.display()),
-        start::Failed::Folder(e) => format!("its folder {} can't be used ({e})", dir.display()),
+        start::Failed::Folder(e) if e.kind() == ErrorKind::NotFound => format!("its folder {dir} doesn't exist"),
+        start::Failed::Folder(e) => format!("its folder {dir} can't be used ({e})"),
         // The file was there a moment ago, so this is about what it needs to run.
         start::Failed::Program(e) if e.kind() == ErrorKind::NotFound => {
             format!("{program} needs a program loader or interpreter that isn't installed")
