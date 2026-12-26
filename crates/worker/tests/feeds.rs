@@ -596,6 +596,7 @@ fn an_address_with_a_password() {
     let row = rows(&p).into_iter().find(|r| r.title == "A").unwrap().id;
     l.engine.page_event(&p, PageEvent::Row { card: "feeds".into(), row, button: Some("settings".into()) });
     let p = next(&|p| p.cards.iter().any(|c| c.id == "settings"));
+    assert_eq!(p.back.as_deref(), Some("close"), "Escape leads back to the list");
     let values = ["name", "tags"].map(|n| (n, json!(""))).into_iter().chain([
         ("url", json!("https://ada:hunter2@a.example.org")),
         ("every", json!("Every hour")),

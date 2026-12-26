@@ -555,12 +555,12 @@ impl State {
                 view.page(&page.what, &around).map_err(Fault::Error)?;
             }
             if !page.notice.is_empty() {
-                view.put("", json!({ "text": page.notice, "tone": "accent" }));
+                view.add("", json!({ "text": page.notice, "tone": "accent" }));
                 // What the tap did is read first.
                 view.cards.rotate_right(1);
             }
             if !page.lacks.is_empty() {
-                view.put("", json!({ "text": page.lacks, "tone": "dim" }));
+                view.add("", json!({ "text": page.lacks, "tone": "dim" }));
             }
             if self.pages.len() > 1 {
                 view.back("Back");
