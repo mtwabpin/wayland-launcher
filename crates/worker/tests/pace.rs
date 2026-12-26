@@ -68,7 +68,7 @@ fn many_calls_cost_the_launcher_little() {
     let start = Instant::now();
     // First they use what they have.
     while busy(&l, Duration::from_secs(1)).0 > 6.0 {
-        assert!(start.elapsed() < Duration::from_secs(90), "{:?}", threads());
+        assert!(start.elapsed() < Duration::from_secs(150), "{:?}", threads());
     }
     let n = |id: &str| l.text(&format!("n-{id}")).parse::<u64>().unwrap();
     let before = [n("asks"), n("draws")];

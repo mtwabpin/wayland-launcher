@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// So much a plugin can use without waiting.
-const STOCK: Duration = Duration::from_millis(1500);
+/// So much a plugin can use without waiting: as much as a whole run may take. The most that we know of is half of it, for 45 feeds with 1000 articles.
+const STOCK: Duration = Duration::from_secs(5);
 /// What comes back, as a part of the time on the clock: 4 % of one processor core.
 const SHARE: f64 = 0.04;
 /// Whoever waits, waits until so much can be done in one go. Otherwise it would wake up for each single call.
