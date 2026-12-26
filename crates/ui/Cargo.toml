@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Only for catalogue.sh, see launcher-assembly.
+testing = ["launcher-assembly/testing"]
+
 [dependencies]
 launcher-core.workspace = true
 launcher-assembly.workspace = true

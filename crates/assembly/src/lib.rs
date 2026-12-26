@@ -3,6 +3,19 @@
 use launcher_core::{Activation, Commands, Database, Engine, Event, Line, Provider, Tone, paths, server};
 use std::sync::Arc;
 
+// A released program must never take its plugins from somewhere else.
+#[cfg(all(feature = "testing", not(debug_assertions)))]
+compile_error!("only for tests");
+
+/// The list of plugins is a part of the program, and their files come from GitHub. So crates/ui/catalogue.sh, which looks at the page for an update in
+/// a real window, has no other way to a made-up list and to a server on this computer. Without its two variables all is as always.
+#[cfg(feature = "testing")]
+fn made_up() -> launcher_plugins::Http {
+    let (Ok(list), Ok(web)) = (std::env::var("MADE_UP_LIST"), std::env::var("MADE_UP_WEB")) else { return Default::default() };
+    *launcher_plugins::LIST.lock().unwrap() = Some(std::fs::read_to_string(list).expect("the file with the made-up list"));
+    launcher_plugins::Http::with_server(web.parse().expect("the address of the made-up web"))
+}
+
 /// Things the window can't do itself: `Event::Notify` and `Event::Open`. A button on a notification runs a line of the engine.
 pub fn outside(event: &Event, engine: &Arc<Engine>) {
     match event {
@@ -66,8 +79,13 @@ pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::
     providers.push(Arc::new(launcher_system::System::new(Box::new(move |app| all_apps.details(app)))));
     // Last, so that no plugin can take the name of a command of our own.
     // With `plugins = false` it reads and starts nothing, until the setting changes.
-    let plugins =
-        launcher_plugins::Plugins::new(launcher_plugins::Options { secrets, ..Default::default() }).map(|p| providers.push(Arc::new(p)));
+    let options = launcher_plugins::Options {
+        secrets,
+        #[cfg(feature = "testing")]
+        http: made_up(),
+        ..Default::default()
+    };
+    let plugins = launcher_plugins::Plugins::new(options).map(|p| providers.push(Arc::new(p)));
     if plugins.is_err() {
         providers.push(Arc::new(launcher_plugins::Off));
     }

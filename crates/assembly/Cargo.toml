@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Only for crates/ui/catalogue.sh: a made-up list of plugins and a web server on this computer. A normal build doesn't contain any of it.
+testing = ["launcher-plugins/testing"]
+
 [dependencies]
 launcher-core.workspace = true
 launcher-apps.workspace = true
