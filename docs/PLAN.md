@@ -319,9 +319,11 @@ As of 2026-12-26. Nothing here stops daily use.
   D-Bus, and `crates/system` has no D-Bus. It would need a library, a connection with one time limit around all of it, and a bus for the tests, for
   three of Kolahal's plugins that ask for the network at all.
 - `find` shows folders with the icon of a file, and a single letter takes 0.15 s with 200,000 names.
+- A thread that waits for a folder in the network that never answers can't be ended, not even with the launcher. If the launcher is killed meanwhile, the
+  next one starts only when that folder answers or is unmounted.
 - `storage` counts files that share their data on the disk (reflinks) each in full, and doesn't look into file systems that are mounted below a folder.
 - `installs` knows only the versions of a system or profile that are still there, and neither Flatpak nor other distributions. `data` can't say what one
-  app had: that needs root.
+  app had: that needs root. A network card that isn't here any more counts only if the kernel or udev gave it its name, and a line says what is left out.
 - `info` finds folders of an app by their name, so one with another name is missing. For a page that a browser shows
   as an app it often can't tell whether it runs.
 - A plugin's timer still runs twice when the same user has a launcher in two sessions and both wake in the same second. A run is only noted at its
@@ -340,5 +342,5 @@ As of 2026-12-26. Nothing here stops daily use.
 **Never tried**
 - Several monitors with the window, a touch screen, a screen reader, input methods, compositors other than Umbriel.
 - The five plugins with their real websites for a longer time, a full disk, a real program for file dialogs.
-- `info` with a real Flatpak app, `data` with real counts of `vnstat`, and `storage` with btrfs or a real folder on another computer. A folder that never
-  answers was only tried with a stand-in.
+- `info` with an app from a real shop of Flatpak (only with a small one of our own, installed by Flatpak 1.18), `data` with real counts of `vnstat`, and
+  `storage` with btrfs or a real folder on another computer. A folder that never answers was only tried with a stand-in.

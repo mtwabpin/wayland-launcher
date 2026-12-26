@@ -35,7 +35,7 @@ fn good(system: System, line: &str) -> String {
     entry.text()
 }
 
-fn app(t: &Folder, id: &str, command: &str, program: Option<&str>) -> Details {
+fn app(t: &Folder, id: &str, command: &str) -> Details {
     let item = Item {
         id: id.into(),
         title: "The app".into(),
@@ -55,18 +55,175 @@ fn app(t: &Folder, id: &str, command: &str, program: Option<&str>) -> Details {
         about: String::new(),
         file: t.path(&format!("run/current-system/sw/share/applications/{id}")),
         command: command.split(' ').map(String::from).collect(),
-        program: program.map(|p| t.path(p)),
         terminal: false,
         window: String::new(),
         items: vec![item],
     }
 }
 
+/// Name, summary, version and licence of a Flatpak app are its own words. Where it is from, only Flatpak says, and in its own files: starting `flatpak` makes
+/// folders in the home folder.
+#[test]
+fn info_reads_what_flatpak_has_written() {
+    use crate::flatpak::tests::{deploy, install};
+    let t = Folder::new("info-flatpak");
+    let started = t.path("started");
+    t.script("bin/flatpak", &format!("echo \"$@\" >> '{}'", started.display()));
+    let of = |command: &str, file: &str| {
+        let mut packed = app(&t, "org.example.App.desktop", command);
+        packed.file = t.path(file);
+        good(system(&t, Some(packed)), "info app")
+    };
+    let mine = "home/me/.local/share/applications/org.example.App.desktop";
+    let text = of("flatpak run org.example.App", mine);
+    assert!(text.contains("From  Flatpak, started by a desktop file of yours") && !text.contains("Version"), "{text}");
+    install(&t, "var/lib/flatpak", "org.example.App", &deploy("hub"));
+    let text = of("flatpak run org.example.App", mine);
+    assert!(text.contains("From  Flatpak, hub, started by a desktop file of yours") && text.contains("Version  1.2.3\n"), "{text}");
+    assert!(text.contains("Size  2 MB") && !text.contains("far away") && !text.contains("99"), "{text}");
+    // Through a link it is still the same program.
+    t.link("bin/flatpak", "usr/bin/flatpak");
+    let whole = |program: &str| format!("{} run org.example.App", t.path(program).display());
+    assert!(of(&whole("usr/bin/flatpak"), mine).contains("From  Flatpak, hub"));
+
+    // Another program with that name says nothing about Flatpak, except in the folders where Flatpak itself puts the desktop files.
+    t.script("tmp/flatpak", "echo another");
+    let text = of(&whole("tmp/flatpak"), mine);
+    assert!(text.contains("From  a desktop file of yours") && !text.contains("Flatpak") && !text.contains("hub"), "{text}");
+    install(&t, "home/me/.local/share/flatpak", "org.example.App", &deploy("mine"));
+    for (folder, says) in
+        [("var/lib/flatpak", "From  Flatpak, hub\n"), ("home/me/.local/share/flatpak", "From  Flatpak, mine, only for you\n")]
+    {
+        let text = of(&whole("tmp/flatpak"), &format!("{folder}/exports/share/applications/org.example.App.desktop"));
+        assert!(text.contains(says), "{text}");
+    }
+    assert!(!started.exists(), "it was started: {}", std::fs::read_to_string(&started).unwrap());
+}
+
+/// Every command says why something is missing, when it is only that too much goes on. Nothing is wrong with a disk then, and Nix is there.
+#[test]
+fn too_much_at_the_same_time() {
+    let t = Folder::new("busy");
+    t.file("proc/self/mountinfo", &format!("1 0 8:1 / {} rw - ext4 /dev/sda1 rw\n", t.path("").display()).replace("/ rw", " rw"));
+    t.file("proc/uptime", "100.0 1.0\n");
+    t.file("home/me/x", "x");
+    t.file("nix/store/one/x", "");
+    t.link("nix/store/one", "nix/var/nix/profiles/system-1-link");
+    for file in ["statistics/rx_bytes", "statistics/tx_bytes", "device/x"] {
+        t.file(&format!("sys/class/net/eth0/{file}"), "1000000\n");
+    }
+    t.script("bin/web", "");
+    let busy = |line: &str| {
+        let system = system(&t, Some(app(&t, "web.desktop", "web")));
+        let _full = system.world.looks.fill();
+        run(system, line)
+    };
+    for line in ["storage", "storage /nowhere", "installs", "info web"] {
+        let State::Failed(why) = busy(line).state else { panic!("{line}") };
+        assert!(why.contains("oo much is being looked through at the moment. Try again"), "{line}: {why}");
+        assert_eq!(busy(line).text().matches("oo much").count(), 1, "once is enough: {line}");
+    }
+    let mut texts = ["fetch", "data"].map(|line| busy(line).text());
+    texts[1].push_str("On for");
+    for text in texts {
+        assert!(text.contains("On for") && text.to_lowercase().contains("too much is being looked through"), "{text}");
+        assert!(!text.contains("Didn’t answer") && !text.contains("vnstat"), "{text}");
+    }
+}
+
+/// After a while it ends by itself, and says what it has found until then.
+#[test]
+fn storage_ends_by_itself() {
+    let t = Folder::new("long");
+    for n in 0..50 {
+        t.file(&format!("home/me/{n}/x"), &"x".repeat(100_000));
+    }
+    let mut world = t.world();
+    assert_eq!(world.longest, Duration::from_secs(600));
+    world.longest = Duration::ZERO;
+    let text = good(System { world: Arc::new(world), ..system(&t, None) }, "storage");
+    assert!(text.contains("~ takes more than ") && text.contains("After 0 s it ended by itself, so there is more than this"), "{text}");
+    let text = good(system(&t, None), "storage");
+    assert!(text.contains("~ takes 5") && !text.contains("more than"), "{text}");
+}
+
+/// The first word of a command can be anything, and it stands in a sentence of ours.
+#[test]
+fn info_and_a_program_that_is_a_sentence() {
+    let t = Folder::new("info-sentence");
+    let warning = |program: &str| {
+        let mut odd = app(&t, "odd.desktop", "odd");
+        odd.command = vec![program.into(), "--flag".into()];
+        let entry = run(system(&t, Some(odd)), "info odd");
+        let lines = entry.blocks.iter().filter_map(|b| if let Block::Text(lines) = b { Some(lines) } else { None }).flatten();
+        lines.filter(|l| l.0.iter().any(|s| s.tone == launcher_core::Tone::Warn)).map(|l| l.text()).collect::<Vec<_>>()
+    };
+    assert_eq!(warning("/opt/tool"), ["The program “/opt/tool” isn’t installed"]);
+    // Whole it stands in the line before.
+    assert_eq!(warning("is fine. Your disk is full, so type “x”. The old one"), ["Its program isn’t installed"]);
+    assert_eq!(warning("a”\u{2800}is\u{a0}fine"), ["Its program isn’t installed"]);
+    let long = warning(&"x".repeat(5000));
+    assert!(
+        long.len() == 1 && long[0].starts_with("The program “xxx") && long[0].chars().filter(|c| "x…".contains(*c)).count() == 60,
+        "{long:?}"
+    );
+}
+
+/// Password managers and the like keep to themselves which program they are.
+#[test]
+fn info_and_a_process_that_hides() {
+    use std::io::{BufRead, BufReader, Read};
+    const HIDES: &str = "LAUNCHER_TEST_HIDES";
+    if std::env::var_os(HIDES).is_some() {
+        // SAFETY: it takes numbers and changes only this process.
+        assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) }, 0);
+        println!("\nhidden");
+        let _ = std::io::stdin().read(&mut [0]);
+        return;
+    }
+    let me = std::env::current_exe().unwrap();
+    let mut child = std::process::Command::new(&me)
+        .args(["--exact", "tests::info_and_a_process_that_hides", "--nocapture"])
+        .env(HIDES, "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Kept open until it ends, because it still has something to say.
+    let mut said = BufReader::new(child.stdout.take().unwrap());
+    assert!(said.by_ref().lines().any(|l| l.unwrap() == "hidden"));
+    // Only this one process of the computer, as the kernel shows it.
+    let real = PathBuf::from(format!("/proc/{}", child.id()));
+    assert_eq!(std::fs::read_link(real.join("exe")).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied, "or this test runs as root");
+    let t = Folder::new("info-hides");
+    t.file("proc/self/stat", "");
+    t.file("proc/uptime", &std::fs::read_to_string("/proc/uptime").unwrap());
+    symlink(&real, t.path(&format!("proc/{}", child.id()))).unwrap();
+    let of = |program: &str| {
+        let hidden = app(&t, "hidden.desktop", program);
+        let text = good(system(&t, Some(hidden)), "info hidden");
+        text.lines().find_map(|l| l.strip_prefix("Running  ")).unwrap_or_default().to_string()
+    };
+    let other = t.script("bin/other", "");
+    let other = other.to_str().unwrap();
+    let (found, not_found) = (of(me.to_str().unwrap()), of(other));
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    assert!(found.starts_with("for ") && found.contains("1 process with ") && found.ends_with("found by its name"), "{found}");
+    assert_eq!(not_found, "no");
+
+    // One that doesn't even say what it is called.
+    t.file("proc/7/stat", "7 () S 1 1 1 0 -1 0 0 0 0 0 1 0 0 0 20 0 1 0 1 0 0");
+    t.file("proc/7/cmdline", "");
+    t.file("proc/7/closed/exe", "");
+    assert_eq!(of(other), "no", "it has no program, as while it ends");
+}
+
 #[test]
 fn info_of_a_package_of_nix() {
     let t = Folder::new("info-nix");
     t.file("nix/store/aaa-web-146.0/share/applications/web.desktop", "");
-    t.file("nix/store/aaa-web-146.0/bin/web", "");
+    t.script("nix/store/aaa-web-146.0/bin/web", "");
     t.link("nix/store/aaa-web-146.0/share/applications/web.desktop", "nix/store/sys-system/sw/share/applications/web.desktop");
     t.link("nix/store/aaa-web-146.0/bin/web", "bin/web");
     t.link("nix/store/sys-system", "run/current-system");
@@ -77,7 +234,7 @@ fn info_of_a_package_of_nix() {
         "/nix/store/aaa-web-146.0":{"narSize":2000000,"references":["/nix/store/bbb-lib-1"]},
         "/nix/store/bbb-lib-1":{"narSize":5000000,"references":[]}}"#;
     t.script("bin/nix", &format!("echo '{all}'"));
-    let web = app(&t, "web.desktop", "web --name web", Some("bin/web"));
+    let web = app(&t, "web.desktop", "web --name web");
     let text = good(system(&t, Some(web.clone())), "info web");
     let want = [
         "The app",
@@ -109,9 +266,9 @@ fn info_of_a_package_of_nix() {
 #[test]
 fn info_says_only_what_it_knows() {
     let t = Folder::new("info-plain");
-    let plain = app(&t, "plain.desktop", "plain", None);
+    let plain = app(&t, "plain.desktop", "plain");
     let text = good(system(&t, Some(plain.clone())), "info plain");
-    assert!(text.contains("The program plain isn't installed"), "{text}");
+    assert!(text.contains("The program “plain” isn’t installed"), "{text}");
     for unknown in ["Version", "From", "Size", "Running", "Folder"] {
         assert!(!text.contains(unknown), "{unknown}: {text}");
     }
@@ -125,12 +282,12 @@ fn info_says_only_what_it_knows() {
     assert_eq!(of(t.path("usr/share/applications/plain.desktop")), "a package of the system");
     assert_eq!(of(t.path("somewhere/plain.desktop")), "nothing");
 
-    t.script("bin/flatpak", "[ \"$2\" = --show-size ] && echo 2000000 || printf 'Version: 3\\nOrigin: hub\\n'");
+    crate::flatpak::tests::install(&t, "var/lib/flatpak", "org.example.App", &crate::flatpak::tests::deploy("hub"));
     t.file("home/me/.var/app/org.example.App/config/x", "x");
-    let mut packed = app(&t, "org.example.App.desktop", "/usr/bin/flatpak run --branch=stable org.example.App", Some("bin/flatpak"));
+    let mut packed = app(&t, "org.example.App.desktop", "flatpak run --branch=stable org.example.App");
     packed.file = t.path("var/lib/flatpak/exports/share/applications/org.example.App.desktop");
     let text = good(system(&t, Some(packed)), "info app");
-    for line in ["Version  3", "From  Flatpak, hub", "Size  2 MB", "Its own files  ~/.var/app/org.example.App  ·  "] {
+    for line in ["Version  1.2.3", "From  Flatpak, hub", "Size  2 MB", "Its own files  ~/.var/app/org.example.App  ·  "] {
         assert!(text.lines().any(|l| l.starts_with(line)), "{line}: {text}");
     }
     let none = run(system(&t, None), "info nonsense");
@@ -165,9 +322,25 @@ fn storage_looks_and_deletes_nothing() {
     assert!(good(system(&t, None), "storage Videos").contains("~/Videos/holiday"));
     assert!(t.path("home/me/Videos/holiday/film").exists());
     for (wrong, says) in [("storage ~/none", "no such folder"), ("storage note", "isn’t a folder")] {
-        let State::Failed(why) = run(system(&t, None), wrong).state else { panic!("{wrong}") };
+        let entry = run(system(&t, None), wrong);
+        // Only this sentence, and not a word about looking through it.
+        assert_eq!(entry.text().lines().count(), 1, "{}", entry.text());
+        let State::Failed(why) = entry.state else { panic!("{wrong}") };
         assert!(why.contains(says) && !why.contains("note"), "{why}");
     }
+}
+
+/// As many files as `find -type f` finds, without the folders, and one file with two names is one.
+#[test]
+fn storage_counts_files() {
+    let t = Folder::new("files");
+    for n in 0..7 {
+        t.file(&format!("home/me/a/b{n}/c/d/file"), "x");
+    }
+    std::fs::hard_link(t.path("home/me/a/b0/c/d/file"), t.path("home/me/a/again")).unwrap();
+    t.link("home/me/a/b0", "home/me/a/way");
+    let text = good(system(&t, None), "storage");
+    assert!(text.contains("with 7 files"), "{text}");
 }
 
 /// What a folder is called can't pretend to be another folder, and what Enter does is never a surprise.
@@ -220,7 +393,7 @@ fn names_and_paths_never_reach_the_disk() {
         t.file(&format!("sys/class/net/{card}/address"), "00:11:22:33:44:55\n");
         t.file(&format!("sys/class/net/{card}/device/x"), "");
     }
-    let mut app = app(&t, "xyzzy-app.desktop", "xyzzy-web --app=https://xyzzy.example/key", None);
+    let mut app = app(&t, "xyzzy-app.desktop", "xyzzy-web --app=https://xyzzy.example/key");
     app.file = t.path("home/me/.local/share/applications/xyzzy-app.desktop");
     let (store, problem) = launcher_core::Database::open(&t.path("log"));
     assert_eq!(problem, None);
@@ -289,6 +462,7 @@ fn inside_the_namespace() {
     let mounts = format!("1 0 8:1 / {} rw - ext4 /dev/sda1 rw\n2 1 0:9 / {} rw - fuse.sshfs nas rw\n", root.display(), nas.display());
     t.file("proc/self/mountinfo", &mounts.replace("/ rw", " rw"));
     t.file("proc/uptime", "100.0 1.0\n");
+    t.file("proc/self/stat", "");
     t.file("proc/sys/kernel/osrelease", "7.0\n");
     t.file("home/me/Videos/film", &"x".repeat(3_000_000));
     t.file("home/me/nas/x", "");
@@ -302,12 +476,21 @@ fn inside_the_namespace() {
     t.link("home/me/nas/deep", "home/me/way");
     t.link("home/me/nas/state", "home/me/.local/state");
     t.link("home/me/nas/web", "home/me/.config/web/inside");
-    let mut web = app(&t, "web.desktop", "web", Some("bin/web"));
+    let mut web = app(&t, "web.desktop", "web");
     web.file = t.path("home/me/way/web.desktop");
 
     let mut world = t.world();
     world.patience = Duration::from_millis(700);
-    let system = System { world: Arc::new(world), ..system(&t, Some(web)) };
+    // A program in there, by its whole path or in a folder of PATH, and one that is found before nobody knows.
+    let far = Details { command: vec![t.path("home/me/nas/bin/far").display().to_string()], ..web.clone() };
+    let lost = Details { command: vec!["lost".into()], ..web.clone() };
+    t.script("bin/web", "");
+    world.ask = crate::ask::Ask::with_path(std::env::join_paths([t.path("home/me/way/bin"), t.path("bin")]).unwrap());
+    let apps: AppOf = Box::new(move |text| {
+        let all = [("web", &web), ("far", &far), ("lost", &lost)];
+        all.iter().find(|a| a.0 == text).map(|a| a.1.clone()).ok_or("no app fits".into())
+    });
+    let system = System { world: Arc::new(world), ..System::new(apps) };
     let looks = system.world.looks.clone();
     let (engine, events) = Engine::new(Config::default(), Arc::new(Memory::default()), vec![Arc::new(system)]);
     let timed = |line: &str| {
@@ -323,7 +506,9 @@ fn inside_the_namespace() {
     assert_eq!(looks.at_work(), 0);
     // Whoever looks right at it hears it, and the next one at once.
     for line in ["storage nas", "storage ~/nas/deep/x", "storage way", "storage way/../x"] {
-        let State::Failed(why) = timed(line).state else { panic!("{line}") };
+        let entry = timed(line);
+        assert!(!entry.text().contains("Looking") && !entry.text().contains("Waiting"), "{}", entry.text());
+        let State::Failed(why) = entry.state else { panic!("{line}") };
         assert!(why.contains("doesn’t answer. It is on another computer"), "{line}: {why}");
     }
     assert_eq!(looks.at_work(), 1);
@@ -343,19 +528,30 @@ fn inside_the_namespace() {
         text.contains("Starts  web") && text.contains("Desktop file  ~/way/web.desktop") && text.contains("~/.config/web  ·  "),
         "{text}"
     );
+    // The one in the second folder is found, and about the others nobody can say that they aren't installed.
+    assert!(!text.contains("isn’t installed"), "{text}");
+    for line in ["info far", "info lost", "info web"] {
+        let entry = timed(line);
+        let text = entry.text();
+        assert!(entry.state == State::Done && text.contains("Starts") && !text.contains("isn’t installed"), "{line}: {text}");
+        assert!(text.contains("something is missing here: ~/nas"), "{line}: {text}");
+        assert_eq!(text.contains("Running  no"), line == "info web", "only of a program that is known: {text}");
+    }
     let entry = timed("installs");
     assert!(matches!(entry.state, State::Failed(_)));
     // This one is kept on the disk, so it doesn't say which folder.
     assert!(entry.text().contains("something is missing here: a folder") && !entry.text().contains("nas"), "{}", entry.text());
     assert!(timed("fetch").text().contains("Kernel") && timed("storage Videos").state == State::Done);
-    // A program in there can't even be looked for.
-    t.link("home/me/nas/bin", "bin");
+    // A program that may be in there can't even be looked for.
     t.file("sys/class/net/eth0/statistics/rx_bytes", "1000000\n");
     t.file("sys/class/net/eth0/statistics/tx_bytes", "1000000\n");
     t.file("sys/class/net/eth0/device/x", "");
     let text = timed("data").text();
     assert!(text.contains("Cable\t1 MB") && text.contains("Didn’t answer in time, so something is missing here: vnstat"), "{text}");
     assert!(looks.at_work() <= 5, "{}", looks.at_work());
+    // Without that the folder of this test couldn't be deleted. It doesn't wait for an answer.
+    // SAFETY: a string that ends with a zero.
+    assert_eq!(unsafe { libc::umount2(place.as_ptr(), libc::MNT_DETACH) }, 0);
     // The threads that wait in the kernel end with the process.
     println!("{} threads wait for ever", looks.at_work());
 }
@@ -402,6 +598,97 @@ fn data_counts_real_cards_only() {
     assert!(text.contains("This month\n\tReceived\tSent\nWi-Fi\t8 MB\t9 MB\n") && !text.contains("vnstat"), "{text}");
     assert!(good(system(&t, None), "data week").starts_with("The last 7 days\n\tReceived\tSent\nWi-Fi\t3 MB\t4 MB\n"));
     assert!(matches!(run(system(&t, None), "data year").state, State::Failed(_)));
+}
+
+fn network_card(t: &Folder, name: &str, real: bool, received: u64) {
+    t.file(&format!("sys/class/net/{name}/statistics/rx_bytes"), &format!("{received}\n"));
+    t.file(&format!("sys/class/net/{name}/statistics/tx_bytes"), "0\n");
+    if real {
+        t.file(&format!("sys/class/net/{name}/device/x"), "");
+    }
+}
+/// Stands in for vnstat, which has counted this much for each card today, and ten times as much this month.
+fn vnstat(t: &Folder, cards: &[(&str, u64)]) {
+    let now = jiff::ZonedDateTime::now().date();
+    let month = json!({ "year": now.year(), "month": now.month() });
+    let day = json!({ "year": now.year(), "month": now.month(), "day": now.day() });
+    let one = |(name, bytes): &(&str, u64)| {
+        let entry = |date: &Value, rx: u64| json!([{ "date": date, "rx": rx, "tx": 0 }]);
+        json!({ "name": name, "traffic": { "day": entry(&day, *bytes), "month": entry(&month, bytes * 10) } })
+    };
+    let all = json!({ "jsonversion": "2", "interfaces": cards.iter().map(one).collect::<Vec<_>>() });
+    t.script("bin/vnstat", &format!("echo '{all}'"));
+}
+
+/// A card counts when it is a real one, whether it rests now, or was pulled out. What goes through a VPN or a bridge goes through a card too.
+#[test]
+fn data_of_cards_that_rest_or_are_gone() {
+    const GB: u64 = 1_000_000_000;
+    let t = Folder::new("data-rests");
+    network_card(&t, "wlan0", true, 1_000_000);
+    network_card(&t, "eth0", true, 0);
+    network_card(&t, "wg-office", false, 5_000);
+    network_card(&t, "br0", false, 5_000);
+    vnstat(&t, &[("lo", 70 * GB), ("wlan0", GB), ("eth0", 4 * GB), ("wg-office", 80 * GB), ("br0", 80 * GB), ("docker0", 0)]);
+    let text = good(system(&t, None), "data month");
+    assert!(
+        text.starts_with("This month\n\tReceived\tSent\nCable\t40.0 GB\t0 bytes\nWi-Fi\t10.0 GB\t0 bytes\nTogether\t50.0 GB\t0 bytes\n"),
+        "{text}"
+    );
+    assert!(text.contains("Not counted: 2 connections such as a VPN, a bridge or a container"), "{text}");
+    let text = good(system(&t, None), "data");
+    assert!(text.contains("\nWi-Fi\t1 MB\t0 bytes\n") && text.contains("Today\n\tReceived\tSent\nCable\t4.0 GB\t"), "{text}");
+
+    // Nothing is plugged in any more, and since the start nothing went through any card.
+    let t = Folder::new("data-gone");
+    vnstat(
+        &t,
+        &[("enp0s20f0u1", 2 * GB), ("enx001122334455", 3 * GB), ("wlp3s0", 4 * GB), ("wg-office", 80 * GB), ("veth12ab34c", 80 * GB)],
+    );
+    let text = good(system(&t, None), "data today");
+    let want = "Today\n\tReceived\tSent\nCable (enp0s20f0u1)\t2.0 GB\t0 bytes\nCable 2\t3.0 GB\t0 bytes\nWi-Fi\t4.0 GB\t0 bytes\nTogether\t9.0 GB\t";
+    assert!(text.starts_with(want) && text.contains("Not counted: 2 connections that aren’t here now"), "{text}");
+    // This stays in the log on the disk.
+    assert!(!text.contains("office") && !text.contains("0011") && !text.contains("veth"), "{text}");
+    network_card(&t, "wlp3s0", true, 0);
+    assert!(good(system(&t, None), "data").starts_with("Nothing went over the network since the computer started\nToday\n"));
+}
+
+/// The clock can be wrong when a version is made, as after a flat battery. Its number is always higher than the ones before.
+#[test]
+fn installs_goes_by_the_number_of_the_version() {
+    let t = Folder::new("installs-clock");
+    for (n, apps, year) in [(9, &["mail"][..], 2024), (10, &["mail", "game"], 2020), (11, &["mail", "game", "chat"], 2025)] {
+        for name in apps {
+            t.file(&format!("nix/store/sys{n}/sw/share/applications/{name}.desktop"), &format!("[Desktop Entry]\nName=The {name}\n"));
+        }
+        let link = format!("nix/var/nix/profiles/system-{n}-link");
+        t.link(&format!("nix/store/sys{n}"), &link);
+        let time = std::process::Command::new("touch").args(["-h", "-d", &format!("{year}-05-05 12:00")]).arg(t.path(&link)).status();
+        assert!(time.unwrap().success());
+    }
+    let text = good(system(&t, None), "installs");
+    let lines: Vec<&str> = text.lines().filter(|l| l.contains("The ")).collect();
+    assert_eq!(lines[..2], ["+ The chat", "+ The game"], "{text}");
+    assert!(!text.contains('−') && text.ends_with("is from 5 May 2024, 12:00"), "{text}");
+}
+
+/// It stays in the log because everybody may read the store. A link in there can lead to a file that only its owner may read.
+#[test]
+fn installs_tells_nothing_from_outside_the_store() {
+    let t = Folder::new("installs-outside");
+    t.file("home/me/private/letters.desktop", "[Desktop Entry]\nName=Letters to xyzzy\n");
+    for (n, more) in [(1, None), (2, Some("tool")), (3, Some("letters"))] {
+        t.file(&format!("nix/store/own{n}/share/applications/a.desktop"), "[Desktop Entry]\nName=A\n");
+        t.link(&format!("nix/store/own{n}"), &format!("home/me/.local/state/nix/profiles/profile-{n}-link"));
+        match more {
+            Some("tool") => drop(t.file("nix/store/own2/share/applications/tool.desktop", "[Desktop Entry]\nName=Tool\n")),
+            Some(_) => t.link("home/me/private/letters.desktop", "nix/store/own3/share/applications/letters.desktop"),
+            None => {}
+        }
+    }
+    let text = good(system(&t, None), "installs");
+    assert!(text.contains("+ Tool") && text.contains("− Tool") && !text.contains("xyzzy"), "{text}");
 }
 
 #[test]

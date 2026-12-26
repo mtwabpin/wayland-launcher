@@ -1,10 +1,12 @@
 //! Asks another program something, such as `zfs list`. Whatever goes wrong, there is no answer: what isn't known isn't shown.
 //!
-//! Before a program goes in here, look up that the question changes nothing. `nix-store -q --roots` sounds harmless and tidies up links.
+//! Before a program goes in here, look up that the question changes nothing, and watch it once with `strace`. `nix-store -q --roots` sounds harmless and
+//! tidies up links. `flatpak info` makes the user's folders for Flatpak when they aren't there, so nobody asks `flatpak` anything.
 use crate::look::{No, Pulse};
 use crate::world::World;
 use launcher_core::{Output, lock};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::{Access, access};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
@@ -24,9 +26,17 @@ impl Ask {
     pub fn ours(home: PathBuf) -> Ask {
         Ask(Box::new(move || launcher_apps::child_environment(&home)))
     }
+    /// Where these programs are looked for, and those of apps.
+    pub fn folders(&self) -> Vec<PathBuf> {
+        folders(&(self.0)())
+    }
     #[cfg(test)]
     pub fn only_in(folder: PathBuf) -> Ask {
-        Ask(Box::new(move || vec![("PATH".into(), folder.clone().into())]))
+        Ask::with_path(folder.into())
+    }
+    #[cfg(test)]
+    pub fn with_path(path: OsString) -> Ask {
+        Ask(Box::new(move || vec![("PATH".into(), path.clone())]))
     }
 }
 
@@ -87,8 +97,15 @@ fn run(question: Question, env: Env, running: &Mutex<Option<Pid>>, pulse: &Pulse
 
 /// Where a program is, or None when it isn't installed.
 fn find(env: &Env, program: &str) -> Option<PathBuf> {
-    let path = &env.iter().find(|(name, _)| name == "PATH")?.1;
-    std::env::split_paths(path).filter(|dir| dir.is_absolute()).map(|dir| dir.join(program)).find(|file| file.is_file())
+    folders(env).into_iter().map(|dir| dir.join(program)).find(|file| runs(file))
+}
+fn folders(env: &Env) -> Vec<PathBuf> {
+    let path = env.iter().find(|(name, _)| name == "PATH").map(|(_, path)| path.as_os_str()).unwrap_or_default();
+    std::env::split_paths(path).filter(|dir| dir.is_absolute()).collect()
+}
+/// As in a shell, a file that nobody may run doesn't hide the program in a later folder.
+pub fn runs(file: &Path) -> bool {
+    file.is_file() && access(file, Access::EXEC_OK).is_ok()
 }
 
 /// Everything, or None when it is too much or nobody waits any more. A program that has ended can leave another one behind that keeps the pipe open.
@@ -124,6 +141,18 @@ mod tests {
 
     fn asked(world: &World, program: &'static str, patience: Duration) -> Result<Option<String>, No> {
         ask(world, Question::new(program, &["a b"], patience, 1000), &output())
+    }
+
+    #[test]
+    fn what_nobody_may_run_is_passed_over() {
+        let t = Folder::new("ask-path");
+        std::fs::create_dir_all(t.path("folder/tool")).unwrap();
+        t.file("text/tool", "#!/bin/sh\necho wrong\n");
+        t.script("real/tool", "echo right");
+        let folders = [t.path("folder"), PathBuf::from("."), PathBuf::new(), t.path("text"), t.path("real")];
+        let mut world = t.world();
+        world.ask = Ask::with_path(std::env::join_paths(folders).unwrap());
+        assert_eq!(asked(&world, "tool", Duration::from_secs(20)), Ok(Some("right\n".into())));
     }
 
     #[test]

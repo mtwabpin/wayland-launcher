@@ -50,7 +50,7 @@ impl Inner {
             self.hide_window();
             return Ok(());
         }
-        self.refresh(); // The first command may come before the apps are loaded.
+        self.refresh(crate::WAITS)?; // The first command may come before the apps are loaded.
         let text = call.args.join(" ");
         let apps = self.apps();
         let missing = || format!("name an app: {} firefox", call.name);
