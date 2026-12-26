@@ -268,7 +268,7 @@ thread, and the sandbox refuses to start with more.
 Two habits that you will meet everywhere:
 - **Exchange instead of change.** A list that searches read is never changed. A new one is built beside it, and then the `Arc` is replaced in one step.
 - **Ring instead of ask again.** Threads don't look every second whether something has happened. They sleep in `recv`, `wait` or `poll` until
-  somebody wakes them. That is why the hidden launcher costs next to nothing: 4 ms of processor time in 20 seconds (drop 10, 27 December 2026).
+  somebody wakes them. That is why the hidden launcher costs next to nothing: 4 ms of processor time in 20 seconds (package of `drop-10`).
   Two threads do look at the clock: `plugins` once a minute if a plugin has a timer, and `battery` in the wallpaper process every 10 seconds.
   And while a plugin works, its run looks once a second whether it still may (`Run::may`), because a launcher in another session can't ring here.
 
