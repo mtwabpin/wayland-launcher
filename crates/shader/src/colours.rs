@@ -62,8 +62,9 @@ pub fn make(gallery: &Gallery, choice: &Choice) -> Result<Colours, String> {
     Ok(of(&pixels))
 }
 
-/// Lets the wallpaper program do it, and waits. The picture may come from anywhere, so only that program reads it.
-pub fn request(choice: &Choice) -> Result<Colours, String> {
+/// Lets the wallpaper program do it, and waits, but only as long as they are `wanted`. The picture may come from anywhere, so only that program
+/// reads it.
+pub fn request(choice: &Choice, wanted: impl Fn() -> bool) -> Result<Colours, String> {
     let choice = serde_json::to_string(choice).map_err(|e| e.to_string())?;
     let program = client::program();
     let child = Command::new(&program).args(["colours", &choice]).stdin(Stdio::null()).stdout(Stdio::piped()).spawn();
@@ -73,7 +74,7 @@ pub fn request(choice: &Choice) -> Result<Colours, String> {
     let done = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.success(),
-            Ok(None) if start.elapsed() < LONGEST => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if start.elapsed() < LONGEST && wanted() => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();

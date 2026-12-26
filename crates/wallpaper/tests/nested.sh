@@ -6,7 +6,7 @@ here=$(dirname "$(readlink -f "$0")") root=$(readlink -f "$here/../../..")
 bin=${BIN:-${CARGO_TARGET_DIR:-$root/target}/debug} wall=$bin/launcher-wallpaper
 if [[ -z ${INSIDE:-} ]]; then
   [[ -x $wall && -x $bin/examples/testwin ]] || { echo "build it first, see above"; exit 1; }
-  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes logout dark heavy change once play follow colours pointer provider values kept again page})
+  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes logout dark heavy change once play follow colours search pointer provider values kept again page})
   tmp=$(mktemp -d) bad=0
   export BIN=$bin INSIDE=1 root here
   printf '%s\n' "${sections[@]}" | xargs -P "${AT_ONCE:-3}" -I{} bash -c '"$root/tools/nested" -t 60 -c "$here/nested.toml" -- "$here/nested.sh" {} > "'"$tmp"'/{}" 2>&1; echo $? > "'"$tmp"'/{}.code"'
@@ -384,6 +384,21 @@ echo 'change monitor "VIRT-1"' >&3; echo "enter pond" >&3; until_is "one of them
 echo 'change monitor "All monitors"' >&3; echo "button off" >&3; for _ in {1..50}; do "$wall" status > /dev/null 2>&1 || break; sleep 0.1; done; check "Turn off" "$("$wall" status 2>&1 | grep -c 'No wallpaper is running')" "$("$wall" status 2>&1)"
 echo "button desktop" >&3; sleep 0.3; check "See the desktop" "$(grep -c 'window hidden' "$HOME/said")" "$(tail -1 "$HOME/said" | cut -c1-60)"; exec 3>&-; wait $who ;;
 
+search)
+echo "== while the colours of the wallpaper are looked for"
+magick -size 800x500 gradient:'#0b1e3a-#3f7fc0' "$HOME/dark.png"; magick -size 800x500 gradient:'#f6e7d2-#f2a65e' "$HOME/bright.png"; mkdir -p "$HOME/slow/examples"; cp "$bin/examples/provider" "$HOME/slow/examples/"
+printf '#!/usr/bin/env bash\nif [[ $1 == colours && -e "%s/hang" ]]; then echo $$ >> "%s/asked"; exec sleep 30; fi\nexec "%s" "$@"\n' "$HOME" "$HOME" "$wall" > "$HOME/slow/examples/launcher-wallpaper"; chmod +x "$HOME/slow/examples/launcher-wallpaper"; : > "$HOME/asked"
+asked() { for _ in {1..60}; do (($(wc -l < "$HOME/asked") >= $1)) && break; sleep 0.05; done; wc -l < "$HOME/asked"; }; alive() { local n=0 p; for p in $(cat "$HOME/asked"); do kill -0 "$p" 2> /dev/null && n=$((n + 1)); done; echo $n; }
+quick() { local t=$(date +%s%N) v; for _ in {1..400}; do v=$(get "$2"); [[ $v == true ]] && break; sleep 0.05; done; t=$((($(date +%s%N) - t) / 1000000)); check "$1" "$t < 2000" "$t ms"; }
+bin=$HOME/slow launcher; sleep 0.5; say "wallpaper $HOME/dark.png" > /dev/null; say "theme wallpaper" > /dev/null; is "found as always" "$(of dark 0)"
+touch "$HOME/hang"; say "wallpaper koi" > /dev/null; check "now it takes for ever" "$(asked 1) == 1" "$(alive) at work"; echo open >&3; quick "the wallpaper still hears of the window" '.paused==["panel"]'; echo close >&3; quick "that closes too" '.paused==[]'
+echo "give box.full 0.5" >&3; quick "and of numbers" '.values["box.full"]==0.5'; t=$(theme); check "the theme stays until there are others" "$(grep -c "$(of dark 0)" <<< "$t")" "$t"
+say "wallpaper rain" > /dev/null; n=$(asked 2); sleep 0.3; check "for another wallpaper the first search ends" "$n == 2 && $(alive) == 1" "$n asked, $(alive) at work"; say "theme gruvbox-light" > /dev/null; for _ in {1..40}; do n=$(jq -r .theme.name "$state"); [[ $n == gruvbox-light ]] && break; sleep 0.05; done; check "another theme doesn't wait for it" "$([[ $n == gruvbox-light ]] && echo 1)" "$n"
+say "theme wallpaper" > /dev/null; rm "$HOME/hang"; say "wallpaper $HOME/bright.png" > /dev/null; is "the last wallpaper counts" "$(of bright 0)"; check "and nobody searches any more" "$(alive) == 0" "$(alive)"
+half() { printf 'void mainImage(out vec4 c, in vec2 p) { c = p.x > resolution.x / 2. ? vec4(%s, 1) : vec4(%s, 1); }\n' "$1" "$2" > "$shaders/flag.frag"; }; half 1,0,0 0,1,0; say "theme wallpaper-light" > /dev/null; say "wallpaper flag" > /dev/null; is "a file of the user's" "$(made flag 1)"; a=$(made flag 1)
+half 0,0,1 0,0,.6; b=$(made flag 1); is "is changed, and so is the theme" "$b"; check "which isn't what it was" "$([[ $a != "$b" ]] && echo 1)" "$a, $b"; for _ in {1..60}; do n=$(jq -r .theme.accent "$state" | xargs printf '%06x'); [[ $b == *"$n" ]] && break; sleep 0.05; done; check "in the wallpaper too" "$([[ $b == *"$n" ]] && echo 1)" "$n"
+half nothing 0,0,1; sleep 1.5; is "a mistake in it changes nothing" "$b"; rm "$shaders/flag.frag"; sleep 0.4; half 1,.5,0 1,.4,0; is "gone and there again" "$(made flag 1)"; pid=$(get .pid); sleep 1; still "and nothing goes on after that"
+"$wall" quit; exec 3>&-; wait $who ;;
 pointer)
 echo "== the pointer over the wallpaper"
 start; "$wall" power --idle 0 --max-fps 60; "$wall" set koi; sleep 1; yes "nothing for a shader without a use for it" '.screens[0].pointer|not' '.screens[0].pointer'
