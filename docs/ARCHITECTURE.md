@@ -188,6 +188,8 @@ Both sides count time and memory. The worker does it for a clear message, the la
 ### … a wallpaper is chosen
 1. `wallpaper` and Enter: `Shaders::run` in `shader/provider.rs` calls `open_page` in `shader/provider/events.rs`. It builds a `Page` out of cards
    (`shader/page.rs`) and sends it with `Engine::page`. The window shows it like a plugin's page. It knows nothing about wallpapers.
+   Where the things of a page are on the screen, and whether a key may press them, is in `ui/page/sight.rs`. Whether what a plugin sends is the
+   next page or news for this one is in `ui/page/same.rs`.
 2. The moving preview is a card with the name of a shader (a plugin's page can hand over the text of one). `ui/page/shader.rs` starts
    `launcher-wallpaper preview` for it (`shader/preview.rs`) and gets finished pictures.
 3. Enter or "Use" comes back as `PageEvent`. `Shared::page_event` in the same file calls `wish` and `put`: only the newest wish for a monitor counts,

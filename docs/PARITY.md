@@ -13,7 +13,7 @@ launcher. The rows about plugins were gone through again on 2026-12-26 for `drop
   guesses, made before anybody looked into the work itself.
 - **Drop:** the version it is planned for. In brackets: nobody asked for it by name, this is a proposal. *later*: useful, but in no drop yet.
 
-In all 327 rows: 153 are there, 62 partly, 65 are missing, and 47 are left out. The rows differ much in size, so this says little about the work left.
+In all 327 rows: 154 are there, 61 partly, 65 are missing, and 47 are left out. The rows differ much in size, so this says little about the work left.
 
 Places in Kolahal are below `app/src/main/java/com/mtwabpin/kolahal/`. Its commands are declared in `commands/CommandCatalog.kt` and
 `commands/ControlSpecs.kt`, and run in the files named above each table.
@@ -25,7 +25,7 @@ In Kolahal: `terminal/commands/AppCommands.kt`, `ActivityCommands.kt`, `UsageCom
 | Command | What it does there | State | Here | To do | Drop |
 |---|---|---|---|---|---|
 | `open <app>` | Opens an app | there | `open` in `apps/commands.rs` | | |
-| `open <app>:<shortcut>`, `shortcuts <app>` | Opens or lists what an app offers, such as a new window | partly | `→` on an app lists its actions, `item` in `apps/lib.rs`. No command | `open firefox: private`, and the actions as results after the app. Small, `apps` | (10) |
+| `open <app>:<shortcut>`, `shortcuts <app>` | Opens or lists what an app offers, such as a new window | partly | `→` on an app lists its actions, `item` in `apps/lib.rs`. No command | `open firefox: private`, and the actions as results after the app. Small, `apps` | (later) |
 | `open -` | Back to the app before the last one | left out | Proposed: the compositor has a key for it. `focus` and `windows` in `desktop/windows.rs` | | |
 | `activity <app>` | Lists the inner screens of an app | left out | Proposed: apps on Linux have no such screens | | |
 | `apps` | All apps as a grid or a list | there | `apps` in `apps/commands.rs` | | |
@@ -33,7 +33,7 @@ In Kolahal: `terminal/commands/AppCommands.kt`, `ActivityCommands.kt`, `UsageCom
 | `uninstall <app>` | Removes an app | left out | Proposed: on NixOS the configuration says what is installed. `info` can say where an app comes from | | |
 | `hide`, `unhide` | Keeps an app out of lists and search | there | `apps/commands.rs` | | |
 | `pin`, `unpin` | Favorites come first | there | `apps/commands.rs` | | |
-| `pins` | Shows only the favorites | partly | They come first in the empty prompt. No list of only those | `pin` alone lists them. Small, `apps` | (10) |
+| `pins` | Shows only the favorites | partly | They come first in the empty prompt. No list of only those | `pin` alone lists them. Small, `apps` | (later) |
 | `rename <app> = <name>` | Another name for an app | there | `rename` in `apps/commands.rs` | | |
 | `usage [<days>]`, `usage <app>`, `usage yesterday` | Screen time for each app | missing | | Which window has the focus, counted only here, off at first. Medium, `desktop` | 11 |
 | `usage week`, `month`, `year`, `summary` | The same over longer times | missing | | Sums for each day in the same database. Small after the row above | 11 |
@@ -59,7 +59,7 @@ In Kolahal: `terminal/commands/WebCommands.kt`.
 | `search`, `g` | Searches the web, with a choice of engines | there | `web` in `apps/web.rs`, the engine is `web_search` in the settings | | |
 | `yt`, `wiki`, `maps` | Searches one website | there | `searches` in the settings, with these three and your own: `config searches.gh <address>` | | |
 | `play` | Searches the Play Store | left out | Decided | | |
-| `url <address>` | Opens a link | partly | `open https://…` in `apps/commands.rs`, only with `://` | `open example.org` too, and a row for an address that was typed. Small, `apps` | (10) |
+| `url <address>` | Opens a link | partly | `open https://…` in `apps/commands.rs`, only with `://` | `open example.org` too, and a row for an address that was typed. Small, `apps` | (later) |
 
 ### Feeds
 In Kolahal: `terminal/commands/FeedCommands.kt`, data in `feeds/`. Here it is the plugin `feeds`, one page with two tabs
@@ -100,7 +100,7 @@ In Kolahal: `terminal/commands/ControlCommands.kt` and `control/`.
 | Command | What it does there | State | Here | To do | Drop |
 |---|---|---|---|---|---|
 | `media`, `mp` | What is playing, pause and go on | there | `playing`, `play`, `pause` in `desktop/media.rs` | | |
-| `media stop` | Stops it | missing | | Small, `desktop` | (10) |
+| `media stop` | Stops it | missing | | Small, `desktop` | (later) |
 | `next`, `prev` | The next or previous track | there | `skip`, `previous` in `desktop/media.rs` | | |
 | `torch` | The flashlight | left out | Decided | | |
 | `volume` | How loud, also `+10`, mute | there | `volume`, `mute`, `mic`, `output`, `input` in `desktop/sound.rs` | | |
@@ -112,7 +112,7 @@ In Kolahal: `terminal/commands/ControlCommands.kt` and `control/`.
 | `wifi`, `bt` | Opens the phone's page for it | there | More than there: `wifi`, `vpn`, `bluetooth` in `desktop/network.rs` connect too | | |
 | `nfc` | Opens the phone's page for it | left out | Decided | | |
 | `data today`, `month`, `week` | How much data each app used | partly | `data` in `system/network.rs`: for each network card, not for each app, because that needs root. Days, weeks and months only when `vnstat` runs, otherwise since the start of the computer | | |
-| `toggles` | All switches with their state | missing | Each command shows its own | One list: Wi-Fi, Bluetooth, VPN, sound, power profile. Small, `desktop` | (10) |
+| `toggles` | All switches with their state | missing | Each command shows its own | One list: Wi-Fi, Bluetooth, VPN, sound, power profile. Small, `desktop` | (later) |
 
 ### Productivity
 In Kolahal: `terminal/commands/ProductivityCommands.kt`, `EditCommands.kt`, data in `productivity/`, `documents/` and `totp/`. Here todos and
@@ -129,7 +129,7 @@ notes are plugins.
 | `gui todo` | A page for all of it | partly | The page: add, tick, edit, delete, undo, search | Order by hand. Small, `plugins/todo` | later |
 | `note <text>` | Keeps a note | there | `command("note")` in `plugins/notes/main.lua` | | |
 | `notes`, `notes grep`, `notes rm` | Shows, finds, deletes | there | `notes`, `notes <words>`, and the page: pin, delete with undo | | |
-| `edit <file>`, `edit new`, `edit recent` | Kolahal's own text editor | missing | `find` opens a file with its app, `files/lib.rs` | Decided: no editor of our own. `edit <file>` opens the owner's (`$EDITOR` or the default app). Small, `files`, `apps` | (10) |
+| `edit <file>`, `edit new`, `edit recent` | Kolahal's own text editor | missing | `find` opens a file with its app, `files/lib.rs` | Decided: no editor of our own. `edit <file>` opens the owner's (`$EDITOR` or the default app). Small, `files`, `apps` | (later) |
 | `remind <when> <text>` | A reminder | there | `reminder` in `tools/timers.rs`, times by `moment` in `tools/dates.rs` | "tonight", "this evening". Small | (8) |
 | `remind every day 8:00 …` | One that repeats | there | Days, weekdays, weeks, months, years, `tools/timers/repeat.rs` | | |
 | `reminders`, `remind rm` | Lists or cancels them | there | `show`, `stop_named` in `tools/timers.rs` | | |
@@ -205,9 +205,9 @@ In Kolahal: `terminal/commands/SystemCommands.kt`, `LogCommands.kt`, `HelpComman
 | `date`, `date <place>`, `date <day>` | The time here, elsewhere, or how far away a day is | there | `date`, `time` in `tools/dates.rs`, `zones.rs` | | |
 | `cal [<month>]` | A month as a calendar | there | `calendar/show.rs` | | 8 |
 | `t <command>` | Runs a line in Termux | there | `$` in `tools/shell.rs`, without another app | | |
-| `t open <command>` | Runs it in a terminal window | missing | The setting `terminal` is there, for apps that need one | `$$ htop`, or one more action of `$`. Small, `tools`, `apps` | (10) |
+| `t open <command>` | Runs it in a terminal window | missing | The setting `terminal` is there, for apps that need one | `$$ htop`, or one more action of `$`. Small, `tools`, `apps` | (later) |
 | `a \| grep b`, `head`, `tail`, `sort`, `uniq`, `count` | Filters for the output | partly | `help \| $ grep app`: every program of the shell, `run` in `tools/shell.rs` | Nothing. The shell can do all of them | |
-| `… \| copy`, `\| note`, `\| search`, `\| tts` | Hands the output on | partly | `\| note` works. Ctrl+C copies an entry | `copy` as a command, `web` with a pipe. Small, `apps`, `desktop` | (10) |
+| `… \| copy`, `\| note`, `\| search`, `\| tts` | Hands the output on | partly | `\| note` works. Ctrl+C copies an entry | `copy` as a command, `web` with a pipe. Small, `apps`, `desktop` | (later) |
 | `a && b` | One after the other | there | `run_text` in `core/engine/lines.rs` | | |
 
 ### Look
@@ -217,15 +217,15 @@ In Kolahal: `terminal/commands/ShaderCommands.kt`, `SystemCommands.kt`, `Wallpap
 |---|---|---|---|---|---|
 | `theme <name>` | 13 themes, each dark and light | there | 9, each dark and light, `core/theme.rs`. `theme nord-auto` follows the desktop, `desktop/appearance.rs`. Your own in files: what can't be read there is made lighter or darker, `core/theme/readable.rs` | | |
 | `theme material-you` | Colors from the wallpaper | there | `theme wallpaper`, also with `-light` and `-auto`, from the picture or shader that is on, `shader/colours.rs` | | |
-| `font`, `font import`, `font sans` | The font | partly | `core/commands/font.rs`, `ui/look.rs`: one for the prompt and the log, one for texts, and the size, from the installed fonts | `font import`: a font file goes into `~/.local/share/fonts` by hand | (10) |
+| `font`, `font import`, `font sans` | The font | partly | `core/commands/font.rs`, `ui/look.rs`: one for the prompt and the log, one for texts, and the size, from the installed fonts | `font import`: a font file goes into `~/.local/share/fonts` by hand | (later) |
 | `shader <name>` | A picture behind the log, or an effect over the text | partly | As the wallpaper. Nothing in the window itself | Behind the log it would cost power each time the window is open. A question for the owner | later |
 | `shader set`, `reset` | The parameters of a shader | there | `shader set` in `shader/provider.rs`, a button on the page | | |
 | `shader set <name> <image>` | A photo in it | there | `shader/photo.rs` | | |
 | `shader follow`, `values` | A parameter follows the battery, todos, a plugin | there | `shader follow boats todo.open`, also with a sum such as `battery * 0.02`, or on the page, `shader/follow.rs` | | |
 | `shader play`, `words` | One that plays once, also when a notification has a word | partly | `shader play hearts`: over the wallpaper, behind the windows, `play` in `shader/provider.rs` | Over the windows too, without catching the mouse. The words only after notifications. Small, `wallpaper` | later |
-| `shader get` | The catalogue of shaders | missing | Copy a file into the folder, `shader/gallery.rs` | As `plugin get` does it. Small, `shader` | (10) |
-| `shader check`, `save`, `rm`, `reload` | Work with your own | partly | Each new file is tried by itself, `shader/check.rs`, and the page says what is wrong | `shader check` with line numbers. Small, `shader` | (10) |
-| `shader edit` | Opens the code | missing | | As decided for `edit`, it opens the owner's editor. Small, `shader` | (10) |
+| `shader get` | The catalogue of shaders | missing | Copy a file into the folder, `shader/gallery.rs` | As `plugin get` does it. Small, `shader` | (later) |
+| `shader check`, `save`, `rm`, `reload` | Work with your own | partly | Each new file is tried by itself, `shader/check.rs`, and the page says what is wrong | `shader check` with line numbers. Small, `shader` | (later) |
+| `shader edit` | Opens the code | missing | | As decided for `edit`, it opens the owner's editor. Small, `shader` | (later) |
 | `wallpaper` | What it is, and what it can become | there | The page of `wallpaper`, `shader/page.rs` | | |
 | `wallpaper theme` | A plain color | partly | `wallpaper off` takes it away | Small, `shader`, `wallpaper` | later |
 | `wallpaper shader <name>` | A shader as the wallpaper | there | `wallpaper <name>`, also for one monitor | | |
@@ -252,7 +252,7 @@ In Kolahal: `widgets/`, `ui/widgets/`, `ui/tty/`, `unlock/`, and `SystemCommands
 | `lock` | Locks the screen | there | `lock` in `desktop/session.rs` | | |
 | `shade`, `system` | The phone's notifications and settings | left out | Proposed: Noctalia has the first, there is no single app for the second | | |
 | `matrix`, `pipes`, `sl`, `clock`, `boot`, `tty` | Moving pictures out of letters | there | Kolahal's own plugins, through `tty.screen`: `plugin get tty-matrix`, then `tty-matrix`. `tty-boot` lacks two numbers | | |
-| `top` | Memory, battery, plugins, each second | partly | `plugin get tty-top` shows the battery and the network. No memory, and no use of apps | It needs numbers of the system. Small, `desktop`, `plugins` | (10) |
+| `top` | Memory, battery, plugins, each second | partly | `plugin get tty-top` shows the battery and the network. No memory, and no use of apps | It needs numbers of the system. Small, `desktop`, `plugins` | (later) |
 | `decode` | The lines of the log scramble | left out | Proposed: a plugin can't see the log, and shouldn't | | |
 | Screensaver (`screen.saver`) | One of these after some minutes | left out | Proposed: the lock screen belongs to the compositor and the shell | | |
 | `commands.off` | Switches single commands off | there | `commands_off`, a switch for each on the page `settings` | | |
@@ -267,7 +267,7 @@ the guide under `scripting/api`. Here the names are in `worker/names.rs`, and `p
 **What the numbers say:** nearly every shared plugin needs `log` (97), `fmt` (94), a widget (73) or a page (72), and most keep something with `store`
 (63). Then come forms (37), the internet (35) and a database (19).
 
-**All 103 were tried** on 2026-12-26 at `9a57447`, one by one in the whole launcher, with invented answers of their websites: 68 do their main job, 12
+**All 103 were tried** on 2026-12-26 at `ccaf861`, one by one in the whole launcher, with invented answers of their websites: 68 do their main job, 12
 run without a part, 23 don't run. Fifteen of them were also used in a real window. [KOLAHAL.md](KOLAHAL.md#which-of-them-run) says how and what that
 can't show, and [KOLAHAL-TRIED.txt](KOLAHAL-TRIED.txt) has a line for each.
 
@@ -280,7 +280,7 @@ can't show, and [KOLAHAL-TRIED.txt](KOLAHAL-TRIED.txt) has a line for each.
 | `fmt.color`, `bold`, `italic`, `mono`, `code`, … | 79 | Styles in a text | partly | `worker/kolahal/marks.rs`: colors as tones, and bold. All others are shown as plain text | Italic, underlined, struck out and code in `core/entry.rs`, `ui`. Small | later |
 | `fmt.tag`, `fmt.link` | 10, 3 | A label, a link in the text | there | A tag is a colored word, a link a row that opens it, `worker/kolahal/marks.rs` | | |
 | `fmt.table`, `fmt.list` | 35, 2 | Tables and lists | there | `out.table`, `out.list` | | |
-| `fmt.bar`, `bars`, `ranges` | 3, 10, 2 | Bars in the log | partly | `out.progress`, and for Kolahal's drawn with block letters, `worker/kolahal/marks.rs` | They don't start below each other, because letters aren't equally wide. Small, `worker` | 10 |
+| `fmt.bar`, `bars`, `ranges` | 3, 10, 2 | Bars in the log | there | `out.progress`, and for Kolahal's drawn with block letters, `worker/kolahal/marks.rs` | | |
 | `fmt.stats` | 21 | A line of big numbers | there | `out.big`, and `worker/kolahal/marks.rs` | | |
 | `fmt.clock`, `day`, `ago`, `duration` | 22, 38, 8, 13 | "15:00", "Tomorrow", "2 h", "4h 12m" | there | `time.format`, and `worker/kolahal/clock.rs` | | |
 | Buttons under a line (`ctx.actions`) | 23 | Run the plugin again with other words | there | `run` and `more` on rows of `out.list`, `worker/kolahal/log.rs`: Enter does the first, or each has a row of its own | | |
@@ -289,14 +289,14 @@ can't show, and [KOLAHAL-TRIED.txt](KOLAHAL-TRIED.txt) has a line for each.
 | `status` | 14 | A line that stays, with a bar | partly | `status` in `plugins/outside.rs`, drawn by `ui/status.rs`: a line with a tone and what Enter does. A share is written as `40%` | The bar. Small, `core`, `ui` | later |
 | `allowed` | 32 | Whether the user allows something | there | For Kolahal's, `worker/kolahal/calls.rs`. For others a refused call is an error | | |
 | `widget.show`, `widget.clear` | 73, 0 | Fills the card on home | there | As a page: `gui <plugin>` opens it, `worker/kolahal/cards.rs`. No place where several stay, as decided | | |
-| `page.show` | 72 | A page of cards, with views, back and forth | there | `page.open`. For Kolahal's each click runs the plugin again and draws the page anew, `worker/kolahal.rs` | A long title and its subtitle share one line, and the end is cut off. The buttons of all cards stand together at the bottom, so nobody can tell which belongs to which card. Small | 10 |
+| `page.show` | 72 | A page of cards, with views, back and forth | there | `page.open`. For Kolahal's each click runs the plugin again and draws the page anew, `worker/kolahal.rs` | | |
 | `page.log` | 18 | The same page as lines in the log | there | `page` in `worker/kolahal/log.rs` | | |
 | `form`, `form.error` | 37, 33 | A form behind a button, with a check of each field | there | The card `form`, with an error beside each field. Numbers, times and apps are typed as text and checked, `worker/kolahal/forms.rs` | | |
 | Web files on a page (`@web`) | 8 | HTML with scripts on a card | left out | Proposed: a browser inside the launcher is large, and a new way in for others. The plan says "later, if plugins need it" | Five plugins don't run without it, games and lessons, and three lose a part | |
 | `tty.screen` | 7 | A screen of letters, with frames and keys | there | A page with one card `grid`, `worker/kolahal/screen.rs`: 80 × 25, every key but Escape, 30 pictures a second at most | | |
 | `shader.give` | 1 | A value that a wallpaper follows | partly | `give` in `plugins/outside.rs`, `Shaders::values` in `shader/provider.rs`: numbers, at most ten changes a second. `weather.rain` is the name for the plugin from Kolahal too | Words as values, and names with `_`. No shared plugin uses them. Small | later |
 | `shader.play`, `shader.redraw` | 0 | Plays one once, draws one again | missing | `shader play` is only for the user | A function with a permission. No shared plugin uses it. Small, `plugins` | later |
-| `shader.picture` | 3 | A picture of a shader with words on it | partly | `shader export` for the user, not for plugins | Medium, `shader`, `plugins` | (10) |
+| `shader.picture` | 3 | A picture of a shader with words on it | partly | `shader export` for the user, not for plugins | Medium, `shader`, `plugins` | (later) |
 
 **Kinds of cards**, with how many of the 103 have one as their widget: `list` 23, `stat` 11, `chart` 8, `progress` 5, `text` 4, `deck` 4, `versus` 3,
 `countdown` 2, `buttons` 2, `shader` 2, and one each of `toggles`, `tiles`, `table`, `sky`, `share`, `image`, `counter`, `columns`, `clock`. Nobody
@@ -332,7 +332,7 @@ uses `agenda`, `code` (a QR code), `terminal`, `choice` or `trip`.
 | `clipboard.set`, `web.open` | 6, 0 | Copies a text, opens a link | there | `copy`, `open` | | |
 | `clipboard.get` | 3 | Reads the clipboard | missing | "Nothing can read it", says [PLUGINS.md](PLUGINS.md). A plugin of Kolahal's gets nothing, as on a phone, and goes on | A permission of its own with a warning, or leave it out: a question for the owner. Small, `desktop`, `plugins` | later |
 | `device.battery` | 4 | Level, charging | there | `device.battery`, in `system/device.rs`. An answer is kept for two seconds | | |
-| `device.network` | 3 | Kind of network | partly | `device.network`: only whether there is one, in `system/device.rs` | Whether it costs by amount: a question to NetworkManager, with a limit around all of it. Small, `system` | 10 |
+| `device.network` | 3 | Kind of network | partly | `device.network`: only whether there is one, in `system/device.rs` | Whether it costs by amount: a question to NetworkManager, with a limit around all of it. Small, `system` | later |
 | `device.vpn` | 0 | Whether a VPN is on | missing | | Small, `system` | later |
 | `device.dnd`, `setDnd` | 2 | Do not disturb | missing | | With `dnd` | 11 |
 | `device.unlocks`, `unlockLimit` | 6 | Unlock counts | left out | Decided. The call says so in a clear message | | |
@@ -347,7 +347,7 @@ uses `agenda`, `code` (a QR code), `terminal`, `choice` or `trip`.
 | `usage.*` | 8 | Screen time, data use, unused apps | missing | | After screen time is there, with a permission. Medium | 11 |
 | `launcher.run` | 0 | Runs a command | missing | A row can run commands of its own plugin only, `run` | No shared plugin uses it, and it is a way around permissions. Better not | later |
 | `termux.run` | 0 | Runs a line in Termux | there | `exec`, with named programs and a warning | | |
-| `wallpaper.set` | 3 | Sets a picture as the wallpaper | missing | | A permission. Small, `plugins`, `shader` | (10) |
+| `wallpaper.set` | 3 | Sets a picture as the wallpaper | missing | | A permission. Small, `plugins`, `shader` | (later) |
 | `backup.text`, `zip`, `files` | 2 | The whole backup, to send it somewhere | missing | `backup` is only for the user | It holds everything, so the question must say that. A question for the owner. Small | later |
 
 ### The header of a plugin
@@ -368,7 +368,7 @@ launcher makes a manifest from the comments, and the user agrees to that.
 | `@widget`, `@page` | 73, 72 | there | `gui <plugin>` opens the page, or the widget as one, `plugins/kolahal.rs` | | |
 | `@share` | 4 | left out | Proposed: there is no share menu. A pipe gives a plugin text: `\| name` | | |
 | `@modules` | 4 | there | Files beside the main one, `require` | | |
-| `@shaders` | 3 | partly | The card `shader`, only for plugins that come with the launcher | For others only after the trial that the user's own shaders go through. Medium, `shader`, `ui` | (10) |
+| `@shaders` | 3 | partly | The card `shader`, only for plugins that come with the launcher | For others only after the trial that the user's own shaders go through. Medium, `shader`, `ui` | (later) |
 | `@gives` | 1 | there | Not needed: `shader.give` works without that line | | |
 
 ### Events
@@ -400,8 +400,8 @@ In Kolahal: `data/Keys.kt`, shown by `ui/settings/SettingsScreen.kt`, described 
 | Shaders (`screen.shader*`) | Pictures a second, still, react to touch, fade | there | `wallpaper` with `max_fps`, `battery`, `idle`, and Animate on the page | | |
 | Screensaver (`screen.saver*`) | | left out | Proposed, see the commands | | |
 | TTY home style (`home.style`, `tty.*`) | Home drawn on a grid of letters | left out | Decided in [PLAN.md](PLAN.md): one style | | |
-| Log (`log.*`, `chips.*`) | Times, spacing, folding, how long lines are kept, clean screen, swipes | partly | 180 days and 100 MB, fixed, `LIMITS` in `core/database.rs` | How long, and times on lines. Small, `core`, `ui` | (10) |
-| Feeds (`feeds.*`) | Whether new articles show in the log, only on Wi-Fi | missing | | With the feeds | 10 |
+| Log (`log.*`, `chips.*`) | Times, spacing, folding, how long lines are kept, clean screen, swipes | partly | 180 days and 100 MB, fixed, `LIMITS` in `core/database.rs` | How long, and times on lines. Small, `core`, `ui` | (later) |
+| Feeds (`feeds.*`) | Whether new articles show in the log, only on Wi-Fi | missing | | With the feeds | later |
 | Data plan (`data.*`) | How much of a plan is used | left out | Proposed: a plan with a limit is rare on a computer | | |
 | Daily limits (`usage.*`) | Marks a day with much screen time | missing | | With screen time. Small | 11 |
 | Launching (`launch.*`) | Runs without Enter when one app is left | missing | Enter always decides | Off at first: whoever types ahead would type into the app. Small, `ui` | later |
@@ -410,7 +410,7 @@ In Kolahal: `data/Keys.kt`, shown by `ui/settings/SettingsScreen.kt`, described 
 | Web search (`search.*`) | Six engines or your own | there | `web_search`, `searches` | | |
 | Commands (`commands.off`) | Switches commands off | there | `commands_off` | | |
 | Gestures (`gesture.*`) | | left out | Decided | | |
-| Agenda (`agenda.todos`) | Todos and reminders among the events | partly | Always among the events, `calendar/show.rs`. `calendar.days` says how many days | A switch, if somebody misses one. Small | (10) |
+| Agenda (`agenda.todos`) | Todos and reminders among the events | partly | Always among the events, `calendar/show.rs`. `calendar.days` says how many days | A switch, if somebody misses one. Small | (later) |
 | Notifications (`notifs.dismiss-on-delete`) | Deleting a line dismisses the notification | left out | Proposed: Noctalia owns the notifications | | |
 | Your name (`user.name`) | The name that `fetch` shows | left out | Proposed: the system knows it | | |
 | Widgets (`widgets.*`, `home.pages`) | | left out | Decided | | |
@@ -428,12 +428,12 @@ isn't finished there and is off at first.
 ### Typing and searching
 | Feature | State | Here | To do | Drop |
 |---|---|---|---|---|
-| Search that forgives: parts of a name, accents, typos (`terminal/Completer.kt`) | partly | Parts and accents, `core/matching.rs`. Typos only for commands, "did you mean" in `core/parse.rs` | `mpas` finds Maps. Small, `core` | (10) |
+| Search that forgives: parts of a name, accents, typos (`terminal/Completer.kt`) | partly | Parts and accents, `core/matching.rs`. Typos only for commands, "did you mean" in `core/parse.rs` | `mpas` finds Maps. Small, `core` | (later) |
 | The apps used most come first, and old use counts less | there | `apps/memory.rs`: an opening counts half after two weeks, there after one | | |
 | What comes after a command: apps, values, names (`terminal/BestArgument.kt`) | there | Usage and suggestions of each command, `core/engine.rs` | Earlier lines that begin the same, such as past searches. Small, `core` | (8) |
 | Related words find a command: "flash", "silent" (`commands/CommandSearch.kt`) | there | `help louder`, `core/commands/help.rs` | | |
-| Calculator (`commands/Calc.kt`, `Units.kt`) | partly | More functions and exact numbers here, `tools/calc.rs`, `units.rs` | `18:00 - 9:30`, `20 as % of 80`, fuel use. Small, `tools` | (10) |
-| Offers for a line that is no command: remind, add a todo, note, search (`terminal/SaveLine.kt`, Lab) | partly | Only the search in the web | "dentist mon 10:30" offers a reminder. Small, `tools`, `plugins/todo`, `plugins/notes` | (10) |
+| Calculator (`commands/Calc.kt`, `Units.kt`) | partly | More functions and exact numbers here, `tools/calc.rs`, `units.rs` | `18:00 - 9:30`, `20 as % of 80`, fuel use. Small, `tools` | (later) |
+| Offers for a line that is no command: remind, add a todo, note, search (`terminal/SaveLine.kt`, Lab) | partly | Only the search in the web | "dentist mon 10:30" offers a reminder. Small, `tools`, `plugins/todo`, `plugins/notes` | (later) |
 | Todos, notes and contacts in the suggestions (`terminal/SavedSearch.kt`, Lab) | partly | Todos while typing, notes with `n`, feeds with `f` | | |
 | App selector, Apps page, quick actions, quick menu | left out | Proposed: made for a thumb. `apps` shows all | | |
 | Teaching: tips each day, `help learn` (`terminal/Tips.kt`, `Lessons.kt`) | partly | Lines to try in an empty log, `ui/examples.rs` | | later |
@@ -442,11 +442,11 @@ isn't finished there and is off at first.
 | Feature | State | Here | To do | Drop |
 |---|---|---|---|---|
 | Groups, colored bars, source of each line (`ui/home/LogView.kt`) | there | An entry for each command, with its source and time, `ui/log.rs` | | |
-| Days between the lines, a calendar to jump to a day (`terminal/LogDays.kt`) | partly | An entry of another day has the date before its time, `ui/home.rs`. `/@3 dec` shows a day | Lines between the days, a calendar to choose from. Small, `ui` | (10) |
+| Days between the lines, a calendar to jump to a day (`terminal/LogDays.kt`) | partly | An entry of another day has the date before its time, `ui/home.rs`. `/@3 dec` shows a day | Lines between the days, a calendar to choose from. Small, `ui` | (later) |
 | Long lines fold, "+N more" (`log.fold`) | missing | Long output scrolls inside the log | Small, `ui` | later |
 | New lines since the last visit (`terminal/NewSources.kt`) | missing | | Small, `ui` | later |
-| Actions of a line: copy, run again, edit, delete, star (`terminal/LogLineActions.kt`) | partly | `Enter`, `Ctrl+C`, `Delete` on a chosen entry, `ui/panel/key.rs`. A row has its own actions in `ui/menu.rs` | The same menu for a whole entry: run again, remind me, keep as a note. Small, `ui` | (10) |
-| Reminder or todo from a line (`terminal/Later.kt`, Lab) | missing | | With that menu, and the reminders. Small | (10) |
+| Actions of a line: copy, run again, edit, delete, star (`terminal/LogLineActions.kt`) | partly | `Enter`, `Ctrl+C`, `Delete` on a chosen entry, `ui/panel/key.rs`. A row has its own actions in `ui/menu.rs` | The same menu for a whole entry: run again, remind me, keep as a note. Small, `ui` | (later) |
+| Reminder or todo from a line (`terminal/Later.kt`, Lab) | missing | | With that menu, and the reminders. Small | (later) |
 | Several lines at once (`terminal/PickedLines.kt`, Lab) | missing | | Small, `ui` | later |
 | Undo after deleting (`terminal/LastChange.kt`) | partly | Plugins have it on their pages | Undo for `clear` and Delete, for some seconds. Small, `core`, `ui` | later |
 | Pictures and faces in lines (`ui/home/LogImages.kt`, `Avatars.kt`) | partly | A row can show a picture file, `core/item.rs`. None from the web, also not with `log` of Kolahal's plugins | With `log`. Medium, `plugins`, `ui` | later |
@@ -480,8 +480,8 @@ isn't finished there and is off at first.
 | Values to follow: battery, charging, day, night, todos (`shader/ShaderValues.kt`) | there | Those, the network, and what plugins give, `shader/follow.rs`. Changes are smooth, `wallpaper/numbers.rs` | | |
 | Values from unlock counts and screen time (`shader/UsageValues.kt`) | left out | Decided for unlocks. Screen time with its part | | 11 |
 | Touch and tilt | partly | The mouse on an empty part of the desktop, no tilt | | |
-| 142 shared shaders | partly | 14 come along, others as files | With `shader get`. How many of them run after the translation has to be tried | (10) |
-| Preview while typing `theme` or a slider (`terminal/LivePreview.kt`) | partly | `wallpaper` has previews, a theme changes at once | Try a theme while choosing it. Small, `core`, `ui` | (10) |
+| 142 shared shaders | partly | 14 come along, others as files | With `shader get`. How many of them run after the translation has to be tried | (later) |
+| Preview while typing `theme` or a slider (`terminal/LivePreview.kt`) | partly | `wallpaper` has previews, a theme changes at once | Try a theme while choosing it. Small, `core`, `ui` | (later) |
 | Share a theme as a file | there | A theme is a file | | |
 
 ### Backup, privacy, the program itself
@@ -489,7 +489,7 @@ isn't finished there and is off at first.
 |---|---|---|---|---|
 | Import with a check first, and a list of what to look at (`data/Backup.kt`) | there | `backup restore` shows what is in it and what it replaces, and each part can stay out | | |
 | What stays out: secrets, 2FA codes, notifications (`data/BackupZip.kt`) | there | `core/saved.rs`. Texts that you wrote are in it as they are, and it says so | | |
-| Weekly safety copy, repair of a broken database (`data/SafetyCopy.kt`, `DamagedDb.kt`) | partly | A database that can't be read is set aside and a new one starts, `core/database.rs` | Say so in the log, and keep a copy each week. Small, `core` | (10) |
+| Weekly safety copy, repair of a broken database (`data/SafetyCopy.kt`, `DamagedDb.kt`) | partly | A database that can't be read is set aside and a new one starts, `core/database.rs` | Say so in the log, and keep a copy each week. Small, `core` | (later) |
 | Backup to a server by a plugin (`backup.*`) | missing | | A question for the owner | later |
 | Crash reports stay on the device (`CrashReports.kt`) | missing | | See `crashes` | later |
 | Screen readers | partly | Rows have names and roles, `ui/`. Not tried with a screen reader here | | |
