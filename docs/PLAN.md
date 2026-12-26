@@ -311,6 +311,11 @@ As of 2026-12-26. Nothing here stops daily use.
 - The agenda learns of the todos in a restored backup at their next change, or at 9:00.
 - An alias with a name like `/x` counts more than the search of the log for x.
 - `find` shows folders with the icon of a file, and a single letter takes 0.15 s with 200,000 names.
+- `storage` counts files that share their data on the disk (reflinks) each in full, and doesn't look into file systems that are mounted below a folder.
+- `installs` knows only the versions of a system or profile that are still there, and neither Flatpak nor other distributions. `data` can't say what one
+  app had: that needs root.
+- `info` finds folders of an app by their name, so one with another name is missing. For a page that a browser shows
+  as an app it often can't tell whether it runs.
 - A plugin's timer still runs twice when the same user has a launcher in two sessions and both wake in the same second. A run is only noted at its
   end: noted at its start, one that is cut off by switching the computer off would be skipped.
 - In an open window that is busy, what is typed right after `launcher show <text>` can be handled before the text: then the text takes its place, or it
@@ -327,3 +332,5 @@ As of 2026-12-26. Nothing here stops daily use.
 **Never tried**
 - Several monitors with the window, a touch screen, a screen reader, input methods, compositors other than Umbriel.
 - The five plugins with their real websites for a longer time, a full disk, a real program for file dialogs.
+- `info` with a real Flatpak app, `data` with real counts of `vnstat`, and `storage` with btrfs or a real folder on another computer. A folder that never
+  answers was only tried with a stand-in.

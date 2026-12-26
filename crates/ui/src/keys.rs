@@ -55,7 +55,7 @@ const PATIENCE_FIRST: Duration = Duration::from_secs(15);
 /// How long the window waits for our surface, which usually takes one or two milliseconds.
 const FIRST: Duration = Duration::from_millis(100);
 /// What the compositor sends to say which key is which.
-pub fn keymap(context: &xkb::Context, fd: OwnedFd, size: u32) -> Option<xkb::Keymap> {
+fn keymap(context: &xkb::Context, fd: OwnedFd, size: u32) -> Option<xkb::Keymap> {
     // Read, not mapped: the compositor may take the file away.
     let mut text = vec![0; size as usize];
     std::fs::File::from(fd).read_exact_at(&mut text, 0).ok()?;
