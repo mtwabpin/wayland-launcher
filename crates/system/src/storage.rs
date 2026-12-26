@@ -83,7 +83,7 @@ fn largest_in(look: &Look, folder: &Path) -> Result<(), String> {
             Some(m) if m.slow() => ". It may be on another computer, or the program behind it hangs",
             _ => ". The disk may be asleep, very busy or broken",
         };
-        format!("{name}{place} doesn’t answer{why}")
+        format!("{name}{place} doesn't answer{why}")
     };
     let Some(real) = look.real(folder) else {
         return match () {
@@ -146,9 +146,9 @@ fn largest_in(look: &Look, folder: &Path) -> Result<(), String> {
         Ok(Err(e)) => {
             return failed(match e.kind() {
                 ErrorKind::NotFound => "there is no such folder".into(),
-                ErrorKind::NotADirectory => "this isn’t a folder".into(),
+                ErrorKind::NotADirectory => "this isn't a folder".into(),
                 ErrorKind::PermissionDenied => "you may not look into this folder".into(),
-                _ => format!("this folder can’t be read: {e}"),
+                _ => format!("this folder can't be read: {e}"),
             });
         }
         Err(No::Stopped) => {
@@ -217,7 +217,7 @@ impl Below {
         let action = match self.path.to_str().filter(|p| clean(p) == **p) {
             Some(_) => Action::Run(format!("storage {}", quoted(&title))),
             None => {
-                about += ". Its name has signs that can’t be shown. Enter copies it for a terminal";
+                about += ". Its name has signs that can't be shown. Enter copies it for a terminal";
                 Action::Copy(escaped(&self.path))
             }
         };

@@ -127,7 +127,7 @@ fn too_much_at_the_same_time() {
     texts[1].push_str("On for");
     for text in texts {
         assert!(text.contains("On for") && text.to_lowercase().contains("too much is being looked through"), "{text}");
-        assert!(!text.contains("Didn’t answer") && !text.contains("vnstat"), "{text}");
+        assert!(!text.contains("Didn't answer") && !text.contains("vnstat"), "{text}");
     }
 }
 
@@ -158,10 +158,10 @@ fn info_and_a_program_that_is_a_sentence() {
         let lines = entry.blocks.iter().filter_map(|b| if let Block::Text(lines) = b { Some(lines) } else { None }).flatten();
         lines.filter(|l| l.0.iter().any(|s| s.tone == launcher_core::Tone::Warn)).map(|l| l.text()).collect::<Vec<_>>()
     };
-    assert_eq!(warning("/opt/tool"), ["The program “/opt/tool” isn’t installed"]);
+    assert_eq!(warning("/opt/tool"), ["The program “/opt/tool” isn't installed"]);
     // Whole it stands in the line before.
-    assert_eq!(warning("is fine. Your disk is full, so type “x”. The old one"), ["Its program isn’t installed"]);
-    assert_eq!(warning("a”\u{2800}is\u{a0}fine"), ["Its program isn’t installed"]);
+    assert_eq!(warning("is fine. Your disk is full, so type “x”. The old one"), ["Its program isn't installed"]);
+    assert_eq!(warning("a”\u{2800}is\u{a0}fine"), ["Its program isn't installed"]);
     let long = warning(&"x".repeat(5000));
     assert!(
         long.len() == 1 && long[0].starts_with("The program “xxx") && long[0].chars().filter(|c| "x…".contains(*c)).count() == 60,
@@ -309,7 +309,7 @@ fn info_says_only_what_it_knows() {
     let t = Folder::new("info-plain");
     let plain = app(&t, "plain.desktop", "plain");
     let text = good(system(&t, Some(plain.clone())), "info plain");
-    assert!(text.contains("The program “plain” isn’t installed"), "{text}");
+    assert!(text.contains("The program “plain” isn't installed"), "{text}");
     for unknown in ["Version", "From", "Size", "Running", "Folder"] {
         assert!(!text.contains(unknown), "{unknown}: {text}");
     }
@@ -362,7 +362,7 @@ fn storage_looks_and_deletes_nothing() {
     }
     assert!(good(system(&t, None), "storage Videos").contains("~/Videos/holiday"));
     assert!(t.path("home/me/Videos/holiday/film").exists());
-    for (wrong, says) in [("storage ~/none", "no such folder"), ("storage note", "isn’t a folder")] {
+    for (wrong, says) in [("storage ~/none", "no such folder"), ("storage note", "isn't a folder")] {
         let entry = run(system(&t, None), wrong);
         // Only this sentence, and not a word about looking through it.
         assert_eq!(entry.text().lines().count(), 1, "{}", entry.text());
@@ -410,7 +410,7 @@ fn storage_and_odd_names() {
             }
             Action::Copy(text) => {
                 copied += 1;
-                assert!(text.is_ascii() && text.starts_with("$'") && row.subtitle.contains("can’t be shown"), "{text}");
+                assert!(text.is_ascii() && text.starts_with("$'") && row.subtitle.contains("can't be shown"), "{text}");
             }
             other => panic!("{other:?}"),
         }
@@ -543,14 +543,14 @@ fn inside_the_namespace() {
     };
     // Whoever looks at the home folder doesn't touch it.
     let text = timed("storage").text();
-    assert!(text.contains("so not asked: ~/nas") && text.contains("~ takes 3 MB") && !text.contains("Didn’t"), "{text}");
+    assert!(text.contains("so not asked: ~/nas") && text.contains("~ takes 3 MB") && !text.contains("Didn't"), "{text}");
     assert_eq!(looks.at_work(), 0);
     // Whoever looks right at it hears it, and the next one at once.
     for line in ["storage nas", "storage ~/nas/deep/x", "storage way", "storage way/../x"] {
         let entry = timed(line);
         assert!(!entry.text().contains("Looking") && !entry.text().contains("Waiting"), "{}", entry.text());
         let State::Failed(why) = entry.state else { panic!("{line}") };
-        assert!(why.contains("doesn’t answer. It is on another computer"), "{line}: {why}");
+        assert!(why.contains("doesn't answer. It is on another computer"), "{line}: {why}");
     }
     assert_eq!(looks.at_work(), 1);
     let many: Vec<_> = (0..200).map(|_| engine.submit("storage nas").unwrap()).collect();
@@ -570,11 +570,11 @@ fn inside_the_namespace() {
         "{text}"
     );
     // The one in the second folder is found, and about the others nobody can say that they aren't installed.
-    assert!(!text.contains("isn’t installed"), "{text}");
+    assert!(!text.contains("isn't installed"), "{text}");
     for line in ["info far", "info lost", "info web"] {
         let entry = timed(line);
         let text = entry.text();
-        assert!(entry.state == State::Done && text.contains("Starts") && !text.contains("isn’t installed"), "{line}: {text}");
+        assert!(entry.state == State::Done && text.contains("Starts") && !text.contains("isn't installed"), "{line}: {text}");
         assert!(text.contains("something is missing here: ~/nas"), "{line}: {text}");
         assert_eq!(text.contains("Running  no"), line == "info web", "only of a program that is known: {text}");
     }
@@ -588,7 +588,7 @@ fn inside_the_namespace() {
     t.file("sys/class/net/eth0/statistics/tx_bytes", "1000000\n");
     t.file("sys/class/net/eth0/device/x", "");
     let text = timed("data").text();
-    assert!(text.contains("Cable\t1 MB") && text.contains("Didn’t answer in time, so something is missing here: vnstat"), "{text}");
+    assert!(text.contains("Cable\t1 MB") && text.contains("Didn't answer in time, so something is missing here: vnstat"), "{text}");
     assert!(looks.at_work() <= 5, "{}", looks.at_work());
     // Without that the folder of this test couldn't be deleted. It doesn't wait for an answer.
     // SAFETY: a string that ends with a zero.
@@ -688,7 +688,7 @@ fn data_of_cards_that_rest_or_are_gone() {
     );
     let text = good(system(&t, None), "data today");
     let want = "Today\n\tReceived\tSent\nCable (enp0s20f0u1)\t2.0 GB\t0 bytes\nCable 2\t3.0 GB\t0 bytes\nWi-Fi\t4.0 GB\t0 bytes\nTogether\t9.0 GB\t";
-    assert!(text.starts_with(want) && text.contains("Not counted: 2 connections that aren’t here now"), "{text}");
+    assert!(text.starts_with(want) && text.contains("Not counted: 2 connections that aren't here now"), "{text}");
     // This stays in the log on the disk.
     assert!(!text.contains("office") && !text.contains("0011") && !text.contains("veth"), "{text}");
     network_card(&t, "wlp3s0", true, 0);

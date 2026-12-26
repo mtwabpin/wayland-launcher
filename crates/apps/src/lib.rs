@@ -182,7 +182,7 @@ impl Inner {
             let now = ended.wait_timeout_while(now, wait, |l| l.since.is_some()).unwrap_or_else(PoisonError::into_inner).0;
             let none = now.since.is_some() && self.apps().is_empty();
             return if none {
-                Err("the folders with the apps don’t answer. One of them may be on another computer".into())
+                Err("the folders with the apps don't answer. One of them may be on another computer".into())
             } else {
                 Ok(())
             };
