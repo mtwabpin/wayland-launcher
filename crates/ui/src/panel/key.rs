@@ -4,6 +4,7 @@ use super::{Came, Panel, careful};
 use crate::examples::{self, Did};
 use crate::log::items;
 use crate::wanted::is_there;
+use crate::wayland::Once;
 use gpui_kit::{prelude::*, *};
 use launcher_core::find::is_search;
 use launcher_core::{Action, Activation, Item, Kind, Source, State};
@@ -64,11 +65,14 @@ impl Panel {
             std::thread::sleep(self.slow);
         }
         // An Enter held down counts once, and none counts for a text that nobody can have read yet.
-        if key.key == "enter" {
-            let held = !self.blind && self.wayland.as_ref().is_some_and(|w| !w.entered());
-            if held || self.unread() {
-                return true;
-            }
+        let held = |key| !self.blind && self.wayland.as_ref().is_some_and(|w| !w.pressed(key));
+        if key.key == "enter" && (held(Once::Enter) || self.unread()) {
+            return true;
+        }
+        // The same for a space that presses something on a page: after "Delete" the focus is on the "Delete" of the next row. Asked for each space, also
+        // for those that are typed.
+        if key.key == "space" && held(Once::Space) && self.page_is_pressed() {
+            return true;
         }
         if self.awake() {
             return self.page_key(key, window, cx);

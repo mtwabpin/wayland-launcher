@@ -175,7 +175,7 @@ The plugin keeps running while its page is open, so variables stay. `page.open` 
 `page.close()` closes it. A page opens only from a command, a result or another page. It has `title`, `tabs`, `tab`, `columns` (1 or 2), `cards`,
 `buttons = { { id = "add", label = "Add", tone = "accent" } }`, `keys = { { key = "space", label = "Pause" } }` and `every`, the seconds between ticks. New settings
 reach it when it is opened again. With `screen = true` a page with a `grid` gets every key as `key(name)`: "a", "A", "space", "enter", "up", "ctrl-c".
-Escape stays with the launcher. A grid of 80 × 25 fits well as the only card, and a click on it is `select(index)`, counted row by row.
+A key that is held down comes again and again, but Enter only once, and space too unless `screen = true`. Escape stays with the launcher. A grid of 80 × 25 fits well as the only card, and a click on it is `select(index)`, counted row by row.
 
 A page that comes more than a second after Enter, or after the user typed on, is shown without the keyboard until the user takes it. The window
 shows about 1000 lines and 100,000 letters of text, code and grids together, 2000 letters in a line, 300 in a title or cell, and 40,000 values

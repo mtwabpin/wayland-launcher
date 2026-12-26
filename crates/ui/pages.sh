@@ -6,7 +6,7 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
-parts=(question late todo form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters search tabs)
+parts=(question late todo held form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters search tabs)
 limit=70 # Seconds for one part.
 
 question() {
@@ -83,6 +83,24 @@ todo() {
   click 471 431; sleep 0.2; say "a click ticks a row" told 'Check { card: "tasks", row: "call", on: true }'
   click 906 374; sleep 0.2; say "a click on a button of a row" told 'Row { card: "tasks", row: "milk", button: Some("remove") }'
   click 1432 191; sleep 0.3; say "a click on a tab" told 'Tab(2)'
+}
+held() {
+  # A key held down comes again and again. On a button that would delete one row after the other.
+  local hold='-P space -s 1500 -p space' remove='Row { card: "tasks", row: "call", button: Some("remove") }'
+  start held; page todo; wtype -k Down -k Down -k Right; sleep 0.2; wtype $hold; sleep 0.3
+  say "space held down on a button of a row presses it once" times 1 "$remove"
+  wtype -k space; sleep 0.1; wtype -k space; sleep 0.3; say "pressed two more times, two more" times 3 "$remove"
+  wtype -P Return -s 1500 -p Return; sleep 0.3; say "Enter held down counts once too" times 4 "$remove"
+  wtype -k Tab; wtype Eggs; wtype $hold; wtype and; sleep 0.6; shot held-typed
+  say "in a field it goes on typing" told 'String("Eggs   *and")'
+  wtype -M shift -k Tab -m shift; wtype -k Down -k Down -k Right; sleep 0.2; wtype $hold; sleep 0.3
+  say "and after that it presses once again" times 5 'Row { card: "tasks", '
+  start held-game; page game; wtype $hold; sleep 0.3; say "a key of the page comes once too" times 1 'Key("space")'
+  start held-screen; page screen; wtype $hold; sleep 0.3; say "but a page that gets every key gets all of them" more 3 space
+  # The key that opened a page is still down.
+  start held-opens; wtype 'page form'; sleep 0.2; wtype -P Return -s 1500 -p Return; sleep 0.3; say "the Enter that opened a form doesn't send it" not told Submit
+  wtype -k Escape; sleep 0.3; wtype 'page permissions'; sleep 0.2; wtype -P Return -s 2500 -p Return; sleep 0.3; wtype $hold; sleep 0.3
+  say "nor agrees to a question, and neither does space" not told Submit
 }
 form() {
   start form; page form; shot form
@@ -339,6 +357,7 @@ middle() { magick "$shots/$1.png" -crop 900x500+460+260 +repage rgb:-; }
 top() { cmp -s <(line "$1") <(line "$2"); } # The same first line: the title of a page with the keyboard, or the prompt?
 line() { magick "$shots/$1.png" -crop 900x60+460+175 +repage rgb:-; }
 told() { local what; for what in "${@:-.}"; do grep -qE "^page .*$(sed 's/[(){}]/\\&/g' <<< "$what")" "$log" || return 1; done; }
+times() { [[ $(grep -cF "$2" "$log") = "$1" ]]; }
 # Milliseconds until the page gets a key once more. Above all what a frame of the page takes, because the next key waits for it.
 answer() {
   local before from; before=$(grep -c "Key(\"$1\")" "$log" || true); from=$(date +%s%N)

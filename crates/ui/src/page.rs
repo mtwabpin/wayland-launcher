@@ -260,6 +260,11 @@ impl Panel {
         self.page.as_ref().is_some_and(|open| grid::alone(&open.state).is_some())
     }
 
+    /// Whether a space does something on the page instead of being typed there.
+    pub fn page_is_pressed(&self) -> bool {
+        self.page.as_ref().is_some_and(|open| !open.state.types())
+    }
+
     /// True when the key was used. All others go to the text field with the focus.
     pub fn page_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(open) = &mut self.page else { return false };

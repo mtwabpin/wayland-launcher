@@ -159,6 +159,11 @@ impl State {
         self.page.all_keys && self.page.by != PERMISSIONS && self.focus.is_none_or(|s| self.typing(s).is_none())
     }
 
+    /// A letter is typed: into the field with the focus, or because the page gets every key.
+    pub fn types(&self) -> bool {
+        self.takes_all() || self.focus.is_some_and(|s| self.typing(s).is_some())
+    }
+
     fn first(&self) -> Option<Stop> {
         if self.page.all_keys {
             return None;
@@ -1026,6 +1031,7 @@ mod tests {
         s.seen = s.seen.map(|t| t - GUARD);
         s.seen();
         assert_eq!([press(&mut s, "enter"), press(&mut s, "space")], [Did::Pass, Did::Pass]);
+        assert!(!s.types(), "a space that is held down does nothing here");
         assert_eq!(
             press(&mut s, "down space"),
             Did::Send(PageEvent::Change { card: "form".into(), field: "internet".into(), value: json!(false) })

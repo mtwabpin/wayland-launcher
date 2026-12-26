@@ -488,7 +488,7 @@ impl Panel {
         {
             let surface = &shape.borrow().surface;
             wayland.tell_when_shown(surface);
-            wayland.forget_enters();
+            wayland.forget_presses();
         }
         self.settle_when_shown(window, cx);
     }
