@@ -175,7 +175,8 @@ The plugin keeps running while its page is open, so variables stay. `page.open` 
 `page.close()` closes it. A page opens only from a command, a result or another page. It has `title`, `tabs`, `tab`, `columns` (1 or 2), `cards`,
 `buttons = { { id = "add", label = "Add", tone = "accent" } }`, `back`, `keys = { { key = "space", label = "Pause" } }` and `every`, the seconds between ticks. New settings
 reach it when it is opened again. With `screen = true` a page with a `grid` gets every key as `key(name)`: "a", "A", "space", "enter", "up", "ctrl-c".
-A key that is held down comes again and again, but Enter only once, and space too unless `screen = true`. Escape stays with the launcher. A grid of 80 × 25 fits well as the only card, and a click on it is `select(index)`, counted row by row.
+A key that is held down counts once, except arrows and the page keys. With `screen = true` every key but Enter comes again and again. Escape stays
+with the launcher. A grid of 80 × 25 fits well as the only card, and a click on it is `select(index)`, counted row by row.
 
 `back = "cancel"` names the button that leads back to where the user came from. Escape presses it, and a second Escape right after it goes to the
 prompt. Nobody agrees to anything with Escape, so `open`, `copy` and `run` are refused in what this button does.
