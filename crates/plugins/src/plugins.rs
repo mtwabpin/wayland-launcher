@@ -2,7 +2,7 @@
 use crate::background::{Background, tell_as, unattended};
 use crate::db::Db;
 use crate::files::User;
-use crate::host::{Host, Plugin, Status, about};
+use crate::host::{Host, Plugin, Status};
 use crate::places::For;
 use crate::process::{End, Wake};
 use crate::run::{Limits, Run, Stop};
@@ -81,6 +81,11 @@ impl Plugins {
     pub fn busy(&self) -> usize {
         self.host.places.used(For::User)
     }
+    /// Timers and events that run.
+    #[cfg(feature = "testing")]
+    pub fn busy_later(&self) -> usize {
+        self.host.places.used(For::Later)
+    }
     pub fn new(options: Options) -> Result<Plugins, String> {
         Plugins::of(User::now(), options)
     }
@@ -104,14 +109,12 @@ impl Plugins {
         let (host, limits, wake) = (&self.host, self.host.limits(), Wake::new()?);
         let stop = wake.clone();
         out.on_stop(move || stop.stop());
-        let tell = |wait| {
-            if wait > Duration::from_secs(3) {
-                out.dim(&format!("{} has kept the launcher busy, and starts in {}", plugin.name(), about(wait)));
-            }
-        };
-        let run = host
-            .turn(plugin, &wake, limits.total, tell)
-            .and_then(|()| host.place(For::User))
+        // Until this is done, or its page stays open without it.
+        let turn = host.turn(plugin, &wake, limits.total, |line| out.dim(&line));
+        let run = turn
+            .as_ref()
+            .map_err(Stop::clone)
+            .and_then(|_| host.place(For::User))
             .and_then(|place| Run::new(host, plugin, Target::Entry(out.clone()), wake, place, limits));
         let result = run.and_then(|mut run| {
             (run.activation, run.asked, run.user) = (activation.clone(), true, Some(now));
@@ -518,10 +521,11 @@ impl Plugins {
         let target = Target::Later { engine: self.host.engine(), input: plugin.name().into(), source: Source::User, private, made: None };
         let wake = Wake::new()?;
         // There is no entry that would say why nothing happens, so this doesn't take long.
-        let run = self
-            .host
-            .turn(&plugin, &wake, Duration::from_secs(3), |_| ())
-            .and_then(|()| self.host.place(For::User))
+        let turn = self.host.turn(&plugin, &wake, Duration::from_secs(3), |_| ());
+        let run = turn
+            .as_ref()
+            .map_err(Stop::clone)
+            .and_then(|_| self.host.place(For::User))
             .and_then(|place| Run::new(&self.host, &plugin, target, wake, place, self.host.limits()));
         let result = run.and_then(|mut run| {
             (run.activation, run.asked, run.user) = (activation.clone(), true, Some(now));
