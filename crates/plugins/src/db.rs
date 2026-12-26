@@ -100,7 +100,7 @@ fn now() -> i64 {
     std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64
 }
 
-/// Plugins keep logins in it, and SQLite would make it readable for others. An older launcher did.
+/// The same rights as the file of the log.
 fn only_mine(path: &Path) -> std::io::Result<()> {
     OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(path)?;
     for end in ["", "-wal", "-shm"] {
