@@ -549,6 +549,9 @@ fn inside_the_namespace() {
     let text = timed("data").text();
     assert!(text.contains("Cable\t1 MB") && text.contains("Didn’t answer in time, so something is missing here: vnstat"), "{text}");
     assert!(looks.at_work() <= 5, "{}", looks.at_work());
+    // Without that the folder of this test couldn't be deleted. It doesn't wait for an answer.
+    // SAFETY: a string that ends with a zero.
+    assert_eq!(unsafe { libc::umount2(place.as_ptr(), libc::MNT_DETACH) }, 0);
     // The threads that wait in the kernel end with the process.
     println!("{} threads wait for ever", looks.at_work());
 }

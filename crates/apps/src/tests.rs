@@ -861,6 +861,9 @@ fn inside_the_namespace() {
     opened.into_iter().chain([start]).for_each(|o| o.join().unwrap());
     assert_eq!((titles(&apps, ""), titles(&first, "").len()), (vec!["Web".to_string(), "New".into(), "Zfar".into()], 3));
     settle(&apps);
+    // Without that the folder of this test couldn't be deleted. It doesn't wait for an answer.
+    // SAFETY: a string that ends with a zero.
+    assert_eq!(unsafe { libc::umount2(place.as_ptr(), libc::MNT_DETACH) }, 0);
 }
 
 /// `info` and `open` never mean different apps, and everything it shows works as it is.
