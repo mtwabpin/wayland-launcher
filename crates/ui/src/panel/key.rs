@@ -71,7 +71,7 @@ impl Panel {
         }
         // The same for a space that presses something on a page: after "Delete" the focus is on the "Delete" of the next row. Asked for each space, also
         // for those that are typed.
-        if key.key == "space" && held(Once::Space) && self.page_is_pressed() {
+        if key.key == "space" && held(Once::Space) && self.awake() && self.page_is_pressed() {
             return true;
         }
         if self.awake() {

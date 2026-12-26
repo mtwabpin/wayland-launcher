@@ -97,6 +97,8 @@ held() {
   say "and after that it presses once again" times 5 'Row { card: "tasks", '
   start held-game; page game; wtype $hold; sleep 0.3; say "a key of the page comes once too" times 1 'Key("space")'
   start held-screen; page screen; wtype $hold; sleep 0.3; say "but a page that gets every key gets all of them" more 3 space
+  start held-late; wtype 'slow page todo'; sleep 0.2; wtype -k Return; sleep 2.3; wtype '$ a'; wtype $hold; wtype b; wtype -k Return; sleep 0.4
+  say "and the prompt too, while a page waits below it" grep -qx 'ran \$ a   *b' "$log"
   # The key that opened a page is still down.
   start held-opens; wtype 'page form'; sleep 0.2; wtype -P Return -s 1500 -p Return; sleep 0.3; say "the Enter that opened a form doesn't send it" not told Submit
   wtype -k Escape; sleep 0.3; wtype 'page permissions'; sleep 0.2; wtype -P Return -s 2500 -p Return; sleep 0.3; wtype $hold; sleep 0.3
