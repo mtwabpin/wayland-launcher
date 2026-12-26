@@ -68,6 +68,8 @@ pub fn keymap(context: &xkb::Context, fd: OwnedFd, size: u32) -> Option<xkb::Key
 /// With the time it belongs to, see `wanted.rs`.
 pub enum Found {
     Key(u32, Keystroke),
+    /// From `launcher show <text>`, while keys came this way too: it has its place among them.
+    Text(u32, String),
     /// A click beside the window, or no window came.
     Outside(u32),
     /// To be answered with `Keys::answer`.
@@ -79,6 +81,7 @@ enum Order {
     Grab(u32, mpsc::Sender<()>, Arc<AtomicBool>),
     Settle(u32, mpsc::Sender<()>),
     Release(u32),
+    Hears(u32, mpsc::Sender<bool>),
     Ready(mpsc::SyncSender<()>),
     Warm,
 }
@@ -91,6 +94,8 @@ pub struct Keys {
     wake: Arc<OwnedFd>,
     screens: Arc<Mutex<Vec<(i32, i32)>>>,
     answered: Arc<AtomicBool>,
+    /// What is typed comes to us, as far as we know.
+    hears: Arc<AtomicBool>,
 }
 
 impl Keys {
@@ -98,7 +103,7 @@ impl Keys {
     pub fn start(found: impl Fn(Found) + Send + 'static) -> Option<Keys> {
         let (orders, todo) = mpsc::channel();
         let wake = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).ok()?);
-        let keys = Keys { orders, wake, screens: Arc::default(), answered: Arc::default() };
+        let keys = Keys { orders, wake, screens: Arc::default(), answered: Arc::default(), hears: Arc::default() };
         let (own, (ready, wait)) = (keys.clone(), mpsc::channel());
         let run = move || {
             let Some((mut state, queue)) = State::new(Box::new(found), &own) else { return };
@@ -134,6 +139,17 @@ impl Keys {
         let (done, wait) = mpsc::channel();
         self.order(Order::Settle(turn, done));
         let _ = wait.recv_timeout(Duration::from_millis(200));
+    }
+
+    /// Whether what is typed now still comes to us, and not to the window. If so, all keys from before have been handed over when this returns. It waits
+    /// only while a window opens, and not for long: with no answer in time, it is no.
+    pub fn hears(&self, turn: u32) -> bool {
+        if !self.hears.load(Relaxed) {
+            return false;
+        }
+        let (done, wait) = mpsc::channel();
+        self.order(Order::Hears(turn, done));
+        wait.recv_timeout(Duration::from_millis(200)).unwrap_or(false)
     }
 
     pub fn answer(&self) {
@@ -181,6 +197,8 @@ struct State {
     turn: u32,
     /// The compositor has given us the keyboard, and who waits for that.
     got: bool,
+    /// We have asked for it, and nobody has taken it from us since.
+    hears: Arc<AtomicBool>,
     waiting: Vec<mpsc::SyncSender<()>>,
     /// Since when we have the keyboard, until the window has it.
     since: Option<Instant>,
@@ -246,6 +264,7 @@ impl State {
             covers: vec![],
             turn: 0,
             got: false,
+            hears: keys.hears.clone(),
             waiting: vec![],
             since: None,
             patience: PATIENCE_FIRST,
@@ -294,12 +313,17 @@ impl State {
                             self.ask();
                         }
                     }
+                    Order::Hears(turn, done) => {
+                        queue.roundtrip(self).ok()?;
+                        let _ = done.send(turn == self.turn && self.hears.load(Relaxed));
+                    }
                     Order::Ready(done) => self.waiting.push(done),
                     Order::Warm => self.patience = PATIENCE,
                     Order::Settle(turn, done) => {
                         // Everything the compositor sent us before it gave the keyboard to the window.
                         queue.roundtrip(self).ok()?;
                         if turn == self.turn && self.since.take().is_some() {
+                            self.hears.store(false, Relaxed);
                             self.patience = PATIENCE;
                             for cover in &self.covers {
                                 cover.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -368,6 +392,7 @@ impl State {
         let now = Instant::now();
         self.since = Some(now);
         self.got = false;
+        self.hears.store(true, Relaxed);
         self.shown = Some(now + ASK);
         let outputs: Vec<_> = self.outputs.iter().map(|o| (Some(o.name), Some(o.output.clone()))).collect();
         let outputs = if outputs.is_empty() || self.viewporter.is_none() { vec![(None, None)] } else { outputs };
@@ -389,6 +414,7 @@ impl State {
 
     fn release(&mut self) {
         self.since = None;
+        self.hears.store(false, Relaxed);
         self.covers.drain(..).for_each(Cover::remove);
         if let Some(Some(c)) = &mut self.compose {
             c.reset();
@@ -517,7 +543,10 @@ impl Dispatch<WlKeyboard, ()> for State {
                 crate::trace("keyboard");
                 state.got = true;
             }
-            wl_keyboard::Event::Leave { .. } => crate::trace("keyboard gone"),
+            wl_keyboard::Event::Leave { .. } => {
+                crate::trace("keyboard gone");
+                state.hears.store(false, Relaxed);
+            }
             wl_keyboard::Event::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {
                 if let Some(layout) = &mut state.layout {
                     layout.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);

@@ -699,7 +699,7 @@ impl Provider for Dated {
         std::fs::write(folder.join("data"), "1").map_err(|e| e.to_string())?;
         Ok(Some("the keys stay here".into()))
     }
-    fn restore(&self, folder: &std::path::Path) -> Result<Option<String>, String> {
+    fn restore(&self, folder: &std::path::Path, _: &[String], _: &Keep) -> Result<Option<String>, String> {
         std::fs::read_to_string(folder.join("data")).map(Some).map_err(|e| e.to_string())
     }
     fn answer(&self, what: &str, data: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
@@ -760,7 +760,7 @@ fn what_all_providers_share() {
     let saved = engine.save(folder);
     assert_eq!(saved[0], ("a".into(), Ok(Some("the keys stay here".into()))));
     assert!(saved[1].1.is_err());
-    let back = engine.restore(|id| Some((place.join(id), vec![])).filter(|(f, _)| f.join("data").exists()));
+    let back = engine.restore(|id| Some((place.join(id), vec![], Keep::default())).filter(|(f, ..)| f.join("data").exists()));
     assert_eq!(back, [("a".into(), Ok(Some("1".into())))]);
     assert_eq!((engine.look("a", &place), engine.look("x", &place).is_err()), (Ok(vec![]), true));
     std::fs::remove_dir_all(&place).unwrap();

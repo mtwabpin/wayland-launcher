@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn a_window_that_hangs_holds_back_fast_output() {
         let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
-        let queue = crate::on_time(events, engine.clone(), Arc::default(), None, Icons::new().0);
+        let queue = crate::on_time(events, engine.clone(), Arc::default(), None, async_channel::unbounded().0, Icons::new().0);
         let out = engine.entry("yes", Source::User);
         let block = out.block(Block::Output(vec![]));
         let numbered = |from: usize, to: usize| (from..to).map(|i| Line::plain(&i.to_string())).collect::<Vec<_>>();

@@ -142,7 +142,7 @@ pub enum OnBattery {
 }
 
 /// Commands that can't be switched off: without them nobody finds the way back.
-pub const ALWAYS_ON: [&str; 4] = ["help", "config", "settings", "plugin"];
+pub const ALWAYS_ON: [&str; 6] = ["help", "config", "settings", "plugin", "backup", "undo"];
 
 /// Those that come with the launcher.
 pub const SEARCHES: [(&str, &str); 3] = [

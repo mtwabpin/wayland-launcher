@@ -19,8 +19,9 @@ wallpapers. "Launcher" is a working title.
 - **Settings:** each can be changed from the prompt (`config glass 0.2`, `font size 1.2`) or on the page `settings`, and `undo` takes it back. The launcher never writes
   `config.toml`: your change counts until that file says something else
 - **Backup:** `backup now` puts settings, aliases, log, reminders and plugins with their data into one file, daily or weekly if you like. `backup restore`
-  shows first what is in it and what it replaces, and `backup undo` takes it back. Passwords and keys that the launcher recognises stay out, what
-  you wrote yourself is in it as it is, and plugins ask for their permissions again
+  shows first what is in it and what it replaces, and `backup undo` brings back exactly what was replaced, for 7 days or until the next restore.
+  Recognised passwords and keys stay out. Everything else is in the file as it is, also what plugins have stored, and nothing in it is encrypted.
+  Plugins ask for their permissions again
 - **Control the desktop:** volume and microphone, brightness, Wi-Fi, VPN, Bluetooth, power profile, battery, `lock` and `suspend`. `logout`, `reboot` and
   `poweroff` ask first. A clipboard history, off until you set `clipboard = true`
 - **Live wallpapers:** `wallpaper` opens a page with a gallery, a preview and the settings of each one. Shader files from elsewhere work too: each is

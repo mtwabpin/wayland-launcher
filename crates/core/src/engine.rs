@@ -11,10 +11,12 @@ use crate::config::ALWAYS_ON;
 use crate::entry::{Block, Entry, EntryId, Line, Source, State};
 use crate::page::{Card, Page, PageEvent};
 use crate::provider::{Activation, After, CommandInfo, Output, Provider, Query};
+use crate::saved::undo::Keep;
 use crate::store::Store;
 use crate::turn::Turn;
 use crate::{Action, Item};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -109,6 +111,7 @@ pub struct Engine {
     on_reload: Mutex<Option<Arc<Reload>>>,
     on_setting: Mutex<Option<Arc<Setting>>>,
     on_restored: Mutex<Option<Arc<Restored>>>,
+    on_forgotten: Mutex<Option<Arc<Forgotten>>>,
     at_end: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     status: Mutex<Vec<Status>>,
     values: Mutex<BTreeMap<String, f32>>,
@@ -117,6 +120,7 @@ pub struct Engine {
 type Reload = dyn Fn() -> Result<(), String> + Send + Sync;
 type Setting = dyn Fn(&str, serde_json::Value) -> Result<(), String> + Send + Sync;
 type Restored = dyn Fn() + Send + Sync;
+type Forgotten = dyn Fn(&str, &str) + Send + Sync;
 
 /// All commands, and who runs them. (`crate::Commands` is a provider: the launcher's own ones.)
 #[derive(Default)]
@@ -137,7 +141,7 @@ pub(crate) struct Shared {
     searching: Condvar,
     /// Never lock an entry while holding this.
     pub running: Mutex<BTreeMap<EntryId, Arc<Running>>>,
-    last_id: AtomicI64,
+    pub last_id: AtomicI64,
 }
 
 /// The newest query for one provider. An older one that wasn't started yet is simply replaced.
@@ -242,6 +246,7 @@ impl Engine {
             on_reload: Mutex::default(),
             on_setting: Mutex::default(),
             on_restored: Mutex::default(),
+            on_forgotten: Mutex::default(),
             at_end: Mutex::default(),
             status: Mutex::default(),
             values: Mutex::default(),
@@ -443,6 +448,7 @@ impl Engine {
     /// Empty the log. What is still running stays in it.
     pub fn clear(&self) {
         self.shared.store.clear();
+        self.forgotten(crate::saved::ID, crate::saved::log::KEPT_ENTRIES);
         self.shared.send(Event::Cleared);
         let running: Vec<_> = self.shared.running.lock().unwrap().values().cloned().collect();
         running.iter().for_each(|r| r.again());
@@ -454,9 +460,15 @@ impl Engine {
     /// Take a line out of the history, or all of them.
     pub fn forget(&self, line: Option<&str>) {
         self.shared.store.forget(line);
+        self.forgotten(crate::saved::ID, crate::saved::log::KEPT_LINES);
     }
 
     // ---------- everything else ----------
+
+    /// Other entries may come back into the log while this launcher runs, with numbers that it can't know. No new one gets one of those.
+    pub fn skip_numbers(&self) {
+        self.shared.last_id.fetch_add(1 << 32, Ordering::Relaxed);
+    }
 
     /// For a window that puts events into a queue of its own: it keeps the number of those that wait there in this counter. While there are
     /// many, here or in the channel, the output of commands is held back and put together, or it would fill the memory when the window hangs.
@@ -592,27 +604,48 @@ impl Engine {
     }
 
     /// Everybody's part of a backup. `folder` makes an empty folder for a provider, by its id.
-    pub fn save(&self, folder: impl Fn(&str) -> Result<std::path::PathBuf, String>) -> Vec<(String, Result<Option<String>, String>)> {
+    pub fn save(&self, folder: impl Fn(&str) -> Result<PathBuf, String>) -> Vec<(String, Result<Option<String>, String>)> {
         let one = |p: &Arc<dyn Provider>| (p.id().to_string(), folder(p.id()).and_then(|f| guard(|| p.save(&f))));
         self.providers.iter().map(one).collect()
     }
+    pub fn has(&self, provider: &str) -> bool {
+        self.providers.iter().any(|p| p.id() == provider)
+    }
     /// What one provider would find in its part of a backup. Changes nothing.
-    pub fn look(&self, provider: &str, folder: &std::path::Path) -> Result<Vec<crate::Found>, String> {
+    pub fn look(&self, provider: &str, folder: &Path) -> Result<Vec<crate::Found>, String> {
         let provider = self.providers.iter().find(|p| p.id() == provider).ok_or("nobody here knows this part")?;
         guard(|| provider.look(folder))
     }
-    /// The way back, for those that `folder` has something of, with the ids of the pieces that the user wants.
-    pub fn restore(
+    /// The way back, for those that `part` has something of: the folder, the ids of the pieces that the user wants, and where to write down how it was.
+    pub fn restore(&self, part: impl Fn(&str) -> Option<(PathBuf, Vec<String>, Keep)>) -> Vec<(String, Result<Option<String>, String>)> {
+        let one = |p: &Arc<dyn Provider>| part(p.id()).map(|(from, ids, keep)| (p.id().into(), guard(|| p.restore(&from, &ids, &keep))));
+        self.restored(self.providers.iter().filter_map(one).collect(), |_| true)
+    }
+    /// The way back from that, for those that `part` has something of, the last one first: what it has kept, and where to write down how it is now.
+    pub fn undo(&self, part: impl Fn(&str) -> Option<(PathBuf, Keep)>) -> Vec<(String, Result<Option<String>, String>)> {
+        let one = |p: &Arc<dyn Provider>| part(p.id()).map(|(from, keep)| (p.id().into(), guard(|| p.undo(&from, &keep))));
+        self.restored(self.providers.iter().rev().filter_map(one).collect(), Option::is_some)
+    }
+    fn restored(
         &self,
-        folder: impl Fn(&str) -> Option<(std::path::PathBuf, Vec<String>)>,
+        done: Vec<(String, Result<Option<String>, String>)>,
+        different: impl Fn(&Option<String>) -> bool,
     ) -> Vec<(String, Result<Option<String>, String>)> {
-        let one = |p: &Arc<dyn Provider>| Some((p.id().to_string(), folder(p.id()).map(|(f, ids)| guard(|| p.restore_only(&f, &ids)))?));
-        let done: Vec<(String, Result<Option<String>, String>)> = self.providers.iter().filter_map(one).collect();
         let hears = self.on_restored.lock().unwrap().clone();
-        if let Some(action) = hears.filter(|_| done.iter().any(|(_, result)| result.is_ok())) {
+        if let Some(action) = hears.filter(|_| done.iter().any(|(_, result)| result.as_ref().is_ok_and(&different))) {
             action();
         }
         done
+    }
+    /// The user has deleted something for good. What `Provider::restore` has kept of it goes too: `what` in the folder of this provider.
+    pub fn forgotten(&self, provider: &str, what: &str) {
+        let hears = self.on_forgotten.lock().unwrap().clone();
+        if let Some(action) = hears {
+            action(provider, what);
+        }
+    }
+    pub fn on_forgotten(&self, action: impl Fn(&str, &str) + Send + Sync + 'static) {
+        *self.on_forgotten.lock().unwrap() = Some(Arc::new(action));
     }
 
     pub fn page(&self, provider: &str, page: Page) {

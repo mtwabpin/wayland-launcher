@@ -150,7 +150,8 @@ fn the_same_in_both_languages() {
         };
         let manifest = commands(&names.iter().map(String::as_str).collect::<Vec<_>>()) + TOML;
         l.install(lang, &manifest, &[(if lang == "lua" { "main.lua" } else { "main.js" }, &(code + none))]);
-        assert!(l.text(&format!("plugin info {lang}")).contains("“api” for api.example.org (From example.org/account)"));
+        let info = l.text(&format!("plugin info {lang}"));
+        assert!(info.contains("“api” for api.example.org. Each goes") && info.contains("The plugin says: From example.org/account"));
         l.text(&format!("plugin allow {lang}"));
         assert_eq!(l.text(&format!("{lang}-none")), "nil");
         give(&l, lang, &[("api", json!(KEY))]);

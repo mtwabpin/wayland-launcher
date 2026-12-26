@@ -524,6 +524,10 @@ impl Host {
         old.iter().for_each(|p| self.retire(p));
         self.db.forget(id).inspect_err(|_| self.read_all())?; // Then all of it is still there.
         drop(changing);
+        // “backup undo” would bring it back.
+        if let Some(e) = self.engine().upgrade() {
+            e.forgotten("plugins", id);
+        }
         // Last, and without a lock: the user may have to open the keyring. Nobody can use its keys any more, or save another one.
         Ok(keys::forget(self, id))
     }

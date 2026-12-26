@@ -342,3 +342,21 @@ fn nothing_wakes_up_while_plugins_wait() {
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(slept(), before);
 }
+
+/// Nobody expects a page in the browser or something else in the clipboard when nobody has pressed anything.
+#[test]
+fn a_timer_opens_and_copies_nothing() {
+    let l = Launcher::new(folder(), Http::default());
+    let toml = "[[timer]]\nname = 'fetch'\nevery = '30m'\n[[command]]\nname = 'go'\n[permissions.open]\nwhy = 'x'\n[permissions.copy]\nwhy = 'x'\n";
+    let lua = "local function both()
+            local a, why = pcall(open, 'https://example.org/')
+            return tostring(a) .. tostring(pcall(copy, 'x')) .. ' ' .. tostring(why)
+        end
+        timer('fetch', function() log(both()) end)
+        command('go', both)";
+    l.install("clock", toml, &[("main.lua", lua)]);
+    l.text("plugin allow clock");
+    let text = by_itself(&l).1.text();
+    assert!(text.starts_with("falsefalse") && text.contains("only in what the user has started"), "{text}");
+    assert!(l.text("go").starts_with("truetrue"));
+}

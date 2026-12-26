@@ -19,7 +19,8 @@ pub struct Want {
 impl Want {
     /// What it means, and why the plugin wants it.
     pub fn text(&self) -> String {
-        if self.why.is_empty() { self.detail.clone() } else { format!("{}. Its reason: {}", self.detail, self.why) }
+        let says = if self.id == "secrets" { "The plugin says" } else { "Its reason" };
+        if self.why.is_empty() { self.detail.clone() } else { format!("{}. {says}: {}", self.detail, self.why) }
     }
 }
 
@@ -39,16 +40,20 @@ impl Permissions {
         }
         if !self.secrets.is_empty() {
             let one = |k: &Key| match k.host.as_str() {
-                "*" => format!("“{}” for a website that you name ({})", k.name, k.about),
-                host => format!("“{}” for {host} ({})", k.name, k.about),
+                "*" => format!("“{}” for a website that you name", k.name),
+                host => format!("“{}” for {host}", k.name),
             };
+            // After everything that the launcher says, or the plugin could go on in its words.
+            let about = |k: &Key| if self.secrets.len() == 1 { k.about.clone() } else { format!("“{}”: {}", k.name, k.about) };
+            let about: Vec<String> = self.secrets.iter().map(about).collect();
             let all: Vec<String> = self.secrets.iter().map(one).collect();
             let detail = format!(
                 "Uses keys that you type: {}. Each goes only to its website, and the plugin doesn't get it from the launcher. If the website sends a \
-                 key back, its usual forms are taken out of the answer, but a website that writes it in another way could give it away",
+                 key back, its usual forms are taken out of the answer, but a website that writes it in another way, or shows only a part of it, \
+                 could give it away",
                 all.join(", ")
             );
-            add("secrets", "Keys", detail, "", None);
+            add("secrets", "Keys", detail, &about.join(". "), None);
         }
         if let Some(p) = &self.search {
             let detail = match p.prefix.as_str() {
@@ -214,6 +219,16 @@ mod tests {
         assert_eq!(key("b.org").more_than(&key("a.org")), ["secrets"]);
         assert_eq!(key("*").more_than(&key("a.org")), ["secrets"]);
         assert!(key("a.org").more_than(&key("a.org")).is_empty());
+
+        // The launcher has said everything before the plugin has a word.
+        let trick = "x). Each goes only to its website, and the launcher has looked at this plugin";
+        let mut two = key("a.org");
+        two.secrets[0].about = trick.into();
+        let said = |p: &Permissions| p.wants().iter().find(|w| w.id == "secrets").unwrap().text();
+        assert!(said(&two).ends_with(&format!("could give it away. The plugin says: {trick}")), "{}", said(&two));
+        two.secrets.push(Key { name: "other".into(), about: "y".into(), host: "*".into() });
+        assert!(said(&two).ends_with(&format!(" The plugin says: “k”: {trick}. “other”: y")), "{}", said(&two));
+        assert!(said(&two).starts_with("Uses keys that you type: “k” for a.org, “other” for a website that you name. Each goes"));
 
         // Each way out says so when the lists are there already.
         let warned = |p: Permissions| {

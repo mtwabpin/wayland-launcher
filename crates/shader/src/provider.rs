@@ -12,6 +12,7 @@ use crate::{
 };
 use launcher_core::config::Config;
 use launcher_core::ipc::Wallpaper;
+use launcher_core::saved::undo::Keep;
 use launcher_core::{
     Action, Activation, Block, Call, CommandInfo, Engine, Icon, Item, Kind, Line, Output, PageEvent, Provider, Query, Tone, paths,
 };
@@ -207,11 +208,11 @@ impl Provider for Shaders {
     fn look(&self, folder: &Path) -> Result<Vec<launcher_core::Found>, String> {
         self.shared.look_in(folder)
     }
-    fn restore(&self, folder: &Path) -> Result<Option<String>, String> {
-        self.shared.restore_from(folder, None)
+    fn restore(&self, folder: &Path, wanted: &[String], keep: &Keep) -> Result<Option<String>, String> {
+        self.shared.restore_from(folder, wanted, keep)
     }
-    fn restore_only(&self, folder: &Path, wanted: &[String]) -> Result<Option<String>, String> {
-        self.shared.restore_from(folder, Some(wanted))
+    fn undo(&self, from: &Path, keep: &Keep) -> Result<Option<String>, String> {
+        self.shared.undo_from(from, keep)
     }
 }
 

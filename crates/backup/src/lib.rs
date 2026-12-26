@@ -2,7 +2,7 @@
 //! brings it back.
 //!
 //! What belongs into it is only known by the parts themselves (`Provider::save` and `restore`). Here is the file (`archive.rs`), the making
-//! (`make.rs`), what is remembered about it (`record.rs`), and the way back (`restore.rs`).
+//! (`make.rs`), what is remembered about it (`record.rs`), how one comes back (`restore.rs`), and how that is taken back (`undo.rs`).
 #![deny(clippy::print_stderr)] // Use `launcher_core::complain`.
 mod archive;
 mod make;
@@ -11,13 +11,14 @@ mod record;
 mod restore;
 #[cfg(test)]
 mod testing;
+mod undo;
 
 use launcher_core::config::{self, Config, Every};
 use launcher_core::{
     Activation, Alarm, Block, By, Call, CommandInfo, Engine, Line, Output, PageEvent, Provider, Source, Tone, complain, lock, paths,
     sentence,
 };
-use make::{Goal, LEFT_OUT, Outcome, TYPED, WRITTEN, now, size};
+use make::{LEFT_OUT, Outcome, TYPED, WRITTEN, Work, now, size};
 use page::{FILE, FILES, PIECES, SETTINGS, Say, full, word};
 use record::{Record, Turn};
 use restore::Opened;
@@ -26,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::DirBuilder;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -38,6 +40,11 @@ const AFTER_START: i64 = 2 * MINUTE;
 const AGAIN: i64 = 60 * MINUTE;
 /// When another launcher is at it.
 const OTHERS: i64 = 10 * MINUTE;
+/// The user waits so long for another launcher.
+const PATIENCE: Duration = Duration::from_secs(20);
+/// A start of the launcher waits only so long. The other one needs less than a second, if it doesn't restore something large.
+const AT_START: Duration = Duration::from_secs(3);
+const NOTHING: &str = "nothing was restored here in the last 7 days, so there is nothing to undo";
 
 #[derive(Clone)]
 pub struct Backup(Arc<Inner>);
@@ -53,6 +60,10 @@ struct Inner {
     /// What counts when the record can't be written, because the disk is full for example.
     memory: Mutex<Memory>,
     pages: Mutex<Pages>,
+    /// The log says already that something can't be taken back.
+    told: AtomicBool,
+    /// Which start of a launcher this is.
+    start: u64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -68,7 +79,21 @@ struct Pages {
     main: Option<u64>,
     /// `backup now` had no folder to go to: make it as soon as there is one.
     then_now: bool,
-    question: Option<(u64, Opened)>,
+    question: Option<(u64, Question)>,
+}
+
+enum Question {
+    Restore(Opened),
+    /// What the page has shown: meanwhile another launcher may have changed that.
+    Undo(undo::Last),
+}
+
+/// Nobody else makes or restores a backup, and what a launcher that was killed has left was looked after.
+struct Alone {
+    record: Record,
+    /// What was done about that, for the user. An error: something is still there by half.
+    settled: Result<Option<String>, String>,
+    _turn: Turn,
 }
 
 impl Default for Backup {
@@ -87,8 +112,43 @@ impl Backup {
             alarm: OnceLock::new(),
             memory: Mutex::default(),
             pages: Mutex::default(),
+            told: AtomicBool::new(false),
+            start: launcher_core::saved::undo::number(),
         }))
     }
+
+    /// At the very start, before any part reads its files: a launcher that was killed may have left something by half. If there is nothing, this is one
+    /// look at the disk. If another launcher is already about to put it right, this waits for it, or the parts would read what is no longer true soon.
+    pub fn begin(&self) -> Begin {
+        let is_cut_off = || undo::is_cut_off(&self.0.place);
+        if !is_cut_off() {
+            return Begin::Whole;
+        }
+        match Turn::take(&self.0.place, AT_START, &|| false) {
+            Ok(turn) if is_cut_off() => Begin::Ours(turn),
+            Ok(_) => Begin::Whole,
+            Err(_) => Begin::Others,
+        }
+    }
+    /// Once all parts have started, and before the user can change anything: what they do from now on must not be taken back with it.
+    pub fn settle(&self, begin: Begin) {
+        let Ok(engine) = self.0.engine() else { return };
+        match begin {
+            Begin::Whole => {}
+            Begin::Ours(turn) => drop(self.0.with(&engine, turn)), // The log says what came of it.
+            Begin::Others => engine.skip_numbers(),
+        }
+    }
+}
+
+/// What a launcher finds at its start. While it has its turn, others that start wait.
+pub enum Begin {
+    /// Everything is as it should be.
+    Whole,
+    /// Something was done by half, and this launcher puts it right.
+    Ours(Turn),
+    /// Another one does that, and it takes long.
+    Others,
 }
 
 /// When the next one by the schedule is due.
@@ -113,16 +173,56 @@ impl Inner {
         lock(&self.config).clone().unwrap_or(Config::default().backup)
     }
 
+    /// Every use of this part begins here.
+    fn alone(&self, engine: &Engine, patience: Duration, stop: &dyn Fn() -> bool) -> Result<Alone, String> {
+        Ok(self.with(engine, Turn::take(&self.place, patience, stop)?))
+    }
+    fn with(&self, engine: &Engine, turn: Turn) -> Alone {
+        if let Err(e) = Work::tidy(&self.place) {
+            complain(format!("what an older backup has left can't be deleted: {e}"));
+        }
+        // Read only now: a launcher in another session may just have made one.
+        let mut record = Record::read(&self.place);
+        if !record.parts.is_empty() {
+            make::tidy_parts(&mut record);
+            record.write(&self.place).unwrap_or_else(|e| complain(e));
+        }
+        let settled = undo::settle(engine, &self.place, self.start).map_err(|e| sentence(&e));
+        match &settled {
+            Ok(Some(text)) => drop(engine.notice(ID, vec![Line::toned(&sentence(text), Tone::Warn)])),
+            Err(e) if !self.told.swap(true, Relaxed) => {
+                let more = Line::toned("It is tried again by itself, and with every use of “backup”.", Tone::Dim);
+                engine.notice(ID, vec![Line::toned(e, Tone::Error), more]);
+            }
+            _ => {}
+        }
+        Alone { record, settled, _turn: turn }
+    }
+
+    /// Before the user looks at something: it has to be true. Reads nothing if there is nothing to do.
+    fn settle(&self, engine: &Engine, stop: &dyn Fn() -> bool) -> Result<Option<String>, String> {
+        if record::needs_care(&self.place) { self.alone(engine, PATIENCE, stop)?.settled } else { Ok(None) }
+    }
+
     // ---------- by itself ----------
 
-    /// On the thread of the alarm. Nothing here is read or done without a schedule.
+    /// On the thread of the alarm. Nothing here is read or done without a schedule, and without something that has to go one day.
     fn ring(&self) {
         let config = self.config();
         let Ok(engine) = self.engine() else { return };
-        if config.every == Every::Off || config.folder.is_empty() {
+        let on = config.every != Every::Off && !config.folder.is_empty();
+        if !on && !record::needs_care(&self.place) {
             return;
         }
-        let next = self.scheduled(&engine, &config);
+        let next = match self.alone(&engine, Duration::ZERO, &|| engine.ending()) {
+            Ok(mut alone) => {
+                let schedule = if on { self.scheduled(&engine, &config, &mut alone.record) } else { None };
+                let copy = undo::last(&self.place).map(|last| last.at.saturating_add(undo::STAYS));
+                let again = alone.settled.is_err().then(|| now() + AGAIN);
+                [schedule, copy, again].into_iter().flatten().min()
+            }
+            Err(_) => Some(now() + OTHERS),
+        };
         // The settings may have changed meanwhile, and then the alarm is set already.
         if self.config() == config {
             self.wake(next);
@@ -135,16 +235,14 @@ impl Inner {
         }
     }
 
-    fn scheduled(&self, engine: &Engine, config: &config::Backup) -> Option<i64> {
-        let Ok(_turn) = Turn::take(&self.place, Duration::ZERO, &|| engine.ending()) else { return Some(now() + OTHERS) };
-        // Read only now: a launcher in another session may just have made one.
-        let (mut record, memory) = (Record::read(&self.place), *lock(&self.memory));
-        let next = due(config.every, &record, memory, now())?;
+    fn scheduled(&self, engine: &Engine, config: &config::Backup, record: &mut Record) -> Option<i64> {
+        let memory = *lock(&self.memory);
+        let next = due(config.every, record, memory, now())?;
         if next > now() {
             return Some(next);
         }
         let at = now();
-        let problem = match self.make(engine, &mut record, config, config.log, &|| engine.ending()) {
+        let problem = match self.make(engine, record, config, config.log, &|| engine.ending()) {
             Ok(outcome) => {
                 record.last = at;
                 outcome
@@ -174,7 +272,7 @@ impl Inner {
         if let Err(e) = record.write(&self.place) {
             complain(e);
         }
-        due(config.every, &record, *lock(&self.memory), now())
+        due(config.every, record, *lock(&self.memory), now())
     }
 
     /// Only while holding `Turn`. The record is changed, but not written.
@@ -187,7 +285,14 @@ impl Inner {
         stop: &dyn Fn() -> bool,
     ) -> Result<Outcome, String> {
         let folder = full(&config.folder)?;
-        let outcome = make::make(engine, &self.place, &Goal::New(&folder), log, stop)?;
+        // Written down before it is there, or nobody would know later that the half of a file is ours. A full disk here is no reason against a backup.
+        let mut begin = |part: &Path| {
+            record.parts.push(part.into());
+            record.write(&self.place).unwrap_or_else(|e| complain(e));
+        };
+        let outcome = make::make(engine, &self.place, &folder, log, stop, &mut begin);
+        make::tidy_parts(record);
+        let outcome = outcome?;
         // The user has deleted an older one, and its name was free.
         record.made.retain(|m| m.path() != outcome.made.path());
         record.made.push(outcome.made.clone());
@@ -200,15 +305,16 @@ impl Inner {
     /// The lines that say what was done.
     fn now(&self, engine: &Engine, log: bool, stop: &dyn Fn() -> bool) -> Result<Vec<(String, Tone)>, String> {
         let config = self.config();
-        let _turn = Turn::take(&self.place, Duration::from_secs(20), stop)?;
-        let mut record = Record::read(&self.place);
-        let outcome = self.make(engine, &mut record, &config, log, stop).map_err(|e| format!("there is no new backup: {e}"))?;
+        let mut alone = self.alone(engine, PATIENCE, stop)?;
+        let record = &mut alone.record;
+        let outcome = self.make(engine, record, &config, log, stop).map_err(|e| format!("there is no new backup: {e}"))?;
         // It counts for the schedule when it has the same in it.
         if outcome.whole() && log == config.log {
             (record.last, record.problem, record.told) = (outcome.made.at, String::new(), false);
             *lock(&self.memory) = Memory { last: record.last, ..Memory::default() };
         }
-        let mut lines = vec![(format!("Saved {}, {}", paths::short(&outcome.made.path()), size(outcome.made.size)), Tone::Normal)];
+        let mut lines: Vec<(String, Tone)> = alone.settled.err().map(|e| (e, Tone::Error)).into_iter().collect();
+        lines.push((format!("Saved {}, {}", paths::short(&outcome.made.path()), size(outcome.made.size)), Tone::Normal));
         lines.extend(
             outcome.missing.iter().map(|(id, why)| (format!("Without “{}”, which couldn't be saved: {why}", make::label(id)), Tone::Warn)),
         );
@@ -231,7 +337,10 @@ impl Inner {
         let args: Vec<&str> = call.args.iter().map(String::as_str).collect();
         let press = call.activation.press;
         match args.as_slice() {
-            [] | ["restore"] => self.show(&engine, press, Say::default()),
+            [] | ["restore"] => {
+                let half = self.settle(&engine, &|| out.stopped()).err();
+                self.show(&engine, press, Say(half.map(|e| (e, Tone::Error)).into_iter().collect()))
+            }
             ["now", more @ ..] => {
                 let log = match more {
                     [] => self.config().log,
@@ -265,15 +374,24 @@ impl Inner {
                 let path = call.rest.trim().strip_prefix("restore").unwrap_or_default().trim();
                 self.look(&engine, &full(path)?, press, &|| out.stopped())
             }
-            ["undo"] => self.undo(&engine, press),
+            ["undo"] => {
+                if let Some(done) = self.undo(&engine, press, &|| out.stopped())? {
+                    out.text(&sentence(&done));
+                }
+                Ok(())
+            }
             _ => Err("“backup” knows: now, now without log, daily, weekly, off, restore <file>, undo".into()),
         }
     }
 
-    fn undo(&self, engine: &Engine, press: u64) -> Result<(), String> {
-        let record = Record::read(&self.place);
-        let made = restore::before(&record).ok_or("nothing was restored here, so there is nothing to undo")?;
-        self.look(engine, &made.path(), press, &|| false)
+    /// The question whether to undo. A text instead, if there was something to take back right now: then an older one isn't what the user means.
+    fn undo(&self, engine: &Engine, press: u64, stop: &dyn Fn() -> bool) -> Result<Option<String>, String> {
+        if let Some(done) = self.settle(engine, stop)? {
+            return Ok(Some(done));
+        }
+        let last = undo::last(&self.place).ok_or(NOTHING)?;
+        self.ask(engine, |id| (page::undo(id, press, &last), Question::Undo(last)));
+        Ok(None)
     }
 
     fn ask_for_a_folder(&self, engine: &Engine, press: u64, then_now: bool) -> Result<(), String> {
@@ -298,8 +416,23 @@ impl Inner {
         };
         let config = self.config();
         let folder = full(&config.folder).ok();
-        engine.page(ID, page::main(id, press, &config, &Record::read(&self.place), folder.as_deref(), &say));
+        let undo = undo::last(&self.place).is_some();
+        engine.page(ID, page::main(id, press, &config, &Record::read(&self.place), folder.as_deref(), undo, &say));
         Ok(())
+    }
+
+    /// There is only one question at a time.
+    fn ask(&self, engine: &Engine, page: impl FnOnce(u64) -> (page::Page, Question)) {
+        let mut pages = lock(&self.pages);
+        pages.last += 1;
+        let id = pages.last;
+        let (page, question) = page(id);
+        let old = pages.question.replace((id, question));
+        drop(pages);
+        if let Some((id, _)) = old {
+            engine.close_page(ID, id);
+        }
+        engine.page(ID, page);
     }
 
     /// Unpack a file and ask what of it should come back.
@@ -308,14 +441,10 @@ impl Inner {
         if let Some((id, _)) = lock(&self.pages).question.take() {
             engine.close_page(ID, id);
         }
+        self.settle(engine, stop)?; // Or the page would compare with what is here by half.
         let opened = restore::open(engine, &self.place, path, stop)?;
-        let mut pages = lock(&self.pages);
-        pages.last += 1;
-        let id = pages.last;
-        let page = page::question(id, press, &opened);
-        pages.question = Some((id, opened));
-        drop(pages);
-        engine.page(ID, page);
+        let last = undo::last(&self.place);
+        self.ask(engine, |id| (page::question(id, press, &opened, last.as_ref()), Question::Restore(opened)));
         Ok(())
     }
 
@@ -335,7 +464,7 @@ impl Inner {
                 drop(pages);
                 drop(old); // Its files are deleted without holding up anybody.
             }
-            PageEvent::Submit { card, values } if question && card == PIECES => self.restore(&engine, page, &values),
+            PageEvent::Submit { card, values } if question && card == PIECES => self.agreed(&engine, page, &values),
             PageEvent::Button(b) if question && b == "later" => engine.close_page(ID, page),
             event if main => {
                 if let Err(e) = self.main_event(&engine, page, event, press) {
@@ -368,7 +497,10 @@ impl Inner {
                 self.look(engine, &full(path)?, press, &|| engine.ending())
             }
             PageEvent::Row { card, row, .. } if card == FILES => self.look(engine, Path::new(&row), press, &|| engine.ending()),
-            PageEvent::Button(b) if b == "undo" => self.undo(engine, press),
+            PageEvent::Button(b) if b == "undo" => match self.undo(engine, press, &|| engine.ending())? {
+                Some(done) => self.show(engine, 0, Say(vec![(sentence(&done), Tone::Good)])),
+                None => Ok(()),
+            },
             PageEvent::Button(b) if b == "now" => {
                 if self.config().folder.is_empty() {
                     lock(&self.pages).then_now = true;
@@ -402,24 +534,53 @@ impl Inner {
         all.into_iter().filter(|s| s.2).try_for_each(|(key, value, _)| engine.set_setting(key, value, By::Page))
     }
 
-    fn restore(&self, engine: &Engine, page: u64, values: &BTreeMap<String, Value>) {
+    /// The user has agreed to what the page asks.
+    fn agreed(&self, engine: &Engine, page: u64, values: &BTreeMap<String, Value>) {
         // Taken out, so that a second press finds nothing.
-        let Some((_, opened)) = lock(&self.pages).question.take() else { return };
+        let Some((_, question)) = lock(&self.pages).question.take() else { return };
         let wanted: BTreeSet<String> = values.iter().filter(|(_, on)| **on == Value::Bool(true)).map(|(id, _)| id.clone()).collect();
         engine.card(ID, page, page::busy("One moment…"));
-        let result = restore::restore(engine, &self.place, &opened, &wanted);
+        let result = self.alone(engine, PATIENCE, &|| engine.ending()).and_then(|alone| {
+            alone.settled.clone()?;
+            match &question {
+                Question::Restore(opened) => restore::restore(engine, &self.place, opened, &wanted),
+                Question::Undo(seen) => undo::undo(engine, &self.place, seen),
+            }
+        });
         engine.close_page(ID, page);
+        if result.as_ref().is_err_and(|e| e == undo::OTHER)
+            && let Some(last) = undo::last(&self.place)
+        {
+            self.ask(engine, |id| (page::undo(id, 0, &last), Question::Undo(last)));
+        }
         // Written only now, because the log may be another one since.
-        let line = if opened.undo { "backup undo".into() } else { format!("backup restore {}", paths::short(&opened.path)) };
-        drop(opened); // With its files.
+        const UNTIL: &str = "“backup undo” brings back how it was before, for 7 days or until you restore something again.";
+        let (line, back) = match &question {
+            Question::Restore(opened) => (format!("backup restore {}", paths::short(&opened.path)), UNTIL),
+            Question::Undo(_) => {
+                (undo::UNDO.into(), "“backup undo” once more takes that back, for 7 days or until you restore something again.")
+            }
+        };
+        let restored = matches!(question, Question::Restore(_));
+        drop(question); // With its files.
         let out = engine.entry(&line, Source::User);
-        let result = result.map(|done| {
+        let result = result.and_then(|done| {
+            if done.good.is_empty() && !done.bad.is_empty() && !done.undo {
+                return Err(done.bad.join(". "));
+            }
             let line = |tone| move |text: &String| Line::toned(&sentence(text), tone);
             let mut lines: Vec<Line> = done.good.iter().map(line(Tone::Normal)).chain(done.bad.iter().map(line(Tone::Error))).collect();
-            lines.push(Line::toned("“backup undo” brings back how it was before.", Tone::Dim));
+            // An undo that isn't finished says so itself.
+            if !done.undo {
+                lines.push(Line::toned("Nothing was different.", Tone::Dim));
+            } else if restored || done.again.is_empty() {
+                lines.push(Line::toned(back, Tone::Dim));
+            }
             out.block(Block::Text(lines));
+            Ok(())
         });
         engine.finish(&out, result.map_err(|e| sentence(&e)));
+        self.wake(Some(now())); // It looks up when the copy has to go.
     }
 }
 
@@ -439,18 +600,24 @@ impl Provider for Backup {
         if let Some(engine) = engine.upgrade() {
             // What was unpacked for a page that is still open.
             let me = Arc::downgrade(&self.0);
-            engine.at_end(move || drop(me.upgrade().map(|me| lock(&me.pages).question.take())));
+            engine.at_end(move || {
+                if let Some((_, Question::Restore(opened))) = me.upgrade().and_then(|me| lock(&me.pages).question.take()) {
+                    opened.leave();
+                }
+            });
+            let place = self.0.place.clone();
+            engine.on_forgotten(move |part, what| undo::forget(&place, part, what));
         }
     }
 
-    /// Reads nothing: if there is a schedule, the thread of the alarm looks up when the last one was made.
+    /// Reads nothing, and looks only whether a file is there: the thread of the alarm looks up when the last one was made.
     fn configure(&self, config: &Arc<Config>) {
         let new = config.backup.clone();
         let old = lock(&self.0.config).replace(new.clone());
         if old.as_ref() == Some(&new) {
             return;
         }
-        let on = new.every != Every::Off && !new.folder.is_empty();
+        let on = new.every != Every::Off && !new.folder.is_empty() || record::needs_care(&self.0.place);
         self.0.wake(on.then(|| if old.is_none() { now() + self.0.after_start } else { now() }));
     }
 

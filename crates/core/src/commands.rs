@@ -6,6 +6,7 @@ mod page;
 
 use crate::engine::only_the_user;
 use crate::provider::{Call, CommandInfo, Found, Output, Provider, Query};
+use crate::saved::undo::Keep;
 use crate::settings::{self, Loaded, Settings, keys};
 use crate::{Action, Activation, Block, Choice, Engine, Entry, Icon, Item, Kind, Line, NAME, PageEvent, Source, Tone};
 use crate::{config::Config, parse, paths, saved, watch};
@@ -190,15 +191,13 @@ impl Provider for Commands {
         saved::own::save(&self.0.settings, &*self.0.engine()?, folder)
     }
     fn look(&self, folder: &Path) -> Result<Vec<Found>, String> {
-        saved::own::look(&self.0.settings, folder)
+        saved::own::look(&self.0.settings, &*self.0.engine()?, folder)
     }
-    /// Without what the user has to choose.
-    fn restore(&self, folder: &Path) -> Result<Option<String>, String> {
-        let free = self.look(folder)?.into_iter().filter(|f| f.warn.is_empty()).map(|f| f.id).collect::<Vec<_>>();
-        self.restore_only(folder, &free)
+    fn restore(&self, folder: &Path, wanted: &[String], keep: &Keep) -> Result<Option<String>, String> {
+        saved::own::restore(&self.0.settings, &*self.0.engine()?, folder, wanted, keep)
     }
-    fn restore_only(&self, folder: &Path, wanted: &[String]) -> Result<Option<String>, String> {
-        saved::own::restore(&self.0.settings, &*self.0.engine()?, folder, wanted)
+    fn undo(&self, from: &Path, keep: &Keep) -> Result<Option<String>, String> {
+        saved::own::undo(&self.0.settings, &*self.0.engine()?, from, keep)
     }
 
     fn start(&self, engine: Weak<Engine>) {
@@ -315,7 +314,7 @@ impl Provider for Commands {
 }
 
 fn no_setting(name: &str) -> String {
-    let all = || keys::KEYS.iter().map(|k| k.name);
+    let all = || keys::all().map(|k| k.name);
     // “idle” is enough to find “wallpaper.idle”.
     let last = all().filter(|n| n.rsplit('.').next() == Some(name)).collect::<Vec<_>>();
     match if last.is_empty() { parse::closest(name, all()).into_iter().collect() } else { last }.as_slice() {
@@ -841,11 +840,11 @@ mod tests {
         for tab in 0..p.tabs.len() {
             engine.page_event(&p, PageEvent::Tab(tab));
             let p = newest(&|p| p.tab == tab);
-            seen.extend(keys::KEYS.iter().filter(|k| field(&p, k.name).is_some()).map(|k| k.name));
+            seen.extend(keys::all().filter(|k| field(&p, k.name).is_some()).map(|k| k.name));
             assert!(p.cards.len() > 1, "{tab}");
         }
         seen.insert("commands_off");
-        assert_eq!(seen.len(), keys::KEYS.len());
+        assert_eq!(seen.len(), keys::all().count());
 
         // At once: a slider, whose last value counts.
         run(&engine, "settings look");

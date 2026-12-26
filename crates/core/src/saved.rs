@@ -1,26 +1,60 @@
 //! What all parts of the launcher need to save and restore what they have (`Provider::save`): reading a file that anybody may have made, and
-//! changing several files at once. And what the launcher itself has in a backup: `log.rs` and `own.rs`.
+//! showing what is in it. The way back is in `undo.rs`, and what the launcher itself has in a backup in `log.rs` and `own.rs`.
 pub mod log;
 pub mod own;
+pub mod undo;
 
 use crate::paths;
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 
 /// The provider that the log and the settings belong to, and so the name of their folder.
 pub const ID: &str = "core";
 /// The files there that a backup without the log doesn't have.
 pub const LOG: [&str; 2] = [log::ENTRIES, log::LINES];
-/// Letters of a piece (`Found::text`) that the page shows. Whoever has a longer text says how much is missing.
+/// Letters of a piece (`Found::text`) that the page shows. `listing` puts the rest into `Found::more`.
 pub const SHOWN: usize = 6000;
+/// What of the rest the page can hold: lines, and letters in all of them.
+const MORE: (usize, usize) = (20_000, 4 << 20);
 /// What `Provider::look` says as an error when there is nothing to bring back.
 pub const SAME: &str = "it is the same here already";
 
 /// "1 theme", "2 themes"
 pub fn amount(n: usize, one: &str, more: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { more })
+}
+
+/// Lines for the page: as many as fit, or the first `most`, with a word about the others, and those. Nothing is left out without saying so.
+/// `file`: where in the backup the user finds what even there is no room for.
+pub fn listing(lines: Vec<String>, most: usize, between: &str, file: &str) -> (String, Vec<String>) {
+    let mut room = SHOWN - 200;
+    let fits = |line: &&String| {
+        let size = line.chars().count() + between.len();
+        room = room.saturating_sub(size);
+        room > 0
+    };
+    let first = lines.iter().take(most).take_while(fits).count();
+    let (mut text, all) = (lines[..first].join(between), lines.len());
+    if first == all {
+        return (text, vec![]);
+    }
+    if first > 0 {
+        text += between;
+    }
+    text += &format!("and {} more, below", all - first);
+    let (mut more, mut letters) = (vec![], MORE.1);
+    for line in lines.into_iter().skip(first).take(MORE.0) {
+        let Some(left) = letters.checked_sub(line.len()) else { break };
+        letters = left;
+        more.push(line);
+    }
+    let lost = all - first - more.len();
+    if lost > 0 {
+        more.push(format!("There are {lost} more, in {file} in the backup"));
+    }
+    (text, more)
 }
 
 /// Does this name say that it is a secret? "apiKey", "access_token", but not "keyboard" or "author".
@@ -37,7 +71,8 @@ pub fn is_secret(name: &str) -> bool {
     }
     let secrets = [
         "key", "apikey", "authkey", "privatekey", "secretkey", "token", "secret", "password", "passwd", "pass", "passphrase", "pwd", "pin",
-        "auth", "bearer", "cookie", "session", "sessionid", "sig", "signature", "jwt",
+        "auth", "authorization", "bearer", "cookie", "session", "sessionid", "sig", "signature", "jwt", "otp", "totp", "hotp", "seed",
+        "mnemonic", "credential", "cred", "webhook", "pat", "passcode", "passwort",
     ];
     // "accesstoken", all in small letters.
     let inside = |w: &str| ["token", "secret", "password"].iter().any(|end| w.ends_with(end));
@@ -88,102 +123,8 @@ pub fn short(e: &dyn std::fmt::Display) -> String {
 
 /// Write a new file that only the user can read.
 pub fn write(path: &Path, data: &[u8]) -> Result<(), String> {
-    let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);
+    let file = undo::step("write", path).and_then(|()| OpenOptions::new().write(true).create_new(true).mode(0o600).open(path));
     file.and_then(|mut f| f.write_all(data).and_then(|()| f.sync_all())).map_err(|e| format!("{}: {e}", paths::short(path)))
-}
-
-// ---------- several files at once ----------
-
-/// Files and folders that change together: all of them or, after an error, none. Everything new is written first, beside the old.
-#[derive(Default)]
-pub struct Swap(Vec<Change>);
-
-struct Change {
-    to: PathBuf,
-    new: PathBuf,
-    old: PathBuf,
-}
-
-impl Swap {
-    fn add(&mut self, to: PathBuf, room: &Path) -> PathBuf {
-        let name = to.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let beside = |what: &str| room.join(format!(".{name}.{what}-{}-{}", std::process::id(), self.0.len()));
-        let (new, old) = (beside("new"), beside("old"));
-        self.0.push(Change { to, new: new.clone(), old });
-        new
-    }
-    pub fn file(&mut self, to: PathBuf, data: &[u8]) -> Result<(), String> {
-        let room = to.parent().unwrap_or(Path::new("/")).to_path_buf();
-        DirBuilder::new().recursive(true).mode(0o700).create(&room).map_err(|e| format!("{}: {e}", paths::short(&room)))?;
-        write(&self.add(to, &room), data)
-    }
-    /// An empty folder to fill, which becomes `to`. `room`: where it lies until then, on the same disk.
-    pub fn folder(&mut self, to: PathBuf, room: &Path) -> Result<PathBuf, String> {
-        let new = self.add(to, room);
-        DirBuilder::new().recursive(true).mode(0o700).create(&new).map_err(|e| format!("{}: {e}", paths::short(&new)))?;
-        Ok(new)
-    }
-    /// Now it counts. What was there is kept until `Swapped` is dropped.
-    pub fn now(mut self) -> Result<Swapped, String> {
-        let mut done = Swapped(vec![]);
-        for change in std::mem::take(&mut self.0) {
-            let moved = match fs::rename(&change.to, &change.old) {
-                Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-                moved => moved,
-            };
-            let result = moved.and_then(|()| fs::rename(&change.new, &change.to));
-            let failed = result.map_err(|e| format!("{}: {e}", paths::short(&change.to)));
-            // Also one that failed in the middle has something to take back.
-            let broken = failed.is_err();
-            done.0.push(change);
-            if broken {
-                done.back();
-                return Err(failed.unwrap_err());
-            }
-        }
-        Ok(done)
-    }
-}
-impl Drop for Swap {
-    fn drop(&mut self) {
-        self.0.iter().for_each(|c| delete(&c.new));
-    }
-}
-
-pub struct Swapped(Vec<Change>);
-
-impl Swapped {
-    /// Everything as it was.
-    pub fn back(&mut self) {
-        for c in std::mem::take(&mut self.0).into_iter().rev() {
-            // Not there any more: it is in its place.
-            if c.new.symlink_metadata().is_err() {
-                let _ = fs::rename(&c.to, &c.new);
-            }
-            if c.old.symlink_metadata().is_ok()
-                && let Err(e) = fs::rename(&c.old, &c.to)
-            {
-                crate::complain(format!("{} is {} now: {e}", c.to.display(), c.old.display()));
-            }
-            delete(&c.new);
-        }
-    }
-}
-impl Drop for Swapped {
-    fn drop(&mut self) {
-        self.0.iter().for_each(|c| delete(&c.old));
-    }
-}
-
-fn delete(path: &Path) {
-    let gone = match path.symlink_metadata() {
-        Ok(m) if m.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-        Err(_) => Ok(()),
-    };
-    if let Err(e) = gone {
-        crate::complain(format!("{} can't be deleted: {e}", path.display()));
-    }
 }
 
 #[cfg(test)]

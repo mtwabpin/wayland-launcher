@@ -1,6 +1,7 @@
 //! A plugin that comes back from a backup: its data and planned runs are the old ones, and its key isn't there until the user types it again.
 mod common;
 use common::{Launcher, Web, folder};
+use launcher_core::saved::undo::Keep;
 use launcher_core::{Event, Page, PageEvent, Provider};
 use serde_json::json;
 use std::sync::Arc;
@@ -49,7 +50,7 @@ fn a_key_never_comes_back() {
 
     l.text("plan new");
     assert_eq!(l.text("plans"), "old new, new");
-    l.plugins.restore(&backup).unwrap();
+    l.plugins.restore(&backup, &["web".into()], &Keep::default()).unwrap();
     assert!(l.asks("web"));
     l.text("plugin allow web");
     assert_eq!((l.text("go"), l.text("plans")), ("none".into(), "old, old".into()));
@@ -59,7 +60,7 @@ fn a_key_never_comes_back() {
     give(&l);
     assert_eq!((l.text("go"), web.count("/")), ("sent".into(), 2));
     l.text("plan new");
-    l.plugins.restore(&backup).unwrap();
+    l.plugins.restore(&backup, &["web".into()], &Keep::default()).unwrap();
     l.text("plugin forget web yes");
     assert_eq!(l.keyring.names("plugin:web").unwrap().len(), 0);
 }

@@ -374,15 +374,20 @@ fn a_backup_and_back() {
     assert!(!text.contains("xyzzy") && text.contains("every 2 weeks on Friday at 08:00 from "), "{text}");
 
     // Nothing is new to the one that it came from.
-    assert_eq!(t.timers.look(&folder).unwrap(), []);
-    assert_eq!(t.timers.restore(&folder, &|_| true).unwrap(), None);
+    assert_eq!(t.timers.look(&folder).unwrap_err(), launcher_core::saved::SAME);
+    assert_eq!(t.timers.restore(&folder, &|_| true, &Keep::default()).unwrap(), None);
     let new = Test::new(file("to"));
     new.run("remind in 1 h mine").unwrap();
-    let found: Vec<(String, String)> = new.timers.look(&folder).unwrap().into_iter().map(|f| (f.id, f.title)).collect();
-    assert_eq!(found, [("coming".into(), "3 reminders".into()), ("past".into(), "1 past reminder".into())]);
-    assert_eq!(new.timers.restore(&folder, &|id| id == "past").unwrap().unwrap(), "1 past reminder came back");
+    let found = new.timers.look(&folder).unwrap();
+    let titles: Vec<(&str, &str)> = found.iter().map(|f| (f.id.as_str(), f.title.as_str())).collect();
+    assert_eq!(titles, [("coming", "3 reminders"), ("past", "1 past reminder")]);
+    assert!(
+        found[0].text.starts_with("Beside the 1 that are here:\nrent, ") && found[0].text.contains("\nbins, every 2 weeks"),
+        "{found:?}"
+    );
+    assert_eq!(new.timers.restore(&folder, &|id| id == "past", &Keep::default()).unwrap().unwrap(), "1 past reminder came back");
     assert_eq!((new.list("reminders past"), new.list("reminders")), ("Over".into(), "Mine".into()));
-    assert_eq!(new.timers.restore(&folder, &|_| true).unwrap().unwrap(), "3 reminders came back");
+    assert_eq!(new.timers.restore(&folder, &|_| true, &Keep::default()).unwrap().unwrap(), "3 reminders came back");
     assert_eq!(new.list("reminders").split(", ").count(), 4);
     // One step, like everything else.
     new.run("remind undo").unwrap();
@@ -398,7 +403,7 @@ fn a_backup_and_back() {
         one
     };
     write(json!({ "reminders": [one(json!({ "private": true, "rings": 5 }))], "past": [] }).to_string());
-    new.timers.restore(&folder, &|_| true).unwrap();
+    new.timers.restore(&folder, &|_| true, &Keep::default()).unwrap();
     let list = new.timers.list.lock().unwrap();
     let s = &list.pending.last().unwrap().saved;
     assert!(s.line.starts_with("remind ") && s.line.ends_with(" \"x[31m y\""), "{}", s.line);
@@ -416,7 +421,7 @@ fn a_backup_and_back() {
         "[".repeat(100_000),
     ] {
         write(bad.clone());
-        assert!(new.timers.restore(&folder, &|_| true).is_err(), "{:.100}", bad);
+        assert!(new.timers.restore(&folder, &|_| true, &Keep::default()).is_err(), "{:.100}", bad);
     }
     std::fs::remove_file(folder.join("reminders.json")).unwrap();
     std::os::unix::fs::symlink("/dev/zero", folder.join("reminders.json")).unwrap();
@@ -493,4 +498,53 @@ fn for_the_agenda() {
     assert_eq!(t.timers.due(now + 1000 * day, now + 1002 * day).len(), 2);
     assert_eq!(t.timers.due(now - 9 * day, now), []);
     assert!(t.timers.due(i64::MIN, i64::MAX).len() <= MOST_DATES + 1);
+}
+
+/// What came with a backup goes again, but not what the user has changed since. And if that can't be saved, nothing is different.
+#[test]
+fn a_backup_and_back_again() {
+    let (t, folder) = (Test::new(file("undo-from")), file("undo-backup").parent().unwrap().to_path_buf());
+    ["remind in 1 h rent", "remind in 2 h milk", "alarm weekdays 7:00", "remind in 1 h over"].iter().for_each(|l| drop(t.run(l).unwrap()));
+    t.let_ring("over");
+    t.timers.back_up(&folder).unwrap();
+    let target = file("undo-to");
+    let new = Test::new(target.clone());
+    new.run("remind in 1 h mine").unwrap();
+    let all = || (new.list("reminders"), new.list("alarm"), new.list("reminders past"));
+    let (before, at) = (all(), |name: &str| folder.parent().unwrap().join(name));
+    let restore = |name: &str| new.timers.restore(&folder, &|_| true, &Keep::new(at(name)).unwrap());
+    restore("one").unwrap();
+    let after = all();
+    assert_ne!(before, after);
+    assert_eq!(new.timers.take_back(&at("one"), &Keep::new(at("two")).unwrap()).unwrap().unwrap(), "4 reminders that had come are gone");
+    assert_eq!(all(), before);
+    // It is as before already.
+    assert_eq!(new.timers.take_back(&at("one"), &Keep::default()).unwrap(), None);
+    assert_eq!(new.timers.take_back(&at("two"), &Keep::default()).unwrap().unwrap(), "4 reminders came back");
+    assert_eq!(all(), after);
+    new.timers.take_back(&at("one"), &Keep::default()).unwrap();
+
+    // One that the user has changed is theirs.
+    restore("three").unwrap();
+    new.run("remind change milk tomorrow 9:00").unwrap();
+    let said = new.timers.take_back(&at("three"), &Keep::default()).unwrap().unwrap();
+    assert!(
+        said.contains("3 reminders that had come are gone") && said.contains("“milk” stays, because you have changed it since"),
+        "{said}"
+    );
+    assert!(new.list("reminders").to_lowercase().contains("milk"));
+
+    // Neither of the two files can be written: nothing new comes into their folder.
+    let texts = || ["timers.json", "reminders.json"].map(|n| std::fs::read(target.with_file_name(n)).unwrap());
+    let (before, written) = (all(), texts());
+    let rights = |mode| std::fs::set_permissions(target.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    rights(0o500);
+    let failed = restore("four");
+    let look = new.timers.take_back(&at("four"), &Keep::default());
+    rights(0o700);
+    assert!(failed.is_err());
+    assert_eq!(look, Ok(None), "to see that nothing is different takes no room");
+    assert_eq!((all(), texts()), (before, written));
+    restore("five").unwrap();
+    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
 }

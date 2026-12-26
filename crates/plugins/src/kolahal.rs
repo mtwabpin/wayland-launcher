@@ -134,8 +134,8 @@ fn permission(uses: &str) -> Option<&'static str> {
 }
 
 /// The id of a plugin whose name in Kolahal is `name`: the same, unless it can't be a word in the prompt. “2048” would take a calculation
-/// from the calculator, so it is `k-2048`, and “weather” and “focus” are words of the launcher, so they are `k-weather` and `k-focus`. This is the only place that decides
-/// it.
+/// from the calculator, so it is `k-2048`, and “weather” and “focus” are words of the launcher, so they are `k-weather` and `k-focus`. This is
+/// the only place that decides it.
 pub fn id(name: &str) -> Option<String> {
     [name.to_string(), format!("{EXTRA}{name}")].into_iter().find(|n| is_word(n) && !TAKEN.contains(&n.as_str()))
 }

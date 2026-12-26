@@ -49,10 +49,10 @@ pub struct Panel {
     wanted: Arc<Wanted>,
     keys: Option<Keys>,
     finds: async_channel::Receiver<Found>,
-    /// Keys from before the window was there, with the time they belong to.
-    early: Vec<(u32, Keystroke)>,
+    /// What came before the window was there, with the time it belongs to.
+    early: Vec<(u32, Came)>,
     /// Keys that the window before it still heard. They were typed first.
-    earlier: Vec<(u32, Keystroke)>,
+    earlier: Vec<(u32, Came)>,
     /// A window has been opened, and with it the graphics have been loaded.
     loaded: bool,
     opening: bool,
@@ -77,8 +77,8 @@ pub struct Panel {
     drawn: (u64, Vec<(usize, Instant)>),
     /// Since when a text that the launcher itself put into the prompt is there.
     filled: Option<Instant>,
-    /// Enter, or another key that needs the results, was pressed before they were there. It waits, and so does what was typed after it.
-    waiting: Vec<Keystroke>,
+    /// Enter, or another key that needs the results, was pressed before they were there. It waits, and so does what came after it.
+    waiting: Vec<Came>,
     /// Something was activated, and neither has the window hidden nor an answer come. A second Enter must not start it twice.
     pub sent: bool,
     /// Empties the prompt after that, if the window is still there and nothing new is in it.
@@ -109,6 +109,13 @@ pub struct Panel {
     pub slow: Duration,
 }
 
+/// What comes to the prompt, when its order counts: an Enter is for the text that was there when it was pressed.
+enum Came {
+    Key(Keystroke),
+    /// From `launcher show <text>`.
+    Text(String),
+}
+
 struct Open {
     handle: AnyWindowHandle,
     /// Which time this is, see `wanted.rs`.
@@ -120,8 +127,6 @@ struct Open {
     had_focus: bool,
     /// The window has the keyboard, and all keys from before.
     settled: bool,
-    /// The text it was opened with, or got from `show` before it had the keyboard. The rest of the prompt has been typed.
-    given: String,
     /// Where the pointer was last seen.
     pointer: Option<Point<Pixels>>,
     /// It has moved since the last key. One that only lies there marks nothing, whatever comes to lie below it.
@@ -201,18 +206,22 @@ fn with_edge(panel: Size<Pixels>) -> Size<Pixels> {
     panel.map(|side| side + look::px(2. * EDGE))
 }
 
-/// Opens the window, or puts the text into the one that is there. What an opening window shall have in its prompt waits in `wanted`.
+/// Opens the window, or puts the text into the one that is there. What a window that opens shall have in its prompt comes with the first keys.
 pub fn show(panel: &Entity<Panel>, turn: u32, text: Option<String>, cx: &mut App) {
     hide(panel, turn, cx); // It would lie below the new surface of `keys`.
     let (handle, wanted) = (panel.read(cx).window.as_ref().map(|w| w.handle), panel.read(cx).wanted.now() == turn);
+    if handle.is_none()
+        && let Some(text) = text
+    {
+        panel.update(cx, |p, _| p.early.push((turn, Came::Text(text))));
+        return show(panel, turn, None, cx);
+    }
     if let Some(handle) = handle {
         let _ = handle.update(cx, |_, window, cx| {
-            panel.update(cx, |p, cx| match text {
-                Some(text) => {
-                    p.make_room(cx);
-                    p.refill(&text, window, cx)
+            panel.update(cx, |p, cx| {
+                if let Some(text) = text {
+                    p.put(text, window, cx)
                 }
-                None => p.put_before(window, cx),
             })
         });
         return;
@@ -425,11 +434,23 @@ impl Panel {
                 }
             }),
         ];
-        let text = self.wanted.text(turn);
+        #[cfg(debug_assertions)]
+        if !self.slow.is_zero() {
+            crate::trace("still opening");
+            std::thread::sleep(self.slow);
+        }
+        while let Ok(found) = self.finds.try_recv() {
+            self.heard(found, None, cx);
+        }
+        // Usually the text comes first, and then the prompt needs only one search.
+        let mut first = std::mem::take(&mut self.early).into_iter().peekable();
+        let text = match first.next_if(|f| f.0 == turn && self.earlier.is_empty() && matches!(f.1, Came::Text(_))) {
+            Some((_, Came::Text(text))) => Some(text),
+            _ => None,
+        };
         if text.is_some() {
             self.make_room(cx);
         }
-        let text = text.unwrap_or_default();
         self.window = Some(Open {
             handle: window.window_handle(),
             turn,
@@ -439,7 +460,6 @@ impl Panel {
             size,
             had_focus: false,
             settled: false,
-            given: text.clone(),
             pointer: None,
             pointing: false,
             _subscriptions: subscriptions,
@@ -452,10 +472,15 @@ impl Panel {
         if self.dialog.tell_shown() {
             self.engine.opened();
         }
-        self.fill(&text, window, cx);
+        self.fill(text.as_deref().unwrap_or_default(), window, cx);
+        self.filled = text.map(|_| Instant::now());
         self.page_focus(window, cx);
-        for (of, key) in std::mem::take(&mut self.earlier).into_iter().chain(std::mem::take(&mut self.early)) {
-            self.heard(Found::Key(of, key), Some(window), cx);
+        for (of, what) in std::mem::take(&mut self.earlier).into_iter().chain(first) {
+            let found = match what {
+                Came::Key(key) => Found::Key(of, key),
+                Came::Text(text) => Found::Text(of, text),
+            };
+            self.heard(found, Some(window), cx);
         }
         self.take_found(window, cx);
         if let (Some(wayland), Some(open)) = (&self.wayland, &self.window)
@@ -498,20 +523,31 @@ impl Panel {
             keys.settle(open.turn);
             crate::trace(&format!("settled {}", open.turn));
         }
-        self.wanted.settled(open.turn);
-        self.put_before(window, cx);
+        self.filled = self.filled.map(|_| Instant::now()); // Only now can anybody read it.
         self.take_found(window, cx);
     }
 
-    /// Text from `show` that came before the window had the keyboard goes before what has been typed.
-    fn put_before(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = self.window.as_ref().and_then(|w| self.wanted.text(w.turn)) else { return };
-        self.make_room(cx);
-        let Some(open) = &mut self.window else { return };
-        let given = std::mem::replace(&mut open.given, text.clone());
-        let typed = self.text.strip_prefix(&given).unwrap_or_default();
-        let text = text + typed;
+    /// Text from `launcher show <text>` takes the place of what is there. It has to wait for what came before it: an Enter that still needs results is for
+    /// the old text, and keys for a page are on their way to it (`catch`).
+    fn put(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.waiting.is_empty() {
+            return self.waiting.push(Came::Text(text));
+        }
+        if self.awake() {
+            let me = cx.weak_entity();
+            return window.defer(cx, move |window, cx| {
+                let _ = me.update(cx, |p, cx| {
+                    p.make_room(cx);
+                    p.refill(&text, window, cx)
+                });
+            });
+        }
         self.refill(&text, window, cx);
+    }
+
+    /// The launcher has put a text into the prompt, and nobody can have read it yet, nor has typed anything after it.
+    fn unread(&self) -> bool {
+        self.filled.is_some_and(|at| at.elapsed() < READ || self.window.as_ref().is_some_and(|w| !w.settled))
     }
 
     /// Text is coming for the prompt, so a page can't keep the keyboard.
@@ -531,13 +567,12 @@ impl Panel {
         let own = self.window.as_ref().map(|w| w.turn);
         match (found, window) {
             (Found::StillThere, _) => self.keys.iter().for_each(Keys::answer),
-            (Found::Key(turn, key), Some(window)) if own == Some(turn) => {
-                self.put_before(window, cx); // Not later: the key may be Enter.
-                self.caught(&key, window, cx)
-            }
+            (Found::Key(turn, key), Some(window)) if own == Some(turn) => self.caught(&key, window, cx),
+            (Found::Text(turn, text), Some(window)) if own == Some(turn) => self.put(text, window, cx),
             // For a window that is still to come. If it has been there already, nobody wants the key any more.
-            (Found::Key(turn, key), _) if own.is_none_or(|own| own < turn) => self.early.push((turn, key)),
-            (Found::Key(..), _) => {}
+            (Found::Key(turn, key), _) if own.is_none_or(|own| own < turn) => self.early.push((turn, Came::Key(key))),
+            (Found::Text(turn, text), _) if own.is_none_or(|own| own < turn) => self.early.push((turn, Came::Text(text))),
+            (Found::Key(..) | Found::Text(..), _) => {}
             (Found::Outside(turn), Some(window)) if own == Some(turn) => self.hide(window, cx),
             (Found::Outside(turn), _) => self.unwanted(turn),
         }
@@ -625,9 +660,10 @@ impl Panel {
             }
             Event::Filter(filter) => self.search_kept(filter, cx),
             Event::Fill(text) => {
-                if let Some(window) = window {
+                if !self.waiting.is_empty() {
+                    self.waiting.push(Came::Text(text));
+                } else if let Some(window) = window {
                     self.refill(&text, window, cx);
-                    self.filled = Some(Instant::now());
                 }
             }
             Event::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
@@ -690,10 +726,12 @@ impl Panel {
         self.window.as_ref().map(|w| w.size).unwrap_or_default()
     }
 
-    /// Text that isn't the user's own. What was to happen to the one before doesn't happen to it, also if it is the same.
+    /// Text that isn't the user's own. What was to happen to the one before doesn't happen to it, also if it is the same, and Enter doesn't count until
+    /// it can have been read.
     fn refill(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         (self.emptying, self.sent) = (None, false);
         self.fill(text, window, cx);
+        self.filled = Some(Instant::now());
     }
 
     /// Puts text into the prompt, with the caret at its end.

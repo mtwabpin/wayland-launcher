@@ -129,7 +129,7 @@ use Kind::{Choice, Folder, Font, List, Number, Switch, Text, Words};
 
 /// In the order of the page.
 #[rustfmt::skip]
-pub static KEYS: &[Key] = &[
+static KEYS: &[Key] = &[
     key("theme", Look, "Theme", "The colours. “theme” shows all of them", Kind::Theme, Free, |c| &mut c.theme.name),
     key("glass", Look, "Glass", "How much of the background shows through the panel", part(0., 1., 0.01), Free, |c| &mut c.glass),
     key("font.mono", Look, "Font for the prompt and the log", "One where all letters are as wide. “font” shows what there is", Font, Free, |c| &mut c.font.mono),
@@ -143,7 +143,7 @@ pub static KEYS: &[Key] = &[
     key("files.folders", Search, "Where “find” looks", "Empty: your own folders, such as Documents and Downloads",
         List(rule("a list of folders such as [\"~/Documents\", \"/data/photos\"]", folder)), Free, |c| &mut c.files.folders),
     key("commands_off", Search, "Commands that are off", "Their names, with a space between them. An app or an alias can have the name then",
-        List(rule("a list of commands such as [\"maps\", \"wiki\"], without help, config, settings and plugin", command)), Free, |c| &mut c.commands_off),
+        List(rule("a list of commands such as [\"maps\", \"wiki\"], without help, config, settings, plugin, backup and undo", command)), Free, |c| &mut c.commands_off),
 
     key("wallpaper.max_fps", Wallpaper, "Frames a second", "At most, for every shader", whole(1., 1000.).slider(10., 240., 5.), Free, |c| &mut c.wallpaper.max_fps),
     key("wallpaper.battery", Wallpaper, "On battery", "Still: a picture that doesn't move", Choice(&["still", "slow", "full"]), Free, |c| &mut c.wallpaper.battery),
@@ -188,30 +188,39 @@ pub static KEYS: &[Key] = &[
 /// For the backup: what comes back only when the user chooses it there, because it says what runs, or where something is sent or written. The names
 /// are those in `Chosen`, with "aliases" for all of them together.
 pub(crate) fn careful(name: &str) -> bool {
-    ["terminal", "web_search", "aliases", "calendar.sources", "backup.folder", "backup.every"].contains(&name)
-        || name.starts_with("searches.")
+    ["terminal", "web_search", "aliases", "calendar.sources", "commands_off"].contains(&name)
+        || ["searches.", "backup."].iter().any(|start| name.starts_with(start))
 }
 
 /// For the backup: what never comes back, because only the user switches it on, or it costs money. The backup says which ones they were.
-pub(crate) fn never_restored(name: &str) -> bool {
+pub fn never_restored(name: &str) -> bool {
     !careful(name) && find(name).is_none_or(|key| key.care != Care::Free)
 }
 
+/// What these are for isn't there yet. Until then nobody knows them, neither the page nor `config` nor the file, or somebody would switch on what
+/// does nothing. Whoever adds it takes the name out of here. The tests know them already.
+const LATER: &[&str] = if cfg!(test) { &[] } else { &["catalogues", "notifications.", "screen_time.", "codes", "speech.", "assistant."] };
+
+/// All settings that there are.
+pub fn all() -> impl Iterator<Item = &'static Key> {
+    KEYS.iter().filter(|k| !LATER.iter().any(|later| k.name == *later || later.ends_with('.') && k.name.starts_with(later)))
+}
+
 pub fn find(name: &str) -> Option<&'static Key> {
-    KEYS.iter().find(|k| k.name == name)
+    all().find(|k| k.name == name)
 }
 
 /// What can stand at the top of the file.
 pub fn top() -> Vec<&'static str> {
-    let mut all: Vec<&str> = KEYS.iter().map(|k| k.name.split('.').next().unwrap_or(k.name)).chain(["aliases", "searches"]).collect();
+    let mut names: Vec<&str> = all().map(|k| k.name.split('.').next().unwrap_or(k.name)).chain(["aliases", "searches"]).collect();
     let mut seen = std::collections::BTreeSet::new();
-    all.retain(|name| seen.insert(*name));
-    all
+    names.retain(|name| seen.insert(*name));
+    names
 }
 
 /// What can stand in one [table].
 pub fn within(table: &str) -> Vec<&'static str> {
-    KEYS.iter().filter_map(|k| k.name.strip_prefix(table)?.strip_prefix('.')).collect()
+    all().filter_map(|k| k.name.strip_prefix(table)?.strip_prefix('.')).collect()
 }
 
 // ---------- which texts fit ----------

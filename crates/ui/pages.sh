@@ -181,7 +181,8 @@ screen() {
   wtype -k Escape; sleep 0.3; say "Esc closes it" told Closed
   start screen-busy; page "busy screen"; sleep 0.5; shot screen-busy
   local used; used=$(cpu 4); say "thirty new screens a second need $((used / 40)) % of a processor" test "$used" -lt 1200
-  shot screen-later; say "and it moves" not cmp -s "$shots/screen-busy.png" "$shots/screen-later.png"
+  # The same characters come back every 0.27 s, and the time since the first picture is close to a multiple of that: one more isn't enough.
+  moves() { shot screen-later; not cmp -s "$shots/screen-busy.png" "$shots/screen-later.png"; }; say "and it moves" until_yes 2 moves
 }
 charts() {
   start charts; page charts; shot charts

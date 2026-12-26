@@ -4,7 +4,8 @@
 use crate::dates::Length;
 use commands::{No, about, again, is_reminder, ringing};
 use file::Files;
-use launcher_core::{Action, Block, Call, Due, DueKind, Engine, Event, Found, Line, Output, Source, Tone, complain};
+use launcher_core::saved::undo::{self, Keep};
+use launcher_core::{Action, Block, Call, Due, DueKind, Engine, Event, Found, Line, Output, Source, Tone, complain, saved};
 use list::{Clock, List, Live, News, Pending, RINGS, Saved, Step, What, tidy, zoned};
 use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
 use rustix::time::{Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec, timerfd_create, timerfd_settime};
@@ -355,28 +356,31 @@ impl Timers {
         file::back_up(&self.list.lock().unwrap(), folder)
     }
 
-    /// What of a backup isn't here: a piece with those that come, and one with those that went off.
+    /// What of a backup isn't here: a piece with those that come, and one with those that went off. The page shows the first ones.
     pub fn look(&self, folder: &Path) -> Result<Vec<Found>, String> {
         let list = self.list.lock().unwrap();
         let (coming, past) = file::find(&list, folder, Clock::now().wall)?;
         let have = list.pending.iter().filter(|p| p.saved.what.is_reminder()).count();
-        let piece = |id: &str, title, have| Found {
-            id: id.into(),
-            title,
-            text: if have > 0 { format!("Beside the {have} that are here") } else { String::new() },
-            warn: String::new(),
+        let piece = |id: &str, title: String, have, all: &mut dyn Iterator<Item = &Saved>| {
+            let one = |s: &Saved| match &s.repeat {
+                Some(rule) => format!("{}, {rule}", s.title()),
+                None => format!("{}, {}", s.title(), zoned(s.due).strftime("%-d %B %Y %H:%M")),
+            };
+            let (text, more) = saved::listing(all.map(one).collect(), 5, "\n", file::IN_BACKUP);
+            let text = if have > 0 { format!("Beside the {have} that are here:\n{text}") } else { text };
+            Found { id: id.into(), title, text, more, ..Found::default() }
         };
         let mut all = vec![];
         if !coming.is_empty() {
-            all.push(piece("coming", several(coming.len(), "reminder"), have));
+            all.push(piece("coming", several(coming.len(), "reminder"), have, &mut coming.iter()));
         }
         if !past.is_empty() {
-            all.push(piece("past", several(past.len(), "past reminder"), list.past.len()));
+            all.push(piece("past", several(past.len(), "past reminder"), list.past.len(), &mut past.iter().map(|p| &p.saved)));
         }
-        Ok(all)
+        if all.is_empty() { Err(saved::SAME.into()) } else { Ok(all) }
     }
 
-    pub fn restore(&self, folder: &Path, wanted: &dyn Fn(&str) -> bool) -> Result<Option<String>, String> {
+    pub fn restore(&self, folder: &Path, wanted: &dyn Fn(&str) -> bool, keep: &Keep) -> Result<Option<String>, String> {
         let (list, clock) = (self.list.lock().unwrap(), Clock::now());
         let (mut put, mut put_past) = file::find(&list, folder, clock.wall)?;
         if !wanted("coming") {
@@ -386,12 +390,62 @@ impl Timers {
             put_past.clear();
         }
         let (coming, past) = (put.len(), put_past.len());
-        // They get numbers of their own when they are added, but `Step` names the past ones by them.
-        put_past.iter_mut().zip(list.last_id + 1 + put.len() as u64..).for_each(|(p, id)| p.saved.id = id);
-        self.commit(list, Step { put, put_past, ..Step::default() }, clock)?;
+        list.room(&put, &[])?;
+        // The numbers that they will have, so that the way back can name them.
+        let all = put.iter_mut().chain(put_past.iter_mut().map(|p| &mut p.saved));
+        all.zip(list.last_id + 1..).for_each(|(s, id)| s.id = id);
+        keep.json(file::CHANGED, &file::Changed { came: put.clone(), came_past: put_past.clone(), ..file::Changed::default() })?;
+        self.commit_whole(list, Step { put, put_past, ..Step::default() }, clock, keep)?;
         let parts = [(coming, "reminder"), (past, "past reminder")];
         let parts: Vec<String> = parts.into_iter().filter(|(n, _)| *n > 0).map(|(n, what)| several(n, what)).collect();
         Ok((!parts.is_empty()).then(|| format!("{} came back", parts.join(" and "))))
+    }
+
+    /// The way back from `restore`, or from this: those that came go, unless the user has changed them, and those that went come.
+    pub fn take_back(&self, from: &Path, keep: &Keep) -> Result<Option<String>, String> {
+        let Some(old) = undo::json::<file::Changed>(from, file::CHANGED)? else { return Ok(None) };
+        let (list, clock) = (self.list.lock().unwrap(), Clock::now());
+        let (mut step, mut stay, mut new) = (Step::default(), vec![], file::Changed::default());
+        for came in old.came.iter().chain(old.came_past.iter().map(|p| &p.saved)) {
+            match (list.find(came.id), list.past(came.id)) {
+                (Some(now), _) if file::same(&now.saved, came) => {
+                    step.take.push(came.id);
+                    new.gone.push(now.saved.clone());
+                }
+                (Some(now), _) => stay.push(now.saved.title()),
+                // It has gone off since.
+                (_, Some(now)) if file::same(&now.saved, came) => {
+                    step.take_past.push(came.id);
+                    new.gone_past.push(now.clone());
+                }
+                _ => {}
+            }
+        }
+        // After a crash they may still be here. And somebody else can have such a number by now.
+        let with = |id: u64| list.find(id).map(|p| &p.saved).or(list.past(id).map(|p| &p.saved));
+        let missing = |s: &Saved| with(s.id).is_none_or(|now| !file::same(now, s));
+        step.put = old.gone.into_iter().filter(missing).collect();
+        step.put_past = old.gone_past.into_iter().filter(|p| missing(&p.saved)).collect();
+        let all = step.put.iter_mut().chain(step.put_past.iter_mut().map(|p| &mut p.saved));
+        all.filter(|s| with(s.id).is_some()).zip(list.last_id + 1..).for_each(|(s, id)| s.id = id);
+        // Saving needs room on the disk, and this may be the look whether everything is as it was after there was none.
+        if step == Step::default() {
+            keep.ready()?;
+            return Ok(undo::staying(&stay));
+        }
+        (new.came, new.came_past) = (step.put.clone(), step.put_past.clone());
+        keep.json(file::CHANGED, &new)?;
+        let (gone, came) = (step.take.len() + step.take_past.len(), step.put.len() + step.put_past.len());
+        self.commit_whole(list, step, clock, keep)?;
+        let mut text = vec![];
+        if gone > 0 {
+            text.push(format!("{} that had come {} gone", several(gone, "reminder"), if gone == 1 { "is" } else { "are" }));
+        }
+        if came > 0 {
+            text.push(format!("{} came back", several(came, "reminder")));
+        }
+        text.extend(undo::staying(&stay));
+        Ok((!text.is_empty()).then(|| text.join(". ")))
     }
 
     /// "reminders": those that come, without the private ones, for other parts of the launcher and through them for plugins.

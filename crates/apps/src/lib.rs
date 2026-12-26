@@ -30,6 +30,7 @@ use env::Env;
 use icons::Places;
 use launcher_core::config::Config;
 use launcher_core::matching::{Search, Texts};
+use launcher_core::saved::undo::Keep;
 use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, Output, Provider, Query, complain, lock};
 use memory::Memory;
 use serde_json::{Value, json};
@@ -202,6 +203,12 @@ impl Inner {
     fn change(&self, change: impl Fn(&mut Memory)) -> Result<(), String> {
         let _no_loading = lock(&self.found);
         let saved = self.remember(change);
+        self.show();
+        saved.map_err(|e| format!("this works until the launcher ends, but it couldn't be saved in {}: {e}", self.state.display()))
+    }
+
+    /// What is in the memory counts from now on. Only while holding `found`.
+    fn show(&self) {
         let (apps, helpers) = (self.apps(), self.helpers());
         let all = || apps.iter().chain(helpers.iter());
         let known = all().filter_map(|r| match &r.icon {
@@ -211,7 +218,6 @@ impl Inner {
         });
         let known = known.collect();
         self.publish(all().map(|r| r.app.clone()), &known);
-        saved.map_err(|e| format!("this works until the launcher ends, but it couldn't be saved in {}: {e}", self.state.display()))
     }
 
     /// In the file, or at least in the memory of this launcher.
@@ -423,8 +429,11 @@ impl Provider for Apps {
     fn look(&self, folder: &Path) -> Result<Vec<launcher_core::Found>, String> {
         self.look_in(folder)
     }
-    fn restore(&self, folder: &Path) -> Result<Option<String>, String> {
-        self.restore_from(folder).map(Some)
+    fn restore(&self, folder: &Path, _: &[String], keep: &Keep) -> Result<Option<String>, String> {
+        self.restore_from(folder, keep).map(Some)
+    }
+    fn undo(&self, from: &Path, keep: &Keep) -> Result<Option<String>, String> {
+        self.undo_from(from, keep)
     }
 
     /// The data only names an app and one of its actions, or the words of a web search. What to run always comes from the desktop file.

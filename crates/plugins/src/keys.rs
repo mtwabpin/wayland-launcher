@@ -464,7 +464,7 @@ fn draw(host: &Host, p: &Plugin, id: u64, press: u64, problem: Option<String>) {
         fields.push(Field {
             id: k.name.clone(),
             label: k.name.clone(),
-            help: format!("{}. Goes only to {to}", k.about),
+            help: format!("Goes only to {to}. The plugin says: {}", k.about),
             warn: String::new(),
             input,
         });
@@ -477,7 +477,9 @@ fn draw(host: &Host, p: &Plugin, id: u64, press: u64, problem: Option<String>) {
          from it."
             .to_string(),
         "Use a key or token made for this plugin, not a password that you use elsewhere.".into(),
-        "If its website sends a key back, its usual forms are taken out of the answer. A website that writes it in another way could give it away.".into(),
+        "If its website sends a key back, its usual forms are taken out of the answer. A website that writes it in another way, or \
+         shows only a part of it, could give it away."
+            .into(),
         format!("A key with fewer than {SHORT} letters is too short for that: {TOO_SHORT}."),
     ];
     let text = problem.iter().map(|t| Line::toned(t, Tone::Error)).chain(about.iter().map(|t| Line::plain(t))).collect();

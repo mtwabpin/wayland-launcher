@@ -1,6 +1,6 @@
 //! What a key does: `Panel::key` gets each one before the prompt does, and says which are ours. Those that need results wait here for them.
 //! What a click does is where the thing to click on is drawn. The keys of a plugin's page are in `page.rs`, those of the menu in `menu.rs`.
-use super::{Panel, READ, careful};
+use super::{Came, Panel, careful};
 use crate::examples::{self, Did};
 use crate::log::items;
 use crate::wanted::is_there;
@@ -52,7 +52,7 @@ impl Panel {
         let now = self.wanted.now();
         if !self.blind && now > open.turn && is_there(now) {
             crate::trace_key("the window before", key);
-            self.earlier.push((now, key.clone()));
+            self.earlier.push((now, Came::Key(key.clone())));
             return true;
         }
         if !self.blind {
@@ -64,9 +64,9 @@ impl Panel {
             std::thread::sleep(self.slow);
         }
         // An Enter held down counts once, and none counts for a text that nobody can have read yet.
-        if key.key == "enter" && !self.blind {
-            let held = self.wayland.as_ref().is_some_and(|w| !w.entered());
-            if held || self.filled.is_some_and(|at| at.elapsed() < READ) {
+        if key.key == "enter" {
+            let held = !self.blind && self.wayland.as_ref().is_some_and(|w| !w.entered());
+            if held || self.unread() {
                 return true;
             }
         }
@@ -262,7 +262,7 @@ impl Panel {
 
     /// Keeps a key until the results it is about have come, but not for ever.
     fn wait(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
-        self.waiting.push(key.clone());
+        self.waiting.push(Came::Key(key.clone()));
         if self.waiting.len() > 1 {
             return;
         }
@@ -279,10 +279,13 @@ impl Panel {
         .detach();
     }
 
-    /// The keys that waited for results.
+    /// What has waited for results. A key in it may begin to wait for the next ones, and then so does the rest.
     pub fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for key in std::mem::take(&mut self.waiting) {
-            self.caught(&key, window, cx);
+        for came in std::mem::take(&mut self.waiting) {
+            match came {
+                Came::Key(key) => self.caught(&key, window, cx),
+                Came::Text(text) => self.put(text, window, cx),
+            }
         }
     }
 
@@ -295,10 +298,20 @@ impl Panel {
 
     fn catch(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         if self.awake() {
-            // As if it had been typed into the window, once this one is drawn and can take it.
-            let key = key.clone();
+            // As if it had been typed into the window, once this one is drawn and can take it. By then a text may have closed the page.
+            let (key, me) = (key.clone(), cx.weak_entity());
             return window.defer(cx, move |window, cx| {
-                window.dispatch_keystroke(key, cx);
+                let gone = me
+                    .update(cx, |p, cx| {
+                        !p.awake() && {
+                            p.caught(&key, window, cx);
+                            true
+                        }
+                    })
+                    .unwrap_or(true);
+                if !gone {
+                    window.dispatch_keystroke(key, cx);
+                }
             });
         }
         if self.window.is_none() || self.key(key, window, cx) {

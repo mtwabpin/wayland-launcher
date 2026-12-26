@@ -394,8 +394,12 @@ fn icons_are_there_from_the_start() {
     }
     drop(apps);
     // A folder that can't be written costs only the memory for the next time.
-    std::fs::remove_dir_all(t.path("cache")).unwrap();
-    t.file("cache", "");
+    // The launcher from before may be saving there just now.
+    let cache = t.path("cache");
+    while std::fs::write(&cache, "").is_err() {
+        assert!(wait.elapsed() < Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&cache);
+    }
     let (.., lists) = start(&full(&first));
     assert_eq!(lists.last(), Some(&full(&first)));
 }
@@ -871,9 +875,26 @@ fn a_backup_brings_it_back() {
     let folder = t.path("backup");
     std::fs::create_dir(&folder).unwrap();
     apps.save(&folder).unwrap();
-    assert_eq!(new.look(&folder).unwrap()[0].text, "1 that you use, 0 pinned, 1 hidden, 1 with a name of yours: b.desktop is “Zulu”");
+    assert_eq!(
+        new.look(&folder).unwrap()[0].text,
+        "1 that you use, 0 pinned, 1 hidden, 1 with a name of yours\nb.desktop is called “Zulu”\na.desktop is hidden"
+    );
     assert_eq!(titles(&new, "alp"), ["Alpha"], "looking changes nothing");
-    new.restore(&folder).unwrap();
+    let before = Memory::read(&new.0.state).unwrap();
+    let (one, two) = (t.path("one"), t.path("two"));
+    new.restore(&folder, &[], &Keep::new(one.clone()).unwrap()).unwrap();
+    // There and back, and there again.
+    let after = Memory::read(&new.0.state).unwrap();
+    new.undo(&one, &Keep::new(two.clone()).unwrap()).unwrap();
+    assert_eq!((Memory::read(&new.0.state).unwrap(), titles(&new, "alp")), (before, vec!["Alpha".to_string()]));
+    assert_eq!(new.undo(&one, &Keep::default()).unwrap(), None, "it is as before already");
+    new.undo(&two, &Keep::default()).unwrap();
+    assert_eq!(Memory::read(&new.0.state).unwrap(), after);
+    // Nothing can be written: nothing is different, neither on the disk nor here.
+    std::fs::create_dir(new.0.state.with_extension("tmp")).unwrap();
+    assert!(new.undo(&one, &Keep::default()).is_err());
+    std::fs::remove_dir(new.0.state.with_extension("tmp")).unwrap();
+    assert_eq!((Memory::read(&new.0.state).unwrap(), titles(&new, "zul")), (after, vec!["Zulu".to_string()]));
     assert_eq!((titles(&new, "zul"), titles(&new, "alp")), (vec!["Zulu".to_string()], vec![]));
     let m = Memory::read(&new.0.state).unwrap();
     assert!(m.use_of("b.desktop", memory::now()) > 4.9 && m.pinned.is_empty());
@@ -882,13 +903,13 @@ fn a_backup_brings_it_back() {
     let file = folder.join("apps.json");
     let kept = r#"{"used":{"a":1e308,"b":-5,"c\u202e":3},"pinned":["a","a",""],"names":{"a":"X\ny","b":" "},"other":1}"#;
     std::fs::write(&file, kept).unwrap();
-    new.restore(&folder).unwrap();
+    new.restore(&folder, &[], &Keep::default()).unwrap();
     let m = Memory::read(&new.0.state).unwrap();
     assert_eq!((m.use_of("a", memory::now()).round(), m.use_of("b", memory::now()), m.counts(memory::now()).len()), (1e6, 0., 1));
     assert_eq!((m.pinned, m.names.len()), (vec!["a".to_string()], 0));
     for bad in ["", r#"{"used":3}"#, &"[".repeat(100_000)] {
         std::fs::write(&file, bad).unwrap();
-        assert!(new.look(&folder).is_err() && new.restore(&folder).is_err(), "{bad:.20}");
+        assert!(new.look(&folder).is_err() && new.restore(&folder, &[], &Keep::default()).is_err(), "{bad:.20}");
     }
     assert_eq!(Memory::read(&new.0.state).unwrap().pinned, ["a"]);
 }
