@@ -20,6 +20,8 @@ const QUICK: Duration = Duration::from_secs(3);
 /// Threads for all commands together, and for one place.
 const MOST: usize = 32;
 const MOST_HERE: usize = 8;
+/// The most folders of PATH that are looked through.
+const FOLDERS: usize = 200;
 const TICK: Duration = Duration::from_millis(50);
 
 /// Why there is no answer.
@@ -206,10 +208,23 @@ impl Look<'_> {
         Some(way.end())
     }
 
-    /// Where a program really is that is called like this in PATH.
-    pub fn program(&self, name: &'static str) -> Option<PathBuf> {
-        let place = self.known(ask::place(self.world, name, self.out), || name.into()).flatten()?;
-        self.real(&place)
+    /// The file that starts when an app runs this program. Err: it isn't found, but a folder where it could be doesn't answer. Each folder is asked for
+    /// itself, so that one of them holds up nobody.
+    pub fn program(&self, name: &str) -> Result<Option<PathBuf>, ()> {
+        let places = match Path::new(name) {
+            whole if whole.is_absolute() => vec![whole.into()],
+            _ if name.is_empty() || name.contains('/') => vec![],
+            _ => self.world.ask.folders().into_iter().take(FOLDERS).map(|folder| folder.join(name)).collect(),
+        };
+        let mut nobody_knows = false;
+        for place in places {
+            match self.real(&place).and_then(|real| self.at(&real.clone(), move |_| ask::runs(&real))) {
+                Some(true) => return Ok(Some(place)),
+                Some(false) => {}
+                None => nobody_knows = true,
+            }
+        }
+        if nobody_knows { Err(()) } else { Ok(None) }
     }
 
     /// Asks a program, see `ask.rs`.

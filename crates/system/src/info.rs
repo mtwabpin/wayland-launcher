@@ -17,32 +17,38 @@ const ROWS: usize = 30;
 pub fn show(world: &Arc<World>, app: &Details, out: &Output) {
     out.block(Block::List(app.items.iter().take(ROWS).cloned().collect()));
     let look = &Look::new(world, out);
-    let known = Known::new(look, app);
-    let packed = known.flatpak.map(|id| flatpak::about(look, id)).unwrap_or_default();
+    let program = look.program(app.command.first().map(String::as_str).unwrap_or_default());
+    let known = Known::new(look, app, &program);
+    let packed = known.flatpak.map(|id| flatpak::about(look, id, &app.file)).unwrap_or_default();
     let mut facts = vec![];
     let version = packed.version.clone().or(known.package.as_ref().and_then(|p| p.version.clone()));
     facts.extend(version.map(|v| fact("Version", &v)));
     facts.extend(from(world, &app.file, &known, packed.origin.as_deref()).map(|f| fact("From", &f)));
     facts.push(fact("Starts", &app.command.join(" ")));
-    if app.program.is_none() {
+    if program == Ok(None) {
         facts.push(Line::toned(&format!("{} isn’t installed", named(&app.command)), Tone::Warn));
     }
     facts.push(fact("Desktop file", &world.short(&app.file)));
     facts.extend(runs(look, &known));
-    facts.extend(packed.size.map(|s| fact("Size", &size(s))));
     // What follows takes longer, so this is on the screen already.
     let at = out.block(Block::Text(facts));
     if let Some(package) = &known.package {
         room(look, package, at);
     }
+    if let Some(trace) = packed.folder.and_then(|folder| traces::measure(look, folder)) {
+        out.append(at, vec![fact("Size", &format!("{}{}", more(&trace), size(trace.bytes)))]);
+    }
     let folders = known.flatpak.map(|id| vec![world.home.join(".var/app").join(id)]).unwrap_or_else(|| traces::find(look, &known.names));
     let label = if known.flatpak.is_some() { "Its own files" } else { "Folder with its name" };
     for folder in folders {
         let Some(trace) = traces::measure(look, folder).filter(|_| !out.stopped()) else { continue };
-        let more = if trace.whole { "" } else { "more than " };
-        out.append(at, vec![fact(label, &format!("{}  ·  {more}{}", world.short(&trace.folder), size(trace.bytes)))]);
+        out.append(at, vec![fact(label, &format!("{}  ·  {}{}", world.short(&trace.folder), more(&trace), size(trace.bytes)))]);
     }
     look.end();
+}
+
+fn more(trace: &traces::Trace) -> &'static str {
+    if trace.whole { "" } else { "more than " }
 }
 
 /// The program for a sentence of ours. The desktop file says what it is called, and that could be words that go on with the sentence. The line before
@@ -64,6 +70,8 @@ struct Known<'a> {
     signs: Signs,
     /// The program isn't only this app: a browser that shows a single page, a terminal with a program in it, an office with several parts.
     shared: bool,
+    /// A folder where its program could be doesn't answer, so nobody knows which one it is.
+    lost: bool,
 }
 
 /// Whether a program with these arguments is the app, and nothing else is the same program with others. "--name firefox" says nothing new.
@@ -78,15 +86,15 @@ fn alone<'a>(args: &[String], names: impl Iterator<Item = &'a String>) -> bool {
 }
 
 impl<'a> Known<'a> {
-    fn new(look: &Look, app: &'a Details) -> Known<'a> {
+    fn new(look: &Look, app: &'a Details, program: &Result<Option<PathBuf>, ()>) -> Known<'a> {
         let world = look.world;
-        let flatpak = flatpak::app(look, app);
+        let (lost, program) = (program.is_err(), program.as_ref().ok().and_then(|p| p.as_deref()));
+        let flatpak = flatpak::app(look, app, program);
         let id = app.id.strip_suffix(".desktop").unwrap_or(&app.id);
         // "org.mozilla.firefox" is called "firefox" in most places.
         let last = (id.matches('.').count() >= 2).then(|| id.rsplit('.').next().unwrap_or_default());
         let mut names: Vec<String> = [Some(id), last, Some(app.window.as_str())].into_iter().flatten().map(String::from).collect();
         names.retain(|n| !n.is_empty() && n.len() <= 255);
-        let program = app.program.as_deref();
         let own = program.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
         let shared = flatpak.is_some() || !alone(app.command.get(1..).unwrap_or_default(), names.iter().chain(&own));
         let (program, own) = if shared { (None, None) } else { (program, own) };
@@ -106,7 +114,7 @@ impl<'a> Known<'a> {
             .cloned();
         let ids = [Some(app.id.as_str()), Some(id), flatpak].into_iter().flatten().map(String::from).collect();
         let programs = program.map(PathBuf::from).into_iter().chain(real).collect();
-        Known { flatpak, file, package, names, signs: Signs { ids, programs, packages: folders, name: own }, shared }
+        Known { flatpak, file, package, names, signs: Signs { ids, programs, packages: folders, name: own }, shared, lost }
     }
 }
 
@@ -148,7 +156,7 @@ fn runs(look: &Look, known: &Known) -> Option<Line> {
     if sum.processes == 0 {
         // A page in a browser that was open already has no process of its own.
         let answer = if sum.unknown > 0 { "nobody can tell, because a program of yours hides what it is" } else { "no" };
-        return (!known.shared).then(|| fact("Running", answer));
+        return (!known.shared && !known.lost).then(|| fact("Running", answer));
     }
     let what = count(sum.processes, "process", "processes");
     let (memory, processor) = (size(sum.memory), time(sum.processor));

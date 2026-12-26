@@ -35,7 +35,7 @@ fn good(system: System, line: &str) -> String {
     entry.text()
 }
 
-fn app(t: &Folder, id: &str, command: &str, program: Option<&str>) -> Details {
+fn app(t: &Folder, id: &str, command: &str) -> Details {
     let item = Item {
         id: id.into(),
         title: "The app".into(),
@@ -55,51 +55,49 @@ fn app(t: &Folder, id: &str, command: &str, program: Option<&str>) -> Details {
         about: String::new(),
         file: t.path(&format!("run/current-system/sw/share/applications/{id}")),
         command: command.split(' ').map(String::from).collect(),
-        program: program.map(|p| t.path(p)),
         terminal: false,
         window: String::new(),
         items: vec![item],
     }
 }
 
-/// Stands in for `flatpak info`. `about` is the name and the summary that the app gives itself, and Flatpak prints them first.
-fn flatpak(t: &Folder, at: &str, about: &str) {
-    t.script(
-        at,
-        &format!(
-            "[ \"$1 $2 $3\" = 'info --show-origin --show-size' ] && echo 'hub 2000000' && exit\n\
-             printf '\\n%s\\n\\n          ID: org.example.App\\n     Version: 3\\n     License: MIT\\nOrigin: far away\\n      Origin: hub\\n' '{about}'"
-        ),
-    );
-}
-
-/// Name, summary, version and licence of a Flatpak app are its own words. Where it is from, only Flatpak says.
+/// Name, summary, version and licence of a Flatpak app are its own words. Where it is from, only Flatpak says, and in its own files: starting `flatpak` makes
+/// folders in the home folder.
 #[test]
-fn info_asks_flatpak_and_not_the_app() {
+fn info_reads_what_flatpak_has_written() {
+    use crate::flatpak::tests::{deploy, install};
     let t = Folder::new("info-flatpak");
-    flatpak(&t, "bin/flatpak", "Origin: far away - Version: 99");
-    let of = |command: &str, program: &str, file: &str| {
-        let mut packed = app(&t, "org.example.App.desktop", command, Some(program));
+    let started = t.path("started");
+    t.script("bin/flatpak", &format!("echo \"$@\" >> '{}'", started.display()));
+    let of = |command: &str, file: &str| {
+        let mut packed = app(&t, "org.example.App.desktop", command);
         packed.file = t.path(file);
         good(system(&t, Some(packed)), "info app")
     };
     let mine = "home/me/.local/share/applications/org.example.App.desktop";
-    let text = of("flatpak run org.example.App", "bin/flatpak", mine);
-    assert!(text.contains("From  Flatpak, hub, started by a desktop file of yours") && text.contains("Version  3\n"), "{text}");
-    assert!(!text.contains("far away") && !text.contains("99"), "{text}");
+    let text = of("flatpak run org.example.App", mine);
+    assert!(text.contains("From  Flatpak, started by a desktop file of yours") && !text.contains("Version"), "{text}");
+    install(&t, "var/lib/flatpak", "org.example.App", &deploy("hub"));
+    let text = of("flatpak run org.example.App", mine);
+    assert!(text.contains("From  Flatpak, hub, started by a desktop file of yours") && text.contains("Version  1.2.3\n"), "{text}");
+    assert!(text.contains("Size  2 MB") && !text.contains("far away") && !text.contains("99"), "{text}");
     // Through a link it is still the same program.
     t.link("bin/flatpak", "usr/bin/flatpak");
-    assert!(of("/usr/bin/flatpak run org.example.App", "usr/bin/flatpak", mine).contains("From  Flatpak, hub"));
+    let whole = |program: &str| format!("{} run org.example.App", t.path(program).display());
+    assert!(of(&whole("usr/bin/flatpak"), mine).contains("From  Flatpak, hub"));
 
     // Another program with that name says nothing about Flatpak, except in the folders where Flatpak itself puts the desktop files.
     t.script("tmp/flatpak", "echo another");
-    let text = of("/tmp/flatpak run org.example.App", "tmp/flatpak", mine);
+    let text = of(&whole("tmp/flatpak"), mine);
     assert!(text.contains("From  a desktop file of yours") && !text.contains("Flatpak") && !text.contains("hub"), "{text}");
-    for folder in ["var/lib/flatpak", "home/me/.local/share/flatpak"] {
-        let text =
-            of("/tmp/flatpak run org.example.App", "tmp/flatpak", &format!("{folder}/exports/share/applications/org.example.App.desktop"));
-        assert!(text.contains("From  Flatpak, hub"), "{text}");
+    install(&t, "home/me/.local/share/flatpak", "org.example.App", &deploy("mine"));
+    for (folder, says) in
+        [("var/lib/flatpak", "From  Flatpak, hub\n"), ("home/me/.local/share/flatpak", "From  Flatpak, mine, only for you\n")]
+    {
+        let text = of(&whole("tmp/flatpak"), &format!("{folder}/exports/share/applications/org.example.App.desktop"));
+        assert!(text.contains(says), "{text}");
     }
+    assert!(!started.exists(), "it was started: {}", std::fs::read_to_string(&started).unwrap());
 }
 
 /// The first word of a command can be anything, and it stands in a sentence of ours.
@@ -107,7 +105,7 @@ fn info_asks_flatpak_and_not_the_app() {
 fn info_and_a_program_that_is_a_sentence() {
     let t = Folder::new("info-sentence");
     let warning = |program: &str| {
-        let mut odd = app(&t, "odd.desktop", "odd", None);
+        let mut odd = app(&t, "odd.desktop", "odd");
         odd.command = vec![program.into(), "--flag".into()];
         let entry = run(system(&t, Some(odd)), "info odd");
         let lines = entry.blocks.iter().filter_map(|b| if let Block::Text(lines) = b { Some(lines) } else { None }).flatten();
@@ -155,29 +153,30 @@ fn info_and_a_process_that_hides() {
     t.file("proc/uptime", &std::fs::read_to_string("/proc/uptime").unwrap());
     symlink(&real, t.path(&format!("proc/{}", child.id()))).unwrap();
     let of = |program: &str| {
-        let mut hidden = app(&t, "hidden.desktop", program, None);
-        hidden.program = Some(program.into());
+        let hidden = app(&t, "hidden.desktop", program);
         let text = good(system(&t, Some(hidden)), "info hidden");
         text.lines().find_map(|l| l.strip_prefix("Running  ")).unwrap_or_default().to_string()
     };
-    let (found, other) = (of(me.to_str().unwrap()), of("/usr/bin/other"));
+    let other = t.script("bin/other", "");
+    let other = other.to_str().unwrap();
+    let (found, not_found) = (of(me.to_str().unwrap()), of(other));
     drop(child.stdin.take());
     child.wait().unwrap();
     assert!(found.starts_with("for ") && found.contains("1 process with ") && found.ends_with("found by its name"), "{found}");
-    assert_eq!(other, "no");
+    assert_eq!(not_found, "no");
 
     // One that doesn't even say what it is called.
     t.file("proc/7/stat", "7 () S 1 1 1 0 -1 0 0 0 0 0 1 0 0 0 20 0 1 0 1 0 0");
     t.file("proc/7/cmdline", "");
     t.file("proc/7/closed/exe", "");
-    assert_eq!(of("/usr/bin/other"), "no", "it has no program, as while it ends");
+    assert_eq!(of(other), "no", "it has no program, as while it ends");
 }
 
 #[test]
 fn info_of_a_package_of_nix() {
     let t = Folder::new("info-nix");
     t.file("nix/store/aaa-web-146.0/share/applications/web.desktop", "");
-    t.file("nix/store/aaa-web-146.0/bin/web", "");
+    t.script("nix/store/aaa-web-146.0/bin/web", "");
     t.link("nix/store/aaa-web-146.0/share/applications/web.desktop", "nix/store/sys-system/sw/share/applications/web.desktop");
     t.link("nix/store/aaa-web-146.0/bin/web", "bin/web");
     t.link("nix/store/sys-system", "run/current-system");
@@ -188,7 +187,7 @@ fn info_of_a_package_of_nix() {
         "/nix/store/aaa-web-146.0":{"narSize":2000000,"references":["/nix/store/bbb-lib-1"]},
         "/nix/store/bbb-lib-1":{"narSize":5000000,"references":[]}}"#;
     t.script("bin/nix", &format!("echo '{all}'"));
-    let web = app(&t, "web.desktop", "web --name web", Some("bin/web"));
+    let web = app(&t, "web.desktop", "web --name web");
     let text = good(system(&t, Some(web.clone())), "info web");
     let want = [
         "The app",
@@ -220,7 +219,7 @@ fn info_of_a_package_of_nix() {
 #[test]
 fn info_says_only_what_it_knows() {
     let t = Folder::new("info-plain");
-    let plain = app(&t, "plain.desktop", "plain", None);
+    let plain = app(&t, "plain.desktop", "plain");
     let text = good(system(&t, Some(plain.clone())), "info plain");
     assert!(text.contains("The program “plain” isn’t installed"), "{text}");
     for unknown in ["Version", "From", "Size", "Running", "Folder"] {
@@ -236,12 +235,12 @@ fn info_says_only_what_it_knows() {
     assert_eq!(of(t.path("usr/share/applications/plain.desktop")), "a package of the system");
     assert_eq!(of(t.path("somewhere/plain.desktop")), "nothing");
 
-    flatpak(&t, "bin/flatpak", "Example - An app");
+    crate::flatpak::tests::install(&t, "var/lib/flatpak", "org.example.App", &crate::flatpak::tests::deploy("hub"));
     t.file("home/me/.var/app/org.example.App/config/x", "x");
-    let mut packed = app(&t, "org.example.App.desktop", "/usr/bin/flatpak run --branch=stable org.example.App", Some("bin/flatpak"));
+    let mut packed = app(&t, "org.example.App.desktop", "flatpak run --branch=stable org.example.App");
     packed.file = t.path("var/lib/flatpak/exports/share/applications/org.example.App.desktop");
     let text = good(system(&t, Some(packed)), "info app");
-    for line in ["Version  3", "From  Flatpak, hub", "Size  2 MB", "Its own files  ~/.var/app/org.example.App  ·  "] {
+    for line in ["Version  1.2.3", "From  Flatpak, hub", "Size  2 MB", "Its own files  ~/.var/app/org.example.App  ·  "] {
         assert!(text.lines().any(|l| l.starts_with(line)), "{line}: {text}");
     }
     let none = run(system(&t, None), "info nonsense");
@@ -347,7 +346,7 @@ fn names_and_paths_never_reach_the_disk() {
         t.file(&format!("sys/class/net/{card}/address"), "00:11:22:33:44:55\n");
         t.file(&format!("sys/class/net/{card}/device/x"), "");
     }
-    let mut app = app(&t, "xyzzy-app.desktop", "xyzzy-web --app=https://xyzzy.example/key", None);
+    let mut app = app(&t, "xyzzy-app.desktop", "xyzzy-web --app=https://xyzzy.example/key");
     app.file = t.path("home/me/.local/share/applications/xyzzy-app.desktop");
     let (store, problem) = launcher_core::Database::open(&t.path("log"));
     assert_eq!(problem, None);
@@ -416,6 +415,7 @@ fn inside_the_namespace() {
     let mounts = format!("1 0 8:1 / {} rw - ext4 /dev/sda1 rw\n2 1 0:9 / {} rw - fuse.sshfs nas rw\n", root.display(), nas.display());
     t.file("proc/self/mountinfo", &mounts.replace("/ rw", " rw"));
     t.file("proc/uptime", "100.0 1.0\n");
+    t.file("proc/self/stat", "");
     t.file("proc/sys/kernel/osrelease", "7.0\n");
     t.file("home/me/Videos/film", &"x".repeat(3_000_000));
     t.file("home/me/nas/x", "");
@@ -429,12 +429,21 @@ fn inside_the_namespace() {
     t.link("home/me/nas/deep", "home/me/way");
     t.link("home/me/nas/state", "home/me/.local/state");
     t.link("home/me/nas/web", "home/me/.config/web/inside");
-    let mut web = app(&t, "web.desktop", "web", Some("bin/web"));
+    let mut web = app(&t, "web.desktop", "web");
     web.file = t.path("home/me/way/web.desktop");
 
     let mut world = t.world();
     world.patience = Duration::from_millis(700);
-    let system = System { world: Arc::new(world), ..system(&t, Some(web)) };
+    // A program in there, by its whole path or in a folder of PATH, and one that is found before nobody knows.
+    let far = Details { command: vec![t.path("home/me/nas/bin/far").display().to_string()], ..web.clone() };
+    let lost = Details { command: vec!["lost".into()], ..web.clone() };
+    t.script("bin/web", "");
+    world.ask = crate::ask::Ask::with_path(std::env::join_paths([t.path("home/me/way/bin"), t.path("bin")]).unwrap());
+    let apps: AppOf = Box::new(move |text| {
+        let all = [("web", &web), ("far", &far), ("lost", &lost)];
+        all.iter().find(|a| a.0 == text).map(|a| a.1.clone()).ok_or("no app fits".into())
+    });
+    let system = System { world: Arc::new(world), ..System::new(apps) };
     let looks = system.world.looks.clone();
     let (engine, events) = Engine::new(Config::default(), Arc::new(Memory::default()), vec![Arc::new(system)]);
     let timed = |line: &str| {
@@ -472,13 +481,21 @@ fn inside_the_namespace() {
         text.contains("Starts  web") && text.contains("Desktop file  ~/way/web.desktop") && text.contains("~/.config/web  ·  "),
         "{text}"
     );
+    // The one in the second folder is found, and about the others nobody can say that they aren't installed.
+    assert!(!text.contains("isn’t installed"), "{text}");
+    for line in ["info far", "info lost", "info web"] {
+        let entry = timed(line);
+        let text = entry.text();
+        assert!(entry.state == State::Done && text.contains("Starts") && !text.contains("isn’t installed"), "{line}: {text}");
+        assert!(text.contains("something is missing here: ~/nas"), "{line}: {text}");
+        assert_eq!(text.contains("Running  no"), line == "info web", "only of a program that is known: {text}");
+    }
     let entry = timed("installs");
     assert!(matches!(entry.state, State::Failed(_)));
     // This one is kept on the disk, so it doesn't say which folder.
     assert!(entry.text().contains("something is missing here: a folder") && !entry.text().contains("nas"), "{}", entry.text());
     assert!(timed("fetch").text().contains("Kernel") && timed("storage Videos").state == State::Done);
-    // A program in there can't even be looked for.
-    t.link("home/me/nas/bin", "bin");
+    // A program that may be in there can't even be looked for.
     t.file("sys/class/net/eth0/statistics/rx_bytes", "1000000\n");
     t.file("sys/class/net/eth0/statistics/tx_bytes", "1000000\n");
     t.file("sys/class/net/eth0/device/x", "");

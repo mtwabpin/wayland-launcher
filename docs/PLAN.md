@@ -339,5 +339,5 @@ As of 2026-12-26. Nothing here stops daily use.
 **Never tried**
 - Several monitors with the window, a touch screen, a screen reader, input methods, compositors other than Umbriel.
 - The five plugins with their real websites for a longer time, a full disk, a real program for file dialogs.
-- `info` with a real Flatpak app, `data` with real counts of `vnstat`, and `storage` with btrfs or a real folder on another computer. A folder that never
-  answers was only tried with a stand-in.
+- `info` with an app from a real shop of Flatpak (only with a small one of our own, installed by Flatpak 1.18), `data` with real counts of `vnstat`, and
+  `storage` with btrfs or a real folder on another computer. A folder that never answers was only tried with a stand-in.

@@ -838,6 +838,14 @@ fn inside_the_namespace() {
     entry(&t, "one/applications/new.desktop", "New", "Exec=web");
     apps.opened();
     assert_eq!((waiting(), titles(&apps, "")), (1, vec!["Web".to_string(), "Zfar".into()]));
+    // Where a program is, `info` looks up for itself.
+    lock(&apps.0.looking.0).since = Instant::now().checked_sub(WAITS);
+    let info = std::thread::spawn({
+        let apps = apps.clone();
+        move || apps.details("far").unwrap().command
+    });
+    until(&|| info.is_finished());
+    assert_eq!(info.join().unwrap(), [far]);
 
     // When nothing is known yet, nobody says that there is no such app.
     let first = Arc::new(self::apps(&t));
@@ -875,7 +883,7 @@ fn info_is_about_the_app_that_opens() {
     let web = apps.details("browser.desktop").unwrap();
     assert_eq!((web.id.as_str(), web.title.as_str(), web.about.as_str()), ("browser.desktop", "Web", "Browser"));
     assert_eq!((web.command, web.window.as_str(), web.terminal), (["web", "--name", "Web"].map(String::from).into(), "Navigator", false));
-    assert_eq!((web.program, web.file), (Some(t.path("bin/web")), t.path("one/applications/browser.desktop")));
+    assert_eq!(web.file, t.path("one/applications/browser.desktop"));
     assert_eq!(web.items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Web", "New window"]);
     assert!(web.items[0].id != web.items[1].id && web.items.iter().all(|i| i.provider == ID));
 
@@ -885,7 +893,7 @@ fn info_is_about_the_app_that_opens() {
     let (name, action) = odd.more.last().unwrap();
     assert_eq!((name.as_str(), action), ("Info", &Action::Run(r#"info "odd && \"id\".desktop""#.into())));
     let odd = apps.details("odd && \"id\".desktop").unwrap();
-    assert_eq!((odd.program, odd.terminal, odd.about.as_str()), (None, true, ""));
+    assert_eq!((odd.command, odd.terminal, odd.about.as_str()), (vec!["gone".to_string()], true, ""));
 
     // Hidden ones only by their exact name, as with `open`.
     apps.0.change(|m| _ = m.hidden.insert("mail.desktop".into())).unwrap();
