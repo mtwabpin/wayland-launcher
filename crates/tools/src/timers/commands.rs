@@ -6,8 +6,10 @@ use super::text::*;
 use super::when::{self, When};
 use super::{Timers, plain};
 use jiff::ZonedDateTime;
+use launcher_core::saved::undo::Keep;
 use launcher_core::{Action, Block, Call, Icon, Item, Kind, Output, Tone};
 use std::sync::MutexGuard;
+use std::sync::atomic::Ordering;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Verb {
@@ -252,6 +254,24 @@ impl Timers {
         self.wake();
         gone.iter().for_each(|p| self.end(p));
         Ok((put, gone.into_iter().map(|p| p.saved).collect()))
+    }
+
+    /// The same for a backup, but when the list can't be saved nothing is different.
+    pub(super) fn commit_whole(&self, mut list: MutexGuard<List>, step: Step, clock: Clock, keep: &Keep) -> Result<(), String> {
+        keep.ready()?;
+        let (back, gone) = list.apply(step, clock);
+        if let Err(e) = self.files.save_whole(&list, keep) {
+            list.apply(back, clock);
+            return Err(e);
+        }
+        self.secret.store(list.any_private(), Ordering::Relaxed);
+        if back != Step::default() {
+            list.undo = Some(back);
+        }
+        drop(list);
+        self.wake();
+        gone.iter().for_each(|p| self.end(p));
+        Ok(())
     }
 
     fn stop(&self, list: MutexGuard<List>, verb: Verb, command: &str, text: &str, out: &Output) -> Result<(), No> {

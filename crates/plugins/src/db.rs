@@ -211,6 +211,21 @@ impl Db {
         Ok(done)
     }
 
+    /// All of this or, after an error, nothing. After it everything is on the disk: usually a power cut can take back what was just written.
+    pub fn step_on_disk<T>(&self, work: impl FnOnce(&Step) -> Result<T, String>) -> Result<T, String> {
+        let mut db = self.lock();
+        db.execute_batch("PRAGMA synchronous = FULL").map_err(text)?;
+        let done = (|| {
+            let step = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(text)?;
+            let done = work(&Step(&step))?;
+            launcher_core::saved::undo::step("commit", Path::new("plugins.sqlite")).map_err(|e| e.to_string())?;
+            step.commit().map_err(text)?;
+            Ok(done)
+        })();
+        let _ = db.execute_batch("PRAGMA synchronous = NORMAL");
+        done
+    }
+
     // ---------- the user's decisions ----------
 
     fn read_choice(db: &Connection, plugin: &str) -> Result<Choice, String> {

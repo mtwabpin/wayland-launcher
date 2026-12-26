@@ -9,6 +9,7 @@ use crate::run::{Limits, Run, Stop};
 use crate::screen::Target;
 use crate::{api, ask, files, hint, keys, kolahal, manage, outside, page, saved, values};
 use launcher_core::config::Config;
+use launcher_core::saved::undo::Keep;
 use launcher_core::{
     Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, NAME, Output, PageEvent, Provider, Query, Source, paths,
 };
@@ -278,6 +279,10 @@ impl Provider for Off {
     fn hint(&self, line: &str) -> Option<String> {
         hint::off(line)
     }
+    /// Their database can't be opened, perhaps because the disk is full. What was kept has to wait until it can.
+    fn undo(&self, _: &Path, _: &Keep) -> Result<Option<String>, String> {
+        Err("the database of the plugins can't be opened".into())
+    }
 }
 
 impl Provider for Plugins {
@@ -389,11 +394,11 @@ impl Provider for Plugins {
     fn look(&self, folder: &Path) -> Result<Vec<launcher_core::Found>, String> {
         saved::look(&self.host, folder)
     }
-    fn restore(&self, folder: &Path) -> Result<Option<String>, String> {
-        saved::restore(&self.host, folder, None)
+    fn restore(&self, folder: &Path, wanted: &[String], keep: &Keep) -> Result<Option<String>, String> {
+        saved::restore(&self.host, folder, wanted, keep)
     }
-    fn restore_only(&self, folder: &Path, wanted: &[String]) -> Result<Option<String>, String> {
-        saved::restore(&self.host, folder, Some(wanted))
+    fn undo(&self, from: &Path, keep: &Keep) -> Result<Option<String>, String> {
+        saved::undo(&self.host, from, keep)
     }
 
     fn due(&self, from: i64, to: i64) -> Vec<launcher_core::Due> {

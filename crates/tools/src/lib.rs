@@ -1,4 +1,5 @@
 //! Tools: calculator, units, dates, timers, and shell commands with "$".
+use launcher_core::saved::undo::Keep;
 use launcher_core::{Action, Call, CommandInfo, Due, Found, Icon, Item, Kind, Output, Provider, Query};
 use serde_json::Value;
 use shell::Shell;
@@ -222,11 +223,11 @@ impl Provider for Tools {
     fn look(&self, folder: &Path) -> Result<Vec<Found>, String> {
         self.timers.look(folder)
     }
-    fn restore(&self, folder: &Path) -> Result<Option<String>, String> {
-        self.timers.restore(folder, &|_| true)
+    fn restore(&self, folder: &Path, wanted: &[String], keep: &Keep) -> Result<Option<String>, String> {
+        self.timers.restore(folder, &|id| wanted.iter().any(|w| w == id), keep)
     }
-    fn restore_only(&self, folder: &Path, wanted: &[String]) -> Result<Option<String>, String> {
-        self.timers.restore(folder, &|id| wanted.iter().any(|w| w == id))
+    fn undo(&self, from: &Path, keep: &Keep) -> Result<Option<String>, String> {
+        self.timers.take_back(from, keep)
     }
 
     /// The reminders, without those of private lines. Who asks has to know whether it may.

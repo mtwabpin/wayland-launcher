@@ -6,6 +6,7 @@ mod page;
 
 use crate::engine::only_the_user;
 use crate::provider::{Call, CommandInfo, Found, Output, Provider, Query};
+use crate::saved::undo::Keep;
 use crate::settings::{self, Loaded, Settings, keys};
 use crate::{Action, Activation, Block, Choice, Engine, Entry, Icon, Item, Kind, Line, NAME, PageEvent, Source, Tone};
 use crate::{config::Config, parse, paths, saved, watch};
@@ -190,15 +191,13 @@ impl Provider for Commands {
         saved::own::save(&self.0.settings, &*self.0.engine()?, folder)
     }
     fn look(&self, folder: &Path) -> Result<Vec<Found>, String> {
-        saved::own::look(&self.0.settings, folder)
+        saved::own::look(&self.0.settings, &*self.0.engine()?, folder)
     }
-    /// Without what the user has to choose.
-    fn restore(&self, folder: &Path) -> Result<Option<String>, String> {
-        let free = self.look(folder)?.into_iter().filter(|f| f.warn.is_empty()).map(|f| f.id).collect::<Vec<_>>();
-        self.restore_only(folder, &free)
+    fn restore(&self, folder: &Path, wanted: &[String], keep: &Keep) -> Result<Option<String>, String> {
+        saved::own::restore(&self.0.settings, &*self.0.engine()?, folder, wanted, keep)
     }
-    fn restore_only(&self, folder: &Path, wanted: &[String]) -> Result<Option<String>, String> {
-        saved::own::restore(&self.0.settings, &*self.0.engine()?, folder, wanted)
+    fn undo(&self, from: &Path, keep: &Keep) -> Result<Option<String>, String> {
+        saved::own::undo(&self.0.settings, &*self.0.engine()?, from, keep)
     }
 
     fn start(&self, engine: Weak<Engine>) {

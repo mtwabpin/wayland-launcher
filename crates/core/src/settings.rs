@@ -3,17 +3,20 @@
 pub mod keys;
 
 use crate::config::Config;
+use crate::saved::undo::{self, Keep};
 use crate::theme::Theme;
 use crate::{EntryId, lock, parse, paths};
 use keys::{Key, short};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, TryLockError};
 use std::io::ErrorKind;
 use std::ops::Range;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use toml::de::{DeTable, DeValue};
 
 pub const FILE: &str = "config.toml";
@@ -88,6 +91,20 @@ struct Chosen {
 pub struct Choice {
     pub value: Value,
     pub instead_of: Option<Value>,
+}
+
+/// Settings and aliases by name, each as it was before and as it is after. None: the user had or has chosen nothing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Changed {
+    pub settings: BTreeMap<String, [Option<Choice>; 2]>,
+    pub aliases: BTreeMap<String, [Option<String>; 2]>,
+}
+
+/// What `Settings` wants to have in its file.
+pub struct New {
+    pub file: PathBuf,
+    pub text: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -198,22 +215,61 @@ impl Settings {
         chosen
     }
 
+    /// Between reading the file and writing it nobody else does the same, also no launcher in another session: what that one has just set would be gone.
+    /// Until the file is closed. It is one of its own, because the other one is replaced. Where a disk knows no locks, it goes on without.
+    fn alone(&self) -> Result<Option<fs::File>, String> {
+        let open = || {
+            paths::private(&self.state)?;
+            let file = self.state.join(format!("{CHOSEN}.lock"));
+            fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(file)
+        };
+        let Ok(held) = open() else { return Ok(None) }; // Saving says what is wrong there.
+        let until = Instant::now() + Duration::from_secs(1); // The others need a few milliseconds.
+        loop {
+            match held.try_lock() {
+                Ok(()) => return Ok(Some(held)),
+                Err(TryLockError::Error(_)) => return Ok(None),
+                Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
+                Err(TryLockError::WouldBlock) => return Err("another launcher is changing the settings right now. Try again".into()),
+            }
+        }
+    }
+
     fn choose(&self, change: impl FnOnce(&mut Chosen)) -> Result<(), String> {
         let _one_at_a_time = lock(&self.saving);
+        let _nobody_else = self.alone()?;
         let mut chosen = self.chosen();
         change(&mut chosen);
-        chosen.theme = chosen.settings.get("theme").and_then(|c| {
-            let text = |v: &Value| v.as_str().map(String::from);
-            Some(ChosenTheme { name: text(&c.value)?, instead_of: c.instead_of.as_ref().and_then(text) })
-        });
         let (file, new) = (self.state.join(CHOSEN), self.state.join(format!("{CHOSEN}.new")));
-        let text = serde_json::to_string_pretty(&chosen).expect("plain data");
+        let text = text(&mut chosen);
         let save = || {
             paths::private(&self.state)?;
             fs::write(&new, text)?;
             fs::rename(&new, &file)
         };
         save().map_err(|e| format!("can't save this in {}: {e}", paths::short(&file)))
+    }
+
+    /// The same for a change that belongs to a larger one: `write` puts the new text into the file, together with everything else, so that all of it
+    /// can be taken back. After an error nothing is different.
+    fn choose_with(
+        &self,
+        change: impl FnOnce(&mut Chosen) -> Changed,
+        write: impl FnOnce(&Changed, Option<New>) -> Result<(), String>,
+    ) -> Result<Changed, String> {
+        let _one_at_a_time = lock(&self.saving);
+        let _nobody_else = self.alone()?;
+        let mut chosen = self.chosen();
+        let changed = change(&mut chosen);
+        for (name, [_, new]) in &changed.settings {
+            put(&mut chosen.settings, name, new);
+        }
+        for (name, [_, new]) in &changed.aliases {
+            put(&mut chosen.aliases, name, new);
+        }
+        let new = New { file: self.state.join(CHOSEN), text: text(&mut chosen) };
+        write(&changed, (changed != Changed::default()).then_some(new))?;
+        Ok(changed)
     }
 
     /// Set these settings, each as `check` returned it, or let the files decide again with None. The way back is the same call with what it returns.
@@ -243,18 +299,18 @@ impl Settings {
     }
 
     /// For a backup that comes back: settings and aliases in one write, all of them or none. `aliases` take the place of all that the user made with the
-    /// command, and None leaves those. The answer is what was there before, for the way back with the same call.
+    /// command, and None leaves those. `coming`: themes whose files change at the same time. `write`: as in `choose_with`.
     ///
     /// Each value has to fit as if it had been typed, and what is `never_restored` fails the whole call. `instead_of` has to be what config.toml says on
     /// this computer (`Loaded::in_file`), or the value doesn't count.
-    #[allow(dead_code)] // For the backup, saved.rs.
-    #[allow(clippy::type_complexity)]
     pub fn choose_all(
         &self,
         mut settings: Vec<(String, Option<Choice>)>,
         aliases: Option<BTreeMap<String, String>>,
-    ) -> Result<(Vec<(String, Option<Choice>)>, Option<BTreeMap<String, String>>), String> {
-        let themes = self.read().themes;
+        coming: Vec<Theme>,
+        write: impl FnOnce(&Changed, Option<New>) -> Result<(), String>,
+    ) -> Result<Changed, String> {
+        let themes = [self.read().themes, coming].concat();
         let mut names = BTreeSet::new();
         for (name, choice) in &mut settings {
             if keys::find(name).is_none() && !name.starts_with("searches.") {
@@ -281,12 +337,56 @@ impl Settings {
         if aliases.as_ref().is_some_and(|all| all.len() > MOST_ALIASES) {
             return Err(format!("there are more than {MOST_ALIASES} aliases"));
         }
-        let mut before = (vec![], None);
-        self.choose(|c| {
-            before.0 = put_settings(c, settings);
-            before.1 = aliases.map(|new| std::mem::replace(&mut c.aliases, new));
-        })?;
-        Ok(before)
+        let change = |c: &mut Chosen| {
+            let mut changed = Changed::default();
+            for (name, new) in settings {
+                let old = c.settings.get(&name).cloned();
+                changed.settings.insert(name, [old, new]);
+            }
+            if let Some(new) = &aliases {
+                let names: BTreeSet<&String> = c.aliases.keys().chain(new.keys()).collect();
+                let both = names.into_iter().map(|n| (n.clone(), [c.aliases.get(n).cloned(), new.get(n).cloned()]));
+                changed.aliases = both.collect();
+            }
+            changed.settings.retain(|_, [old, new]| old != new);
+            changed.aliases.retain(|_, [old, new]| old != new);
+            changed
+        };
+        self.choose_with(change, write)
+    }
+
+    /// The way back from `choose_all`, or from this. Nothing is checked: it was here before. The answer is what is different now, and what stays as it
+    /// is, because the user has changed it since (`undo::Next`).
+    pub fn choose_back(
+        &self,
+        changed: &Changed,
+        keep: &Keep,
+        write: impl FnOnce(&Changed, Option<New>) -> Result<(), String>,
+    ) -> Result<(Changed, Vec<String>), String> {
+        fn back<T: Clone + PartialEq>(
+            now: &BTreeMap<String, T>,
+            changed: &BTreeMap<String, [Option<T>; 2]>,
+            keep: &Keep,
+            stay: &mut Vec<String>,
+        ) -> BTreeMap<String, [Option<T>; 2]> {
+            let mut all = BTreeMap::new();
+            for (name, [old, new]) in changed {
+                let now = now.get(name).cloned();
+                match undo::next(keep, &now, old, new) {
+                    undo::Next::Same => {}
+                    undo::Next::Stays => stay.push(name.clone()),
+                    undo::Next::Back => drop(all.insert(name.clone(), [now, old.clone()])),
+                }
+            }
+            all
+        }
+        let mut stay = vec![];
+        let change = |c: &mut Chosen| Changed {
+            settings: back(&c.settings, &changed.settings, keep, &mut stay),
+            aliases: back(&c.aliases, &changed.aliases, keep, &mut stay),
+        };
+        let done = self.choose_with(change, write)?;
+        Ok((done, stay))
     }
 
     /// None: remove it. The answer is what it was before.
@@ -311,6 +411,22 @@ impl Settings {
 }
 
 /// The answer is what was there before, in the order for the way back.
+/// The file as it will be.
+fn text(chosen: &mut Chosen) -> String {
+    chosen.theme = chosen.settings.get("theme").and_then(|c| {
+        let text = |v: &Value| v.as_str().map(String::from);
+        Some(ChosenTheme { name: text(&c.value)?, instead_of: c.instead_of.as_ref().and_then(text) })
+    });
+    serde_json::to_string_pretty(chosen).expect("plain data")
+}
+
+fn put<T: Clone>(all: &mut BTreeMap<String, T>, name: &str, new: &Option<T>) {
+    match new {
+        Some(new) => drop(all.insert(name.into(), new.clone())),
+        None => drop(all.remove(name)),
+    }
+}
+
 fn put_settings(chosen: &mut Chosen, new: Vec<(String, Option<Choice>)>) -> Vec<(String, Option<Choice>)> {
     let mut put = |(name, choice): (String, Option<Choice>)| {
         let old = match choice {
@@ -358,6 +474,9 @@ pub fn default(name: &str) -> Option<Value> {
 }
 
 fn check_search(search: &str, value: Value, called: &str, written: &str) -> Result<Value, String> {
+    if crate::config::ALWAYS_ON.contains(&search) {
+        return Err(format!("“{search}” is a command that is always there, so no search can have this name"));
+    }
     if !keys::word(search) || search.len() > 40 {
         return Err(format!("“{}” can't be the name of a search: use one word without $ = | & \\ and quotes", short(search)));
     }
@@ -817,6 +936,7 @@ mod tests {
         let s = p.settings();
         let choice = |value: Value| Some(Choice { value, instead_of: None });
         let of = |all: &[(&str, &str)]| Some(all.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<BTreeMap<_, _>>());
+        let save = |_: &Changed, new: Option<New>| new.map_or(Ok(()), |n| fs::write(n.file, n.text).map_err(|e| e.to_string()));
         s.choose_alias("a", Some("help")).unwrap();
         s.choose_settings(vec![("glass".into(), choice(0.3.into()))]).unwrap();
         let first = s.read();
@@ -831,26 +951,56 @@ mod tests {
             ("glass", 0.5.into(), ("b", "help"), "twice"),
         ] {
             let settings = vec![("glass".into(), choice(0.9.into())), (name.into(), choice(value))];
-            let e = s.choose_all(settings, of(&[("c", "help"), alias])).unwrap_err();
+            let e = s.choose_all(settings, of(&[("c", "help"), alias]), vec![], save).unwrap_err();
             assert!(e.contains(part), "{name}: {e}");
             assert_eq!(s.read(), first, "{name}");
         }
-        assert!(s.choose_all(vec![("plugins".into(), None)], None).is_err());
+        assert!(s.choose_all(vec![("plugins".into(), None)], None, vec![], save).is_err());
         // Everything at once, and back again.
         let settings = vec![
             ("glass".into(), None),
             ("web_search".into(), choice("brave".into())),
             ("searches.gh".into(), choice("https://a.example/%s".into())),
         ];
-        let (settings, aliases) = s.choose_all(settings, of(&[("b", "$ ls")])).unwrap();
+        assert_eq!(
+            s.choose_all(settings.clone(), of(&[("b", "$ ls")]), vec![], |_, _| Err("the disk is full".into())).unwrap_err(),
+            "the disk is full"
+        );
+        assert_eq!(s.read(), first);
+        let changed = s.choose_all(settings, of(&[("b", "$ ls")]), vec![], save).unwrap();
         let l = s.read();
         assert_eq!((l.config.glass, l.config.web_search.contains("brave"), l.config.searches.len()), (0.14, true, 4));
         assert_eq!(l.own_aliases, of(&[("b", "$ ls")]).unwrap());
-        s.choose_all(settings, aliases).unwrap();
-        assert_eq!(s.read(), first);
+        let after = s.read();
+        let user = Keep::default();
+        let (again, stay) = s.choose_back(&changed, &user, save).unwrap();
+        assert_eq!((s.read(), stay.len()), (first.clone(), 0));
+        // It is there already.
+        assert_eq!(
+            s.choose_back(&changed, &user, |_, new| if new.is_some() { Err("nothing to write".into()) } else { Ok(()) }).unwrap(),
+            (Changed::default(), vec![])
+        );
+        s.choose_back(&again, &user, save).unwrap();
+        assert_eq!(s.read(), after);
+        // What was new and the user has changed since stays. What was replaced comes back in any case.
+        s.choose_alias("b", Some("$ ls -l")).unwrap();
+        s.choose_settings(vec![("glass".into(), choice(0.7.into())), ("searches.gh".into(), choice("https://b.example/%s".into()))])
+            .unwrap();
+        // After a crash nobody could go back from that, so there both stay.
+        let (done, stay) = s.choose_back(&changed, &Keep::nothing(Path::new("nowhere")), save).unwrap();
+        assert_eq!((done.settings.len(), stay), (1, ["glass", "searches.gh", "b"].map(String::from).into()));
+        assert_eq!(s.read().config.glass, 0.7);
+        let (_, stay) = s.choose_back(&changed, &user, save).unwrap();
+        assert_eq!(stay, ["searches.gh", "b"]);
+        let l = s.read();
+        assert_eq!(
+            (l.config.glass, l.config.searches["gh"].as_str(), l.config.web_search),
+            (0.3, "https://b.example/%s", first.config.web_search)
+        );
+        assert_eq!(l.own_aliases, of(&[("a", "help"), ("b", "$ ls -l")]).unwrap());
         // Every setting is one of three kinds for the backup.
         let count = |f: fn(&str) -> bool| keys::all().filter(|k| f(k.name)).count();
-        assert_eq!((count(keys::careful), count(keys::never_restored)), (5, 10));
+        assert_eq!((count(keys::careful), count(keys::never_restored)), (8, 10));
         for name in
             ["plugins", "clipboard", "catalogues", "notifications.mute", "screen_time.on", "codes", "assistant.model", "from the future"]
         {
@@ -1025,5 +1175,25 @@ mod tests {
         assert_eq!((l.config.theme.name.as_str(), l.config.results, l.problems.len()), ("nord", 8, 0));
         fs::write(p.0.0.join("state/chosen.json"), "{").unwrap();
         assert_eq!(s.read().problems.len(), 0);
+    }
+
+    /// Each of two launchers reads the file, changes something and writes all of it. What the other one has set meanwhile stays.
+    #[test]
+    fn two_launchers_lose_nothing_of_each_other() {
+        let w = Place::new();
+        let (one, two) = (w.settings(), w.settings());
+        let set = |all: &Settings, who: &str| (0..100).for_each(|n| drop(all.choose_alias(&format!("{who}{n}"), Some("calc 1")).unwrap()));
+        std::thread::scope(|s| {
+            s.spawn(|| set(&one, "one"));
+            s.spawn(|| set(&two, "two"));
+        });
+        assert_eq!(one.read().own_aliases.len(), 200);
+        // One that doesn't come to an end holds up nobody for long.
+        let held = two.alone().unwrap();
+        let start = Instant::now();
+        assert!(one.choose_alias("later", Some("calc 1")).unwrap_err().contains("another launcher is changing"));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        drop(held);
+        one.choose_alias("later", Some("calc 1")).unwrap();
     }
 }

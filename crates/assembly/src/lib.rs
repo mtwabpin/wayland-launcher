@@ -49,6 +49,8 @@ fn crashes_tell_no_secrets() {
 pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::Error> {
     crashes_tell_no_secrets();
     let claim = server::claim("")?;
+    let backup = launcher_backup::Backup::default();
+    let begin = backup.begin(); // Before anything is read.
     let commands = Commands::default();
     let config = commands.config();
     let apps = Arc::new(launcher_apps::Apps::new());
@@ -60,7 +62,7 @@ pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::
     let secrets = launcher_secrets::keyring();
     providers.push(Arc::new(launcher_core::Find::default()));
     providers.push(Arc::new(launcher_calendar::Agenda::new(secrets.clone())));
-    providers.push(Arc::new(launcher_backup::Backup::default()));
+    providers.push(Arc::new(backup.clone()));
     providers.push(Arc::new(launcher_codes::Codes::new(secrets.clone())));
     providers.push(Arc::new(launcher_assistant::Assistant::new(secrets.clone())));
     providers.push(Arc::new(launcher_system::System::new(Box::new(move |app| all_apps.details(app)))));
@@ -73,6 +75,7 @@ pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::
     }
     let (log, problem) = Database::open(&paths::state());
     let (engine, events) = Engine::new(config, Arc::new(log), providers);
+    backup.settle(begin); // Before anything gets a line in the log.
     if let Some(p) = problem {
         engine.notice("log", vec![Line::toned(&p, Tone::Warn)]);
     }
