@@ -5,7 +5,7 @@ use gpui_kit::{Bounds, Pixels, Window};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use std::sync::{Arc, Mutex};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     backend::{Backend, ObjectId},
     delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
@@ -27,7 +27,6 @@ use wayland_protocols::{
         xdg_activation_v1::XdgActivationV1,
     },
 };
-use xkbcommon::xkb;
 
 pub struct Wayland {
     connection: Connection,
@@ -46,24 +45,6 @@ struct State {
     serial: Option<u32>,
     token: Option<String>,
     shown: bool,
-    /// For each of `Once`.
-    presses: [Presses; 2],
-}
-
-/// Keys that do something once, however long they are held.
-#[derive(Clone, Copy)]
-pub enum Once {
-    Enter,
-    Space,
-}
-const ONCE: [&[u32]; 2] = [&[xkb::keysyms::KEY_Return, xkb::keysyms::KEY_KP_Enter], &[xkb::keysyms::KEY_space, xkb::keysyms::KEY_KP_Space]];
-
-#[derive(Default)]
-struct Presses {
-    /// The keys that are this one, as the compositor numbers them. None when it didn't tell.
-    keys: Option<Vec<u32>>,
-    /// How often one of them was pressed, less those that were asked for.
-    count: u32,
 }
 
 impl Wayland {
@@ -116,21 +97,6 @@ impl Wayland {
     pub fn tell_when_shown(&self, surface: &WlSurface) {
         self.queue.lock().unwrap().1.shown = false;
         surface.frame(&self.handle, ());
-    }
-
-    /// Whether an Enter or a space that GPUI reports comes from a finger. While the key is held down, GPUI makes up more of them. Ask for each one.
-    pub fn pressed(&self, key: Once) -> bool {
-        self.drain();
-        let presses = &mut self.queue.lock().unwrap().1.presses[key as usize];
-        let real = presses.count > 0 || presses.keys.is_none();
-        presses.count = presses.count.saturating_sub(1);
-        real
-    }
-
-    /// A new window: what was pressed before is of no interest.
-    pub fn forget_presses(&self) {
-        self.drain();
-        self.queue.lock().unwrap().1.presses.iter_mut().for_each(|p| p.count = 0);
     }
 
     pub fn shown(&self) -> bool {
@@ -212,31 +178,6 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
     fn event(state: &mut State, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
         if let wl_keyboard::Event::Enter { serial, .. } | wl_keyboard::Event::Key { serial, .. } = event {
             state.serial = Some(serial);
-        }
-        match event {
-            wl_keyboard::Event::Key { key, state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } => {
-                for p in &mut state.presses {
-                    p.count += p.keys.as_ref().is_some_and(|keys| keys.contains(&key)) as u32;
-                }
-            }
-            // Not the usual numbers: a key may be made an Enter, and a program that types makes up its own.
-            wl_keyboard::Event::Keymap { format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1), fd, size } => {
-                let context = xkb::Context::new(xkb::CONTEXT_NO_DEFAULT_INCLUDES);
-                let map = crate::keys::keymap(&context, fd, size);
-                for (p, signs) in state.presses.iter_mut().zip(ONCE) {
-                    p.keys = map.as_ref().map(|map| {
-                        let mut keys = vec![];
-                        map.key_for_each(|map, key| {
-                            let is_it = |layout| map.key_get_syms_by_level(key, layout, 0).iter().any(|s| signs.contains(&s.raw()));
-                            if (0..map.num_layouts_for_key(key)).any(is_it) {
-                                keys.push(key.raw().saturating_sub(8));
-                            }
-                        });
-                        keys
-                    });
-                }
-            }
-            _ => {}
         }
     }
 }
