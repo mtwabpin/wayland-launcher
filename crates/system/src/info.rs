@@ -4,7 +4,7 @@ use crate::look::Look;
 use crate::nix::{self, Package, Packages};
 use crate::processes::{self, Signs};
 use crate::words::{count, cut, fact, size, time};
-use crate::world::World;
+use crate::world::{World, bytes};
 use crate::{flatpak, traces};
 use launcher_apps::Details;
 use launcher_core::{Block, Line, Output, Tone};
@@ -26,7 +26,7 @@ pub fn show(world: &Arc<World>, app: &Details, out: &Output) {
     facts.extend(from(world, &app.file, &known, packed.origin.as_deref()).map(|f| fact("From", &f)));
     facts.push(fact("Starts", &app.command.join(" ")));
     if program == Ok(None) {
-        facts.push(Line::toned(&format!("{} isn’t installed", named(&app.command)), Tone::Warn));
+        facts.push(Line::toned(&format!("{} isn't installed", named(&app.command)), Tone::Warn));
     }
     facts.push(fact("Desktop file", &world.short(&app.file)));
     facts.extend(runs(look, &known));
@@ -59,6 +59,14 @@ fn named(command: &[String]) -> String {
     if plain { format!("The program “{}”", cut(program, 60)) } else { "Its program".into() }
 }
 
+/// Whether a program only starts another one in its place, as that of Chrome does, or can't be read. Which one that is stands nowhere for sure.
+fn turns(program: &Path) -> bool {
+    let start = bytes(program, 1 << 20);
+    let has = |words: &[u8]| start.windows(words.len()).any(|w| w == words);
+    // Nix also makes small programs for this, and writes into each how to make it again. Those of Snap are all links to the same one.
+    start.is_empty() || start.starts_with(b"#!") || program.ends_with("snap") || has(b"makeCWrapper ")
+}
+
 struct Known<'a> {
     flatpak: Option<&'a str>,
     /// Where the desktop file really is, when that is known.
@@ -70,8 +78,8 @@ struct Known<'a> {
     signs: Signs,
     /// The program isn't only this app: a browser that shows a single page, a terminal with a program in it, an office with several parts.
     shared: bool,
-    /// A folder where its program could be doesn't answer, so nobody knows which one it is.
-    lost: bool,
+    /// Nobody knows which file runs when the app does: its program doesn't answer, isn't there any more, or turns into another one.
+    unsure: bool,
 }
 
 /// Whether a program with these arguments is the app, and nothing else is the same program with others. "--name firefox" says nothing new.
@@ -88,7 +96,7 @@ fn alone<'a>(args: &[String], names: impl Iterator<Item = &'a String>) -> bool {
 impl<'a> Known<'a> {
     fn new(look: &Look, app: &'a Details, program: &Result<Option<PathBuf>, ()>) -> Known<'a> {
         let world = look.world;
-        let (lost, program) = (program.is_err(), program.as_ref().ok().and_then(|p| p.as_deref()));
+        let program = program.as_ref().ok().and_then(|p| p.as_deref());
         let flatpak = flatpak::app(look, app, program);
         let id = app.id.strip_suffix(".desktop").unwrap_or(&app.id);
         // "org.mozilla.firefox" is called "firefox" in most places.
@@ -101,6 +109,7 @@ impl<'a> Known<'a> {
         names.extend(own.clone());
         let file = look.real(&app.file);
         let real = program.and_then(|p| look.real(p));
+        let unsure = real.clone().and_then(|p| look.at(&p.clone(), move |_| turns(&p))).unwrap_or(true);
         let of_file = file.as_ref().and_then(|f| nix::package(world, f));
         let of_program = real.as_ref().and_then(|p| nix::package(world, p));
         let folders = of_file.iter().chain(&of_program).filter(|_| !shared).map(|p| world.store().join(&p.folder)).collect();
@@ -114,7 +123,7 @@ impl<'a> Known<'a> {
             .cloned();
         let ids = [Some(app.id.as_str()), Some(id), flatpak].into_iter().flatten().map(String::from).collect();
         let programs = program.map(PathBuf::from).into_iter().chain(real).collect();
-        Known { flatpak, file, package, names, signs: Signs { ids, programs, packages: folders, name: own }, shared, lost }
+        Known { flatpak, file, package, names, signs: Signs { ids, programs, packages: folders, name: own }, shared, unsure }
     }
 }
 
@@ -156,7 +165,7 @@ fn runs(look: &Look, known: &Known) -> Option<Line> {
     if sum.processes == 0 {
         // A page in a browser that was open already has no process of its own.
         let answer = if sum.unknown > 0 { "nobody can tell, because a program of yours hides what it is" } else { "no" };
-        return (!known.shared && !known.lost).then(|| fact("Running", answer));
+        return (!known.shared && !known.unsure).then(|| fact("Running", answer));
     }
     let what = count(sum.processes, "process", "processes");
     let (memory, processor) = (size(sum.memory), time(sum.processor));

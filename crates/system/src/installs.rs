@@ -51,7 +51,7 @@ pub fn show(world: &Arc<World>, most: &str, out: &Output) -> Result<(), String> 
         return match () {
             () if out.stopped() => Ok(()),
             () if look.busy() => Err(BUSY.into()),
-            () => Err("the Nix store doesn’t answer".into()),
+            () => Err("the Nix store doesn't answer".into()),
         };
     };
     let mut left = most;

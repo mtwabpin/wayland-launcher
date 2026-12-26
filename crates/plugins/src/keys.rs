@@ -500,7 +500,7 @@ fn draw(host: &Host, p: &Plugin, id: u64, press: u64, problem: Option<String>) {
             id,
             press,
             by: "Keys in your keyring".into(),
-            title: format!("Keys for {}", p.name()),
+            title: format!("Keys for {}", p.quoted()),
             columns: 1,
             cards: vec![card("about", Body::Text(text)), card(FORM, Body::Form { fields, submit: "Save".into() })],
             buttons,

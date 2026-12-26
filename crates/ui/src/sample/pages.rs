@@ -282,6 +282,8 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
             }
         }
         "signs" => page("Signs", 1, vec![card("signs", "", 0, Body::Grid(super::grids::signs()))]),
+        "different" => page("Different", 1, vec![card("different", "", 0, Body::Grid(super::grids::different()))]),
+        "from the right" => page("From the right", 1, vec![card("right", "", 0, Body::Grid(super::grids::from_the_right()))]),
         "blocks" => page("Blocks", 1, vec![card("blocks", "", 0, Body::Grid(super::grids::blocks()))]),
         "game" => {
             let edge = |l: &str, r: &str| Line::toned(&format!("{l}{}{r}", "─".repeat(40)), Tone::Dim);
@@ -326,6 +328,18 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
                 buttons: vec![button("later", "Not now", Tone::Normal)],
                 ..page("Weather", 1, vec![card("about", "", 0, Body::Text(lines)), card("permissions", "", 0, form)])
             }
+        }
+        // Rows with a button. In "news" one of them goes by itself (sample.rs), in "timers" all titles change when one is removed.
+        "news" => page("Jobs", 1, vec![jobs(6, None)]),
+        "timers" => page("Timers · 60", 1, vec![jobs(60, None)]),
+        // One row has more buttons than there is room for beside it, in a short list and in one that scrolls by itself.
+        "wide" | "wide long" => {
+            let mut card = jobs(if name == "wide" { 4 } else { 60 }, None);
+            if let Body::List { rows, .. } = &mut card.body {
+                rows[1].buttons = (1..=20).map(|i| button(&format!("b{i}"), &format!("A long label number {i}"), Tone::Normal)).collect();
+                rows[1].note = "with a note that is far too long for the place it has, so that it has to give way".into();
+            }
+            page("Wide rows", 1, vec![card])
         }
         // Far more buttons than anybody needs, below the page and in it.
         "many" => {
@@ -394,6 +408,17 @@ fn shelf(name: &str, first: &str) -> Page {
     }
 }
 
+/// Jobs with an id of their own, and the time that is left for each.
+pub fn jobs(many: usize, without: Option<&str>) -> Card {
+    let left = if without.is_some() { 599 } else { 600 };
+    let of = |i: usize| Row {
+        buttons: vec![button("remove", "Remove", Tone::Error)],
+        ..row(&format!("job{i}"), &format!("Job {i}, {} s", left + i), "", "")
+    };
+    let rows = (1..=many).map(of).filter(|r| Some(r.id.as_str()) != without).collect();
+    card("jobs", "", 0, Body::List { rows, search: false, empty: String::new() })
+}
+
 /// The page number `n` of a plugin that goes round in circles.
 fn around(n: usize) -> Page {
     let text = Body::Text(vec![Line::plain(&format!("Round number {n}"))]);
@@ -412,6 +437,9 @@ pub fn next(page: u64, event: &PageEvent) -> Option<Page> {
     let base = shelf("shelf", "Tools");
     let event = &if let PageEvent::Back(id) = event { PageEvent::Button(id.clone()) } else { event.clone() };
     match event {
+        PageEvent::Row { row, button: Some(_), .. } if page == id("timers") => {
+            Some(Page { id: page, title: "Timers · 59".into(), cards: vec![jobs(60, Some(row))], buttons: vec![], back: None, ..base })
+        }
         PageEvent::Button(b) if page == id("events") => Some(events(b == "next")),
         PageEvent::Button(b) if page == id("loop") => {
             let n = b.len(); // It grows by one each time.

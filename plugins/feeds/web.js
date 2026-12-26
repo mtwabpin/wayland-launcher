@@ -1,5 +1,6 @@
 // Asks the websites, and as seldom as it can: only for what has changed, and those that don't answer less and less often.
-const { LOGIN, news, change, put } = require("kept");
+const { news, change, put } = require("kept");
+const { LOGIN, cut, hasPassword } = require("text");
 
 const HALF_HOUR = 1800; // The timer looks no more often, and it is what a feed has without a choice.
 const DAY = 86400;
@@ -7,11 +8,11 @@ const DAY = 86400;
 const plain = e => e.message.replace("feed.parse: ", ""); // The place in the code helps nobody.
 const every = f => f.every ?? HALF_HOUR;
 
+const refused = () => new Error("Feeds can't follow an address with a name or password in it: its list of websites is in every backup, "
+  + "and that is no place for a password");
+
 function ask(url, timeout, headers = {}) {
-  if (LOGIN.test(url)) {
-    throw new Error("Feeds can't follow an address with a name or password in it: its list of websites is in every backup, "
-      + "and that is no place for a password");
-  }
+  if (LOGIN.test(url)) throw refused();
   const answer = http.get(url, { timeout, headers });
   if (answer.ok || answer.status === 304) return answer;
   const wait = +answer.headers["retry-after"] || 0;
@@ -23,6 +24,7 @@ function find(address) {
   let url = address.replace(/^feed:(\/\/)?(?=https?:)/i, "").replace(/^(http|feed):/i, "https:");
   if (!/^\S+\.\S+$/.test(url)) throw new Error("This isn't the address of a website, such as www.example.org");
   if (!/^https:\/\//i.test(url)) url = "https://" + url;
+  if (hasPassword(url)) throw refused(); // Also when it is for another website, behind the “?”.
   let text = ask(url, 8).body;
   const links = /<(rss|feed|rdf:RDF)[\s>]/.test(text) ? [] : text.match(/<link[^>]+>/gi) ?? [];
   const target = links.find(l => /application\/(rss|atom)\+xml/i.test(l))?.match(/href=["']?([^"'\s>]+)/i)?.[1].replaceAll("&amp;", "&");
@@ -84,7 +86,7 @@ function renew(key, timeout) {
     // Some websites send an empty feed for a moment. Their articles would come back as new ones.
     const full = now.items.length > 0, fresh = full ? put(key, now.items) : [];
     if (full) Object.assign(good, { etag: mark(answer.headers.etag), modified: mark(answer.headers["last-modified"]) });
-    done({ ...good, title: (now.title || f.url).slice(0, 200) });
+    done({ ...good, title: cut(now.title || f.url, 200) });
     return { fresh: first ? [] : fresh, size: answer.body.length };
   } catch (e) {
     answered ||= !!e.answered || /not allowed/.test(e.message);

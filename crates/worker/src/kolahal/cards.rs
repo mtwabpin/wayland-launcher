@@ -12,7 +12,7 @@ const CARDS: usize = 45;
 /// One text of a plugin is no more cards than this. Where sentences and tables take turns more often, it stays one card without columns.
 const PARTS: usize = 16;
 /// Letters beside each other in a table of the window. It cuts off what has no room there, and a text goes on in the next line.
-const WIDE: usize = 80;
+const WIDE: usize = 90;
 /// Below one card, or at the end of the page.
 const BUTTONS: usize = 18;
 const ROWS: usize = 500;
@@ -142,19 +142,31 @@ pub fn pieces(lines: Vec<Line>) -> Value {
     }
     if all.is_empty() { json!([""]) } else { all.into() }
 }
-/// Whether a table of the window shows all of these rows whole.
+/// Whether a table of the window shows all of these rows whole. The window shares its room among the columns by the number of letters in the longest
+/// cell of the first 50 rows, 3 to 40. It counts each letter once, also those that are twice as wide.
 pub fn fits<'a>(rows: impl Iterator<Item = &'a Value>) -> bool {
-    let (mut wide, mut count): (Vec<usize>, usize) = (vec![], 0);
+    let (mut columns, mut count): (Vec<(usize, usize)>, usize) = (vec![], 0);
     for row in rows {
-        count += 1;
         for (i, cell) in items(row).iter().enumerate() {
-            if i == wide.len() {
-                wide.push(0);
+            if i == columns.len() {
+                columns.push((3, 0));
             }
-            wide[i] = wide[i].max(text(cell).chars().count());
+            let (cell, (share, needs)) = (text(cell), &mut columns[i]);
+            if count < 50 {
+                *share = cell.chars().count().clamp(*share, 40);
+            }
+            *needs = (*needs).max(cell.chars().map(|c| if wide(c) { 2 } else { 1 }).sum());
         }
+        count += 1;
     }
-    count <= 1000 && wide.iter().map(|w| w + 2).sum::<usize>() <= WIDE + 2
+    let (room, shares) = ((WIDE + 2).saturating_sub(2 * columns.len()), columns.iter().map(|c| c.0).sum::<usize>());
+    count <= 1000 && columns.iter().all(|(share, needs)| needs * shares <= room * share)
+}
+/// Letters of Chinese, Japanese and Korean, and emoji.
+fn wide(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{115f}' | '\u{2e80}'..='\u{303e}' | '\u{3041}'..='\u{a4cf}' | '\u{ac00}'..='\u{d7a3}' | '\u{f900}'..='\u{faff}'
+        | '\u{fe30}'..='\u{fe6f}' | '\u{ff00}'..='\u{ff60}' | '\u{ffe0}'..='\u{ffe6}' | '\u{1f300}'..='\u{1f64f}' | '\u{1f680}'..='\u{1f6ff}'
+        | '\u{1f900}'..='\u{1faff}' | '\u{20000}'..='\u{3fffd}')
 }
 fn dim(text: impl Into<String>) -> Value {
     json!({ "text": text.into(), "tone": "dim" })
@@ -1166,6 +1178,21 @@ mod tests {
     }
     fn card(c: Value) -> View {
         view(json!({ "title": "T", "cards": [c] }))
+    }
+
+    /// The window cuts off what has no room in its column.
+    #[test]
+    fn a_table_with_room_for_all_of_it() {
+        let whole = |rows: &[&[&str]]| fits(rows.iter().map(|r| json!(r)).collect::<Vec<_>>().iter());
+        let (long, chinese) = ("x".repeat(60), "\u{6f22}".repeat(60));
+        assert!(whole(&[&[&long, "10 of 12"], &["Tea", "2"]]));
+        assert!(!whole(&[&[&chinese, "10 of 12"], &["Tea", "2"]]));
+        assert!(whole(&[&[&chinese[..60], "2"]]), "20 letters");
+        // The other column gets more of the room than it needs.
+        assert!(!whole(&[&[&chinese[..60], &long[..35]]]));
+        // The window looks at the first rows for how wide a column is.
+        let late = |n: usize| (0..60).map(|i| json!([if i == n { &long[..30] } else { "Tea" }, &long[..30]])).collect::<Vec<_>>();
+        assert!(fits(late(10).iter()) && !fits(late(55).iter()));
     }
 
     #[test]

@@ -118,6 +118,23 @@ fn todo() {
     assert_eq!(said, "Ticked “Buy a cable”. “todo undo” takes it back");
 }
 
+/// An emoji is two letters for JavaScript, and half of one is no text.
+#[test]
+fn a_todo_is_never_cut_in_an_emoji() {
+    let l = launcher("todo");
+    for (letters, cut) in [(39, 39), (38, 38), (40, 40)] {
+        let text = format!("{}😀 and more", "x".repeat(letters));
+        let short = if letters == 38 { format!("{}😀", "x".repeat(cut)) } else { "x".repeat(cut) };
+        assert_eq!(l.text(&format!("todo {text} tomorrow")), format!("Added “{short}…” for tomorrow. “todo undo” takes it back"));
+    }
+    for letters in [199, 299] {
+        l.text(&format!("todo {}😀 and more tomorrow", "x".repeat(letters)));
+    }
+    let rows = rows(&open(&l, "todo"));
+    assert_eq!(rows.len(), 5);
+    assert!(rows.iter().any(|r| r.title == "x".repeat(299)));
+}
+
 #[test]
 fn todos_by_their_numbers() {
     let l = launcher("todo");
@@ -558,7 +575,7 @@ fn a_checklist_in_the_log() {
 #[test]
 fn a_tick_changes_only_the_line_that_was_seen() {
     let l = launcher("notes");
-    let (sentence, yes) = ("This line has changed or is gone, so nothing was ticked", Some(true));
+    let sentence = "This line has changed or is gone, so nothing was ticked";
     let texts = ["- [ ] milk\n- [ ] eggs", "Plain"];
     fill(&l, "notes", "note", 2, |i| json!({ "text": texts[i - 1], "changed": i }));
     let now = || stored(&l, "notes", "note/000000000001")["text"].clone();
@@ -597,9 +614,18 @@ fn a_tick_changes_only_the_line_that_was_seen() {
     set(&long("c"));
     send(&l, &p, check(&row_of_b));
     assert_eq!(now(), json!(long("c")));
+}
 
-    // The list is gone, but not yet for the user: no note, another one, or one without a list.
-    set("- [ ] milk\n- [ ] eggs");
+/// The list is gone, but not yet for the user: no note, another one, or one without a list.
+#[test]
+fn a_press_on_a_list_that_is_gone() {
+    let l = launcher("notes");
+    let sentence = "This line has changed or is gone, so nothing was ticked";
+    let texts = ["- [ ] milk\n- [ ] eggs", "Plain"];
+    fill(&l, "notes", "note", 2, |i| json!({ "text": texts[i - 1], "changed": i }));
+    let now = || stored(&l, "notes", "note/000000000001")["text"].clone();
+    let check = |row: &str| PageEvent::Check { card: "lines".into(), row: row.into(), on: true };
+    let milk = lines(&open(&l, "notes milk"))[0].id.clone();
     for button in ["new", "delete"] {
         let list = open(&l, "notes milk");
         let press = |p: &Page| {
@@ -615,7 +641,7 @@ fn a_tick_changes_only_the_line_that_was_seen() {
             press(&send(&l, &list, row("list", "note/000000000001", Some("delete"))));
             let p = send(&l, &list, PageEvent::Button("undo".into()));
             assert_eq!((now(), p.cards[2].title.as_str()), (json!("- [ ] milk\n- [ ] eggs"), "0 of 2 done"));
-            assert_eq!(lines(&send(&l, &p, check(&lines(&p)[0].id)))[0].check, yes);
+            assert_eq!(lines(&send(&l, &p, check(&lines(&p)[0].id)))[0].check, Some(true));
         } else {
             assert_eq!(now(), json!("- [ ] milk\n- [ ] eggs"));
         }
@@ -774,7 +800,7 @@ fn a_plugin_is_found_by_its_name() {
     assert_eq!((found.len(), found[0].title.as_str()), (1, "Add Weather"));
     l.activate(&found[0]);
     let p = page(&l);
-    assert_eq!((p.by.as_str(), p.title.as_str()), ("Permissions", "Allow Weather?"));
+    assert_eq!((p.by.as_str(), p.title.as_str()), ("Permissions", "Allow “Weather”?"));
     assert!(matches!(&p.cards[0].body, Body::Text(t) if t.iter().any(|l| l.text() == "weather 1.0.0, comes with the launcher")));
     l.engine.page_event(&p, PageEvent::Button("later".into()));
     l.engine.submit("plugin add weather"); // The second time leads to the same place.

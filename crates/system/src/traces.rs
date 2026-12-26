@@ -17,7 +17,7 @@ const MOST: usize = 12;
 pub struct Trace {
     pub folder: PathBuf,
     pub bytes: u64,
-    /// False: there wasn't enough time, it is more than that.
+    /// False: it is more than that. There wasn't enough time, a folder is closed, or something else is mounted in there.
     pub whole: bool,
 }
 
@@ -65,13 +65,36 @@ pub fn measure(look: &Look, folder: PathBuf) -> Option<Trace> {
     let real = look.real(&folder)?;
     let (mounted, top) = (look.mounts.below(&real), real.clone());
     let room = look.briefly(&real, PATIENCE, move |pulse| folders::room(&top, &mounted, pulse))?.ok()?;
-    Some(Trace { folder, bytes: room.bytes, whole: room.whole })
+    Some(Trace { folder, bytes: room.bytes, whole: room.whole && room.apart.is_empty() && room.closed == 0 })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::{Folder, output};
+
+    /// What is on another disk isn't counted, and a folder that nobody may look into isn't either. Then there is more than the number says.
+    #[test]
+    fn more_than_can_be_counted() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = Folder::new("traces-more");
+        t.file("home/me/.config/web/x", "x");
+        t.file("home/me/.config/web/disk/x", "x");
+        t.file("home/me/.config/web/shut/x", "x");
+        let whole = |mounts: &str| {
+            t.file("proc/self/mountinfo", mounts);
+            let (world, out) = (std::sync::Arc::new(t.world()), output());
+            measure(&Look::new(&world, &out), t.path("home/me/.config/web")).unwrap().whole
+        };
+        let root = format!("1 0 8:1 / {} rw - ext4 /dev/sda1 rw\n", t.path("").display()).replace("/ rw", " rw");
+        assert!(whole(&root));
+        assert!(!whole(&format!("{root}2 1 8:2 / {} rw - ext4 /dev/sdb1 rw\n", t.path("home/me/.config/web/disk").display())));
+        let shut = |mode| std::fs::set_permissions(t.path("home/me/.config/web/shut"), std::fs::Permissions::from_mode(mode)).unwrap();
+        shut(0o000);
+        // Nothing is closed for root.
+        assert!(!whole(&root) || std::fs::read_dir(t.path("home/me/.config/web/shut")).is_ok());
+        shut(0o700);
+    }
 
     #[test]
     fn folders_with_its_name() {

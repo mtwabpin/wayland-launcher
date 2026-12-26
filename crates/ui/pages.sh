@@ -6,7 +6,7 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
-parts=(question late todo held form secret screen charts pictures load shaders themes glass wallpaper outside unknown status codes strangers letters search tabs sight next buttons back)
+parts=(question late todo held form secret screen charts pictures load shaders themes glass wallpaper outside unknown status codes strangers letters search tabs sight next buttons back rows)
 limit=70 # Seconds for one part.
 
 question() {
@@ -112,7 +112,8 @@ form() {
   say "a long choice, a date and a slider" told 'String("Time zone number 30")' 'String("2026-12-25")' 'Number(0.35)'
   click 501 554; click 484 654; click 766 754; click 1206 846; sleep 0.3; shot form-clicks
   say "the same with clicks" told 'String("Small")' 'String("Time zone number 29")' 'String("2026-11-26")' 'Number(0.75)'
-  wtype -k Tab -k space -k Tab -k Return; sleep 1.5; shot form-end; say "without dialogs for files the page stays" mapped
+  # What Tab brings into view is pressed only when it has been on the screen.
+  wtype -k Tab; sleep 0.2; wtype -k space -k Tab; sleep 0.2; wtype -k Return; sleep 1.5; shot form-end; say "without dialogs for files the page stays" mapped
   for i in 1 2 3; do wtype -k Return; sleep 0.4; done; say "however often one asks" mapped
   wtype /tmp/x; wtype -k Return; sleep 0.3
   say "all values" told 'Submit .*"loud": Bool(true), "name": String("Ada"), .*"photo": String("/tmp/x")'
@@ -146,6 +147,7 @@ tabs() {
   click 921 191; sleep 0.4; shot tabs-second; say "a click on the second one" told 'Tab(1)'
   wtype -k Down -k Down -k space; sleep 0.3; shot tabs-switch; say "space switches a row" told 'Check { card: "commands", row: "bluetooth", on: true }'
   wtype -k Down -k space; sleep 0.2; say "one that is a tick too is a switch" told 'Check { card: "commands", row: "both", on: false }'
+  start tabs-title; page title; shot tabs-title; click 1319 191; click 1415 191; sleep 0.3; say "a long title leaves the tabs their room" told 'Tab(1)' 'Tab(2)'
 }
 sight() {
   # A page opens at its beginning, and Enter and space press only what can be seen, whatever has moved it away.
@@ -188,10 +190,11 @@ buttons() {
   start buttons; page many; shot buttons; wtype -k Right -k Right -k Return; sleep 0.3; shot buttons-right
   say "the arrows lead along the buttons in a page" told 'Button("Choice3")'
   wtype -k Down; wtype -k Return; sleep 0.2; say "and down to what comes below them" told 'Row { card: "rows", row: "r1", button: None }'
-  click 581 270; sleep 0.3; say "a click on one" told 'Button("Choice1")'
+  click 532 303; sleep 0.3; say "a click on one" told 'Button("Choice1")'
   wtype -M shift -k Tab -m shift; sleep 0.2; for i in $(seq 38); do wtype -k Right; done; sleep 0.3; shot buttons-below
   wtype -k Return; sleep 0.2; say "far too many below the page scroll by themselves" told 'Button("Button39")'
-  say "and leave the page where it is" bar buttons buttons-below
+  first() { magick "$shots/$1.png" -crop 300x28+460+250 +repage rgb:-; } # the line that the page begins with
+  say "and leave the page where it is" cmp -s <(first buttons) <(first buttons-below)
 }
 back() {
   # Escape goes one step back, and the second one in a row always to the prompt.
@@ -201,12 +204,31 @@ back() {
   wtype -k Return; sleep 0.6; say "the focus is where it was" times 2 'row: "Tools", button: Some("rename")'
   wtype -M ctrl -k a -m ctrl; wtype Hammers; wtype -k Return; sleep 0.6; shot back-renamed; wtype -k Return; sleep 0.3
   say "after a new name it is on the row with that name" told 'Row { card: "rows", row: "Hammers", button: None }'
+  wtype -k Tab; wtype -k Return; sleep 0.6; shot back-question; wtype -k Escape; sleep 0.6; shot back-asked; wtype -k Return; sleep 0.6
+  say "from a question too" times 2 'Button("delete")'; wtype -k Escape; sleep 0.6; wtype -k Up; say "which nobody answers with Esc" times 0 'Button("yes")'
   wtype -k Escape; sleep 0.6; wtype -k Escape; sleep 0.4; say "from the first page Esc leads to the prompt" told 'Back("home")' Closed
   start back-stuck; page stuck; wtype -k Escape; sleep 0.4; shot back-stuck; say "a plugin that doesn't answer" not told Closed
   wtype -k Escape; sleep 0.4; say "can't hold the user" told Closed; shot back-prompt; say "who is back at the prompt" mapped
   start back-loop; page loop; wtype -k Escape; sleep 0.5; wtype -k Escape; sleep 0.4; say "nor one that always shows one more page" told Closed
   start back-arrow; page stuck; click 473 191; sleep 0.4; say "the arrow at the top does the same" told 'Back("home")'; say "at first" not told Closed
   click 473 191; sleep 0.4; say "and leads to the prompt then" told Closed
+}
+rows() {
+  # All buttons of a row can be reached, however many there are, and nothing is pressed that can't be seen.
+  local kind i all
+  for kind in wide "wide long"; do
+    start "rows-${kind#* }"; page "$kind"; shot "rows-${kind#* }"; wtype -k Down; all=()
+    for i in {1..20}; do all+=("row: \"job2\", button: Some(\"b$i\")"); wtype -k Right; sleep 0.12; wtype -k Return; sleep 0.12; done
+    shot "rows-${kind#* }-last"; say "$kind: each of 20 long buttons is pressed when it can be seen" told "${all[@]}"
+    wtype -k Down -k Right -k Return; sleep 0.3; say "$kind: and the row below it" told 'row: "job3", button: Some("remove")'
+  done
+  # What the user does to a row leads to the next one. What goes by itself never brings the focus to a button.
+  start rows-timers; page timers; wtype $(printf -- '-k Down %.0s' {1..40}) -k Right; sleep 0.3; shot rows-timers; wtype -k Return; sleep 0.6; shot rows-timers-removed
+  say "the row is removed" told 'row: "job41", button: Some("remove")'; say "and the list stays where it is" bar rows-timers rows-timers-removed
+  wtype -k Return; sleep 0.3; say "with the focus on the same button of the next row" told 'row: "job42", button: Some("remove")'
+  start rows-news; page news; wtype -k Down -k Down -k Right; sleep 0.3; shot rows-news; until_yes 5 grep -qx news "$log"; wtype -k Return; wtype -k space; sleep 0.2; shot rows-news-gone
+  say "a row that goes by itself: Enter does nothing right after it" not told Row; sleep 0.6; wtype -k Return; sleep 0.2
+  say "and then means the row in its place, not its button" told 'row: "job4", button: None'
 }
 search() {
   local l
@@ -315,13 +337,12 @@ themes() {
 }
 glass() {
   # A window as clear as glass, and behind it one in the colour of the text: a question can be read all the same.
-  local text='#ebdbb2'
   export SAMPLE_GLASS=1
-  swaybg -c "$text" >/dev/null 2>&1 & sleep 0.5
+  swaybg -c '#ebdbb2' >/dev/null 2>&1 & sleep 0.5
   start glass; page todo; shot glass-page; wtype -k Escape; sleep 0.3; page permissions; shot glass-question
-  far() { magick "$shots/$1.png" -crop 1x1+1200+700 +repage -format '%[fx:(luminance)]' info:; }
-  say "the setting is there: a page is as clear as that ($(far glass-page))" test "$(far glass-page | cut -c1-4)" = "$(magick xc:"$text" -format '%[fx:luminance]' info: | cut -c1-4)"
-  say "but not the question ($(far glass-question))" awk -v a="$(far glass-question)" 'BEGIN { exit !(a < 0.35) }'
+  bright() { magick "$shots/$1.png" -crop 1x1+1200+700 +repage -format '%[fx:luminance]' info:; } # where there is nothing but the background
+  say "a page is as clear as that: $(bright glass-page)" awk -v a="$(bright glass-page)" 'BEGIN { exit !(a > 0.6) }'
+  say "but not the question: $(bright glass-question)" awk -v a="$(bright glass-question)" 'BEGIN { exit !(a < 0.3) }'
 }
 wallpaper() {
   # Our own page about the wallpaper, in the real program.

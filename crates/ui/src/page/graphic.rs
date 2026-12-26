@@ -96,7 +96,7 @@ impl Panel {
                 _ => transparent_black(),
             };
             div()
-                .id(SharedString::from(format!("{} {i}", name(stop))))
+                .id(SharedString::from(format!("{} {i} {}", name(stop), tile.id))) // So that a click ends on the same one.
                 .relative()
                 .w(px(side))
                 .p(px(3.))

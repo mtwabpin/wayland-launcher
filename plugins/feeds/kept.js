@@ -4,13 +4,12 @@
 // "index:" the newest of them as [title, link, date], because a search has no time for all
 // "read:" what was read, { id: 1 }. Only the page writes this, and the others are only written after a website was asked. So neither undoes
 // what the other one does at the same moment.
+const { LOGIN, cut, hasPassword } = require("text");
+
 const ARTICLES = 5000; // of all feeds together
 const KEEP = 100; // of one feed
 const ROOM = 3600 << 10; // bytes for all articles and their marks, and for what the search sees. The launcher keeps 5 MB for a plugin.
 const SEARCHED = 600 << 10;
-
-// “https://name:password@www.example.org”: what stands before the name of the website. All that is kept here goes into every backup.
-const LOGIN = /^https:\/\/[^/\\?#]*@/i;
 
 const feeds = () => store.all("feed").map(({ key, value }) => ({ ...value, tags: value.tags ?? [], key }));
 const name = f => f.name || f.title || f.url;
@@ -62,12 +61,12 @@ function put(key, items) {
   const old = new Map(news(key).map(n => [n.id, n]));
   let before = now;
   const sent = items.map(({ id, title, link, text, date }) => {
-    id = id.slice(-1000);
+    id = id.slice(-1000).replace(/^[\uDC00-\uDFFF]/, "");
     // An article without a date is a little older than the one before it. One that is known keeps its time.
     const at = old.get(id)?.date ?? when(date) ?? before - 0.001;
     before = at;
     return {
-      id, title: (title || text || link).slice(0, 200), link: link.length > 1000 ? "" : link, text: text.slice(0, 200),
+      id, title: cut(title || text || link, 200), link: link.length > 1000 ? "" : link, text: cut(text, 200),
       date: at, seen: old.get(id)?.seen ?? now,
     };
   });
@@ -89,31 +88,35 @@ function restore(key, [feed, ...parts]) {
 }
 
 // The user looks at the page. Version 1.0 knows only this time, so going back to it loses nothing.
+// “marked” comes first, and `upgrade` reads it last: another run can look between the two, and must not take this for a visit of version 1.0.
 function visit() {
   const now = time.now();
-  store.set("visited", now);
   store.set("marked", now);
+  store.set("visited", now);
 }
 
-// Such an address can still be in the store, for example from a backup. No website is ever asked with it, so only this part goes.
+// An address with a password can still be in the store, for example from a backup. No website is ever asked with it, so only this part goes.
 function forget() {
-  const bare = text => (text ?? "").replace(LOGIN, "https://");
-  for (const f of feeds().filter(f => LOGIN.test(f.url))) change(f.key, { url: bare(f.url), title: bare(f.title), next: 0 });
+  for (const f of feeds()) {
+    const url = f.url.replace(LOGIN, "https://"), bare = (text, other) => hasPassword(text ?? "") ? other : text;
+    const title = bare(f.title, url), name = bare(f.name, "");
+    if (url !== f.url || title !== f.title || name !== f.name) change(f.key, { url, title, name, next: 0 });
+  }
 }
 
-// The user comes from version 1.0, for the first time or after going back to it: then these two times differ. What was there when they
-// looked at the page of that version is read.
+// The user comes from version 1.0, for the first time or after going back to it. That version only knows “visited”, so this is the later one then.
+// What was there when they looked at the page of that version is read.
 function upgrade() {
   forget();
   const visited = store.get("visited") ?? 0, marked = store.get("marked") ?? 0;
-  if (visited === marked) return;
+  if (visited <= marked) return;
   const all = feeds().map(f => f.key), gone = key => !all.includes(key.slice(key.indexOf(":") + 1));
   ["index:", "read:"].forEach(start => store.keys(start).filter(gone).forEach(key => store.remove(key)));
   for (const key of all) {
     const old = store.get("read:" + key) ?? {}, read = n => old[n.id] || (n.seen > marked && n.seen <= visited);
     store.set("read:" + key, Object.fromEntries(keep(key, news(key)).filter(read).map(n => [n.id, 1])));
   }
-  store.set("marked", visited);
+  if (!(store.get("marked") > visited)) store.set("marked", visited); // Or the user has looked at the page meanwhile.
 }
 
-module.exports = { LOGIN, feeds, name, news, change, put, trim, remove, restore, visit, upgrade };
+module.exports = { feeds, name, news, change, put, trim, remove, restore, visit, upgrade };

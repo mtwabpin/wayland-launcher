@@ -698,8 +698,8 @@ impl Offer {
             // The window looks twice at a yes on such a page.
             by: ask::BY.into(),
             title: match self.back {
-                true => format!("Take {} back to {}?", self.plugin.name(), o.version),
-                false => format!("Update {} to {}?", self.plugin.name(), o.version),
+                true => format!("Take {} back to {}?", self.plugin.quoted(), o.version),
+                false => format!("Update {} to {}?", self.plugin.quoted(), o.version),
             },
             tabs,
             tab,
