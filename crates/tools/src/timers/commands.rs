@@ -520,7 +520,7 @@ pub fn again(s: &Saved) -> Block {
     Block::List(vec![row(format!("again:{}", s.id), "Again in 10 minutes".into(), String::new(), first, all)])
 }
 
-/// Below an alarm that rings.
+/// Below an alarm that rings. The window knows one by the first word of this row.
 pub fn ringing(s: &Saved) -> Block {
     let mut all = choices(s);
     let (_, stop) = all.remove(3);

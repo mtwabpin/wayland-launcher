@@ -278,8 +278,7 @@ impl Panel {
                 }
             }
             (true, false, "c") if !selection => {
-                // Not one that nobody can see.
-                if let Some(id) = self.fold.log().unwrap_or(&self.log).running() {
+                if let Some(id) = self.fold.running(&self.log) {
                     let engine = self.engine.clone();
                     cx.background_executor().spawn(async move { engine.stop(id) }).detach();
                 }

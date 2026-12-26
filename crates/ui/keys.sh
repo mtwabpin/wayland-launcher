@@ -453,7 +453,21 @@ folded() (
   begin; below other-folded; wtype -k Down; say "the mark of another session: folded once, and gone after Down" until_yes 7 not test -e "$mark"; quits
   say "that start was folded" alike folded other-folded
 
-  # A reminder still rings, as a notification on a bus of our own.
+  # What the user has asked to be told, where nobody shows notifications: the window says it, but no names. A timer that still counts isn't news, and
+  # Ctrl+C stops nothing that nobody sees.
+  comes nothing
+  told() { rm -f "$mark"; begin; enter "$1"; enter clear "$2"; quits; touch "$mark"; begin; sleep "$3"; below "$4"; }
+  told "alarm in 2s up" 4 0 rings-1; say "an alarm rings: one more line" not alike folded rings-1
+  wtype -M ctrl -k c -m ctrl; sleep 0.8; below stopped; say "Ctrl+C stops it" alike folded stopped; quits
+  begin; below stopped-2; quits; say "for good, and all else is still folded" alike folded stopped-2
+  told "alarm in 2s something-else" 4 0 rings-2; wtype -M ctrl -k c -m ctrl; sleep 0.8; quits; say "the line is the same for each alarm" alike rings-1 rings-2
+  told "remind in 6s milk" 0.8 6 off-1; quits; say "a reminder went off: another line" not alike folded off-1; say "not the one of an alarm" not alike rings-1 off-1
+  told "timer 7s tea" 0.8 6 off-2; quits; say "the same for a timer" alike off-1 off-2
+  told "timer 9m counts" 0.8 0 counts; wtype -M ctrl -k c -m ctrl; sleep 0.8; quits; say "one that still counts: nothing" alike folded counts
+  say "Ctrl+C hasn't stopped it" grep -q counts "$XDG_STATE_HOME/launcher/timers.json"
+  rm -f "$mark"; begin; enter "timer stop"; quits
+
+  # They also ring as always, as a notification on a bus of our own.
   if command -v dbus-daemon dbus-monitor > /dev/null; then
     export DBUS_SESSION_BUS_ADDRESS=unix:path=$out/net/bus
     dbus-daemon --session --nofork --nopidfile --address="$DBUS_SESSION_BUS_ADDRESS" 2> /dev/null & n=$!; until_yes 5 test -S "$out/net/bus" || true
@@ -461,7 +475,7 @@ folded() (
     # Nobody shows notifications here. That the launcher asks whether somebody does is how a ringing timer is heard.
     begin; enter 'timer 9s'; quits; touch "$mark"; begin; say "nothing rings yet" not grep -q GetCapabilities "$out/net/rang"
     say "a timer rings after such a start" until_yes 14 grep -q GetCapabilities "$out/net/rang"
-    sleep 0.5; below rang; say "and its entry waits in the log" alike folded rang
+    sleep 0.5; below rang; say "and its entry waits in the log" alike off-1 rang
     quits; kill $what $n
   else echo "  skipped  a timer that rings: no dbus-daemon here"; fi
 )

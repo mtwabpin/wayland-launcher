@@ -651,7 +651,7 @@ impl Panel {
             Event::Entry(entry) => {
                 self.sent = false;
                 self.search_entry(&entry);
-                self.fold.entry(&entry);
+                self.fold.entry(&entry, &self.log);
                 self.log.entry(Arc::unwrap_or_clone(entry))
             }
             Event::Lines { id, block, lines, dropped, replaced } => {
