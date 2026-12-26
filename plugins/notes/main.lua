@@ -1,20 +1,43 @@
 -- A note is { text, changed, pin } in the list "note". Its first line is its title, and changed a second. The launcher and other plugins read
--- them too, so a field that isn't known here stays as it is.
+-- them too, so a field that isn't known here stays as it is. A line such as “- [ ] milk” or “- [x] bread” can be ticked off. That changes
+-- this one letter of the text.
 local ROWS = 300 -- on the page. The search looks at all of them.
+local LINES = 300 -- of a note with a checklist, on the page and in one answer in the log
 
 local current -- the key of the note in the editor
 local wanted = "" -- what is in the search field
-local deleted = {} -- { key, value } of each since the page was opened, the last one at the end
-
-local function title(text)
-  return text:match("%S[^\n]*") or "Empty note"
-end
+-- What can be taken back since the page was opened, the last one at the end: { key, value } of a deleted note, or { key, before, after }, its
+-- text before and after “Untick all”.
+local back = {}
 
 -- The first `most` bytes, without half a letter at the end.
 local function cut(text, most)
   if #text <= most then return text end
   while text:byte(most + 1) & 0xC0 == 0x80 do most = most - 1 end
   return text:sub(1, most)
+end
+
+local LINE = "()([^\n]+)" -- where it begins, and what is in it
+
+-- A line that can be ticked off: { at = the place of the space or the x, on, words }. Nothing for any other line.
+local function box(start, line)
+  local at, mark, words = line:match("^[ \t]*[-*+] %[()([ xX])%] +(%S.*)$")
+  return at and { at = start + at - 1, on = mark ~= " ", words = cut(words, 300) }
+end
+local function boxes(text)
+  local found = {}
+  for start, line in text:gmatch(LINE) do found[#found + 1] = box(start, line) end
+  return found
+end
+
+-- For reading: “☐ milk” in place of “- [ ] milk”.
+local function drawn(text)
+  local function sign(mark) return mark == " " and "\n☐ " or "\n☑ " end
+  return (("\n" .. text):gsub("\n[ \t]*[-*+] %[([ xX])%] ", sign):sub(2))
+end
+
+local function title(text)
+  return drawn(text:match("%S[^\n]*") or "Empty note")
 end
 
 -- For a line in the log or a button.
@@ -52,8 +75,60 @@ local function beside(text, word)
   local from = text:find("%S", (stop or 0) + 1) or #text + 1
   local at = word and small(text):find(word, from, true)
   while at and at > from and text:byte(at - 1) ~= 10 do at = at - 1 end
-  return (cut(text:sub(at or from, (at or from) + 400), 300):gsub("%s+", " "))
+  return (cut(drawn(cut(text:sub(at or from, (at or from) + 403), 400)), 300):gsub("%s+", " "))
 end
+
+local function change(key, note, text)
+  note.text, note.changed = text, math.floor(time.now())
+  store.set(key, note)
+end
+
+-- ---------- lines to tick off ----------
+
+-- The text with these lines ticked, or open again.
+local function marked(text, some, on)
+  local parts, from = {}, 1
+  for _, b in ipairs(some) do
+    parts[#parts + 1] = text:sub(from, b.at - 1) .. (on and "x" or " ")
+    from = b.at + 1
+  end
+  return table.concat(parts) .. text:sub(from)
+end
+
+-- Ticks a line or opens it again: the one with these words at this place, or the only one with them, if somebody has changed the note since
+-- the user saw it. Returns the note and the line, or nothing when there is no such line.
+local function tick(key, at, words, on)
+  local note, line, several = store.get(key), nil, false
+  for _, b in ipairs(note and boxes(note.text) or {}) do
+    if b.words == words then
+      if b.at == at then
+        line, several = b, false
+        break
+      end
+      line, several = b, line ~= nil
+    end
+  end
+  if not line or several then return end
+  if line.on ~= on then change(key, note, marked(note.text, { line }, on)) end
+  line.on = on
+  return note, line
+end
+
+-- “2 of 5 done”, and whether any is.
+local function progress(all)
+  local done = 0
+  for _, b in ipairs(all) do done = done + (b.on and 1 or 0) end
+  return done .. " of " .. #all .. " done", done > 0
+end
+
+-- ---------- the page ----------
+
+local as_text = false -- A note with a checklist has two tabs, one to tick off its lines and one to write.
+local lines = {} -- what can be ticked off there, by the id of its row
+local parts = "" -- what the page has only for a checklist
+
+-- A field that is told the same text as the last time keeps what was typed since. With another id it takes any text.
+local field, told, typed = "text", "", ""
 
 local function list()
   local rows, found, words = {}, find(wanted)
@@ -69,58 +144,118 @@ local function list()
   return { id = "list", title = more, list = rows, empty = #words > 0 and "Nothing found" or "No notes yet" }
 end
 
--- A field that is told the same text as the last time keeps what was typed since. With another id it takes any text.
-local field, told, typed = "text", "", ""
+-- A note with a checklist, line by line. Nothing for a note without one. Then whether a line is ticked.
+local function checklist(text)
+  local all, rows, count = boxes(text), {}, 0
+  if #all == 0 then return nil, false end
+  lines = {}
+  for start, line in text:gmatch(LINE) do
+    if line:find("%S") then count = count + 1 end
+    if count > #rows and count <= LINES then
+      local b, id = box(start, line), current .. " " .. start
+      rows[count], lines[id] = { id = id, title = b and b.words or cut(line, 300), check = b and b.on }, b
+    end
+  end
+  local about, ticked = progress(all)
+  if count > LINES then about = about .. ". These are the first " .. LINES .. " of " .. count .. " lines" end
+  return { id = "lines", title = about, column = 2, list = rows }, ticked
+end
+
+local function editor()
+  return { id = "note", column = 2, submit = "Save", form = {
+    { id = field, label = "Note", text = told, lines = 16, hint = "Write something" },
+  } }
+end
+
+local show
 
 local function save(text)
   typed = text
   local note = current and store.get(current)
   if note then
     if note.text == text then return end
-    note.text, note.changed = text, math.floor(time.now())
-    store.set(current, note)
+    change(current, note, text)
   elseif text:match("%S") then
     current = store.add("note", { text = text, changed = math.floor(time.now()), pin = false })
   end
+  as_text = true
+  local card, ticked = checklist(text)
+  if parts ~= (card and tostring(ticked) or "") then return show(true) end
   page.card("list", list()) -- Only the list: the user may still be writing in the other card.
 end
 
-local function bring_back()
-  local last = table.remove(deleted)
-  -- The key of the last note is free again when it is deleted, so a new one can have it.
-  if store.get(last.key) then return store.add("note", last.value) end
-  store.set(last.key, last.value)
+-- Returns the key of the note that it was about.
+local function take_back()
+  local last = table.remove(back)
+  local note = store.get(last.key)
+  if last.before then
+    change(last.key, note, last.before)
+  elseif note then
+    -- The key of the last note is free again when it is deleted, so a new one can have it.
+    return store.add("note", last.value)
+  else
+    store.set(last.key, last.value)
+  end
   return last.key
 end
 
-local function show()
+-- The label of the button for it.
+local function to_take_back()
+  local last = back[#back]
+  -- Once the note has changed, the text from before would undo that too.
+  while last and last.before and (store.get(last.key) or {}).text ~= last.after do
+    table.remove(back)
+    last = back[#back]
+  end
+  return last and (last.before and "Tick them again" or "Bring back " .. short(last.value.text))
+end
+
+-- `writing`: the user may still be writing, so the field keeps its text.
+function show(writing)
   local note = current and store.get(current)
   if not note then current = nil end
   local text = note and note.text or ""
-  if typed ~= told and typed ~= text then field = field == "text" and "again" or "text" end
-  told, typed = text, text
+  if not writing then
+    if typed ~= told and typed ~= text then field = field == "text" and "again" or "text" end
+    told, typed = text, text
+  end
+  local card, ticked = checklist(text)
+  parts = card and tostring(ticked) or ""
   local buttons = { { id = "new", label = "New note", tone = "accent" } }
   if note then buttons[2] = { id = "pin", label = note.pin and "Unpin" or "Pin to the top" } end
-  local last = deleted[#deleted]
-  if last then buttons[#buttons + 1] = { id = "undo", label = "Bring back " .. short(last.value.text) } end
+  if ticked then buttons[3] = { id = "untick", label = "Untick all" } end
+  local last = to_take_back()
+  if last then buttons[#buttons + 1] = { id = "undo", label = last } end
   page.open {
-    title = "Notes", columns = 2, buttons = buttons,
+    title = "Notes", columns = 2, buttons = buttons, tabs = card and { "List", "Text" }, tab = as_text and 2 or 1,
     cards = {
       { id = "find", submit = false, form = { { id = "words", label = "Search", text = wanted } } },
       list(),
-      { id = "note", column = 2, submit = "Save", form = {
-        { id = field, label = "Note", text = text, lines = 16, hint = "Write something" },
-      } },
+      card and not as_text and card or editor(),
     },
     on = {
-      row = function(key, button)
-        if button == "delete" then
+      tab = function(number)
+        as_text = number == 2
+        show()
+      end,
+      row = function(key, button, card)
+        local line = lines[key]
+        if card == "lines" and line then
+          tick(current, line.at, line.words, not line.on)
+        elseif card == "lines" then
+          as_text = true
+        elseif button == "delete" then
           local value = store.get(key)
-          if value then deleted[#deleted + 1] = { key = key, value = value } end
+          if value then back[#back + 1] = { key = key, value = value } end
           store.remove(key)
         else
-          current = key
+          current, as_text = key, false
         end
+        show()
+      end,
+      check = function(key, on)
+        local line = lines[key]
+        if line then tick(current, line.at, line.words, on) end
         show()
       end,
       change = function(_, text, card)
@@ -129,20 +264,30 @@ local function show()
         page.card("list", list())
       end,
       submit = function(values, card)
-        if card == "note" then return save(values[field] or values.text) end
+        if card == "note" then
+          told = values[field] or values.text -- After this the window takes the next text in any case.
+          save(told)
+          return page.card("note", editor())
+        end
         wanted = values.words
         local first = find(wanted)[1]
-        current = first and first.key or current
+        if first then current, as_text = first.key, false end
         show()
       end,
       button = function(id)
+        local note = current and store.get(current)
         if id == "undo" then
-          current = bring_back()
+          if to_take_back() then current, as_text = take_back(), false end
         elseif id == "pin" then
-          local value = store.get(current)
-          if value then
-            value.pin = not value.pin
-            store.set(current, value)
+          if note then
+            note.pin = not note.pin
+            store.set(current, note)
+          end
+        elseif id == "untick" then
+          if note then
+            local before = note.text
+            change(current, note, marked(before, boxes(before), false))
+            back[#back + 1] = { key = current, before = before, after = note.text }
           end
         else
           current = nil
@@ -151,6 +296,32 @@ local function show()
       end,
     },
   }
+end
+
+-- ---------- the commands ----------
+
+-- A line to tick off as a row in the log. Enter on it does what its box offers, however old the row is.
+local function row(key, line, about)
+  return {
+    id = key .. " " .. line.at, title = (line.on and "☑ " or "☐ ") .. line.words, subtitle = about or "",
+    data = { note = key, at = line.at, words = line.words, on = not line.on },
+  }
+end
+
+-- “notes list shopping”. False when no note with these words has such lines.
+local function listed(words)
+  local left, more = LINES, 0
+  for _, note in ipairs((find(words))) do
+    local all, rows = boxes(note.value.text), {}
+    for i = 1, math.min(#all, left) do rows[i] = row(note.key, all[i]) end
+    left, more = left - #rows, more + #all - #rows
+    if #rows > 0 then
+      out.text { { text = cut(title(note.value.text), 300), bold = true }, { text = "  " .. progress(all), tone = "dim" } }
+      out.list(rows)
+    end
+  end
+  if more > 0 then out.text("and " .. more .. " more. “notes list <words>” shows only the notes with these words", "dim") end
+  return left < LINES
 end
 
 command("note", function(_, call)
@@ -163,12 +334,23 @@ end)
 command("notes", function(args, call)
   if args[1] and args[1]:match("^note/%d+$") and store.get(args[1]) then
     current = args[1] -- From the search below.
+  elseif (args[1] or ""):lower() == "list" and listed(table.concat(args, " ", 2)) then
+    return
+  elseif call.rest:lower() == "list" and #find("list") == 0 then
+    return "No note has lines to tick off, such as “- [ ] milk”"
   elseif call.rest ~= "" then
     wanted = call.rest
     local first = find(wanted)[1]
     current = first and first.key
   end
   show()
+end)
+
+-- A row of “notes list”.
+on("activate", function(old)
+  local note, line = tick(old.note, old.at, old.words, old.on)
+  if not note then error("The note has changed since, so this row doesn't fit any more. “notes list” shows the lines as they are now", 0) end
+  out.list { row(old.note, line, short(note.text) .. ", " .. progress(boxes(note.text))) }
 end)
 
 search(function(text)

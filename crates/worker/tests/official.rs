@@ -243,7 +243,12 @@ fn notes() {
             panic!("{p:?}")
         }
     };
-    let card = || l.wait(|e| if let Event::Card { card, .. } = e { Some(card.clone()) } else { None });
+    let card = || {
+        l.wait(|e| match e {
+            Event::Card { card, .. } if card.id == "list" => Some(card.clone()),
+            _ => None,
+        })
+    };
     let p = send(&l, &p, row("list", &wifi.id, None));
     assert_eq!(text(&p), "Wifi code is 1234");
     // While the user writes only the list changes.
@@ -290,6 +295,14 @@ fn notes() {
     assert_eq!((titles(&p), text(&p).as_str()), (vec!["Third".to_string()], "Third\n\nÜber wifi\nand more"));
 }
 
+/// The lines of a note with a checklist: its words, and whether it is ticked, if it can be.
+fn lines(p: &Page) -> Vec<Row> {
+    let card = p.cards.iter().find(|c| c.id == "lines").map(|c| &c.body);
+    if let Some(Body::List { rows, .. }) = card { rows.clone() } else { vec![] }
+}
+fn ticks(p: &Page) -> Vec<(String, Option<bool>)> {
+    lines(p).into_iter().map(|r| (r.title, r.check)).collect()
+}
 /// The id of the field with the text of the note, and what it is told to hold.
 fn field(p: &Page) -> (String, String) {
     let card = p.cards.iter().find(|c| c.id == "note").unwrap();
@@ -300,6 +313,9 @@ fn field(p: &Page) -> (String, String) {
         },
         other => panic!("{other:?}"),
     }
+}
+fn button(p: &Page, id: &str) -> Option<String> {
+    p.buttons.iter().find(|b| b.id == id).map(|b| b.label.clone())
 }
 fn write(p: &Page, text: &str) -> PageEvent {
     PageEvent::Change { card: "note".into(), field: field(p).0, value: json!(text) }
@@ -324,6 +340,200 @@ fn a_new_note_is_empty() {
     l.engine.page_event(&p, write(&p, "Milk and eggs"));
     let p = send(&l, &p, row("list", "note/000000000003", None));
     assert!(field(&p).0 != milk.0 && field(&p).1 == milk.1, "{p:?}");
+}
+
+#[test]
+fn a_checklist_on_the_page() {
+    let l = launcher("notes");
+    // As a file from anywhere may be. What looks like a box and isn't one stays text.
+    let text = "Shopping\r\n- [ ] milk \u{1f95b}\r\n- [x] bread\r\n\t* [X] à la carte\n- [ ]\n- [] no\n[ ] no\nsee - [ ] no\n- [ ] milk \u{1f95b}\n\n";
+    let note = |text: &str| json!({ "text": text, "changed": 1_700_000_000, "pin": true, "colour": "red" });
+    fill(&l, "notes", "note", 1, |_| note(text));
+    let now = || stored(&l, "notes", "note/000000000001");
+    let changed = |text: &str| {
+        let is = now();
+        assert!(is["changed"].as_i64().unwrap() > 1_700_000_000, "{is}");
+        assert_eq!((is["text"].as_str().unwrap(), &is["pin"], &is["colour"]), (text, &json!(true), &json!("red")));
+    };
+    let p = open(&l, "notes shopping");
+    let words = ["Shopping", "milk \u{1f95b}", "bread", "à la carte", "- [ ]", "- [] no", "[ ] no", "see - [ ] no", "milk \u{1f95b}"];
+    let (yes, no) = (Some(true), Some(false));
+    let on = [None, no, yes, yes, None, None, None, None, no];
+    assert_eq!(ticks(&p), words.iter().map(|w| w.to_string()).zip(on).collect::<Vec<_>>());
+    assert_eq!(p.cards[2].title, "2 of 4 done");
+    assert_eq!((p.tabs.join(" "), p.tab, p.cards.len()), ("List Text".into(), 0, 3));
+    assert!(rows(&p)[0].subtitle.starts_with("☐ milk \u{1f95b} ☑ bread ☑ à la carte - [ ] - [] no"), "{p:?}");
+
+    // Only this one letter changes, and only in the line that was meant.
+    let (milk, bread, last) = (1, 2, 8);
+    let check = |p: &Page, line: usize, on: bool| PageEvent::Check { card: "lines".into(), row: lines(p)[line].id.clone(), on };
+    let p = send(&l, &p, check(&p, last, true));
+    let ticked = format!("{}- [x] milk \u{1f95b}\n\n", text.strip_suffix("- [ ] milk \u{1f95b}\n\n").unwrap());
+    changed(&ticked);
+    assert_eq!((lines(&p)[last].check, lines(&p)[milk].check), (yes, no));
+    let p = send(&l, &p, check(&p, last, true)); // Ticked twice is ticked.
+    changed(&ticked);
+    let p = send(&l, &p, row("lines", &lines(&p)[last].id, None)); // Enter turns it over.
+    changed(text);
+    let p = send(&l, &p, check(&p, bread, false));
+    let open_bread = text.replace("- [x] bread", "- [ ] bread");
+    changed(&open_bread);
+    // A row that isn't there any more, or belongs to another note.
+    let p = send(&l, &p, PageEvent::Check { card: "lines".into(), row: "note/000000000002 13".into(), on: true });
+    changed(&open_bread);
+    // Any other line leads to the text, and the tab back.
+    let p = send(&l, &p, row("lines", &lines(&p)[0].id, None));
+    assert_eq!((p.tab, lines(&p).len(), field(&p).1.contains("- [ ] bread\n")), (1, 0, true));
+    let p = send(&l, &p, PageEvent::Tab(0));
+
+    // All of them at once, and back.
+    let p = send(&l, &p, check(&p, bread, true));
+    let p = send(&l, &p, PageEvent::Button("untick".into()));
+    changed(&text.replace("[x]", "[ ]").replace("[X]", "[ ]"));
+    assert_eq!((button(&p, "untick"), button(&p, "undo")), (None, Some("Tick them again".into())));
+    let p = send(&l, &p, PageEvent::Button("undo".into()));
+    changed(text);
+    assert_eq!((button(&p, "untick"), button(&p, "undo")), (Some("Untick all".into()), None));
+    // Not when the note has changed since: that would be lost.
+    let p = send(&l, &p, PageEvent::Button("untick".into()));
+    let p = send(&l, &p, check(&p, bread, true));
+    assert_eq!(button(&p, "undo"), None);
+
+    // A deleted one comes back with its ticks.
+    let p = send(&l, &p, row("list", "note/000000000001", Some("delete")));
+    assert_eq!((lines(&p), now()), (vec![], Value::Null));
+    let p = send(&l, &p, PageEvent::Button("undo".into()));
+    assert_eq!(lines(&p).iter().filter(|r| r.check == yes).count(), 1);
+}
+
+/// What was typed must never get lost, and no text that is there may take the place of a newer one.
+#[test]
+fn a_checklist_while_somebody_writes() {
+    let l = launcher("notes");
+    let p = open(&l, "notes");
+    assert_eq!((p.cards.len(), p.buttons.len(), field(&p).1.as_str()), (3, 1, ""));
+    let card = |id: &str| {
+        l.wait(|e| match e {
+            Event::Card { card, .. } if card.id == id => Some(card.clone()),
+            _ => None,
+        })
+    };
+    let text = || stored(&l, "notes", "note/000000000001")["text"].clone();
+    // The first line to tick off brings the tabs. The field keeps what the user has written meanwhile: it is told the same as before.
+    let was = field(&p);
+    let p = send(&l, &p, write(&p, "Shopping\n- [ ] milk"));
+    assert_eq!((p.tabs.len(), p.tab, field(&p)), (2, 1, was));
+    l.engine.page_event(&p, write(&p, "Shopping\n- [ ] milk\n- [ ] eggs"));
+    assert_eq!(card("list").id, "list");
+    let p = send(&l, &p, PageEvent::Tab(0));
+    assert_eq!(ticks(&p), [("Shopping".into(), None), ("milk".into(), Some(false)), ("eggs".into(), Some(false))]);
+    let p = send(&l, &p, PageEvent::Check { card: "lines".into(), row: lines(&p)[1].id.clone(), on: true });
+    assert_eq!(button(&p, "untick"), Some("Untick all".into()));
+    let p = send(&l, &p, PageEvent::Tab(1));
+    let now = field(&p);
+    assert_eq!(now.1, "Shopping\n- [x] milk\n- [ ] eggs");
+    // While somebody writes the button comes and goes as well.
+    let p = send(&l, &p, write(&p, "Shopping\n- [ ] milk\n- [ ] eggs"));
+    assert_eq!((button(&p, "untick"), field(&p)), (None, now.clone()));
+    let p = send(&l, &p, write(&p, &now.1));
+    assert_eq!((button(&p, "untick").is_some(), field(&p)), (true, now.clone()));
+    let p = send(&l, &p, PageEvent::Button("pin".into()));
+    assert_eq!((field(&p), p.tab), (now, 1), "the text is as it was typed, so it stays the same field");
+    // Without such a line the tabs go away.
+    let p = send(&l, &p, write(&p, "Shopping"));
+    assert_eq!((p.tabs.len(), text()), (0, json!("Shopping")));
+    let p = send(&l, &p, write(&p, "Shopping\n- [x] milk"));
+    let p = send(&l, &p, PageEvent::Button("new".into()));
+    assert_eq!((p.tabs.len(), field(&p).1.as_str()), (0, ""));
+
+    // After Save the window takes the next text in any case, so it is told the one that is there.
+    let id = field(&p).0;
+    l.engine.page_event(&p, submit("note", &[(&id, "Third")]));
+    assert!(
+        matches!(&card("note").body, Body::Form { fields, .. } if matches!(&fields[0].input, Input::Text { value, .. } if value == "Third"))
+    );
+    let p = send(&l, &p, write(&p, "Third\n- [ ] a"));
+    assert_eq!(field(&p), (id, "Third".into()));
+    assert_eq!(text(), json!("Shopping\n- [x] milk"));
+}
+
+#[test]
+fn a_checklist_in_the_log() {
+    let l = launcher("notes");
+    assert_eq!(l.text("notes list"), "No note has lines to tick off, such as “- [ ] milk”");
+    let texts = ["- [ ] milk\n- [x] bread\n- [ ] eggs", "Nothing to do here", "Packing\n- [ ] tent\n- [ ] milk"];
+    fill(&l, "notes", "note", 3, |i| json!({ "text": texts[i - 1], "changed": i }));
+    let now = |i: usize| stored(&l, "notes", &format!("note/{i:012}"))["text"].clone();
+    let items = |e: &Entry| -> Vec<launcher_core::Item> {
+        e.blocks.iter().flat_map(|b| if let launcher_core::Block::List(items) = b { items.clone() } else { vec![] }).collect()
+    };
+    let names = |e: &Entry| items(e).iter().map(|i| i.title.clone()).collect::<Vec<_>>();
+    let all = l.run("notes list");
+    assert_eq!(names(&all), ["☐ tent", "☐ milk", "☐ milk", "☑ bread", "☐ eggs"], "the newest note comes first");
+    assert!(all.text().contains("Packing  0 of 2 done") && all.text().contains("☐ milk  1 of 3 done"), "{}", all.text());
+    assert_eq!(names(&l.run("notes list tent")), ["☐ tent", "☐ milk"]);
+    let ids: std::collections::HashSet<String> = items(&all).into_iter().map(|i| i.id).collect();
+    assert_eq!(ids.len(), 5, "the window tells the rows apart");
+
+    // Enter on a row ticks its line, says how far it is, and offers the way back.
+    let entry = |item: &launcher_core::Item| {
+        l.activate(item);
+        l.wait(|e| if let Event::Entry(e) = e { (e.state != State::Running).then(|| Entry::clone(e)) } else { None })
+    };
+    let done = entry(&items(&all)[2]);
+    assert_eq!((names(&done), items(&done)[0].subtitle.as_str()), (vec!["☑ milk".to_string()], "“☑ milk”, 2 of 3 done · Notes"));
+    assert_eq!((now(1), now(3)), (json!("- [x] milk\n- [x] bread\n- [ ] eggs"), json!(texts[2])));
+    entry(&items(&all)[2]); // The old row still says what it said.
+    assert_eq!(now(1), json!("- [x] milk\n- [x] bread\n- [ ] eggs"));
+    entry(&items(&done)[0]);
+    assert_eq!(now(1), json!(texts[0]));
+
+    // The line is found again where it is now, but only when it is clear which one it is.
+    let set = |text: &str| {
+        let value = json!({ "text": text, "changed": 9 }).to_string();
+        database(&l).execute("UPDATE store SET value = ?1 WHERE plugin = 'notes' AND key = 'note/000000000001'", [value]).unwrap();
+    };
+    set("Shopping\n- [ ] cheese\n- [ ] milk");
+    entry(&items(&all)[2]);
+    assert_eq!(now(1), json!("Shopping\n- [ ] cheese\n- [x] milk"));
+    for other in ["Shopping\n- [ ] milk\n- [ ] milk", "- [ ] oat milk", ""] {
+        set(other);
+        let State::Failed(e) = entry(&items(&all)[2]).state else { panic!("it ticked something in {other:?}") };
+        assert!(e.contains("doesn't fit any more") && now(1) == json!(other), "{e}");
+    }
+    // Words as before, when no note with them has such lines.
+    l.text("note A list of names");
+    assert_eq!(titles(&open(&l, "notes list of")), ["A list of names"]);
+}
+
+/// Texts can come from anywhere. None may take longer than a run has.
+#[test]
+fn long_checklists() {
+    let l = launcher("notes");
+    let texts = [
+        "- [ ] a\n".repeat(60_000),
+        format!("- [ ] {}b\n- [ ] c", " ".repeat(200_000)),
+        format!("{}- [ ] d", "\n".repeat(200_000)),
+        format!("- [ ] {}", "e ".repeat(100_000)),
+        "-".repeat(200_000) + &"[".repeat(200_000),
+    ];
+    for (i, text) in texts.iter().enumerate() {
+        let start = std::time::Instant::now();
+        l.others.lock().unwrap().clear();
+        database(&l).execute("DELETE FROM store WHERE plugin = 'notes'", []).unwrap();
+        fill(&l, "notes", "note", 1, |_| json!({ "text": text, "changed": 1 }));
+        let e = l.run("notes list");
+        assert_eq!(e.state, State::Done, "{i}");
+        if e.text().starts_with("No note has") {
+            assert_eq!(i, 4);
+            continue;
+        }
+        let p = open(&l, "notes note/000000000001");
+        let p = send(&l, &p, PageEvent::Check { card: "lines".into(), row: lines(&p)[0].id.clone(), on: true });
+        assert!(lines(&p)[0].check == Some(true) && lines(&p).len() <= 300, "{i}");
+        assert_eq!(stored(&l, "notes", "note/000000000001")["text"].as_str().unwrap().len(), text.len());
+        println!("{i}: {:?}", start.elapsed());
+    }
 }
 
 #[test]
