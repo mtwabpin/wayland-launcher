@@ -45,7 +45,8 @@ impl Permissions {
             let all: Vec<String> = self.secrets.iter().map(one).collect();
             let detail = format!(
                 "Uses keys that you type: {}. Each goes only to its website, and the plugin doesn't get it from the launcher. If the website sends a \
-                 key back, its usual forms are taken out of the answer, but a website that writes it in another way could give it away",
+                 key back, its usual forms are taken out of the answer, but a website that writes it in another way, or shows only a part of it, \
+                 could give it away",
                 all.join(", ")
             );
             add("secrets", "Keys", detail, "", None);
