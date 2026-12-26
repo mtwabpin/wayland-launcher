@@ -3,8 +3,8 @@
 //! They are worked out once for each wallpaper, by the program that can draw it, and remembered: at the next start of the launcher nothing is drawn.
 //! That can take long, so a thread of its own waits for it, one at a time, and only while there is something to look for.
 use super::{Job, Shared, current};
-use crate::Choice;
 use crate::colours::{self, Colours};
+use crate::{Choice, client};
 use launcher_core::config::Config;
 use launcher_core::ipc::Wallpaper;
 use launcher_core::{Engine, lock, watch};
@@ -115,8 +115,8 @@ impl Shared {
         let unclear = theme.follows.guess || theme.follows.wallpaper && unknown;
         self.owed.store(unclear, Relaxed);
         if !unclear {
-            self.say(&Wallpaper::Theme { theme: theme.clone() });
-            *told = Some(theme);
+            let heard = client::ask(&Wallpaper::Theme { theme: theme.clone() }).is_ok();
+            *told = heard.then_some(theme);
         }
     }
 

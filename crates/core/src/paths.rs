@@ -56,6 +56,9 @@ pub fn open(path: &Path) -> io::Result<File> {
     if file.metadata()?.is_file() { Ok(file) } else { Err(io::Error::other("it isn't an ordinary file")) }
 }
 
+/// No file with settings that we write ourselves is ever as large as this.
+pub const OURS: u64 = 16 << 20;
+
 /// The text of such a file, if it isn't larger than `most`.
 pub fn read(path: &Path, most: u64) -> io::Result<String> {
     let mut data = vec![];

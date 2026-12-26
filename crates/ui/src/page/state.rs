@@ -90,8 +90,8 @@ pub struct Had {
 struct Was {
     r: usize,
     id: String,
-    /// The title without its numbers.
-    title: String,
+    /// What it does and says, if it has no name of its own: `same::no_name`.
+    says: Option<(String, String)>,
     ids: Vec<String>,
 }
 
@@ -292,8 +292,11 @@ impl State {
         let ours = page.by == PERMISSIONS;
         let tab = answer && std::mem::take(&mut self.tab_chosen);
         // A question that says something else is a new one, and Enter must not find an old focus on "Allow".
-        let turned =
-            if ours { same::asks_else(&self.page, &page) } else { answer && (tab || same::turned(&self.page, &page, self.list())) };
+        let turned = if ours {
+            same::asks_else(&self.page, &page)
+        } else {
+            answer && (tab || same::turned(&self.page, &page, self.list(), self.goes_on(&page)))
+        };
         self.page = page;
         if !turned {
             self.settle(before, own);
@@ -341,6 +344,20 @@ impl State {
     fn list(&self) -> Option<&str> {
         let had = &self.pressed.as_ref()?.had;
         had.names.first().filter(|_| matches!(had.stop, Row(..) | RowButton(..))).map(String::as_str)
+    }
+
+    /// The button that the user has pressed isn't on the new page, or it says something else there.
+    fn goes_on(&self, page: &Page) -> bool {
+        fn label<'a>(page: &'a Page, had: &Had) -> Option<&'a str> {
+            let mut cards = page.cards.iter().filter(|c| Some(&c.id) == had.names.first());
+            let all = match (had.stop, cards.next().map(|c| &c.body)) {
+                (Button(_), _) => &page.buttons,
+                (CardButton(..), Some(Body::Buttons(all))) => all,
+                _ => return None,
+            };
+            all.iter().find(|b| Some(&b.id) == had.names.last()).map(|b| b.label.as_str())
+        }
+        self.pressed.as_ref().is_some_and(|l| label(&self.page, &l.had) != label(page, &l.had))
     }
 
     /// What was pressed, on this page. A row that says something else now is the one that wasn't there before, or it stands in the same place.
@@ -444,13 +461,20 @@ impl State {
     }
     fn was(&self, c: usize, r: usize) -> Option<Was> {
         let (rows, row) = (self.list_rows(c), self.list_rows(c).get(r)?);
-        Some(Was { r, id: row.id.clone(), title: same::letters(&row.title), ids: rows.iter().map(|r| r.id.clone()).collect() })
+        Some(Was {
+            r,
+            id: row.id.clone(),
+            says: same::no_name(row).map(|(does, says)| (does.into(), says)),
+            ids: rows.iter().map(|r| r.id.clone()).collect(),
+        })
     }
-    /// Is this the same row? By its id, but some plugins make that from what the row says, such as "Tea 5 s". Then all rows are still there, and this one,
-    /// which wasn't there before, says the same but for its numbers.
+    /// Is this the same row? By its id, but without one from the plugin that is what the row says, such as "Tea 5 s". Then all rows are still there, and
+    /// this one, which wasn't there before, says the same but for its numbers. "Order 101" and "Order 102" with ids of their own are two things.
     fn is(&self, c: usize, r: usize, was: &Was) -> bool {
         let rows = self.list_rows(c);
-        let ticked = |row: &ListRow| rows.len() == was.ids.len() && !was.ids.contains(&row.id) && same::letters(&row.title) == was.title;
+        let says =
+            |row: &ListRow| was.says.as_ref().zip(same::no_name(row)).is_some_and(|(was, now)| (was.0.as_str(), &was.1) == (now.0, &now.1));
+        let ticked = |row: &ListRow| rows.len() == was.ids.len() && !was.ids.contains(&row.id) && says(row);
         rows.get(r).is_some_and(|row| row.id == was.id || ticked(row))
     }
     fn list_rows(&self, c: usize) -> &[ListRow] {
@@ -1807,6 +1831,23 @@ mod tests {
         }
         s.card(timers(&["Tea 4 s", "Rice 89 s"]), false);
         assert_eq!((s.focus, s.taken.is_some()), (Some(Row(0, 1)), true));
+    }
+
+    #[test]
+    fn rows_with_names_of_their_own_that_differ_only_in_a_number() {
+        let orders = |from: usize, n: usize| {
+            let rows = (from..from + n).map(|i| ListRow { id: format!("o{i}"), title: format!("Order {i}"), ..row("", None) }).collect();
+            card("list", 0, Body::List { rows, search: false, empty: String::new() })
+        };
+        for n in [1, 5] {
+            for stop in [Row(0, 0), RowButton(0, 0, 1)] {
+                let mut s = open(page(vec![orders(101, n)]));
+                s.focus = Some(stop);
+                s.card(orders(101 + n, n), false);
+                assert_eq!((s.focus, s.taken.is_some()), (Some(Row(0, 0)), true), "another order, so Enter waits, and not on its button");
+                assert_eq!(press(&mut s, "enter"), Did::Nothing);
+            }
+        }
     }
 
     /// Without ids of their own they are called what they say.

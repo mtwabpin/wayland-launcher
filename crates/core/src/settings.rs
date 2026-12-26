@@ -213,8 +213,8 @@ impl Settings {
     }
 
     fn chosen(&self) -> Chosen {
-        let text = fs::read(self.state.join(CHOSEN)).ok();
-        let mut chosen: Chosen = text.and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+        let text = paths::read(&self.state.join(CHOSEN), paths::OURS).ok();
+        let mut chosen: Chosen = text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         if let Some(ChosenTheme { name, instead_of }) = chosen.theme.take() {
             chosen.settings.entry("theme".into()).or_insert(Choice { value: name.into(), instead_of: instead_of.map(Value::from) });
         }
@@ -1253,6 +1253,12 @@ mod tests {
         assert_eq!((l.config.theme.name.as_str(), l.config.results, l.problems.len()), ("nord", 8, 0));
         fs::write(p.0.0.join("state/chosen.json"), "{").unwrap();
         assert_eq!(s.read(&Around::default()).problems.len(), 0);
+        // Something that never ends, or never begins.
+        for odd in ["/dev/zero", "/dev/tty"] {
+            fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink(odd, &file).unwrap();
+            assert_eq!(s.read(&Around::default()).config.theme.name, "gruvbox");
+        }
     }
 
     /// Each of two launchers reads the file, changes something and writes all of it. What the other one has set meanwhile stays.
