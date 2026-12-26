@@ -29,3 +29,4 @@ async-channel.workspace = true
 [dev-dependencies]
 # For a stand-in of the notification server. The version and the features that launcher-desktop has.
 zbus = { version = "=6.6.0", default-features = false, features = ["default-rt", "proxy", "service", "object-manager", "tracing"] }
+serde_json.workspace = true

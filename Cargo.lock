@@ -3177,6 +3177,7 @@ dependencies = [
  "launcher-shader",
  "launcher-system",
  "launcher-tools",
+ "serde_json",
  "zbus 6.6.0",
 ]
 
@@ -3348,6 +3349,9 @@ version = "0.1.0"
 dependencies = [
  "launcher-apps",
  "launcher-core",
+ "rustix",
+ "serde_json",
+ "zbus 6.6.0",
 ]
 
 [[package]]
