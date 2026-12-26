@@ -45,7 +45,7 @@ inside() {
   echo "        (the window has $(memory) MB)"
   say "its title isn't cut: the parts are on a line of their own" plain long 280x36+1160+172
   # An arrow goes to what is in sight at the end. Tab goes on to the form, and brings it into view.
-  wtype -k Tab; sleep 0.2; wtype -k Tab; sleep 0.3; shot long-allow; wtype -k Return; say "and a long one can be agreed to as well" until_yes 3 has $atlas "many maps"
+  wtype -k Tab; sleep 0.2; wtype -k Tab; sleep 0.8; shot long-allow; wtype -k Return; say "and a long one can be agreed to as well" until_yes 3 has $atlas "many maps"
   sleep 0.5; say "nothing is left over" test "$(find "$plugins/.new" -mindepth 1 2>/dev/null | wc -l)" = 0
   "$bin/launcher" quit; wait $pid 2>/dev/null || true
   echo "the end"
@@ -57,13 +57,13 @@ start() { # with which list
   await 10 mapped; sleep 0.6; shot prompt
 }
 line() { wtype "$1"; sleep 0.3; wtype -k Return; }
-# Nothing has the focus at first, and for half a second the page takes no key. Down goes through its switches, then comes its button.
-allow() { local i; sleep 0.8; for ((i = 0; i <= ${1:-0}; i++)); do wtype -k Down; sleep 0.05; done; shot allow; wtype -k Return; }
+# Nothing has the focus at first, and for half a second the page takes no key. Down goes through its switches, then comes its button, which takes a pause.
+allow() { local i; sleep 0.8; for ((i = 0; i <= ${1:-0}; i++)); do wtype -k Down; sleep 0.05; done; sleep 0.8; shot allow; wtype -k Return; }
 says() { "$bin/launcher" run --wait planted-tide 2>&1 | grep -qF "$1"; }
 has() { grep -qF "$2" "$plugins/$1/$1.lua"; }
 page_is_there() { shot now; not cmp -s <(top prompt) <(top now); }
 top() { magick "$shots/$1.png" -crop 900x60+460+175 +repage rgb:-; } # The title of a page, or the prompt.
-plain() { test "$(magick "$shots/$1.png" -crop "$2" +repage -format %k info:)" = 1; } # Nothing is there.
+plain() { test "$(magick "$shots/$1.png" -crop "$2" +repage -format %k info:)" -lt 9; } # Nothing is there: letters have far more colours.
 same() { cmp -s <(middle "$1") <(middle "$2"); }
 middle() { magick "$shots/$1.png" -crop 900x500+460+260 +repage rgb:-; }
 wheel() { wlrctl pointer move -9999 -9999; wlrctl pointer move 768 400; wlrctl pointer scroll "$1" 0; sleep 0.4; }

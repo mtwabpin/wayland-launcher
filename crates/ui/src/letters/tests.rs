@@ -37,7 +37,7 @@ pub fn places(line: &LineLayout) -> impl Iterator<Item = Pixels> {
     line.runs.iter().flat_map(|run| run.glyphs.iter().map(|g| g.position.x))
 }
 
-pub const TEXTS: [&str; 16] = [
+pub const TEXTS: [&str; 17] = [
     "plain -> != fi",
     "Grüße, Ünïcödé, Ελλάδα, Привет",
     "c\u{327}a\u{301}\u{323}va e\u{301} \u{1e69} \u{1ed9}",
@@ -54,6 +54,7 @@ pub const TEXTS: [&str; 16] = [
     "\u{31388}",
     "x\u{31388}שלום\u{31389}עולם\u{50000}🙂 ß",
     "a\u{1ab0}\u{301}\u{1abf}b\tc\u{7f}\u{85}d",
+    "a\u{31388}\tb\tאבג\t1\u{31388}\tc",
 ];
 
 /// Whether the fonts of this computer have everything in a text. Where they don't, the boxes are as wide and as many, but some have another index.
@@ -109,7 +110,8 @@ fn every_index_belongs_to_the_text_that_came_in() {
     read(&letters);
     let known = |text: &&str| complete(&letters, text, run(&letters, "Fira Sans", text.len())) || text.contains('\u{31388}');
     let text = TEXTS.into_iter().filter(known).collect::<Vec<_>>().join(" ");
-    let third = text.floor_char_boundary(text.len() / 3);
+    // Not within an emoji of several characters: ours stays whole there.
+    let third = text[..text.floor_char_boundary(text.len() / 3)].rfind(' ').unwrap_or(0);
     let runs = [run(&letters, "Fira Sans", third), run(&letters, "Fira Mono", text.len() - third)];
     let (ours, theirs) = (letters.layout_line(&text, px(15.), &runs), letters.inner.layout_line(&text, px(15.), &runs));
     for i in 0..=text.len() {
@@ -226,4 +228,37 @@ fn a_few_go_the_old_way_until_the_time_for_it_is_spent() {
     letters.state().searches = Duration::ZERO;
     letters.layout_line("b\u{31388}", px(15.), &runs);
     assert!(!matches!(letters.state().known, Known::Nothing));
+}
+
+#[test]
+fn letters_join_across_fonts() {
+    // Beh joins both neighbours, alef only the one before it. Marks don't count, a letter of another script doesn't join.
+    let places = |text: &str| (0..text.len()).filter(|i| super::joined(text).get(*i) == Some(&true)).collect::<Vec<_>>();
+    assert_eq!(places("\u{628}\u{8a1}\u{628}"), [2, 5]);
+    assert_eq!(places("\u{628}\u{627}\u{628}"), [2]);
+    assert_eq!(places("\u{628}\u{64e}\u{628}"), [2, 3, 4]);
+    assert_eq!(places("\u{628}\u{5d0}\u{628}a \u{628}"), [0; 0]);
+
+    let (letters, _news) = letters();
+    read(&letters);
+    for text in ["\u{645}\u{8a0}\u{645}", "\u{628}\u{8a1}\u{628}", "\u{6af}\u{6cf}\u{631}\u{627}\u{646}\u{6cc}"] {
+        let runs = [run(&letters, "Fira Sans", text.len())];
+        if letters.pieces(text, &runs, &mut letters.state()).iter().any(|piece| piece.font.is_none()) {
+            continue; // No font of this computer has it.
+        }
+        let (ours, theirs) = (letters.layout_line(text, px(24.), &runs), letters.inner.layout_line(text, px(24.), &runs));
+        assert!((ours.width - theirs.width).abs() < px(0.1), "{text:?}: {:?} and {:?}", ours.width, theirs.width);
+    }
+}
+
+#[test]
+fn a_long_line_takes_as_long_as_it_is_long() {
+    let (letters, _news) = letters();
+    read(&letters);
+    // Marks that a font has and marks that none has in turns, and letters from the left and the right in turns.
+    for text in [format!("a{}", "\u{301}\u{10efd}".repeat(10_000)), "a\u{5d0}".repeat(10_000)] {
+        let start = std::time::Instant::now();
+        letters.layout_line(&text, px(15.), &[run(&letters, "Fira Sans", text.len())]);
+        assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    }
 }

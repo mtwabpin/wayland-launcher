@@ -10,7 +10,7 @@ use std::sync::Arc;
 use unicode_script::Script;
 
 /// So many ranges of characters are kept in all, 8 bytes each. Faces of one family mostly share theirs.
-const MOST: usize = 500_000;
+const MOST: usize = 2_000_000;
 /// No honest font maps more than there are characters.
 const LONGEST: usize = 0x11_0000;
 
@@ -87,7 +87,7 @@ fn characters(font: &FontRef) -> Vec<(u32, u32)> {
 pub fn read(ours: Vec<Cow<'static, [u8]>>) -> Fonts {
     let system = FontSystem::new_with_fonts(ours.into_iter().map(|bytes| Source::Binary(Arc::new(bytes))));
     let (mut faces, mut named, mut sets) = (vec![], HashMap::<String, Vec<usize>>::new(), HashSet::<Arc<Ranges>>::new());
-    let mut room = MOST;
+    let (mut room, mut left_out) = (MOST, 0);
     for face in system.db().faces() {
         let Some((family, _)) = face.families.first() else { continue };
         let read = system.db().with_face_data(face.id, |data, index| {
@@ -98,7 +98,10 @@ pub fn read(ours: Vec<Cow<'static, [u8]>>) -> Fonts {
         let Some((has, weights)) = read.flatten() else { continue };
         let has = match sets.get(has.as_slice()) {
             Some(same) => same.clone(),
-            None if has.len() > room => continue,
+            None if has.len() > room => {
+                left_out += 1;
+                continue;
+            }
             None => {
                 room -= has.len();
                 let new: Arc<Ranges> = has.into();
@@ -117,14 +120,17 @@ pub fn read(ours: Vec<Cow<'static, [u8]>>) -> Fonts {
         let (weight, stretch) = (face.weight.0, face.stretch.to_number());
         faces.push(Face { family: family.into(), weight, weights, stretch, slant, emoji: face.post_script_name.contains("Emoji"), has });
     }
+    if left_out > 0 {
+        launcher_core::complain(format!("too many fonts: {left_out} are left out when another font has to help"));
+    }
     let any = joined(sets.iter().flat_map(|set| set.iter().copied()).collect());
     Fonts { faces, named, any, locale: system.locale().into(), orders: HashMap::new() }
 }
 
 impl Fonts {
-    /// The families that have all these characters, each with the weight of its font, in the order in which cosmic-text 0.19 looks for them
+    /// The faces that have all these characters, each with its family and weight, in the order in which cosmic-text 0.19 looks for them
     /// (`FontFallbackIter`): those that are known to be made for a script, some that are known to have much, then all by how close they are to the font of the text.
-    pub fn with(&mut self, needed: &[char], font: &Font, script: Option<Script>) -> Vec<(SharedString, u16)> {
+    pub fn with(&mut self, needed: &[char], font: &Font, script: Option<Script>) -> Vec<(usize, SharedString, u16)> {
         if !needed.iter().all(|c| has(&|c| holds(&self.any, c), *c)) {
             return vec![];
         }
@@ -147,10 +153,11 @@ impl Fonts {
             let faces = self.named.get(*name)?.iter().copied().filter(|i| self.faces[*i].comes_in(weight));
             faces.min_by_key(|i| (self.faces[*i].distance(like), *i))
         });
-        let mut out: Vec<(SharedString, u16)> = vec![];
-        for face in listed.chain(order.iter().copied()).map(|i| &self.faces[i]) {
+        let mut out = vec![];
+        for i in listed.chain(order.iter().copied()) {
+            let face = &self.faces[i];
             if needed.iter().all(|c| has(&|c| holds(&face.has, c), *c)) {
-                out.push((face.family.clone(), face.at(weight)));
+                out.push((i, face.family.clone(), face.at(weight)));
                 if out.len() == 3 {
                     break; // The first one does, unless the text system knows better.
                 }

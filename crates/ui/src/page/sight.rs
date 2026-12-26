@@ -94,6 +94,52 @@ impl Room {
         }
         moves
     }
+
+    fn layout(&self) -> Layout {
+        let places = self.places.borrow().all.iter().map(|(spot, at)| (*spot, *at)).collect();
+        Layout { view: self.scroll.bounds(), scrolled: self.scroll.offset().y, places }
+    }
+}
+
+/// Where the window may be, which the compositor doesn't say: it follows from the scale, the size of the window and that of every screen.
+#[derive(PartialEq)]
+pub struct Around {
+    pub scale: f32,
+    pub window: Size<Pixels>,
+    pub screens: Vec<(i32, i32)>,
+}
+
+/// Where everything of a page is on the screen.
+pub struct Whole {
+    rooms: [Layout; 2],
+    around: Around,
+}
+impl Whole {
+    pub fn new(cards: &Room, bar: &Room, around: Around) -> Self {
+        Self { rooms: [cards.layout(), bar.layout()], around }
+    }
+    pub fn same(&self, new: &Whole) -> bool {
+        self.around == new.around && self.rooms.iter().zip(&new.rooms).all(|(old, new)| old.same(new))
+    }
+}
+
+struct Layout {
+    view: Bounds<Pixels>,
+    scrolled: Pixels,
+    places: HashMap<Spot, Bounds<Pixels>>,
+}
+impl Layout {
+    /// Nothing has come to another place, whoever has scrolled. What is measured can differ by a part of a pixel.
+    fn same(&self, new: &Layout) -> bool {
+        let near = |a: Pixels, b: Pixels| (a - b).abs() <= gpui_kit::px(1.);
+        let still = |a: &Bounds<Pixels>, b: &Bounds<Pixels>| {
+            near(a.left(), b.left()) && near(a.top(), b.top()) && near(a.right(), b.right()) && near(a.bottom(), b.bottom())
+        };
+        near(self.scrolled, new.scrolled)
+            && still(&self.view, &new.view)
+            && self.places.len() == new.places.len()
+            && self.places.iter().all(|(spot, a)| new.places.get(spot).is_some_and(|b| still(a, b)))
+    }
 }
 
 type Span = (Pixels, Pixels);
@@ -121,8 +167,9 @@ pub fn show(thing: Span, view: Span) -> Pixels {
 
 #[cfg(test)]
 mod tests {
-    use super::{Side, show, side};
-    use gpui_kit::px;
+    use super::super::state::Stop;
+    use super::{Around, Layout, Side, Spot, Whole, show, side};
+    use gpui_kit::{Bounds, point, px, size};
 
     fn at(thing: (f32, f32), view: (f32, f32)) -> Side {
         side((px(thing.0), px(thing.1)), (px(view.0), px(view.1)))
@@ -143,6 +190,36 @@ mod tests {
         for view in [(0., 0.), (0., 20.)] {
             assert_eq!(at((0., 44.), view), Side::Below);
         }
+    }
+
+    /// Whatever brings something else to where the mouse is.
+    #[test]
+    fn what_changes_a_layout() {
+        let at = |x: f32, y: f32, high: f32| Bounds { origin: point(px(x), px(y)), size: size(px(500.), px(high)) };
+        let places = |switch, allow| [(Spot::Of(Stop::Field(1, 0)), switch), (Spot::Of(Stop::Submit(1)), allow)].into();
+        let new = |view, scrolled, switch, allow| Layout { view, scrolled: px(scrolled), places: places(switch, allow) };
+        let (view, switch, allow) = (at(20., 80., 400.), at(0., 700., 24.), at(0., 740., 44.));
+        let was = new(view, -300., switch, allow);
+        assert!(was.same(&new(view, -300., switch, allow)));
+        assert!(was.same(&new(view, -300.4, switch, at(0., 740.6, 44.))), "a part of a pixel is nothing");
+        for (now, why) in [
+            (new(view, -320., switch, allow), "scrolled"),
+            (new(at(20., 60., 400.), -300., switch, allow), "the window has another size"),
+            (new(view, -300., switch, at(0., 760., 44.)), "a warning has come above the button"),
+            (new(view, -300., at(0., 700., 44.), allow), "one thing has grown"),
+        ] {
+            assert!(!was.same(&now), "{why}");
+        }
+        let without = Layout { places: [(Spot::Of(Stop::Submit(1)), allow)].into(), ..new(view, -300., switch, allow) };
+        assert!(!was.same(&without) && !without.same(&was), "a switch comes or goes");
+        // The window can be somewhere else, although nothing in it has moved.
+        let whole = |scale, high, screen| Whole {
+            rooms: [new(view, -300., switch, allow), new(view, 0., switch, allow)],
+            around: Around { scale, window: size(px(800.), px(high)), screens: vec![(1920, screen)] },
+        };
+        let was = whole(1., 600., 1080);
+        assert!(was.same(&whole(1., 600., 1080)));
+        assert!([whole(1.5, 600., 1080), whole(1., 500., 1080), whole(1., 600., 720)].iter().all(|now| !was.same(now)));
     }
 
     #[test]

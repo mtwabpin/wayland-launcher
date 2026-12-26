@@ -18,7 +18,7 @@ question() {
   say "Enter alone doesn't agree" not told
   wtype -k Down -k space -k Down -k Return; sleep 0.3; shot permissions-folder
   say "Enter in a field of the question only goes on" not told Submit
-  wtype -k Return; sleep 0.3
+  sleep 0.6; wtype -k Return; sleep 0.3 # "Allow" takes a pause before it.
   say "Allow agrees, with what was chosen" told 'Submit .*"files": String("/home"), "net": Bool(false)'
   wtype -k Escape; sleep 0.3
   say "Esc closes the page, and says so once" test "$(grep -c '^page Closed' "$log")" = 1
@@ -170,7 +170,7 @@ sight() {
   wtype -k Up; wtype x; sleep 0.3; wheel -999; shot sight-away; wtype y; sleep 0.4; shot sight-typed; say "typing shows the field" not bar sight-away sight-typed
 
   start sight-asks; page asks; sleep 0.5; shot sight-asks; wtype -k Tab; wtype -k Tab; sleep 0.2; wheel -999
-  wtype -k Return; sleep 0.2; say "Allow isn't pressed while nobody can see it" not told Submit
+  sleep 0.7; wtype -k Return; sleep 0.8; say "Allow isn't pressed while nobody can see it" not told Submit
   wtype -k Return; sleep 0.2; shot sight-allow; say "but when it is there" told Submit
   # The buttons below the page are always there: they move nothing.
   start sight-bar; page events; shot sight-bar; wtype -M shift -k Tab -m shift; sleep 0.3; shot sight-bar-focus

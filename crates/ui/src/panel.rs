@@ -733,6 +733,11 @@ impl Panel {
         cx.notify();
     }
 
+    /// Width and height of every screen.
+    pub fn screens(&self) -> Vec<(i32, i32)> {
+        self.keys.as_ref().map(Keys::screens).unwrap_or_default()
+    }
+
     /// The most that the panel can fill.
     pub fn room(&self) -> Size<Pixels> {
         self.window.as_ref().map(|w| w.size).unwrap_or_default()

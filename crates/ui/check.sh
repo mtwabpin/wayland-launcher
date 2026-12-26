@@ -100,6 +100,9 @@ inside() {
   say "text that no font here has doesn't hold up the window" until_yes 4 test -e "$shots/after-boxes"
   "$bin/launcher" toggle; say "toggle hides it" until_yes 3 not mapped
 
+  kill $pid; wait $pid 2>/dev/null || true; both_ways
+  kill $pid; wait $pid 2>/dev/null || true
+  "$bin/launcher-ui" --seconds 200 > "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
   # The log without a mouse: down from the empty prompt.
   "$bin/launcher" show; await 3 mapped; sleep 0.4
   line '$ echo older'; sleep 0.5; line '$ echo newer'; sleep 0.5; wtype -k Down; sleep 0.2; shot log-chosen
@@ -187,6 +190,32 @@ inside() {
 
 start() { local log=$1; shift; "$bin/launcher-ui" --seconds 40 "$@" > "$log" 2>&1 & pid=$!; await 10 mapped; sleep 0.5; }
 line() { wtype "$1"; sleep 0.2; wtype -k Return; }
+# Milliseconds until a command has run that is typed now, whatever is in the prompt.
+answer() {
+  local from=${EPOCHREALTIME/./}; rm -f "${shots:?}/answered"
+  wtype -M ctrl a -m ctrl -k BackSpace; wtype "\$ touch $shots/answered"; wtype -k Return
+  until_yes 15 test -e "$shots/answered" || true; echo $(((${EPOCHREALTIME/./} - from) / 1000))
+}
+# How many bright dots the log has with this text alone in it.
+ink() {
+  printf -- "$1" > "$shots/ink"; line clear; sleep 0.4; line "\$ cat $shots/ink"; sleep 0.6; shot "$2"
+  magick "$shots/$2.png" -crop 900x500+460+320 +repage -colorspace gray -threshold 50% -format '%[fx:round(mean*w*h)]' info:
+}
+# Text that is read from the left and from the right.
+both_ways() {
+  start "$shots/log-both" --show; sleep 0.3
+  # A number at the start of a line from the right is drawn: with it there is more ink, nearly as much as with a sign before it.
+  local word number sign hebrew='\u05e9\u05dc\u05d5\u05dd'
+  word=$(ink "$hebrew" word); number=$(ink "12:30 $hebrew" number); sign=$(ink "- 12:30 $hebrew" sign)
+  say "a number before a word from the right is drawn: $word, $number and $sign dots" test $(((number - word) * 3)) -gt $(((sign - word) * 2)) -a "$sign" -gt "$word"
+  # One letter of each kind in turns, in one long line.
+  local i c both='' took; for i in {0..26}; do printf -v c "a\\U$(printf %x $((0x5d0 + i)))"; both+=$c; done
+  timeout 20 "$bin/launcher" run "echo $(printf "$both%.0s" {1..371})" >/dev/null 2>&1 || true; took=$(answer)
+  say "20,000 letters in both directions in a line of the log: the next command has run after $took ms" test "$took" -lt 2500; shot both-log
+  printf "$both%.0s" {1..741} | wl-copy; wtype -M ctrl v -m ctrl; took=$(answer)
+  say "40,000 in the prompt: after $took ms" test "$took" -lt 2500
+  say "and it is still the same program" kill -0 $pid
+}
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
 not() { ! "$@"; }
 asked() { grep -qx 'ran off' "$shots/log-careful" && ! grep -qx 'ran off now' "$shots/log-careful"; }
