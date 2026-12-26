@@ -291,12 +291,15 @@ As of 2026-12-25. Nothing here stops daily use.
 
 **Small things**
 - `clipboard` and Enter copies again what is copied already. The second row would be the better choice.
-- Two sessions of the same user share the file with the reminders. One can ring in both, or get lost when both change it in the same moment.
+- Two sessions of the same user share the file with the reminders, and each writes its whole list. So a reminder from one is lost when the other
+  one sets or ends a reminder after it. One can also ring in both.
 - The buttons of a reminder's notification do nothing any more after a day, or when more than 20 of them are open.
 - `undo` in a second launcher reaches over a backup that was restored in the first.
+- A plugin in a folder of your own that was gone for a moment, for example while it was moved, comes back only with `plugin reload`.
 - `backup undo` knows only the last restore. Several ways back would be better. Restoring needs up to 1 GB of disk for a moment. What a plugin had
   planned comes late when the backup is old.
-- Fonts and pictures make the window 6 MB larger than in `drop-7.1`, measured on a busy computer.
+- The window takes 2 MB more memory than in `drop-7.1` (79 MB instead of 77), and the first picture is there 2.5 ms later (117.0 ms instead of 114.5,
+  the median of 312 openings each, one version after the other, while other programs were running). Hidden, both take no processor time.
 - The agenda leaves out tasks in calendar files, changes to "this and all later" events, a second rule for one event, and calendar servers at home or
   with a port of their own. Events that somebody declined are shown like all others. When a file describes a time zone under a name that the system
   knows, the system's rules count.

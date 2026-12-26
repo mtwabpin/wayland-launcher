@@ -178,6 +178,64 @@ fn no_secret_leaves_with_the_settings() {
     assert!(w.titles().iter().all(|t| t.0 == "log" || t.0 == "history"), "nothing else is different: {:?}", w.titles());
 }
 
+/// An address may have any character in it, and its key may come after that.
+#[test]
+fn an_address_goes_as_a_whole() {
+    let odd = [",", ";", "[]", "%5B", "'", "<b>", "`", " ", "\t", "|", "(1)", "{a}", "\\\"", "\\\\", "ä", "\\\n  "];
+    let mut all: Vec<String> = odd.iter().map(|c| format!("sources = [\"https://live.example/a.ics?x=1{c}2&token=Hunter2\"]")).collect();
+    all.extend([
+        "sources = ['https://live.example/a?x=1,\"2\"&token=Hunter2']".into(),
+        "sources = [\"~/a.ics\", \"https://live.example/a?x=1,2&token=Hunter2\", 'webcal://b.example/?y[]=1&token=Hunter2'] # mine".into(),
+        "sources = [\" https://live.example/a?x=1 2&token=Hunter2\"]".into(),
+        "sources = [\"https://name:Hunter2,x@live.example/a\"]".into(),
+        // Without "://" in the file as it is written.
+        "sources = [\"https:\\u002f/live.example/a?x=1,2&token=Hunter2-of-mine\"]".into(),
+        "sources = [\"https:\\u002f/name:Hunter2-of-mine@live.example/a\"]".into(),
+        "sources = [\"\"\"https://live.example/a?x=\"1\"&token=Hunter2-of-mine\"\"\"]".into(),
+    ]);
+    for live in &all {
+        // Switched off it is a comment.
+        for (text, off) in [(format!("results = 9\n[calendar]\n{live}\n"), false), (format!("results = 9\n[calendar]\n# {live}\n"), true)] {
+            // Its next line would be no comment, and in a comment escapes mean nothing.
+            if off && (live.contains('\n') || !live.contains("://")) {
+                continue;
+            }
+            let w = World::new(&text);
+            // An address with a space isn't accepted, so nobody knows it as a calendar, but it is in the file.
+            let known = !w.engine.config().calendar.sources.is_empty();
+            assert!(if off { !known } else { known || !live.contains("Hunter2-of-mine") }, "{text}");
+            w.commands.save(&w.folder()).unwrap();
+            let saved = ["settings.json", "config.toml"].map(|n| fs::read_to_string(w.folder().join(n)).unwrap_or_default());
+            assert!(saved[0].contains("\"results\": 9") && !saved.concat().contains("Hunter2"), "{text}\n{}", saved.concat());
+        }
+    }
+    for (text, saved) in [
+        // Quotes in a comment say nothing.
+        (
+            "# don't use 'https://old.example/it's/Hunter2' or https://b.example\nresults = 9 # it's\n",
+            "# don't use '(left out)\nresults = 9 # it's\n",
+        ),
+        // What may stay does.
+        ("[searches]\na = \"https://find.example/?q=%s&in=a,b\" # 1\n", "[searches]\na = \"https://find.example/?q=%s&in=a,b\" # 1\n"),
+        (
+            "[aliases]\na = \"\"\"web \"x\" https://a.example/\"1\"\"\"\"\" # b\nb = '' # c\n",
+            "[aliases]\na = \"\"\"web \"x\" (left out)\"\"\" # b\nb = '' # c\n",
+        ),
+    ] {
+        let w = World::new(text);
+        w.commands.save(&w.folder()).unwrap();
+        assert_eq!(w.saved("config.toml"), saved);
+    }
+    // In a file that can't be read nobody knows what belongs to what.
+    let w = World::new("results = \nsources = [\"https://live.example/a\"b?token=Hunter2\"]\n");
+    assert!(w.commands.save(&w.folder()).unwrap().unwrap().contains("config.toml, because an address may be in it"));
+    assert!(!w.folder().join("config.toml").exists());
+    // A calendar whose address has a common word in it doesn't keep the file out.
+    let w = World::new("[calendar]\nsources = [\"~/calendars\", \"https://live.example/remote.php/calendars/a.ics\"] # mine\n");
+    w.commands.save(&w.folder()).unwrap();
+    assert_eq!(w.saved("config.toml"), "[calendar]\nsources = [\"~/calendars\", \"(left out)\"] # mine\n");
+}
+
 #[test]
 fn settings_come_back_and_nothing_sensitive_is_switched_on() {
     let old = World::new(CONFIG);

@@ -396,7 +396,7 @@ fn by_itself() {
 
     // Another launcher is at it.
     long_ago(&w);
-    let turn = Turn::take(&place, Duration::ZERO, &|| false).unwrap();
+    let turn = Turn::take(&place, PATIENCE, &|| false).unwrap();
     w.backup.0.ring();
     assert_eq!(w.files().len(), 2);
     drop(turn);
@@ -481,7 +481,8 @@ impl World {
     /// A restore of “notes” that a launcher doesn't finish.
     fn killed(&self, file: &Path) {
         let place = self.dir.path("state/backup");
-        let _turn = Turn::take(&place, PATIENCE, &|| false).unwrap(); // The alarm of a restore before may be looking just now.
+        // The alarm of a restore before may be looking just now. And a program that another test starts holds every lock of this one for a moment.
+        let _turn = Turn::take(&place, PATIENCE, &|| false).unwrap();
         let opened = restore::open(&self.engine, &place, file, &|| false).unwrap();
         let new = Keep::new(place.join("undo/new")).unwrap();
         new.json(".about.json", &undo::Last { at: now(), what: "backup restore x".into(), ..undo::Last::default() }).unwrap();
@@ -646,14 +647,14 @@ impl World {
     fn restore_now(&self, opened: &restore::Opened, how: [How; 3]) -> Result<undo::Done, String> {
         self.how(how);
         assert_eq!(self.settle_now(), Ok(None));
-        let _turn = Turn::take(&self.backup.0.place, Duration::ZERO, &|| false).unwrap();
+        let _turn = Turn::take(&self.backup.0.place, PATIENCE, &|| false).unwrap();
         let wanted = ["a/text", "b/text", "c/text"].map(String::from).into();
         restore::restore(&self.engine, &self.backup.0.place, opened, &wanted)
     }
     fn undo_now(&self, how: [How; 3]) -> Result<undo::Done, String> {
         self.how(how);
         assert_eq!(self.settle_now(), Ok(None));
-        let _turn = Turn::take(&self.backup.0.place, Duration::ZERO, &|| false).unwrap();
+        let _turn = Turn::take(&self.backup.0.place, PATIENCE, &|| false).unwrap();
         let place = &self.backup.0.place;
         undo::undo(&self.engine, place, &undo::last(place).ok_or(NOTHING)?)
     }
@@ -1024,11 +1025,11 @@ fn at_any_moment_there_is_a_way_back() {
         let settle = |start: u64| w.settle_as(start).map(drop);
         let whole = |done: Result<undo::Done, String>| done.and_then(|d| if d.undo { Ok(()) } else { Err(d.bad.join(". ")) });
         let restore = |opened: &restore::Opened| {
-            let _turn = Turn::take(&place, Duration::ZERO, &|| false).unwrap();
+            let _turn = Turn::take(&place, PATIENCE, &|| false).unwrap();
             whole(restore::restore(&w.engine, &place, opened, &["folders/text".to_string()].into()))
         };
         let undo = || {
-            let _turn = Turn::take(&place, Duration::ZERO, &|| false).unwrap();
+            let _turn = Turn::take(&place, PATIENCE, &|| false).unwrap();
             whole(undo::undo(&w.engine, &place, &undo::last(&place).unwrap()))
         };
         let good = |what: &dyn Fn() -> Result<(), String>| assert_eq!(quiet(usize::MAX, what).0, Ok(()));
@@ -1120,7 +1121,7 @@ fn everything_is_on_the_disk_before_the_next_step() {
         work();
         steps::end().iter().map(|s| s.replace(&state, "")).collect::<Vec<_>>()
     };
-    let _turn = Turn::take(&w.backup.0.place, Duration::ZERO, &|| false).unwrap();
+    let _turn = Turn::take(&w.backup.0.place, PATIENCE, &|| false).unwrap();
     let place = &w.backup.0.place;
     let restore =
         || drop(restore::restore(&w.engine, place, &opened, &["notes/text".to_string(), "other/text".to_string()].into()).unwrap());
