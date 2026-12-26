@@ -324,6 +324,27 @@ if args[1] == "log" then page.log(p) else page.show(p) end
     assert!(kinds[0] == "text" && kinds.windows(2).filter(|k| k == &["list", "text"]).count() == 2, "{kinds:?}");
 }
 
+/// However a plugin mixes text, tables and tabs: there is a page with all of it.
+#[test]
+fn nothing_is_lost_for_columns() {
+    let source = r#"-- @title Rooms
+-- @page all
+local text = {}
+for i = 1, 30 do
+  text[#text + 1] = "Room " .. i
+  text[#text + 1] = fmt.table({ { "warm", tostring(i) } })
+end
+page.show { title = "Rooms", cards = {
+  { kind = "text", text = table.concat(text, "\n") }, { kind = "text", mono = true, text = "a" .. ("\t"):rep(80) .. "b\nc" },
+  { kind = "stat", value = "the end" } } }
+"#;
+    let l = allowed("rooms.lua", source, Http::default());
+    l.engine.submit("gui rooms").unwrap();
+    let p = page(&l);
+    let all = words(&p).join("\n");
+    assert!((1..=30).all(|i| all.contains(&format!("Room {i}\n"))) && all.contains("the end") && p.cards.len() == 3, "{all}");
+}
+
 /// Bars, tables and what is written with spaces have their columns below each other, on a page and in the log: the letters there have different widths.
 #[test]
 fn columns_start_below_each_other() {

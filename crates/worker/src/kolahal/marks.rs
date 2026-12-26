@@ -167,6 +167,20 @@ pub enum Line {
     Even(Vec<Piece>),
 }
 
+impl Line {
+    /// The same without columns: a line of text.
+    pub fn flat(self) -> Line {
+        match self {
+            Line::Even(p) => Line::Text(p),
+            Line::Bar(cells) => {
+                let cells: Vec<_> = cells.into_iter().filter(|c| !c.is_empty()).collect();
+                Line::Text(cells.join(&Piece::new("  ", "", false)))
+            }
+            l => l,
+        }
+    }
+}
+
 /// What a text looks like, line by line. Styles that go over the end of a line go on in the next.
 pub fn lines(text: &str) -> Vec<Line> {
     let mut look = Look::default();
