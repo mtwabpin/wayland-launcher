@@ -449,13 +449,14 @@ impl State {
     fn pressed(&mut self, code: u32) {
         let Some(layout) = &self.layout else { return };
         let code = xkb::Keycode::new(code + 8);
-        let sym = layout.key_get_one_sym(code);
+        let mut sym = layout.key_get_one_sym(code);
         let mut text = layout.key_get_utf8(code);
         if let Some(compose) = self.compose.get_or_insert_with(|| compose(&self.context)) {
             compose.feed(sym);
             match compose.status() {
                 xkb::Status::Composing => return,
-                xkb::Status::Composed => text = compose.utf8().unwrap_or_default(),
+                // The sign has a name of its own, which isn't that of its last key.
+                xkb::Status::Composed => (text, sym) = (compose.utf8().unwrap_or_default(), compose.keysym().unwrap_or(sym)),
                 xkb::Status::Cancelled => return compose.reset(),
                 xkb::Status::Nothing => {}
             }

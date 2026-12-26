@@ -41,6 +41,17 @@ fn answered_enough(key: &str, control: bool, prompt: Prompt) -> bool {
     }
 }
 
+/// Whether the key belongs to a sign that takes more than one, after a dead key or with Compose. It types, and presses nothing.
+fn of_a_sign(key: &Keystroke) -> bool {
+    match (&key.key_char, key.key.as_str()) {
+        // Before the last one there is nothing to type yet.
+        (None, name) => key.is_ime_in_progress() && (name == "space" || name.chars().count() == 1),
+        (Some(typed), "space") => typed != " ",
+        (Some(typed), "enter") => !matches!(typed.as_str(), "\n" | "\r"),
+        (Some(typed), _) => typed.chars().count() > 1,
+    }
+}
+
 /// A key that is held down comes again and again. GPUI knows that, but tells it only to the listeners of the window (`Panel::told`), which come after the
 /// place where a key can still be kept from the prompt (`Panel::key`). So a key that presses something is taken there, and does it here.
 #[derive(Default)]
@@ -73,13 +84,16 @@ impl Panel {
             && !self.act(&key, window, cx)
         {
             let me = cx.weak_entity();
-            window.defer(cx, move |window, cx| {
-                let pass = |on, cx: &mut App| drop(me.update(cx, |this, _| this.asked.pass = on));
-                pass(true, cx);
-                window.dispatch_keystroke(key, cx);
-                pass(false, cx);
-            });
+            window.defer(cx, move |window, cx| Self::pass(&me, key, window, cx));
         }
+    }
+
+    /// Gives the key to the text field with the focus, without asking again what else it might do.
+    fn pass(me: &WeakEntity<Self>, key: Keystroke, window: &mut Window, cx: &mut App) {
+        let pass = |on, cx: &mut App| drop(me.update(cx, |this, _| this.asked.pass = on));
+        pass(true, cx);
+        window.dispatch_keystroke(key, cx);
+        pass(false, cx);
     }
 
     /// Whether this key starts, sends, chooses or deletes something, so that it takes a finger that comes down. Keys that type or move may be held.
@@ -123,9 +137,7 @@ impl Panel {
         if key.key == "enter" && self.unread() {
             return true;
         }
-        // Put together with a space after a dead key or with Compose, it is a sign, and nothing here takes that.
-        let sign = key.key == "space" && key.key_char.as_deref().is_some_and(|typed| typed != " ");
-        if sign && self.awake() && self.page_is_pressed() {
+        if of_a_sign(key) && (key.key == "enter" || self.awake() && self.page_is_pressed()) {
             return true;
         }
         if self.awake() {
@@ -361,7 +373,7 @@ impl Panel {
             return window.defer(cx, move |window, cx| {
                 let done = me
                     .update(cx, |p, cx| match p.awake() {
-                        true => p.page_unseen(&key),
+                        true => p.page_unseen(&key) || p.act(&key, window, cx),
                         false => {
                             p.caught(&key, window, cx);
                             true
@@ -369,7 +381,7 @@ impl Panel {
                     })
                     .unwrap_or(true);
                 if !done {
-                    window.dispatch_keystroke(key, cx);
+                    Self::pass(&me, key, window, cx);
                 }
             });
         }
@@ -494,7 +506,27 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{Prompt, answered_enough}; // Not everything: the toolkit has a `test` of its own.
+    use super::{Prompt, answered_enough, of_a_sign}; // Not everything: the toolkit has a `test` of its own.
+    use gpui_kit::{Keystroke, Modifiers};
+
+    #[test]
+    fn keys_of_a_sign_are_told_from_those_that_press() {
+        let is = |key: &str, typed: Option<&str>, modifiers| {
+            of_a_sign(&Keystroke { modifiers, key: key.into(), key_char: typed.map(String::from) })
+        };
+        let none = Modifiers::default();
+        for (key, typed) in [("space", " "), ("enter", "\n"), ("n", "n"), ("n", "т"), ("7", "7"), ("ntilde", "ñ"), ("+", "+")] {
+            assert!(!is(key, Some(typed), none), "{key} types {typed}");
+        }
+        for (key, typed) in [("space", "~"), ("space", "\u{a0}"), ("enter", "x"), ("n", "two signs")] {
+            assert!(is(key, Some(typed), none), "{key} ends {typed}");
+        }
+        assert!(is("space", None, none) && is("n", None, none) && is("n", None, Modifiers::shift()), "in the middle of one");
+        for key in ["enter", "escape", "up", "f1", "delete", "print"] {
+            assert!(!is(key, None, none), "{key} never types");
+        }
+        assert!(!is("space", None, Modifiers::control()) && !is("n", None, Modifiers::control()) && !is("n", None, Modifiers::super_key()));
+    }
 
     #[test]
     fn enter_waits_until_the_first_result_stays_the_first() {

@@ -257,7 +257,7 @@ page() { wtype "page $1"; sleep 0.2; wtype -k Return; sleep 0.7; }
 presses() {
   local remove='Row { card: "tasks", row: "call", button: Some("remove") }' said=$out/presses pid= allow='page Submit' change='page Change' again got before
   mkdir -p "$out/files"; export XCOMPOSEFILE=$out/compose LC_CTYPE=en_US.UTF-8
-  printf 'include "%%L"\n<Multi_key> <a> <space> : "two signs"\n' > "$XCOMPOSEFILE"
+  printf 'include "%%L"\n<Multi_key> <a> <space> : "two signs"\n<Multi_key> <b> <Return> : "x"\n' > "$XCOMPOSEFILE"
   type() { python3 -I "$root/crates/ui/samples/keyboard.py" "$@"; }
   heard() { grep -cF -- "$1" "$said" || true; }
   toggle() { touch "$out/files/toggle"; until_yes 5 "$@"; }
@@ -292,6 +292,10 @@ presses() {
   done
   gives 0 "Compose: a sign that ends with a space" "$remove" us::compose:ralt $(repeat 3 RALT AE11 SPCE)
   gives 0 "Compose: one of your own, held" "$remove" us::compose:ralt RALT AC01 +SPCE 1000 -SPCE
+  gives 0 "Compose: a space in the middle of a sign" "$remove" us::compose:ralt $(repeat 3 RALT SPCE AE11) RALT SPCE SPCE RALT +SPCE 900 -SPCE AE11
+  gives 0 "Compose: a key of the page in the middle, or at the end" 'Key("n")' us::compose:ralt RALT AB06 +LFSH TLDE -LFSH RALT +LFSH TLDE -LFSH AB06
+  gives 0 "Compose: one of your own that ends with Enter" "$remove" us::compose:ralt RALT AB05 RTRN
+  gives 2 "Compose: a space that fits nothing before it, and one more" "$remove" us::compose:ralt RALT AB04 SPCE SPCE SPCE
   gives 1 "Compose: then a space held down" "$remove" us::compose:ralt +SPCE 1000 -SPCE
   gives 3 "Neo: three times the Enter on P" "$remove" de:neo $(repeat 3 +LVL5 AB04 -LVL5)
   gives 1 "Neo: that Enter held down" "$remove" de:neo +LVL5 +AB04 1000 -AB04 -LVL5
@@ -337,6 +341,9 @@ presses() {
     say "Enter and space from before the window is there press nothing" test "$(heard "$remove")" = "$before"
     say "but its own keys arrive: $(($(heard 'Key("n")') - got)) of 2" test "$(heard 'Key("n")')" = $((got + 2))
     gives 1 "and the next space presses" "$remove" us SPCE
+    wtype -k Escape; sleep 0.3; page form; wtype -k Tab; sleep 0.2; wtype x; sleep 0.3; toggle gone; sleep 0.3; touch "$out/files/toggle"; sleep 0.5
+    type us AC01 RTRN AB05 RTRN AB03 RTRN AC03; until_yes 8 there launcher; sleep 3
+    say "four lines typed into a field stay in their order" grep -qF 'a\nb\nc\nd' <(grep 'field: "note"' "$said" | tail -1)
   else echo "  skipped  keys from before the window is there: only a development build can be slow on purpose"; fi
   kill "$pid"; wait "$pid" 2>/dev/null || true; unset XCOMPOSEFILE LC_CTYPE
 }
