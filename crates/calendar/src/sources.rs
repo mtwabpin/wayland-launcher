@@ -136,6 +136,8 @@ struct State {
     /// Why the keyring gives us nothing now, and what it said when it asked the user last.
     closed: Option<String>,
     answer: Option<String>,
+    /// The highest number that `add` has given to a calendar.
+    last: u32,
 }
 
 impl Sources {
@@ -218,9 +220,9 @@ impl Sources {
         }
     }
 
-    fn write(&self, all: &[Saved]) -> Result<(), String> {
+    fn prepare(&self, all: &[Saved]) -> Result<Prepared, String> {
         let text = serde_json::to_vec_pretty(all).map_err(|e| e.to_string())?;
-        write(&self.folder, "sources.json", &text)
+        Prepared::new(&self.folder, "sources.json", &text)
     }
 
     /// All of them, and what is wrong with the lists.
@@ -306,7 +308,11 @@ impl Sources {
         if all.iter().filter(same).any(|s| self.address(s).is_ok_and(|a| a.reveal() == url.as_str())) {
             return Err("this calendar is there already".into());
         }
-        let id = (1..).map(|n: u32| format!("c{n}")).find(|id| !saved.iter().any(|s| s.id == *id)).unwrap_or_default();
+        // Never one that was there before: a late answer for a calendar that is gone must not end in the new one.
+        let used = saved.iter().filter_map(|s| s.id.strip_prefix('c')?.parse::<u32>().ok()).max().unwrap_or(0);
+        let number = used.max(lock(&self.state).last).checked_add(1).ok_or("the list of calendars has a number in it that is too high")?;
+        lock(&self.state).last = number;
+        let id = format!("c{number}");
         let address = Secret::new(url.as_str().into());
         let open = match self.secrets.set(OWNER, &id, &address) {
             Ok(()) => None,
@@ -319,8 +325,15 @@ impl Sources {
         lock(&self.state).known.insert(id.clone(), address);
         // One of that name may have been taken away while it was just being asked for.
         web::forget(&self.folder, &id);
-        saved.push(Saved { id, host, address: open });
-        self.write(&saved)?;
+        saved.push(Saved { id: id.clone(), host, address: open });
+        if let Err(why) = self.prepare(&saved).and_then(Prepared::put) {
+            // Nobody would know any more whose address that is.
+            if !source.open {
+                let _ = self.secrets.remove(OWNER, &id);
+            }
+            lock(&self.state).known.remove(&id);
+            return Err(why);
+        }
         Ok(Some(source))
     }
 
@@ -328,14 +341,16 @@ impl Sources {
     pub fn remove(&self, source: &Source) -> Result<(), String> {
         let _one = lock(&self.edit);
         let mut saved = self.ours()?;
+        saved.retain(|s| s.id != source.id);
+        // Before the address is gone: on a full disk all stays as it was.
+        let new = self.prepare(&saved)?;
         if !source.open
             && let Err(why) = self.secrets.remove(OWNER, &source.id)
             && !no_keyring(&why)
         {
             return Err(format!("its address can't be taken out of the keyring: {why}")); // So all of it stays.
         }
-        saved.retain(|s| s.id != source.id);
-        self.write(&saved)?;
+        new.put()?;
         lock(&self.state).known.remove(&source.id);
         web::forget(&self.folder, &source.id);
         Ok(())
@@ -372,16 +387,38 @@ fn plain(id: &str) -> bool {
 
 /// A file that only the user can read, whole or not at all.
 pub fn write(folder: &Path, name: &str, text: &[u8]) -> Result<(), String> {
-    let file = folder.join(name);
-    let write = || {
-        paths::private(folder)?;
-        let new = folder.join(format!("{name}.new"));
-        // One that is left from a crash may have other rights.
-        let _ = std::fs::remove_file(&new);
-        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?.write_all(text)?;
-        std::fs::rename(new, &file)
-    };
-    write().map_err(|e: std::io::Error| format!("{}: {e}", paths::short(&file)))
+    Prepared::new(folder, name, text)?.put()
+}
+
+/// The new version of a file, which lies beside the old one until `put`.
+struct Prepared {
+    new: PathBuf,
+    file: PathBuf,
+}
+
+impl Prepared {
+    fn new(folder: &Path, name: &str, text: &[u8]) -> Result<Prepared, String> {
+        let prepared = Prepared { new: folder.join(format!("{name}.new")), file: folder.join(name) };
+        let write = || {
+            paths::private(folder)?;
+            // One that is left from a crash may have other rights.
+            let _ = std::fs::remove_file(&prepared.new);
+            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&prepared.new)?.write_all(text)
+        };
+        write().map_err(|e: std::io::Error| format!("{}: {e}", paths::short(&prepared.file)))?;
+        Ok(prepared)
+    }
+
+    fn put(self) -> Result<(), String> {
+        std::fs::rename(&self.new, &self.file).map_err(|e| format!("{}: {e}", paths::short(&self.file)))
+    }
+}
+
+/// Nothing is left when it wasn't wanted after all.
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.new);
+    }
 }
 
 /// For what goes wrong where nobody waits for an answer.

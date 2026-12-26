@@ -17,8 +17,8 @@ const PATIENCE: Duration = Duration::from_secs(30);
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Copy {
-    etag: String,
-    modified: String,
+    pub etag: String,
+    pub modified: String,
     /// When the server last said that this is the newest. 0: there is no copy.
     pub fresh: i64,
     /// Don't ask before this time.

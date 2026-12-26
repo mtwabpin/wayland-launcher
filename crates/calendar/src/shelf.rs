@@ -200,7 +200,7 @@ impl Calendar {
         let several = folder.files.len() > 1;
         let mut shares = Shares::new(budget, folder.files.len());
         for (path, stamp) in folder.files {
-            let name = ics::short(&path.file_name().unwrap_or_default().to_string_lossy());
+            let place = path.clone();
             let file = shares.next(|budget| match old.get(path.as_path()).filter(|f| f.stamp == stamp) {
                 Some(known) => {
                     budget.events = budget.events.saturating_sub(known.events.len());
@@ -210,7 +210,7 @@ impl Calendar {
                 None => File::read(path, stamp, zone, budget).map(Arc::new),
             });
             if file.as_ref().map_or(true, |f| f.strange) {
-                unread.push(name);
+                unread.push(ics::short(&place.file_name().unwrap_or_default().to_string_lossy()));
             }
             files.extend(file.ok());
         }

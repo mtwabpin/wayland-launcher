@@ -543,16 +543,17 @@ fn settle(found: &mut Found, raws: Vec<Raw>, zones: &[Known], here: &TimeZone, b
     let moment = |s: &Stamp| zone(s).to_timestamp(s.time).ok().map(|t| t.as_second());
     let raws = newest(raws);
     // Which of the repeating events lost one to an event that stands in for it.
-    let mut replaced: HashMap<u64, (Vec<i64>, Vec<(Date, bool)>)> = HashMap::new();
+    let mut stand_in: HashMap<u64, Vec<Stamp>> = HashMap::new();
     for raw in &raws {
         if let (Some(id), Some(instead)) = (raw.id, raw.instead) {
-            let (times, days) = replaced.entry(id).or_default();
-            times.extend(moment(&instead).filter(|_| !instead.dated));
-            days.push((instead.time.date(), instead.dated));
+            stand_in.entry(id).or_default().push(instead);
         }
     }
-    let replaced: HashMap<u64, Arc<Replaced>> =
-        replaced.into_iter().map(|(id, (times, days))| (id, Arc::new(Replaced::new(times, days)))).collect();
+    let list = |all: Vec<Stamp>| {
+        let times = all.iter().filter(|s| !s.dated).filter_map(moment).collect();
+        Arc::new(Replaced::new(times, all.iter().map(|s| (s.time.date(), s.dated)).collect()))
+    };
+    let replaced: HashMap<u64, Arc<Replaced>> = stand_in.into_iter().map(|(id, all)| (id, list(all))).collect();
     found.shared = replaced.values().map(|r| r.size()).sum();
     budget.take(found.shared);
     found.events.reserve_exact(raws.len());

@@ -220,6 +220,10 @@ impl Inner {
                             copy
                         }
                     };
+                    // It was taken away while the server was thinking about it.
+                    if !me.sources.all().0.iter().any(|s| s.id == source.id) {
+                        return web::forget(&me.sources.folder, &source.id);
+                    }
                     lock(&me.state).copies.insert(source.id.clone(), copy);
                 };
                 let one = &one;

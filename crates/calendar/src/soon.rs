@@ -140,7 +140,7 @@ impl Inner {
                 }
             });
             let mut next: Vec<_> = next.into_iter().collect();
-            next.sort_by(|a, b| (a.1.0.from, a.0).cmp(&(b.1.0.from, b.0)));
+            next.sort_by_key(|n| (n.1.0.from, n.0));
             let one = |(_, (due, web)): (_, (Due, bool))| One { texts: Texts::new(&due.title, [due.note.as_str()]), due, web };
             let soon = Soon { made: now, all: show::fair(next, MOST, |n| n.0.0).into_iter().map(one).collect() };
             let mut state = lock(&me.state);

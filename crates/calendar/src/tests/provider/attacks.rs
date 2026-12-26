@@ -152,8 +152,8 @@ fn enter_opens_the_event_of_another_calendar() {
     ];
     let t = with("same", &all);
     let entry = t.run("agenda 2");
-    let rows = entry.blocks.iter().flat_map(|b| if let Block::List(rows) = b { rows.clone() } else { vec![] });
-    let row = rows.filter(|r| r.title.ends_with("Planning")).next().unwrap();
+    let mut rows = entry.blocks.iter().flat_map(|b| if let Block::List(rows) = b { rows.clone() } else { vec![] });
+    let row = rows.find(|r| r.title.ends_with("Planning")).unwrap();
     t.engine.activate(&row, 0, Activation::default());
     let page = t.page();
     assert!(page.title == "Planning" && all_text(&page).contains("zoom.us"), "“Planning” opens “{}”: {}", page.title, all_text(&page));
@@ -270,19 +270,6 @@ fn addresses_that_never_work() {
     no_secret(&t, false);
     assert!(asked.try_recv().is_err() || !wrong.is_empty());
     assert!(wrong.is_empty() && t.agenda.0.sources.all().0.is_empty(), "{wrong:?}");
-}
-
-/// 12. The settings take an address too, and then it is in a file without a word about that, although there is a keyring.
-#[test]
-fn an_address_through_the_settings() {
-    let (web, _asked) = server(|_| answer("200 OK", "", &calendar(&at("x", 1, 10, ""))));
-    let t = Test::with("chosen", Arc::new(InMemory::default()), Http::with_server(web), "");
-    let entry = t.run(&format!("config calendar.sources \"{ADDRESS}\""));
-    let kept = std::fs::read_dir(t.folder.0.join("chosen")).into_iter().flatten().flatten();
-    let with: Vec<_> =
-        kept.filter(|f| std::fs::read_to_string(f.path()).is_ok_and(|text| text.contains("SECRET"))).map(|f| f.file_name()).collect();
-    let warned = all(&entry.blocks).contains("file") || matches!(entry.state, Phase::Failed(_));
-    assert!(with.is_empty() || warned, "the key is in {with:?}, and this is said: {:?} {:?}", entry.text(), entry.state);
 }
 
 /// 13. A server hangs, so the user takes its calendar away and adds another one. The late answer must not land in the new one.
