@@ -37,7 +37,7 @@ pub fn places(line: &LineLayout) -> impl Iterator<Item = Pixels> {
     line.runs.iter().flat_map(|run| run.glyphs.iter().map(|g| g.position.x))
 }
 
-pub const TEXTS: [&str; 16] = [
+pub const TEXTS: [&str; 17] = [
     "plain -> != fi",
     "Grüße, Ünïcödé, Ελλάδα, Привет",
     "c\u{327}a\u{301}\u{323}va e\u{301} \u{1e69} \u{1ed9}",
@@ -54,6 +54,7 @@ pub const TEXTS: [&str; 16] = [
     "\u{31388}",
     "x\u{31388}שלום\u{31389}עולם\u{50000}🙂 ß",
     "a\u{1ab0}\u{301}\u{1abf}b\tc\u{7f}\u{85}d",
+    "a\u{31388}\tb\tאבג\t1\u{31388}\tc",
 ];
 
 /// Whether the fonts of this computer have everything in a text. Where they don't, the boxes are as wide and as many, but some have another index.
@@ -109,7 +110,8 @@ fn every_index_belongs_to_the_text_that_came_in() {
     read(&letters);
     let known = |text: &&str| complete(&letters, text, run(&letters, "Fira Sans", text.len())) || text.contains('\u{31388}');
     let text = TEXTS.into_iter().filter(known).collect::<Vec<_>>().join(" ");
-    let third = text.floor_char_boundary(text.len() / 3);
+    // Not within an emoji of several characters: ours stays whole there.
+    let third = text[..text.floor_char_boundary(text.len() / 3)].rfind(' ').unwrap_or(0);
     let runs = [run(&letters, "Fira Sans", third), run(&letters, "Fira Mono", text.len() - third)];
     let (ours, theirs) = (letters.layout_line(&text, px(15.), &runs), letters.inner.layout_line(&text, px(15.), &runs));
     for i in 0..=text.len() {

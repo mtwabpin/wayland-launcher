@@ -75,8 +75,8 @@ struct State {
     patience: Duration,
     /// Something was drawn as missing that perhaps isn't.
     guessed: bool,
-    /// The number of a font as the helper of another one.
-    helpers: HashMap<(FontId, SharedString, u16), Option<FontId>>,
+    /// The number of a face as the helper of a font. Not of its family: the italic one may lack what the upright one has.
+    helpers: HashMap<(FontId, usize), Option<FontId>>,
     found: HashMap<(FontId, char), Option<FontId>>,
 }
 
@@ -192,6 +192,9 @@ impl Letters {
 
     /// One font for all of it. If there is none, the one that has its start, and what that one lacks is missing.
     fn cluster(&self, mut cluster: &str, own: FontId, script: Option<Script>, state: &mut State, pieces: &mut Vec<Piece>) {
+        if cluster.is_empty() {
+            return;
+        }
         let whole = match cluster.chars().all(|c| self.has(own, c)) {
             true => Some(own),
             false if cluster.chars().nth(LONG).is_some() => None,
@@ -226,9 +229,8 @@ impl Letters {
         }
         let needed: Vec<char> = cluster.chars().filter(|c| !ignorable(*c)).collect();
         let font = asked.get(&own).map(|a| a.font.clone()).unwrap_or_default();
-        let helper = fonts.with(&needed, &font, script).into_iter().find_map(|(family, weight)| {
-            let key = (own, family.clone(), weight);
-            let id = *helpers.entry(key).or_insert_with(|| self.as_helper(&font, own, &family, weight, &needed));
+        let helper = fonts.with(&needed, &font, script).into_iter().find_map(|(face, family, weight)| {
+            let id = *helpers.entry((own, face)).or_insert_with(|| self.as_helper(&font, own, &family, weight, &needed));
             // The text system chooses among the faces of a family by itself.
             id.filter(|id| needed.iter().all(|c| self.has(*id, *c)))
         });
@@ -275,7 +277,16 @@ impl Letters {
         let order = Order::of(text);
         let stretches = self.stretches(text, pieces, order.as_ref());
         let mut widths = HashMap::new();
-        let mut laid: Vec<(Glyphs, Pixels)> = stretches.iter().map(|stretch| self.lay(stretch, size, &mut widths)).collect();
+        let (mut laid, mut before): (Vec<(Glyphs, Pixels)>, _) = (vec![], px(0.));
+        for stretch in &stretches {
+            let (glyphs, mut wide) = self.lay(stretch, size, &mut widths);
+            // A tab goes to the next one of the places that are as far from each other as it is wide alone.
+            if stretch.text.ends_with('\t') && wide > px(0.) {
+                wide = wide * ((before / wide).floor() + 1.) - before;
+            }
+            before += wide;
+            laid.push((glyphs, wide));
+        }
         let levels: Vec<u8> = stretches.iter().map(|stretch| stretch.level).collect();
         let base = order.map_or(0, |order| order.base);
         let (mut places, mut width) = (order::on_screen(&levels), px(0.));
@@ -302,7 +313,7 @@ impl Letters {
         LineLayout { runs: in_runs(glyphs.collect()), width, len: text.len(), ..alone }
     }
 
-    /// The parts that are laid out alone. One is enough for a text that is only read from the left.
+    /// The parts that are laid out alone. One is enough for a text that is only read from the left, but for tabs.
     fn stretches(&self, text: &str, pieces: &[Piece], order: Option<&Order>) -> Vec<Stretch> {
         let mut all: Vec<Stretch> = vec![];
         let joined = joined(text);
@@ -320,8 +331,10 @@ impl Letters {
                 }
                 let level = order.map_or(0, |order| order.levels[at]);
                 // Each has one font, so that the parts of a word keep their order too.
-                let begins =
-                    |last: &Stretch| order.is_some() && (last.level != level || last.fonts.last().is_none_or(|run| run.font_id != font));
+                let begins = |last: &Stretch| {
+                    let other = last.level != level || last.fonts.last().is_none_or(|run| run.font_id != font);
+                    order.is_some() && other || c == '\t' || last.text.ends_with('\t')
+                };
                 // Letters that join do so across a cut as well: this invisible character stands for the neighbour.
                 let other = |last: &Stretch| missing || piece.font.is_none() || last.fonts.last().is_some_and(|run| run.font_id != font);
                 let joins = joined.get(at) == Some(&true) && all.last().is_some_and(|last| last.level == level && other(last));
