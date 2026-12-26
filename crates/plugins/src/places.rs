@@ -1,5 +1,6 @@
 //! How many workers may run at the same time, all plugins together. A worker gets a fixed amount of memory at most, so this limits the
 //! memory too. The three kinds have places of their own: timers that hang can't keep the user from running a command.
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -26,6 +27,8 @@ impl For {
 pub struct Places {
     used: Mutex<[usize; 3]>,
     freed: Condvar,
+    /// So many runs in the background could start, if one that only waits made room.
+    wanted: AtomicUsize,
 }
 
 /// Belongs to one worker, and is free again when it is dropped.
@@ -44,10 +47,23 @@ impl Places {
     pub fn used(&self, what: For) -> usize {
         self.used.lock().unwrap()[what as usize]
     }
+    pub fn want(&self, runs: usize) {
+        self.wanted.store(runs, Ordering::Relaxed);
+    }
+    /// Should one that waits make room for another? Each that is wanted asks one of them.
+    pub fn give_way(&self) -> bool {
+        self.wanted.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok()
+    }
     /// Until one is free, or a few milliseconds.
     pub fn wait(&self) {
         let used = self.used.lock().unwrap();
         drop(self.freed.wait_timeout(used, Duration::from_millis(10)));
+    }
+}
+
+impl Place {
+    pub fn is_later(&self) -> bool {
+        matches!(self.1, For::Later)
     }
 }
 

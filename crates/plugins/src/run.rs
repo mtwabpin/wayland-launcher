@@ -45,6 +45,10 @@ const LOOK: Duration = Duration::from_secs(1);
 /// So long a run goes on after the user has closed its page, when it would have to wait otherwise: for what it is doing, and for its `closed`.
 /// Without an end it would keep its place, and nobody knows of it.
 const LAST: Duration = Duration::from_secs(3);
+/// So long a run in the background waits in all, because its plugin has used more of the launcher than it gets. Few of them have a place at a time.
+const RESTS: Duration = Duration::from_secs(10);
+/// And so long when another one could run in its place.
+const RESTS_BEFORE_OTHERS: Duration = Duration::from_secs(1);
 
 /// How long a worker may take to start. It needs some 10 ms, but the kernel can hold up every new sandbox for many seconds when the computer is
 /// very busy, and then waiting is better than an error. After `SLOW` the user reads why nothing happens.
@@ -109,6 +113,8 @@ pub enum Stop {
     Unknown(String),
     /// Its page is closed, and it didn't come to an end.
     Closed,
+    /// In the background, and it would have to wait for too long.
+    Busy,
 }
 
 impl Stop {
@@ -126,6 +132,7 @@ impl Stop {
             Stop::NoStart(why) => format!("{name} could not start: {why}"),
             Stop::Slow => format!("{name} didn't start within {} s, because the computer is very busy. Try again", START.as_secs()),
             Stop::Unknown(why) => format!("{name} was stopped, because nobody knows whether it still may run: {why}"),
+            Stop::Busy => format!("{name} has kept the launcher busy for too long and was stopped"),
             Stop::Closed => format!("{name} was stopped {} s after its page was closed", LAST.as_secs()),
             Stop::Worker(End::Stopped) => return None,
             Stop::Worker(End::Refused(why)) => format!("{name} didn't run, because its sandbox could not be closed: {}", clean(why)),
@@ -152,7 +159,9 @@ pub struct Run {
     pub activation: Activation,
     worker: Worker,
     /// After the worker, so that it is free when that is gone.
-    _place: Place,
+    place: Place,
+    /// So long it has waited in all.
+    rested: Duration,
     /// The user started this, so it may open a page.
     pub asked: bool,
     /// When the user did what this is about: a command, a result, or something on a page. Not for a tick of a page that is open.
@@ -249,7 +258,8 @@ impl Run {
             wake,
             activation: Activation::default(),
             worker,
-            _place: place,
+            place,
+            rested: Duration::ZERO,
             asked: false,
             user: None,
             private,
@@ -390,8 +400,12 @@ impl Run {
     /// The plugin waits if it has used more than it gets. That is part of the time that the event at hand may take, and not of its work. When the
     /// user closes its page it gets the rest at once, but not for long. What that costs is counted like everything else.
     fn rest(&mut self) -> Result<(), Stop> {
-        let wait = self.count();
-        let (until, mut looked) = (Instant::now() + wait, Instant::now());
+        let (wait, start) = (self.count(), Instant::now());
+        let (until, mut looked, before) = (start + wait, start, self.rested);
+        // Longer than it may: then it doesn't keep its place until then.
+        if self.place.is_later() && before + wait > RESTS {
+            return Err(Stop::Busy);
+        }
         while Instant::now() < until {
             if self.wake.closed() {
                 let last = *self.last.get_or_insert_with(|| Instant::now() + LAST);
@@ -409,6 +423,10 @@ impl Run {
             if self.left().is_zero() {
                 self.used.waited = true;
                 return Err(self.late());
+            }
+            self.rested = before + start.elapsed();
+            if self.place.is_later() && self.rested >= RESTS_BEFORE_OTHERS && self.host.places.give_way() {
+                return Err(Stop::Busy);
             }
             if looked.elapsed() >= LOOK {
                 self.may()?;

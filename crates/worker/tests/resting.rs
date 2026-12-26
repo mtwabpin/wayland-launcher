@@ -1,4 +1,4 @@
-//! A plugin that has used what it gets of the launcher, and has to wait: when its page closes, when it starts, and how it ends.
+//! A plugin that has used what it gets of the launcher, and has to wait: when its page closes, when it starts, how it ends, and in the background.
 mod common;
 use common::{Launcher, folder, wait};
 use launcher_core::{Event, Page, PageEvent, State};
@@ -105,4 +105,84 @@ fn the_other_ways_to_end() {
             l.text("plugin enable slow");
         }
     }
+}
+
+/// What plugins have written into the log by themselves until then.
+fn entries(l: &Launcher, time: Duration) -> Vec<String> {
+    std::thread::sleep(time);
+    let others: Vec<Event> = l.others.lock().unwrap().drain(..).collect();
+    let all = others.into_iter().chain(std::iter::from_fn(|| l.events.try_recv().ok()));
+    let done = |e: &Event| if let Event::Entry(e) = e { Some(e.text()).filter(|_| e.state != State::Running) } else { None };
+    all.filter_map(|e| done(&e)).filter(|t| t.ends_with("heard it")).collect()
+}
+
+/// In the background it waits for its start without one of the few places, and others go first. However often the same thing happens meanwhile, it
+/// is one run. And it goes when the plugin is switched off.
+#[test]
+fn events_wait_for_their_turn() {
+    let slow = "local function some() for i = 1, 60 do status('n ' .. i) end end
+        command('slow', function() open(some, some) end) command('read', function() end) on('opened', function() log('slow heard it') end)";
+    let l = Launcher::new(folder(), Http::default());
+    l.install("slow", &format!("events = ['opened']\n{COMMANDS}"), &[("main.lua", &format!("{BURN}{slow}"))]);
+    l.install("hello", "events = ['opened']\n", &[("main.lua", "on('opened', function() log('hello heard it') end)")]);
+    ["slow", "hello"].iter().for_each(|id| drop(l.text(&format!("plugin allow {id}"))));
+    l.engine.opened(); // A page has ticks only then.
+    (0..10).for_each(|_| drop(l.text("burn")));
+    for switched_off in [false, true] {
+        let p = page(&l);
+        std::thread::sleep(Duration::from_millis(700));
+        // What it still does at once is counted: 0.18 to 0.36 s, for which it waits 4.5 s or longer.
+        close(&l, &p);
+        wait("the page", || l.plugins.busy() == 0);
+        entries(&l, Duration::ZERO);
+        for _ in 0..3 {
+            l.engine.opened();
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        assert_eq!((entries(&l, Duration::from_millis(100)), l.plugins.busy_later()), (vec!["hello heard it".to_string(); 3], 0));
+        if switched_off {
+            l.text("plugin disable slow");
+            l.text("plugin enable slow");
+        }
+        l.text("read"); // This waits as long.
+        assert_eq!(entries(&l, Duration::from_millis(2500)), if switched_off { vec![] } else { vec!["slow heard it".to_string()] });
+    }
+}
+
+/// Plugins that take all places in the background and have to wait there. One that is honest comes soon, and each of them comes to an end.
+#[test]
+fn others_come_soon() {
+    let l = Launcher::new(folder(), Http::default());
+    for id in ["one", "two"] {
+        let lua = "command('ID', function() schedule.at(time.now(), { name = 'n' }) store.set('go', 1) end)
+            local function hold() if store.get('go') then while true do get() end end end
+            on('opened', hold) on('schedule', hold)";
+        let commands = "[[command]]\nname = 'burnID'\n[[command]]\nname = 'ID'\n".replace("ID", id);
+        let lua = (BURN.replace("'burn'", "'burnID'") + lua).replace("ID", id);
+        l.install(id, &format!("events = ['opened']\n{commands}"), &[("main.lua", &lua)]);
+        l.text(&format!("plugin allow {id}"));
+    }
+    let honest = "command('plan', function() store.set('came', time.now()) schedule.at(time.now(), { name = 'h' }) end)
+        on('schedule', function() log('late by ' .. time.now() - store.get('came')) end)";
+    l.install("honest", "[[command]]\nname = 'plan'\n", &[("main.lua", honest)]);
+    l.text("plugin allow honest");
+    l.engine.opened();
+    for id in ["one", "two"] {
+        (0..10).for_each(|_| drop(l.text(&format!("burn{id}"))));
+    }
+    for id in ["one", "two"] {
+        l.engine.submit(id).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    l.engine.opened();
+    wait("runs that take all places", || l.plugins.busy_later() == 4);
+    let start = Instant::now();
+    l.engine.submit("plan").unwrap();
+    l.wait(|e| if let Event::Entry(e) = e { e.text().contains("late by").then_some(()) } else { None });
+    assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    // Nobody waits for the others, so they have a little more time.
+    wait("the end of all of them", || l.plugins.busy_later() == 0);
+    assert!((8..25).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
+    let log = l.text("plugin log one") + &l.text("plugin log two");
+    assert_eq!(log.matches("has kept the launcher busy for too long and was stopped").count(), 4, "{log}");
 }

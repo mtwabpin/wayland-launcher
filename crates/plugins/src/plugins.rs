@@ -81,6 +81,11 @@ impl Plugins {
     pub fn busy(&self) -> usize {
         self.host.places.used(For::User)
     }
+    /// Timers and events that run.
+    #[cfg(feature = "testing")]
+    pub fn busy_later(&self) -> usize {
+        self.host.places.used(For::Later)
+    }
     pub fn new(options: Options) -> Result<Plugins, String> {
         Plugins::of(User::now(), options)
     }

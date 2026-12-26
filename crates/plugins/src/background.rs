@@ -2,6 +2,7 @@
 use crate::db::Plan;
 use crate::host::{Host, Plugin, Status};
 use crate::manifest::When;
+use crate::pace::Pace;
 use crate::places::For;
 use crate::process::Wake;
 use crate::run::{Limits, Run, Stop};
@@ -47,6 +48,18 @@ impl Jobs {
             self.waiting.push_back(job);
         }
     }
+    /// One timer and one event of a plugin at a time. Those that wait for a slow server hold up their own plugin, not the others.
+    fn free(&self, job: &Job) -> bool {
+        !self.running.iter().any(|r| (&r.plugin, r.kind) == (&job.plugin, job.kind))
+    }
+    /// Those that could start now: their plugin owes the launcher nothing, see pace.rs. The others keep their place in the line.
+    fn ready(&self, pace: &Pace) -> Vec<usize> {
+        let ready = |j: &Job| self.free(j) && pace.owes(&j.plugin).is_zero();
+        let mut all: Vec<usize> = (0..self.waiting.len()).filter(|i| ready(&self.waiting[*i])).collect();
+        // Whoever has used less goes first, in whole seconds: among most plugins, and within one, it is the order in which they came.
+        all.sort_by_key(|i| pace.used(&self.waiting[*i].plugin).as_secs());
+        all
+    }
 }
 
 pub struct Background {
@@ -87,11 +100,7 @@ impl Background {
             for id in std::mem::take(&mut *self.host.changed.lock().unwrap()) {
                 self.host.plugin(&id).iter().for_each(|p| self.tell(p, "changed"));
             }
-            let mut next = [self.timers(now), self.plans(now)].into_iter().flatten().min();
-            if !self.run_jobs() {
-                // Perhaps nothing else wakes this thread for them.
-                next = Some(next.map_or(now + SHORTAGE, |n| n.min(now + SHORTAGE)));
-            }
+            let next = [self.timers(now), self.plans(now), self.run_jobs(now)].into_iter().flatten().min();
             let wait = next.map_or(-1, |s| (s - time::now() as i64).clamp(0, NAP) as c_int * 1000);
             let changed = watch.wait(&self.wake, wait);
             if self.wake.stopped() {
@@ -172,13 +181,22 @@ impl Background {
         next
     }
 
-    /// False: some still wait, because the system has no room for another thread.
-    fn run_jobs(self: &Arc<Self>) -> bool {
+    /// Returns when to look again, if some still wait and perhaps nothing else wakes this thread for them.
+    fn run_jobs(self: &Arc<Self>, now: i64) -> Option<i64> {
+        let plugins = self.host.plugins();
         let mut jobs = self.jobs.lock().unwrap();
-        while jobs.running.len() < For::Later.places() {
-            // One timer and one event of a plugin at a time. Those that wait for a slow server hold up their own plugin, not the others.
-            let free = |j: &Job| !jobs.running.iter().any(|r| (&r.plugin, r.kind) == (&j.plugin, j.kind));
-            let Some(i) = jobs.waiting.iter().position(free) else { return true };
+        // What waits goes with its plugin.
+        jobs.waiting.retain(|j| plugins.iter().any(|p| p.id == j.plugin && p.ready().is_ok()));
+        loop {
+            let (ready, full) = (jobs.ready(&self.host.pace), jobs.running.len() >= For::Later.places());
+            self.host.places.want(if full { ready.len() } else { 0 });
+            if full {
+                return None; // The end of each of them wakes this thread.
+            }
+            let Some(&i) = ready.first() else {
+                // How long a plugin has to wait changes with what others use. So this looks each second, until nobody waits for that.
+                return jobs.waiting.iter().any(|j| jobs.free(j)).then_some(now + 1);
+            };
             let (me, job) = (self.clone(), jobs.waiting[i].clone());
             let work = move || {
                 let began = time::now() as i64;
@@ -190,13 +208,12 @@ impl Background {
             };
             // `std::thread::spawn` would panic without room for it, and with it this thread, which all plugins need.
             if std::thread::Builder::new().spawn(work).is_err() {
-                return false;
+                return Some(now + SHORTAGE);
             }
             // Only now, and still in time: at its end it needs the lock that is held here.
             let job = jobs.waiting.remove(i);
             jobs.running.extend(job);
         }
-        true
     }
 
     fn run(&self, job: &Job) {
@@ -515,6 +532,27 @@ mod tests {
         allow(host);
         assert_eq!(due(6801), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// One whose plugin has used too much of the launcher waits in the line, and the next one goes first.
+    #[test]
+    fn who_starts_next() {
+        let (mut jobs, pace) = (Jobs::default(), Pace::default());
+        let job = |plugin: &str, kind| Job { plugin: plugin.into(), kind, name: "x".into() };
+        let all =
+            [job("slow", "timer"), job("much", "event"), job("slow", "event"), job("a", "event"), job("b", "timer"), job("a", "timer")];
+        // Those that come again while they wait are the same ones.
+        all.iter().chain(&all).for_each(|j| jobs.add(j.clone()));
+        assert_eq!((jobs.waiting.len(), jobs.ready(&pace)), (6, vec![0, 1, 2, 3, 4, 5]));
+        pace.uses("slow", Duration::from_millis(5400));
+        pace.uses("much", Duration::from_secs(3));
+        pace.uses("b", Duration::from_millis(20));
+        assert_eq!(jobs.ready(&pace), [3, 4, 5, 1]);
+        // One event of a plugin at a time.
+        jobs.running.extend(jobs.waiting.remove(3));
+        jobs.add(job("a", "event"));
+        jobs.add(Job { name: "y".into(), ..job("a", "event") });
+        assert_eq!((jobs.waiting.len(), jobs.ready(&pace)), (6, vec![3, 4, 1]));
     }
 
     /// The same user has a launcher in two sessions, and both use the same database.

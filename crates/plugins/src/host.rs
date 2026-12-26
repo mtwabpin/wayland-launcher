@@ -803,7 +803,7 @@ impl Host {
         self.watch(&plugin.id, wake);
         let (end, mut tell) = (Instant::now() + most, Some(tell));
         loop {
-            let (wait, now) = (self.pace.uses(&plugin.id, Duration::ZERO), Instant::now());
+            let (wait, now) = (self.pace.owes(&plugin.id), Instant::now());
             if wait.is_zero() {
                 return Ok(());
             }
