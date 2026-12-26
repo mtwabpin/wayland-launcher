@@ -260,7 +260,7 @@ Decided on 2026-12-24: our code is GPL-3.0-or-later. That also allows porting co
 2. **Window.** A centered panel that fits its content, as in the mockup the owner approved on 2026-12-24. Side and full screen stay possible later.
 
 ## 12. What is still open
-As of 2026-12-26. Nothing here stops daily use.
+As of 2026-12-27. Nothing here stops daily use.
 
 **Missing from this plan**
 - Scripts: an executable file in `~/.config/launcher/commands/` as a command.
@@ -268,7 +268,7 @@ As of 2026-12-26. Nothing here stops daily use.
 - Milestone 6: the final name.
 
 **Speed and memory**
-- Opening takes 118 ms until the first picture (`drop-9`, median of 156, nested compositor), and the goal is 100. About 112 of them pass inside GPUI
+- Opening takes 119 ms until the first picture (`drop-10`, median of 156, nested compositor), and the goal is 100. About 112 of them pass inside GPUI
   until the window is there.
 - One limit for the memory of all plugins together. 14 workers with 192 MB each could take 2.7 GB. That is calculated, not measured. There is none for
   the disk either: 50 plugins with a full database each would take 800 MB.
@@ -305,8 +305,10 @@ As of 2026-12-26. Nothing here stops daily use.
 - A plugin in a folder of your own that was gone for a moment, for example while it was moved, comes back only with `plugin reload`.
 - `backup undo` knows only the last restore. Several ways back would be better. Restoring needs up to 1 GB of disk for a moment. What a plugin had
   planned comes late when the backup is old.
-- The window takes 1.3 MB more memory than in `drop-8`, measured one after the other (84.2 MB instead of 82.9), and that one took 2 MB more than
-  `drop-7.1`. The program has grown, what it keeps for itself hasn't (22.4 MB). It opens as fast as in `drop-8`, and hidden it takes no processor time.
+- The window takes as much memory as in `drop-9`, measured one after the other (99.4 MB instead of 99.9, and 22.7 of them are its own). A day earlier
+  `drop-9` took 84.2 MB, before the computer was started again. Why the libraries of the system take 15 MB more since then isn't known. It opens as
+  fast as in `drop-9`, and hidden it takes 0.02 % of a core like that one (4 ms in 20 seconds), also with a theme that follows the wallpaper. Most
+  of that is a thread of a library, `blocking-1`, which wakes every second. Who asks for that is still to be found.
 - The agenda leaves out tasks in calendar files, changes to "this and all later" events, a second rule for one event, and calendar servers at home or
   with a port of their own. Events that somebody declined are shown like all others. When a file describes a time zone under a name that the system
   knows, the system's rules count.
