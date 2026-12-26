@@ -379,12 +379,14 @@ fn an_update() {
     assert!(l.text("plugin info moon").contains("Needs no permissions"));
     assert!(l.text("plugin update").contains("1.0 → 1.1"));
 
-    // An older list is no update. The version before goes with the plugin.
+    // An older list says that it is older. The version before goes with the plugin.
     let (_, p) = asks(&l, "plugin update moon");
     agree(&l, &p);
     said(&l);
     lists.show(&hub, 0, &[("moon", "runs", &[("moon.lua", &code("moon", "", "older"))])]);
-    assert!(l.text("plugin update moon").contains("is newer than the list of this launcher"));
+    let (text_, p) = asks(&l, "plugin update moon");
+    assert!(text_.contains("1.1 → 1.0") && text_.contains("Version 1.1 came from a newer list"), "{text_}");
+    closed_by_hand(&l, &p);
     l.text("plugin remove moon yes");
     assert_eq!(on_disk(&l), Vec::<String>::new());
 }
@@ -452,6 +454,84 @@ fn what_the_user_changed() {
     // Nothing of it is lost.
     assert!(std::fs::read_to_string(plugins(&l).join(".before/moon/moon.lua")).unwrap().contains("again"));
     assert!(l.error("plugin update moon back").contains("also holds notes"));
+}
+
+/// What the launcher remembers about a plugin can't pass changed code for the newest version, nor hide an update.
+#[test]
+fn only_the_files_count() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    let l = before_an_update(&lists, &hub, "");
+    let (_, p) = asks(&l, "plugin update moon");
+    agree(&l, &p);
+    said(&l);
+    assert!(l.text("plugin update").contains("All plugins from “plugin get” are the newest ones"));
+    // A picture of the user changes nothing about the code.
+    std::fs::write(plugins(&l).join("moon/notes"), [0xff]).unwrap();
+    assert!(l.text("plugin update").contains("the newest ones") && l.text("plugin update moon").contains("Not from there: notes"));
+
+    // Other code, also under a name that nobody asks for yet.
+    for (file, was) in [("moon.lua", Some(code("moon", "", "new"))), ("moon.js", None), ("plugin.toml", None)] {
+        let path = plugins(&l).join("moon").join(file);
+        std::fs::write(&path, code("moon", "", "mine")).unwrap();
+        let news = l.text("plugin update");
+        assert!(news.contains("plugin update moon") && news.contains("1.1 → 1.1, changed here, shows"), "{file}: {news}");
+        match was {
+            Some(text) => std::fs::write(&path, text).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        assert!(l.text("plugin update").contains("the newest ones"), "{file}");
+    }
+    let main = plugins(&l).join("moon/moon.lua");
+    std::fs::write(&main, code("moon", "", "mine")).unwrap();
+    let (_, p) = asks(&l, "plugin update moon");
+    assert!(text(&p).contains("It isn't version 1.1 any more. Changed here: moon.lua"), "{}", text(&p));
+    closed_by_hand(&l, &p);
+
+    // Everything that the database says is forged: by a program, or by a backup.
+    let db = rusqlite::Connection::open(l.dir.join("launcher/plugins.sqlite")).unwrap();
+    let forge = |change: &dyn Fn(&mut Value)| {
+        let read = "SELECT value FROM setting WHERE plugin = 'moon' AND name = '@catalogue'";
+        let mut value: Value = serde_json::from_str(&db.query_row(read, [], |r| r.get::<_, String>(0)).unwrap()).unwrap();
+        change(&mut value);
+        let write = "UPDATE setting SET value = ?1 WHERE plugin = 'moon' AND name = '@catalogue'";
+        assert_eq!(db.execute(write, [value.to_string()]).unwrap(), 1);
+    };
+    let sum = checksum(code("moon", "", "mine").as_bytes());
+    forge(&|v| {
+        v["now"]["date"] = json!(i64::MAX);
+        v["now"]["version"] = "99".into();
+        v["now"]["repository"] = "evil/things".into();
+        v["now"]["files"]["moon.lua"] = sum.clone().into();
+    });
+    assert!(l.text("plugin update").contains("99 → 1.1, changed here"));
+    forge(&|v| v["now"]["listed"]["moon.lua"] = sum.clone().into());
+    let (_, p) = asks(&l, "plugin update moon");
+    assert!(text(&p).contains("-local says = 'mine'") && text(&p).contains("Version 99 came from a newer list"), "{}", text(&p));
+    closed_by_hand(&l, &p);
+    // As a backup brings it back.
+    forge(&|v| *v = json!({ "now": { "name": "moon" }, "before": null }));
+    assert!(l.text("plugin info moon").contains("It came back from a backup"));
+    let (_, p) = asks(&l, "plugin update moon");
+    assert!(text(&p).contains("It came back from a backup") && !text(&p).contains("You changed"), "{}", text(&p));
+    agree(&l, &p);
+    said(&l);
+    assert!(l.text("moon") == "new" && l.text("plugin update").contains("the newest ones"));
+    // It can't take the place of another one in the list.
+    lists.show(
+        &hub,
+        2,
+        &[("moon", "runs", &[("moon.lua", &code("moon", "", "third"))]), ("sun", "runs", &[("sun.lua", &code("sun", "", "up"))])],
+    );
+    forge(&|v| v["now"]["name"] = "sun".into());
+    assert!(l.error("plugin update moon").contains("didn't come from “plugin get”"));
+    let (_, p) = asks(&l, "plugin get sun");
+    agree(&l, &p);
+    closed(&l, p.id);
+    assert_eq!(l.text("sun"), "up");
+}
+fn closed_by_hand(l: &Launcher, p: &Arc<Page>) {
+    l.engine.page_event(p, PageEvent::Button("later".into()));
+    closed(l, p.id);
 }
 
 /// Another session takes something away, or updates it too, while this one shows the page.

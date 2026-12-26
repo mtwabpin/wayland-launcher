@@ -89,12 +89,33 @@ impl Origin {
     }
 }
 
+fn listed_here(tree: &Tree) -> BTreeMap<String, String> {
+    tree.files.iter().map(|(p, t)| (p.clone(), list::checksum(t.as_bytes()))).collect()
+}
+/// The version that is there. After a backup came back, only the plugin itself says so.
+fn version(p: &Plugin, now: &Origin) -> String {
+    let own = || p.manifest.as_ref().map(|m| m.version.clone()).unwrap_or_default();
+    if now.version.is_empty() { own() } else { now.version.clone() }
+}
+
 fn listed(entry: &Entry) -> BTreeMap<String, String> {
     entry.files.iter().map(|f| (f.path.clone(), f.sha256.clone())).collect()
 }
 
+/// Only when its name in the list belongs to this id. So it can't pretend to be another plugin.
 fn saved(host: &Host, id: &str) -> Option<Saved> {
-    serde_json::from_value(host.db.settings(id).remove(ORIGIN)?).ok()
+    let saved: Saved = serde_json::from_value(host.db.settings(id).remove(ORIGIN)?).ok()?;
+    (crate::kolahal::id(&saved.now.name)? == id).then_some(saved)
+}
+
+/// What a backup may have of the settings under a name with “@”: which plugin of the list this is, and nothing else. The version before the last
+/// update has a choice of permissions with it, and what a backup claims about the files may come from a stranger.
+pub fn portable(id: &str, name: &str, value: &str) -> Option<String> {
+    let saved: Saved = serde_json::from_str(value).ok().filter(|_| name == ORIGIN)?;
+    let name = saved.now.name;
+    let known = crate::kolahal::id(&name)? == id && List::ours().ok()?.find(&name).is_some();
+    let now = Origin { name, ..Origin::default() };
+    known.then(|| serde_json::to_string(&Saved { now, before: None }).ok()).flatten()
 }
 fn save(host: &Host, id: &str, saved: &Saved) -> Result<(), String> {
     host.db.set_setting(id, ORIGIN, &serde_json::to_value(saved).map_err(|e| e.to_string())?)
@@ -358,6 +379,9 @@ pub fn knows(name: &str) -> bool {
 pub fn origin(host: &Host, p: &Plugin) -> Vec<Line> {
     let Some(s) = saved(host, &p.id).filter(|_| ours(host, p)) else { return vec![] };
     let o = &s.now;
+    if o.commit.is_empty() {
+        return vec![dim(RETURNED)];
+    }
     let from = format!("By {}, licence {}, from github.com/{} at {:.7}", o.author, o.licence, o.repository, o.commit);
     let mut lines = vec![dim(&from)];
     let edited = disk::read(&p.folder).map(|t| o.edited(&t)).unwrap_or_default();
@@ -395,7 +419,7 @@ pub fn update(host: &Arc<Host>, args: &[&str], press: u64, out: &Output) -> Resu
     let saved = saved(host, &p.id).filter(|_| ours(host, &p));
     let saved = saved.ok_or_else(|| format!("{} didn't come from “plugin get”, so nobody knows where a newer one is", p.name()))?;
     let (new, base) = match more {
-        [] => match newer(&list, &saved.now) {
+        [] => match newer(&list, &p, &saved.now) {
             Ok(entry) => {
                 let (files, manifest) = fetch(host, &list, entry, out)?;
                 (Version { origin: Origin::new(&list, entry, &files), files, manifest }, p.choice())
@@ -414,7 +438,9 @@ pub fn update(host: &Arc<Host>, args: &[&str], press: u64, out: &Output) -> Resu
     if new.manifest.id != p.id {
         return Err(format!("it calls itself “{}” now. Remove {} and get the other one", new.manifest.id, p.name()));
     }
-    let offer = Offer::new(&p, saved, new, base, out.private())?;
+    let doubt = |e| doubt(&list, e, &saved.now, &disk::read(&p.folder).ok()?);
+    let doubt = list.find(&saved.now.name).filter(|_| more.is_empty()).and_then(doubt);
+    let offer = Offer::new(&p, saved, new, base, doubt, out.private())?;
     out.block(Block::Text([vec![offer.title()], offer.summary(), vec![dim("Nothing changes until you agree on the page")]].concat()));
     offer.ask(host, press);
     Ok(())
@@ -441,16 +467,14 @@ fn returning(mut then: Choice, now: &Choice) -> Choice {
     then
 }
 
-/// What the list has for a plugin that came from it, or why there is nothing.
-fn newer<'a>(list: &'a List, now: &Origin) -> Result<&'a Entry, String> {
-    let Some(entry) = list.find(&now.name).filter(|_| list.repository == now.repository) else {
-        return Err("it isn't in the list any more".into());
-    };
-    if now.listed == listed(entry) {
-        return Err(format!("version {} is the newest one in the list", now.version));
-    }
-    if list.date < now.date {
-        return Err(format!("your version {} is newer than the list of this launcher", now.version));
+/// What the list has for a plugin that came from it, or why there is nothing. Only the files that really are there count, and not what is
+/// remembered about them: so nothing can pass for the newest version that isn't it.
+fn newer<'a>(list: &'a List, p: &Plugin, now: &Origin) -> Result<&'a Entry, String> {
+    let entry = list.find(&now.name).ok_or("it isn't in the list any more")?;
+    let tree = disk::read(&p.folder)?;
+    if differs(entry, &tree).is_empty() {
+        let more = if tree.others.is_empty() { String::new() } else { format!(". Not from there: {}", tree.others.join(", ")) };
+        return Err(format!("version {} is the newest one in the list{more}", entry.version));
     }
     match &entry.here {
         Here::No(why) => Err(format!("version {} doesn't work here: {why}", entry.version)),
@@ -458,15 +482,45 @@ fn newer<'a>(list: &'a List, now: &Origin) -> Result<&'a Entry, String> {
     }
 }
 
+/// The files that aren't as they are in the list. One that nobody else has counts too, because a plugin can load it, and some names go first.
+/// So does a link or anything else with the ending of code.
+fn differs(entry: &Entry, tree: &Tree) -> Vec<String> {
+    let (theirs, mut here) = (listed(entry), listed_here(tree));
+    here.remove(LICENCE);
+    let code = |p: &&String| p.ends_with(".lua") || p.ends_with(".js") || *p == "plugin.toml";
+    let mut all: Vec<String> = tree.others.iter().filter(code).cloned().collect();
+    all.extend(theirs.iter().filter(|(p, sum)| here.get(*p) != Some(*sum)).map(|(p, _)| p.clone()));
+    all.extend(here.into_keys().filter(|p| !theirs.contains_key(p)));
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// What there is to say about the version that is there, before the list's one takes its place.
+fn doubt(list: &List, entry: &Entry, now: &Origin, tree: &Tree) -> Option<String> {
+    if now.commit.is_empty() {
+        Some(RETURNED.into())
+    } else if now.listed == listed(entry) {
+        Some(format!("It isn't version {} any more. Changed here: {}", now.version, differs(entry, tree).join(", ")))
+    } else if list.date < now.date {
+        Some(format!("Version {} came from a newer list than the one of this launcher", now.version))
+    } else {
+        None
+    }
+}
+const RETURNED: &str =
+    "It came back from a backup, so nobody knows whether its files are those of an older version or somebody has changed them";
+
 /// `plugin update` alone: only compares with the list, and asks nobody.
 fn news(host: &Host, list: &List, out: &Output) {
     let all = mine(host);
     let mut lines = vec![];
     for (p, saved) in all.values() {
-        let Ok(entry) = newer(list, &saved.now) else { continue };
+        let Ok(entry) = newer(list, p, &saved.now) else { continue };
+        let changed = if saved.now.listed == listed(entry) { ", changed here," } else { "," };
         lines.push(Line(vec![
             span(format!("plugin update {}", p.id), Tone::Accent),
-            span(format!("  {} {} → {}, shows what changes", p.name(), saved.now.version, entry.version), Tone::Dim),
+            span(format!("  {} {} → {}{changed} shows what changes", p.name(), version(p, &saved.now), entry.version), Tone::Dim),
         ]));
     }
     let more = match (all.len(), lines.len()) {
@@ -492,11 +546,21 @@ struct Offer {
     new: Version,
     changes: Vec<Change>,
     parts: Vec<Vec<(String, String)>>,
+    /// What isn't as one would expect about the old one.
+    doubt: Option<String>,
     private: bool,
 }
 
 impl Offer {
-    fn new(p: &Arc<Plugin>, saved: Saved, new: Version, base: Choice, private: bool) -> Result<Arc<Offer>, String> {
+    fn new(
+        p: &Arc<Plugin>,
+        mut saved: Saved,
+        new: Version,
+        base: Choice,
+        doubt: Option<String>,
+        private: bool,
+    ) -> Result<Arc<Offer>, String> {
+        saved.now.version = version(p, &saved.now);
         let old = disk::read(&p.folder)?;
         let changes = diff::changes(&old.files, &new.files);
         let parts = diff::parts(&changes);
@@ -507,7 +571,7 @@ impl Offer {
                 saved.now.name
             ));
         }
-        Ok(Arc::new(Offer { plugin: p.clone(), choice: p.choice(), base, old, saved, new, changes, parts, private }))
+        Ok(Arc::new(Offer { plugin: p.clone(), choice: p.choice(), base, old, saved, new, changes, parts, doubt, private }))
     }
 
     fn title(&self) -> Line {
@@ -517,8 +581,9 @@ impl Offer {
 
     /// What it changes, in a few lines.
     fn summary(&self) -> Vec<Line> {
-        let mut lines = vec![];
-        let edited = self.saved.now.edited(&self.old);
+        let mut lines: Vec<Line> = self.doubt.iter().map(|d| Line::toned(d, Tone::Warn)).collect();
+        let now = &self.saved.now;
+        let edited = if now.commit.is_empty() { vec![] } else { now.edited(&self.old) };
         if !edited.is_empty() {
             let text = format!(
                 "You changed {}. The new version doesn't have that. Yours stays in {} until the next update",
@@ -679,6 +744,29 @@ impl Offer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_backup_may_say() {
+        let says = |id: &str, name: &str, value: &str| portable(id, name, value);
+        let full = r#"{"now":{"name":"weather","commit":"x","date":9,"version":"9","files":{"a":"b"}},"before":{"choice":{"on":true,"allowed":["exec"]}}}"#;
+        let left = says("k-weather", ORIGIN, full).unwrap();
+        assert!(!["exec", "\"x\"", "\"b\"", "9"].iter().any(|t| left.contains(t)), "{left}");
+        assert_eq!(serde_json::from_str::<Saved>(&left).unwrap().now, Origin { name: "weather".into(), ..Origin::default() });
+        assert_eq!(says("k-weather", ORIGIN, &left), Some(left.clone()), "the second time it is the same");
+        let strange = r#"{"now":{"name":"no-such-plugin"}}"#;
+        for (id, name, value) in [
+            ("tides", ORIGIN, full),
+            ("weather", ORIGIN, full),
+            ("k-weather", COMING, full),
+            ("k-weather", "city", full),
+            ("k-weather", ORIGIN, "[]"),
+            ("no-such-plugin", ORIGIN, strange),
+            ("k-weather", ORIGIN, "{}"),
+            ("k-weather", ORIGIN, "nothing"),
+        ] {
+            assert_eq!(says(id, name, value), None, "{id} {name} {value}");
+        }
+    }
 
     /// Can everything in the list be installed? To be asked after `tools/catalogue`, with the same copy of the collection:
     /// COPY=<folder> cargo test -p launcher-plugins --lib everything_in_the_list -- --ignored
