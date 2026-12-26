@@ -212,6 +212,7 @@ impl Open {
         self.reveal = self.state.focus.is_some() && !self.state.fresh;
         self.cards.to(to);
         self.lists.clear();
+        self.down = None; // Nothing on it has been clicked.
         self.at = -to;
         self.not_seen_yet();
         self.state.fresh |= asked;
