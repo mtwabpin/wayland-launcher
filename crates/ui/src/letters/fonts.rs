@@ -128,9 +128,9 @@ pub fn read(ours: Vec<Cow<'static, [u8]>>) -> Fonts {
 }
 
 impl Fonts {
-    /// The families that have all these characters, each with the weight of its font, in the order in which cosmic-text 0.19 looks for them
+    /// The faces that have all these characters, each with its family and weight, in the order in which cosmic-text 0.19 looks for them
     /// (`FontFallbackIter`): those that are known to be made for a script, some that are known to have much, then all by how close they are to the font of the text.
-    pub fn with(&mut self, needed: &[char], font: &Font, script: Option<Script>) -> Vec<(SharedString, u16)> {
+    pub fn with(&mut self, needed: &[char], font: &Font, script: Option<Script>) -> Vec<(usize, SharedString, u16)> {
         if !needed.iter().all(|c| has(&|c| holds(&self.any, c), *c)) {
             return vec![];
         }
@@ -153,10 +153,11 @@ impl Fonts {
             let faces = self.named.get(*name)?.iter().copied().filter(|i| self.faces[*i].comes_in(weight));
             faces.min_by_key(|i| (self.faces[*i].distance(like), *i))
         });
-        let mut out: Vec<(SharedString, u16)> = vec![];
-        for face in listed.chain(order.iter().copied()).map(|i| &self.faces[i]) {
+        let mut out = vec![];
+        for i in listed.chain(order.iter().copied()) {
+            let face = &self.faces[i];
             if needed.iter().all(|c| has(&|c| holds(&face.has, c), *c)) {
-                out.push((face.family.clone(), face.at(weight)));
+                out.push((i, face.family.clone(), face.at(weight)));
                 if out.len() == 3 {
                     break; // The first one does, unless the text system knows better.
                 }
