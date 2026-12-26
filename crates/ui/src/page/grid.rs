@@ -57,7 +57,8 @@ struct Sign {
 /// The glyphs of the characters that a grid has had until now, in one size. GPUI keeps it with the elements, so it goes when the grid does.
 #[derive(Default)]
 struct Glyphs {
-    font: SharedString,
+    /// They are for this font, and as `letters` knew the others then.
+    font: (SharedString, u32),
     /// With the number of the last picture that had it.
     known: HashMap<(char, bool), (u32, Vec<Glyph>)>,
     picture: u32,
@@ -93,8 +94,9 @@ fn letters(bold: bool) -> Font {
 
 impl Glyphs {
     fn begin(&mut self) {
-        if self.font != mono() {
-            (self.font, self.known) = (mono(), HashMap::new());
+        let font = (mono(), crate::letters::turn());
+        if self.font != font {
+            (self.font, self.known) = (font, HashMap::new());
         }
         if self.known.len() > MOST {
             self.known.retain(|_, (last, _)| *last == self.picture);
