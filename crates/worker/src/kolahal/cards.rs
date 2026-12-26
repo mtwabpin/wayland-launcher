@@ -4,7 +4,8 @@ use super::clock;
 use super::marks::{self, Line, Piece};
 use super::values::{cells, items, named, number, some, text, time};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Of a page together. More than that is a mistake of the plugin, and the launcher takes no more either.
 const CARDS: usize = 45;
@@ -40,8 +41,12 @@ pub struct View {
     pub buttons: Vec<Value>,
     pub tabs: Vec<String>,
     pub tab: usize,
-    /// What the ids "a0", "a1" and so on stand for.
-    pub actions: Vec<Action>,
+    /// By their ids, see `name`.
+    pub actions: Vec<(String, Action)>,
+    /// How many have this name, for rows that are the same in everything.
+    pub same: BTreeMap<String, usize>,
+    /// Goes before the ids of its cards. Another page, or a form, has another one.
+    pub under: String,
     /// What each tab does.
     pub views: Vec<Action>,
     /// Something in it moves with the time: seconds until it must be drawn again.
@@ -122,19 +127,44 @@ fn dim(text: impl Into<String>) -> Value {
     json!({ "text": text.into(), "tone": "dim" })
 }
 
+/// The id of an action: from what it is, never from where it stands. When a page is drawn again, the window keeps the focus on what has the same id,
+/// and it can send a click that was meant for the page before. That one does the same thing, or nothing. Only a button of the page with a label of its
+/// own does what it does now, see `button`.
+fn name(what: &[&str]) -> String {
+    let mut all = DefaultHasher::new();
+    what.hash(&mut all);
+    format!("a{:016x}", all.finish())
+}
+/// What the user reads in a row.
+fn said(row: &Value) -> String {
+    json!([row["title"], row["subtitle"], row["note"]]).to_string()
+}
+/// What a card is for the window.
+const KINDS: &[&str] = &["list", "form", "table", "stat", "chart", "progress", "grid", "image", "text"];
+
 impl View {
-    pub fn act(&mut self, a: Action) -> String {
-        self.actions.push(a);
-        format!("a{}", self.actions.len() - 1)
-    }
-    fn tap(&mut self, v: &Value) -> Option<String> {
-        action(v).map(|a| self.act(a))
+    /// One in a row that says this. A number is only for rows that are the same in everything: then it doesn't matter which one it is.
+    fn act(&mut self, row: &str, a: Action) -> String {
+        let id = name(&["row", row, &format!("{a:?}")]);
+        let n = self.same.entry(id.clone()).or_default();
+        *n += 1;
+        let id = if *n == 1 { id } else { format!("{id}-{n}") };
+        self.actions.push((id.clone(), a));
+        id
     }
     pub fn action(&self, id: &str) -> Option<&Action> {
-        self.actions.get(id.strip_prefix('a')?.parse::<usize>().ok()?)
+        self.actions.iter().find(|(name, _)| name == id).map(|(_, a)| a)
     }
     /// One at the bottom of the page. The same one from a second card isn't there twice.
-    pub fn button(&mut self, mut a: Action, tone: &str) {
+    ///
+    /// Its label is its name, so that it keeps the focus when its values change, such as “+ 1” or “I knew it”. So a click that comes late, or the second one of
+    /// a double click, does what the button does by then. That isn't good enough for one that deletes (`danger`) or opens something, and for two with the
+    /// same label: they are named by what they do as well. And one that asks first is never the same as one that doesn't.
+    pub fn button(&mut self, a: Action, tone: &str) {
+        self.button_as(None, a, tone);
+    }
+    /// `role`: for one that stays the same although its label changes, such as “‹ May”.
+    fn button_as(&mut self, role: Option<&str>, mut a: Action, tone: &str) {
         if a.label.is_empty() {
             a.label = match &a.what {
                 What::Link(_) => "Open the page".into(),
@@ -146,12 +176,37 @@ impl View {
             return;
         }
         let (label, tone) = (a.label.clone(), if a.danger { "error" } else { tone });
-        let id = self.act(a);
+        let asks = |a: &Action| if a.form.is_some() { "asks" } else { "" };
+        let does = |a: &Action| name(&["does", &a.label, &format!("{:?}", a.what), asks(a)]);
+        let mut twin = false;
+        for b in self.buttons.iter_mut().filter(|b| b["label"] == label.as_str()) {
+            twin = true;
+            if let Some((id, other)) = self.actions.iter_mut().find(|(id, _)| b["id"] == id.as_str()) {
+                *id = does(other);
+                b["id"] = id.clone().into();
+            }
+        }
+        let id = match role {
+            Some(role) => name(&["role", role, asks(&a)]),
+            None if twin || a.danger || matches!(a.what, What::Link(_)) => does(&a),
+            None => name(&["button", &label, asks(&a), if a.what == What::Back { "back" } else { "" }]),
+        };
+        self.actions.push((id.clone(), a));
         self.buttons.push(json!({ "id": id, "label": label, "tone": tone }));
     }
+    /// Take all buttons away again.
+    fn without_buttons(&mut self) -> Vec<Action> {
+        let ids: Vec<String> = std::mem::take(&mut self.buttons).iter().filter_map(|b| b["id"].as_str().map(String::from)).collect();
+        let (gone, left) = std::mem::take(&mut self.actions).into_iter().partition(|(id, _)| ids.contains(id));
+        self.actions = left;
+        gone.into_iter().map(|(_, a)| a).collect()
+    }
+    /// The window keeps the place, the search and what was typed for a card with the same id. So it is what kind of card it is, and the how manieth of them.
     pub fn put(&mut self, title: &str, mut body: Value) {
         if self.cards.len() < CARDS {
-            body["id"] = format!("c{}", self.cards.len()).into();
+            let kind = KINDS.iter().find(|k| !body[**k].is_null()).unwrap_or(&"card");
+            let before = self.cards.iter().filter(|c| !c[*kind].is_null()).count();
+            body["id"] = format!("{}{kind}{before}", self.under).into();
             body["title"] = title.into();
             self.cards.push(body);
         }
@@ -180,20 +235,18 @@ impl View {
             self.views.push(a);
         }
         // Those of the page go first, and those of its cards are there already.
-        let of_cards = std::mem::take(&mut self.buttons);
+        let of_cards = self.without_buttons();
         for (name, before, after) in [("previous", "‹ ", ""), ("next", "", " ›")] {
             if let Some(mut a) = action(&p[name]) {
                 a.label = format!("{before}{}{after}", a.label);
-                self.button(a, "normal");
+                self.button_as(Some(name), a, "normal");
             }
         }
         items(&p["buttons"]).iter().enumerate().filter_map(|(i, b)| Some((i, action(b)?))).for_each(|(i, a)| {
             self.button(a, if i == 0 { "accent" } else { "normal" });
         });
-        for b in of_cards {
-            if let Some(a) = b["id"].as_str().and_then(|id| self.action(id)).cloned() {
-                self.button(a, "normal");
-            }
+        for a in of_cards {
+            self.button(a, "normal");
         }
         if let Some(a) = action(&p["refresh"]) {
             self.button(Action { label: "Refresh".into(), ..a }, "normal");
@@ -335,7 +388,7 @@ impl View {
                     let note = if back.is_empty() || turned { "" } else { "Turn" };
                     let mut row = json!({ "title": with_icon(&card["icon"], line(&card["title"])), "subtitle": under, "note": note });
                     if let (Some(b), Some(_)) = (&button, &turn) {
-                        let id = self.act(b.clone());
+                        let id = self.act(&said(&row), b.clone());
                         row["buttons"] = json!([{ "id": id, "label": b.label }]);
                     }
                     rows.push((vec![row], turn.or(button)));
@@ -372,11 +425,26 @@ impl View {
         }
     }
 
+    /// The id of a row that says this. Without anything to do its place is enough.
+    fn tap(&mut self, said: &str, v: &Value, place: usize) -> Value {
+        action(v).map_or_else(|| format!("-{place}"), |a| self.act(said, a)).into()
+    }
+    /// What Enter on this row does, and its buttons. `v` is how the plugin describes it.
+    fn does(&mut self, row: &mut Value, v: &Value, place: usize) {
+        let said = said(row);
+        row["id"] = self.tap(&said, &v["tap"], place);
+        let button = |a: Action| {
+            let (label, tone) = (a.label.clone(), if a.danger { "error" } else { "normal" });
+            json!({ "id": self.act(&said, a), "label": label, "tone": tone })
+        };
+        row["buttons"] = items(&v["menu"]).iter().filter_map(action).take(8).map(button).collect();
+    }
+
     /// A list of rows with what Enter does.
     fn rows(&mut self, title: &str, rows: Vec<(Vec<Value>, Option<Action>)>, empty: &str) {
         let mut all = vec![];
         for (row, act) in rows {
-            let id = act.map(|a| self.act(a));
+            let id = act.map(|a| self.act(&row.iter().map(said).collect::<String>(), a));
             for mut r in row {
                 r["id"] = id.clone().unwrap_or_else(|| format!("-{}", all.len())).into();
                 all.push(r);
@@ -441,12 +509,6 @@ impl View {
         }
         let mut rows = vec![];
         for (i, r) in items(&c["items"]).iter().take(ROWS).enumerate() {
-            let id = self.tap(&r["tap"]).unwrap_or_else(|| format!("-{i}"));
-            let mut buttons = vec![];
-            for a in items(&r["menu"]).iter().filter_map(action).take(8) {
-                let (label, tone) = (a.label.clone(), if a.danger { "error" } else { "normal" });
-                buttons.push(json!({ "id": self.act(a), "label": label, "tone": tone }));
-            }
             let range = &r["range"];
             let note = line(&r["trailing"]);
             let note = match (note.is_empty(), number(&range["low"]), number(&range["high"])) {
@@ -454,7 +516,8 @@ impl View {
                 _ => note,
             };
             let title = with_icon(&r["icon"], line(&r["title"]));
-            let mut row = json!({ "id": id, "title": title, "subtitle": line(&r["detail"]), "note": note, "buttons": buttons });
+            let mut row = json!({ "title": title, "subtitle": line(&r["detail"]), "note": note });
+            self.does(&mut row, r, i);
             if let Some(done) = r["done"].as_bool() {
                 row["check"] = done.into();
             }
@@ -622,10 +685,10 @@ impl View {
         let selected = number(&c["selected"]).map(|n| n as usize);
         let mut rows = vec![];
         for (i, b) in items(&c["items"]).iter().enumerate() {
-            let id = self.tap(&b["tap"]).unwrap_or_else(|| format!("-{i}"));
             let chosen = if selected == Some(i + 1) { "chosen" } else { "" };
             let note = joined([line(&b["value"]), chosen.into()], " · ");
-            let mut row = json!({ "id": id, "title": with_icon(&b["icon"], line(&b["label"])), "note": note });
+            let mut row = json!({ "title": with_icon(&b["icon"], line(&b["label"])), "note": note });
+            row["id"] = self.tap(&said(&row), &b["tap"], i);
             if let Some(on) = b["on"].as_bool() {
                 row["check"] = on.into();
             }
@@ -722,13 +785,9 @@ impl View {
                 (_, Some(end)) => format!("{} – {}", clock::clock(starts), clock::clock(end as i64)),
                 _ => clock::clock(starts),
             };
-            let id = self.tap(&e["tap"]).unwrap_or_else(|| format!("-{}", rows.len()));
-            let mut buttons = vec![];
-            for a in items(&e["menu"]).iter().filter_map(action).take(8) {
-                let (label, tone) = (a.label.clone(), if a.danger { "error" } else { "normal" });
-                buttons.push(json!({ "id": self.act(a), "label": label, "tone": tone }));
-            }
-            rows.push(json!({ "id": id, "title": line(&e["title"]), "subtitle": line(&e["where"]), "note": time, "buttons": buttons }));
+            let mut row = json!({ "title": line(&e["title"]), "subtitle": line(&e["where"]), "note": time });
+            self.does(&mut row, e, rows.len());
+            rows.push(row);
         }
         self.put(&heading, json!({ "list": rows }));
     }

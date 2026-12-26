@@ -85,7 +85,8 @@ impl Form {
 
     /// `typed`: what the user wrote before, by name. `problems`: what was wrong with it, by name, or without one for all of it.
     pub fn view(&self, typed: &Value, problems: &[(String, String)]) -> View {
-        let mut view = View { title: self.title.clone(), ..View::default() };
+        // Its cards aren't those of the page before: the focus must not stay where it was, on a button that sends the form.
+        let mut view = View { title: self.title.clone(), under: format!("{CARD}-"), ..View::default() };
         let about = |name: &str| problems.iter().find(|p| p.0 == name).map(|p| p.1.as_str());
         // One that belongs to a field is shown there. A form that is only a list of choices has no place for it.
         let other = problems.iter().filter(|p| self.quick().is_some() || !self.fields.iter().any(|f| f.name == p.0));

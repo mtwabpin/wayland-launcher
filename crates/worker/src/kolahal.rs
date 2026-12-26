@@ -540,7 +540,9 @@ impl Engine {
 impl State {
     /// Shows the form, or the page on top.
     fn draw(&mut self) -> Result<(), Fault> {
-        let mut view = View::default();
+        // A page above another one has cards of its own.
+        let under = if self.pages.len() > 1 { format!("{}-", self.pages.len()) } else { String::new() };
+        let mut view = View { under, ..View::default() };
         if let Some(open) = &self.form {
             view = open.form.view(&open.typed, &open.problems);
         } else if let Some(page) = self.pages.last() {
