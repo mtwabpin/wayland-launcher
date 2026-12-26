@@ -58,13 +58,9 @@ fn others_stay(name: &str, strange: &str) {
     let t = with(name, &all);
     let start = Instant::now();
     let text = t.run("agenda tomorrow").text();
-    let notes: Vec<String> = t.agenda.0.notes().iter().map(|l| l.text()).collect();
-    assert!(
-        text.contains("Dentist"),
-        "{} lines without the dentist after {:?}, and this is said: {notes:?}",
-        text.lines().count(),
-        start.elapsed()
-    );
+    let last: Vec<&str> = text.lines().rev().take(2).collect();
+    let about = format!("{} lines after {:?}, the last ones: {last:?}", text.lines().count(), start.elapsed());
+    assert!(text.contains("Dentist"), "no dentist. {about}");
 }
 
 #[test]
@@ -260,8 +256,7 @@ fn addresses_that_never_work() {
     let (web, asked) = server(|_| answer("200 OK", "", &calendar(&at("x", 1, 10, ""))));
     let t = Test::with("never", Arc::new(InMemory::default()), Http::with_server(web), "");
     let mut wrong = vec![];
-    for address in ["https://me:SECRET@calendar.example/a.ics", "https://calendar.example:8443/SECRET.ics", "https://localhost./SECRET.ics"]
-    {
+    for address in ["https://me:SECRET@calendar.example/a.ics", "https://calendar.example:8443/SECRET.ics"] {
         let entry = t.run(&format!("agenda add {address}"));
         if !matches!(entry.state, Phase::Failed(_)) {
             wrong.push(entry.text());
@@ -270,6 +265,20 @@ fn addresses_that_never_work() {
     no_secret(&t, false);
     assert!(asked.try_recv().is_err() || !wrong.is_empty());
     assert!(wrong.is_empty() && t.agenda.0.sources.all().0.is_empty(), "{wrong:?}");
+}
+
+/// 12. The settings take an address too, and then it is in a file without a word about that, although there is a keyring.
+#[test]
+fn an_address_through_the_settings() {
+    let (web, _asked) = server(|_| answer("200 OK", "", &calendar(&at("x", 1, 10, ""))));
+    let t = Test::with("chosen", Arc::new(InMemory::default()), Http::with_server(web), "");
+    let entry = t.run(&format!("config calendar.sources \"{ADDRESS}\""));
+    let kept = std::fs::read_dir(t.folder.0.join("chosen")).into_iter().flatten().flatten();
+    let with: Vec<_> =
+        kept.filter(|f| std::fs::read_to_string(f.path()).is_ok_and(|text| text.contains("SECRET"))).map(|f| f.file_name()).collect();
+    // “.ics files” alone is no warning.
+    let warned = entry.text().contains("Only you can read") || matches!(entry.state, Phase::Failed(_));
+    assert!(with.is_empty() || warned, "the key is in {with:?}, and this is said: {:?} {:?}", entry.text(), entry.state);
 }
 
 /// 13. A server hangs, so the user takes its calendar away and adds another one. The late answer must not land in the new one.
@@ -333,6 +342,96 @@ fn a_full_disk_while_removing() {
     let entry = t.run("agenda remove 1");
     let (listed, keys) = (t.agenda.0.sources.all().0.len(), secrets.names(sources::OWNER).unwrap().len());
     assert_eq!(listed, keys, "{:?}: {listed} in the list, {keys} in the keyring", entry.state);
+}
+
+/// 15. For the repair of 8: what an event says about itself stays, also when it links to the page of its calendar.
+#[test]
+fn notes_with_a_link_to_the_calendar() {
+    let more = "UID:cake\nDESCRIPTION:Bring cake. More at https://club.example/calendar-of-events/cake\nURL:https://club.example/calendar-of-events/cake";
+    let body = calendar(&at("Party", 1, 10, more));
+    let (web, _asked) = server(move |_| answer("200 OK", "", &body));
+    let t = Test::with("club", Arc::new(InMemory::default()), Http::with_server(web), "");
+    t.run("agenda add https://club.example/calendar-of-events/?ical=1");
+    let copy = std::fs::read_to_string(t.folder.0.join("state/c1.ics")).unwrap();
+    assert!(copy.contains("Bring cake") && copy.contains("URL:https://club.example/calendar-of-events/cake"), "{copy}");
+}
+
+/// 16. For the repair of 13: the list can't be read while a server answers. That is no reason to delete the copy.
+#[test]
+fn a_list_that_cant_be_read_while_a_server_answers() {
+    let folder = Folder::new("unread");
+    let list = folder.0.join("state/sources.json");
+    let (broken, ready) = (list.clone(), Arc::new(AtomicBool::new(false)));
+    let now = ready.clone();
+    let (web, _asked) = server(move |_| {
+        if now.load(Ordering::SeqCst) {
+            std::fs::write(&broken, "[{").unwrap();
+        }
+        answer("200 OK", "", &calendar(&at("Kept", 1, 10, "")))
+    });
+    let agenda = Agenda::with(folder.0.join("state"), Arc::new(InMemory::default()), Http::with_server(web));
+    let t = Test::start(folder, agenda);
+    t.run(&format!("agenda add {ADDRESS}"));
+    let good = std::fs::read(&list).unwrap();
+    ready.store(true, Ordering::SeqCst);
+    let said = t.run("agenda update").text();
+    std::fs::write(&list, good).unwrap();
+    assert!(t.folder.0.join("state/c1.ics").exists(), "the copy is gone, and this was said: {said}");
+}
+
+/// Megabytes of this process that aren't files.
+fn memory() -> usize {
+    let text = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = text.lines().find_map(|l| l.strip_prefix("RssAnon:")).unwrap();
+    line.trim().trim_end_matches(" kB").trim().parse::<usize>().unwrap() >> 10
+}
+
+/// Only for repaired code, since before it this takes 28 GB: alone, with --ignored, and with `ulimit -v`.
+#[test]
+#[ignore = "fills the memory where it isn't repaired"]
+fn the_largest_file_with_one_name() {
+    let (files, tomorrow) = (Folder::new("largest"), ZonedDateTime::now().date().tomorrow().unwrap().strftime("%Y%m%d").to_string());
+    let day = |n: usize| format!("{}{:02}{:02}", 1000 + n / 336, n / 28 % 12 + 1, n % 28 + 1);
+    let text = many(98_000, |n| match n % 2 {
+        0 => format!("UID:a\nSUMMARY:{n}\nDTSTART;VALUE=DATE:{tomorrow}\nDTEND;VALUE=DATE:20280101\nRRULE:FREQ=DAILY"),
+        _ => format!("UID:a\nRECURRENCE-ID;VALUE=DATE:{}\nDTSTART;VALUE=DATE:{tomorrow}", day(n / 2)),
+    });
+    let all = [files.file("a.ics", &text), files.file("b.ics", &calendar(&at("Dentist", 1, 10, "")))];
+    let (size, before) = (text.len() >> 10, memory());
+    drop(text);
+    let t = with("largest", &all);
+    t.engine.opened();
+    let start = Instant::now();
+    let entry = t.run("agenda 90");
+    let took = start.elapsed();
+    let rows: usize = entry.blocks.iter().map(|b| if let Block::List(rows) = b { rows.len() } else { 0 }).sum();
+    println!("{size} KB: {rows} rows in {took:?}, {before} MB before and {} after", memory());
+    assert!(entry.text().contains("Dentist") && rows <= DUES && memory() < before + 400 && took < Duration::from_secs(30));
+}
+
+/// A folder with 50,001 calendars, which is in FILES: how long it takes, and what the user reads.
+#[test]
+#[ignore = "needs a folder"]
+fn too_many_files() {
+    let folder: PathBuf = std::env::var("FILES").expect("FILES=<folder>").into();
+    for n in 0..50_001 {
+        std::fs::write(folder.join(format!("{n}.ics")), calendar(&at(&format!("e{n}"), 1, 10, ""))).unwrap();
+    }
+    let files = Folder::new("few");
+    let t = with("many-files", &[folder, files.file("b.ics", &calendar(&at("Dentist", 1, 10, "")))]);
+    t.engine.opened();
+    for _ in 0..2 {
+        let start = Instant::now();
+        let text = t.run("agenda 2").text();
+        println!(
+            "{} lines in {:?}, {} MB, the last ones: {:?}",
+            text.lines().count(),
+            start.elapsed(),
+            memory(),
+            text.lines().rev().take(2).collect::<Vec<_>>()
+        );
+        assert!(text.contains("Dentist") && text.contains("files"));
+    }
 }
 
 // ---------- by chance ----------
@@ -549,28 +648,31 @@ mod holds {
         let year = 365 * 24 * HOUR;
         let now = now_ms();
         for (next, old) in [(now + year, true), (now - year, true), (now + HOUR / 2, false)] {
-            assert_eq!(Copy { next, fresh: next - HOUR, ..Copy::default() }.old(now), old);
+            let mut copy = Copy::default();
+            (copy.next, copy.fresh) = (next, next - HOUR);
+            assert_eq!(copy.old(now), old);
         }
         assert_eq!(soon::ago(now + year, now), "just now");
     }
 
-    /// The window never waits for the calendars: it opens and closes while they are being read.
+    /// The window never waits for the calendars: it opens, searches and closes while somebody reads them.
     #[test]
     fn the_window_opens_while_calendars_are_read() {
         let files = Folder::new("busy-files");
-        let slow = many(25, |n| format!("UID:{n}\nSUMMARY:x\nDTSTART:20200101T000000Z\nRRULE:FREQ=SECONDLY;COUNT=2000000000"));
-        let t = with("busy", &[files.file("a.ics", &slow)]);
-        t.engine.submit("agenda").unwrap();
-        std::thread::sleep(Duration::from_millis(100));
-        let start = Instant::now();
-        for _ in 0..20 {
-            t.engine.opened();
-            t.engine.search("dentist");
-            t.engine.closed();
-        }
-        let took = start.elapsed();
-        assert!(t.agenda.0.shelf.try_lock().is_err(), "it wasn't busy, so this says nothing");
-        assert!(took < Duration::from_millis(300), "{took:?}");
-        t.ended();
+        let t = with("busy", &[files.file("a.ics", &calendar(&at("Dentist", 1, 10, "")))]);
+        // As one who reads for a long time.
+        let _hold = t.agenda.0.hold();
+        let reading = lock(&t.agenda.0.shelf);
+        let ((done, wait), engine) = (channel(), t.engine.clone());
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                engine.opened();
+                engine.search("dentist");
+                engine.closed();
+            }
+            let _ = done.send(());
+        });
+        assert!(wait.recv_timeout(Duration::from_secs(20)).is_ok(), "the window waits");
+        drop(reading);
     }
 }

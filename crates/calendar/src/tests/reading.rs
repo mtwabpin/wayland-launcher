@@ -388,7 +388,8 @@ fn how_much_it_costs() {
         let known = start.elapsed();
         let start = Instant::now();
         let mut found = 0;
-        assert!(again.between(1_798_000_000_000, 1_799_209_600_000, |_, _, _, _| found += 1).is_empty());
+        let missing = again.between(1_798_000_000_000, 1_799_209_600_000, |_, _, _, _| found += 1);
+        assert_eq!(missing.is_empty(), found < DUES, "{missing:?}");
         let events: usize = shelf.calendars.iter().map(|c| c.events()).sum();
         println!(
             "{name}: {events} events, read in {read:?}, again {known:?}, two weeks {:?} with {found}, memory {before} before and {} after",
