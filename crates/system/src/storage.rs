@@ -1,8 +1,8 @@
 //! `storage [<folder>]`: room on the disks, and what takes the most in the home folder. It only looks, nothing is deleted.
 use crate::disks::{Disk, Mount};
 use crate::folders::{self, Room};
-use crate::look::{Look, No};
-use crate::words::{count, escaped, size};
+use crate::look::{BUSY, Look, No};
+use crate::words::{count, escaped, size, time};
 use crate::world::World;
 use launcher_core::entry::clean;
 use launcher_core::{Action, Block, Choice, Icon, Item, Kind, Line, Output, Tone};
@@ -85,9 +85,12 @@ fn largest_in(look: &Look, folder: &Path) -> Result<(), String> {
         };
         format!("{name}{place} doesn’t answer{why}")
     };
-    let busy = "too many folders are looked through at the same time. Wait for one, or stop it";
     let Some(real) = look.real(folder) else {
-        return if out.stopped() { Ok(()) } else { Err(silent(look.mounts.of(folder))) };
+        return match () {
+            () if out.stopped() => Ok(()),
+            () if look.busy() => Err(BUSY.into()),
+            () => Err(silent(look.mounts.of(folder))),
+        };
     };
     let mount = look.mounts.of(&real);
     // How much there is altogether is only known when this folder is a file system of its own.
@@ -132,7 +135,13 @@ fn largest_in(look: &Look, folder: &Path) -> Result<(), String> {
         }
         Err(why)
     };
-    let room = match look.watched(&real, &mut watch, move |pulse| folders::room(&top, &mounted, pulse)) {
+    // It goes on when the window closes: the user has asked for it and finds the answer in the log, as with a `$` command. But not for ever.
+    let longest = world.longest;
+    let work = move |pulse: &crate::look::Pulse| {
+        pulse.within(longest);
+        folders::room(&top, &mounted, pulse)
+    };
+    let room = match look.watched(&real, &mut watch, work) {
         Ok(Ok(room)) => room,
         Ok(Err(e)) => {
             return failed(match e.kind() {
@@ -147,15 +156,22 @@ fn largest_in(look: &Look, folder: &Path) -> Result<(), String> {
             return Ok(());
         }
         Err(No::Silent) => return failed(silent(mount)),
-        Err(No::Busy) => return failed(busy.into()),
+        Err(No::Busy) => return failed(BUSY.into()),
     };
     let files = count(room.files as usize, "file", "files");
-    show(Block::Text(vec![Line::plain(&format!("{name} takes {} with {files}", size(room.bytes)))]));
+    let more = if room.whole { "" } else { "more than " };
+    show(Block::Text(vec![Line::plain(&format!("{name} takes {more}{} with {files}", size(room.bytes)))]));
     let (all, small) = largest(look, folder, &real, &room);
     if !all.is_empty() {
         out.block(Block::List(all.iter().map(|b| b.item(world)).collect()));
     }
-    let notes = notes(&room, small);
+    let mut notes = notes(&room, small);
+    if !room.whole {
+        notes.insert(
+            0,
+            format!("After {} it ended by itself, so there is more than this. A smaller folder takes less time", time(world.longest)),
+        );
+    }
     if !notes.is_empty() {
         out.dim(&notes.join("\n"));
     }

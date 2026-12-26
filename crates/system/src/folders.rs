@@ -115,6 +115,10 @@ impl<'a> Walk<'a> {
                 }
             };
         }
+        // Stopped somewhere below: what was found on the way there counts for the folders above.
+        while let Some(done) = self.way.pop() {
+            self.add(done);
+        }
         self.keep_largest();
         self.room.files += self.parts.round() as u64;
         self.room.whole = goes_on;
@@ -164,6 +168,11 @@ impl<'a> Walk<'a> {
                 }
             }
             if !self.told() {
+                level.left.clear();
+                if self.way.is_empty() {
+                    self.room.direct = level.bytes;
+                }
+                self.way.push(level);
                 return false;
             }
         }
@@ -265,7 +274,6 @@ impl<'a> Walk<'a> {
     /// A folder is finished: the one it is in gets its room.
     fn up(&mut self) {
         let Some(done) = self.way.pop() else { return };
-        let top = self.way.len() == 1;
         let Some(above) = self.way.last_mut() else { return };
         if above.folder.is_none() {
             // It was closed on the way down. If the folder was moved meanwhile, the way up leads to another one, and that isn't what was asked for.
@@ -276,6 +284,11 @@ impl<'a> Walk<'a> {
                 above.left = vec![];
             }
         }
+        self.add(done);
+    }
+    fn add(&mut self, done: Level) {
+        let top = self.way.len() == 1;
+        let Some(above) = self.way.last_mut() else { return };
         above.bytes = above.bytes.saturating_add(done.bytes);
         // "~/.local" says little when nearly everything in it is "~/.local/share/Games".
         let (bytes, path) = match done.largest {
@@ -330,6 +343,7 @@ mod tests {
     use std::fs;
     use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use std::time::Duration;
 
     fn all(folder: &Path) -> Room {
         room(folder, &[], &Pulse::default()).unwrap()
@@ -390,9 +404,33 @@ mod tests {
 
         // Nobody waits any more, or it has taken long enough: what is there by then is the answer.
         let pulse = Pulse::default();
-        pulse.stop();
+        pulse.within(Duration::ZERO);
         let found = room(&t.path("home"), &[], &pulse).unwrap();
         assert!(!found.whole && found.files <= 1, "{found:?}");
+    }
+
+    /// What was found below counts for the folders above, wherever it ends.
+    #[test]
+    fn stopped_on_the_way() {
+        let t = Folder::new("stopped");
+        for n in 0..3 {
+            t.file(&format!("home/a/{n}/b/c/x"), &"x".repeat(1_000_000));
+            t.file(&format!("home/a/{n}/y"), &"x".repeat(500_000));
+        }
+        let pulse = Pulse::default();
+        let (mut walk, top, stat) = begun(&t.path("home"), &pulse);
+        walk.room.bytes = taken(&stat);
+        assert!(walk.enter(top, OsString::new(), &stat));
+        for name in [c"a", c"0", c"b", c"c"] {
+            let level = walk.way.last_mut().unwrap();
+            level.left = level.left.split_inclusive(|b| *b == 0).filter(|n| *n != name.to_bytes_with_nul()).flatten().copied().collect();
+            assert!(walk.down(name));
+        }
+        pulse.within(Duration::ZERO);
+        let found = walk.finish(true);
+        assert!(!found.whole && found.bytes >= 1_500_000, "{found:?}");
+        let sum = found.folders.iter().map(|f| f.1).sum::<u64>() + found.small.1 + found.direct;
+        assert_eq!(sum, found.bytes, "{found:?}");
     }
 
     /// More files with several names than are remembered: the sum stays right when all names are in here, and somebody hears that it is a guess.

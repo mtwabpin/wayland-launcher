@@ -22,6 +22,7 @@ mod world;
 
 use launcher_apps::Details;
 use launcher_core::{Call, CommandInfo, Output, Provider};
+use look::{BUSY, No};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -71,7 +72,10 @@ impl System {
     fn app(&self, text: String, out: &Output) -> Result<Details, String> {
         let app_of = self.app_of.clone();
         let app = self.world.looks.look(Path::new("apps"), self.world.patience.min(APPS), out, &mut |_| {}, move |_| app_of(&text));
-        app.unwrap_or_else(|_| Err("the folders with the apps don’t answer. One of them may be on another computer".into()))
+        app.unwrap_or_else(|no| match no {
+            No::Busy => Err(BUSY.into()),
+            No::Silent | No::Stopped => Err("the folders with the apps don’t answer. One of them may be on another computer".into()),
+        })
     }
 }
 

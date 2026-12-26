@@ -4,7 +4,7 @@
 //! The log keeps this on the disk. All of it comes from the Nix store, which every user of the computer can read, and there are only names and versions of
 //! apps in it, no paths. A link in there can lead to a file that only its owner may read, so a desktop file outside the store is left out.
 use crate::disks::Mounts;
-use crate::look::{Look, Pulse};
+use crate::look::{BUSY, Look, Pulse};
 use crate::nix;
 use crate::words::cut;
 use crate::world::{World, read};
@@ -38,8 +38,7 @@ pub fn show(world: &Arc<World>, most: &str, out: &Output) -> Result<(), String> 
     let look = Look::kept(world, out);
     let all = generations(&look);
     if all.is_empty() {
-        look.end();
-        return Err("only NixOS and Nix keep what was installed before, so nothing is known about it here".into());
+        return Err(look.nothing("only NixOS and Nix keep what was installed before, so nothing is known about it here"));
     }
     // With many versions and a busy disk it takes some seconds.
     let at = out.block(Block::Text(vec![Line::toned(&format!("Comparing {} versions", all.len()), Tone::Dim)]));
@@ -47,8 +46,13 @@ pub fn show(world: &Arc<World>, most: &str, out: &Output) -> Result<(), String> 
     let oldest = all.first().map(|g| g.when).unwrap_or_default();
     let (there, mounts) = (world.clone(), look.mounts.clone());
     let Some(news) = look.at(&world.store(), move |pulse| news(&there, &mounts, &all, pulse)).flatten() else {
-        out.set(at, Block::Text(vec![Line::toned(if out.stopped() { "Stopped" } else { "The Nix store doesn’t answer" }, Tone::Dim)]));
-        return Ok(());
+        let stopped = Line::toned("Stopped", Tone::Dim);
+        out.set(at, Block::Text(if out.stopped() { vec![stopped] } else { vec![] }));
+        return match () {
+            () if out.stopped() => Ok(()),
+            () if look.busy() => Err(BUSY.into()),
+            () => Err("the Nix store doesn’t answer".into()),
+        };
     };
     let mut left = most;
     for (when, changes) in news.into_iter().filter(|n| !n.1.is_empty()) {

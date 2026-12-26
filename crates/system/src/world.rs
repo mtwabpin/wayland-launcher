@@ -17,6 +17,8 @@ pub struct World {
     pub looks: Arc<Looks>,
     /// Nobody waits longer than this for anything that is silent. A test hasn't so much time.
     pub patience: Duration,
+    /// To look through a folder takes no longer than this.
+    pub longest: Duration,
     /// How many files were read.
     #[cfg(test)]
     pub reads: std::sync::atomic::AtomicUsize,
@@ -37,6 +39,7 @@ impl World {
             home,
             looks: Arc::default(),
             patience: Duration::MAX,
+            longest: Duration::from_secs(600),
             #[cfg(test)]
             reads: Default::default(),
         }
@@ -55,6 +58,7 @@ impl World {
             home,
             looks: Arc::default(),
             patience: Duration::MAX,
+            longest: Duration::from_secs(600),
             reads: Default::default(),
         }
     }

@@ -100,6 +100,53 @@ fn info_reads_what_flatpak_has_written() {
     assert!(!started.exists(), "it was started: {}", std::fs::read_to_string(&started).unwrap());
 }
 
+/// Every command says why something is missing, when it is only that too much goes on. Nothing is wrong with a disk then, and Nix is there.
+#[test]
+fn too_much_at_the_same_time() {
+    let t = Folder::new("busy");
+    t.file("proc/self/mountinfo", &format!("1 0 8:1 / {} rw - ext4 /dev/sda1 rw\n", t.path("").display()).replace("/ rw", " rw"));
+    t.file("proc/uptime", "100.0 1.0\n");
+    t.file("home/me/x", "x");
+    t.file("nix/store/one/x", "");
+    t.link("nix/store/one", "nix/var/nix/profiles/system-1-link");
+    for file in ["statistics/rx_bytes", "statistics/tx_bytes", "device/x"] {
+        t.file(&format!("sys/class/net/eth0/{file}"), "1000000\n");
+    }
+    t.script("bin/web", "");
+    let busy = |line: &str| {
+        let system = system(&t, Some(app(&t, "web.desktop", "web")));
+        let _full = system.world.looks.fill();
+        run(system, line)
+    };
+    for line in ["storage", "storage /nowhere", "installs", "info web"] {
+        let State::Failed(why) = busy(line).state else { panic!("{line}") };
+        assert!(why.contains("oo much is being looked through at the moment. Try again"), "{line}: {why}");
+        assert_eq!(busy(line).text().matches("oo much").count(), 1, "once is enough: {line}");
+    }
+    let mut texts = ["fetch", "data"].map(|line| busy(line).text());
+    texts[1].push_str("On for");
+    for text in texts {
+        assert!(text.contains("On for") && text.to_lowercase().contains("too much is being looked through"), "{text}");
+        assert!(!text.contains("Didn’t answer") && !text.contains("vnstat"), "{text}");
+    }
+}
+
+/// After a while it ends by itself, and says what it has found until then.
+#[test]
+fn storage_ends_by_itself() {
+    let t = Folder::new("long");
+    for n in 0..50 {
+        t.file(&format!("home/me/{n}/x"), &"x".repeat(100_000));
+    }
+    let mut world = t.world();
+    assert_eq!(world.longest, Duration::from_secs(600));
+    world.longest = Duration::ZERO;
+    let text = good(System { world: Arc::new(world), ..system(&t, None) }, "storage");
+    assert!(text.contains("~ takes more than ") && text.contains("After 0 s it ended by itself, so there is more than this"), "{text}");
+    let text = good(system(&t, None), "storage");
+    assert!(text.contains("~ takes 5") && !text.contains("more than"), "{text}");
+}
+
 /// The first word of a command can be anything, and it stands in a sentence of ours.
 #[test]
 fn info_and_a_program_that_is_a_sentence() {

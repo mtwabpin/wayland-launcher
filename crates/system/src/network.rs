@@ -49,15 +49,15 @@ pub fn show(world: &Arc<World>, when: &str, out: &Output) -> Result<(), String> 
     }
     // Another program may take a moment, so what the kernel knows is on the screen already.
     let kept = kept(&look, &here);
-    look.end();
     let how = "Linux keeps no numbers for a day or a month. The small service vnstat does, and then they are here too. \
         On NixOS: services.vnstat.enable = true";
     if here.cards.is_empty() && kept.as_ref().is_none_or(|k| k.cards.is_empty()) {
-        return Err("this computer has no network card that counts".into());
+        return Err(look.nothing("this computer has no network card that counts"));
     }
     if kept.is_none() && !when.is_empty() {
-        return Err(how.into());
+        return Err(look.nothing(how));
     }
+    look.end();
     if let Some(kept) = &kept {
         let wanted: Vec<_> = kept.times.iter().filter(|(name, _, cards)| (when.is_empty() || when == *name) && !cards.is_empty()).collect();
         for (_, title, cards) in &wanted {
@@ -69,7 +69,7 @@ pub fn show(world: &Arc<World>, when: &str, out: &Output) -> Result<(), String> 
         kept.left_out().into_iter().for_each(|note| out.dim(&note));
     }
     out.dim("This is for the whole computer, with all its users and with the home network. Linux doesn’t tell which app it was");
-    if kept.is_none() {
+    if kept.is_none() && look.answered() {
         out.dim(how);
     }
     Ok(())
