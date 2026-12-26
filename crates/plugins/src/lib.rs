@@ -4,6 +4,7 @@ mod api;
 mod ask;
 mod background;
 mod base;
+mod catalogue;
 mod db;
 mod exec;
 mod files;
@@ -35,6 +36,8 @@ pub mod testing;
 mod time;
 mod values;
 
+#[cfg(feature = "testing")]
+pub use catalogue::{LIST, checksum};
 pub use files::User;
 pub use launcher_http::Http;
 pub use plugins::{OFF, Off, Options, Plugins};

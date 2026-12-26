@@ -362,6 +362,7 @@ impl Host {
         if self.off() {
             return self.replace(BTreeMap::new());
         }
+        crate::catalogue::settle(self);
         self.end_rights();
         let mut found = vec![];
         for (place, id) in self.db.linked() {

@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+# Makes the list of plugins that `plugin get` offers, from a copy of the repository that holds them:
+#   tools/catalogue <folder of the copy> [<commit>] [<file with results>]
+# The list names every file with its size and checksum, and the launcher takes nothing else. So look at what is new there first:
+#   git -C <copy> diff <commit of the list>..<new commit> -- scripts
+# Results are lines such as "sudoku: runs", "tonight: without moving pictures" or "left-on: no: it needs a phone's ringer". Without a
+# line a plugin keeps what the list says about it now, as long as its files are the same. It needs git and Python, and no internet.
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REPOSITORY = "mtwabpin/kolahal-scripts"
+OUT = Path(__file__).resolve().parent.parent / "crates/plugins/src/catalogue/list.json"
+FOLDER = "scripts"
+NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+FILE = re.compile(r"([a-z0-9_-]+/)?[a-z0-9_-]+\.(lua|js|agsl|html|css|svg)")
+LARGEST = 1 << 20
+
+
+def stop(why):
+    sys.exit(f"catalogue: {why}")
+
+
+def git(copy, *args):
+    done = subprocess.run(["git", "-C", copy, *args], capture_output=True)
+    if done.returncode:
+        stop(done.stderr.decode(errors="replace").strip())
+    return done.stdout
+
+
+def header(text):
+    """The lines with @ in the comment that a plugin begins with."""
+    found = {}
+    for line in text.splitlines():
+        mark = re.match(r"\s*(--|//)(.*)", line)
+        if not mark:
+            break
+        word = re.match(r"\s*@([a-z]+)\s*(.*?)\s*$", mark[2])
+        if word:
+            found.setdefault(word[1], word[2])
+    return found
+
+
+def plugins(copy, commit):
+    """Every plugin by name: its files with their contents. From the commit itself, whatever lies in the folder now."""
+    found = {}
+    for line in git(copy, "ls-tree", "-r", "-z", commit, "--", FOLDER + "/").decode().split("\0"):
+        if not line:
+            continue
+        about, path = line.split("\t", 1)
+        mode, kind, blob = about.split()
+        _, name, file = (path.split("/", 2) + ["", ""])[:3]
+        if name.startswith("template-"):
+            continue  # Made to be read, not to be used.
+        if mode not in ("100644", "100755") or kind != "blob":
+            stop(f"{path} is no ordinary file")
+        if not NAME.fullmatch(name) or not FILE.fullmatch(file):
+            stop(f"{path!r} can't be the name of a file of a plugin")
+        data = git(copy, "cat-file", "blob", blob)
+        if len(data) > LARGEST:
+            stop(f"{path} is larger than {LARGEST >> 10} KB")
+        try:
+            data.decode()
+        except UnicodeDecodeError:
+            stop(f"{path} isn't UTF-8 text")
+        found.setdefault(name, {})[file] = data
+    return found
+
+
+def entry(name, files):
+    main = [f for f in (f"{name}.lua", f"{name}.js") if f in files]
+    if len(main) != 1:
+        stop(f"{name} needs either {name}.lua or {name}.js")
+    said = header(files[main[0]].decode())
+    for needed in ("title", "desc", "author", "version"):
+        if not said.get(needed):
+            stop(f"{name}: @{needed} is missing")
+    return {
+        "name": name,
+        "title": said["title"],
+        "about": said["desc"],
+        "author": said["author"],
+        "version": said["version"],
+        "tags": [t.strip() for t in said.get("tags", "").split(",") if t.strip()],
+        "here": "",
+        "files": [{"path": p, "size": len(d), "sha256": hashlib.sha256(d).hexdigest()} for p, d in sorted(files.items())],
+    }
+
+
+def results(file):
+    found = {}
+    for line in Path(file).read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            name, _, here = line.partition(":")
+            here = here.strip()
+            if here and here != "runs" and not here.startswith(("without ", "no: ")):
+                stop(f"{line!r}: say “runs”, “without …” or “no: …”")
+            found[name.strip()] = here
+    return found
+
+
+def main():
+    if not 2 <= len(sys.argv) <= 4:
+        stop("give the folder of a copy of the repository, then a commit, then a file with results")
+    copy = sys.argv[1]
+    commit = git(copy, "rev-parse", "--verify", "--end-of-options", (sys.argv[2:] or ["HEAD"])[0] + "^{commit}").decode().strip()
+    new = results(sys.argv[3]) if len(sys.argv) == 4 else {}
+    before = {p["name"]: p for p in json.loads(OUT.read_text())["plugins"]} if OUT.exists() else {}
+    all = [entry(name, files) for name, files in sorted(plugins(copy, commit).items())]
+    if unknown := set(new) - {p["name"] for p in all}:
+        stop(f"there are results for {', '.join(sorted(unknown))}, which isn't in the repository")
+    for p in all:
+        old = before.get(p["name"])
+        kept = old["here"] if old and old["files"] == p["files"] else ""
+        p["here"] = new.get(p["name"], kept)
+    top = {
+        "repository": REPOSITORY,
+        "commit": commit,
+        "date": int(git(copy, "show", "-s", "--format=%ct", commit)),
+        "licence": "MIT",
+        "notice": git(copy, "cat-file", "blob", f"{commit}:LICENSE").decode(),
+    }
+    if not top["notice"].startswith("MIT License"):
+        stop("the licence is another one now")
+    # One line for each plugin, so that a change of the list can be read.
+    text = json.dumps(top, ensure_ascii=False, indent=1)[:-2] + ',\n "plugins": [\n'
+    text += ",\n".join("  " + json.dumps(p, ensure_ascii=False) for p in all) + "\n ]\n}\n"
+    json.loads(text)
+    OUT.write_text(text)
+    tried = sum(1 for p in all if p["here"])
+    print(f"{len(all)} plugins at {commit[:7]}, {tried} of them tried here, {len(text) >> 10} KB: {OUT.name}")
+
+
+main()
