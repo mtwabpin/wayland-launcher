@@ -11,7 +11,7 @@ use crate::look::{self, mono, sans, zoom};
 use crate::menu::Menu;
 use crate::search::Searches;
 use crate::status::Statuses;
-use crate::wanted::Wanted;
+use crate::wanted::{Wanted, is_there};
 use crate::wayland::{Shape, Wayland};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions};
@@ -51,6 +51,8 @@ pub struct Panel {
     finds: async_channel::Receiver<Found>,
     /// Keys from before the window was there, with the time they belong to.
     early: Vec<(u32, Keystroke)>,
+    /// A window has been opened, and with it the graphics have been loaded.
+    loaded: bool,
     opening: bool,
     /// The newest time it was asked for while it was opening.
     next: Option<u32>,
@@ -215,9 +217,14 @@ pub fn show(panel: &Entity<Panel>, turn: u32, text: Option<String>, cx: &mut App
     }
     // It is hidden again, or even shown again, and the event that says so is on its way.
     if !wanted {
+        // The program was started to show it, so nothing has loaded the graphics.
+        if !panel.read(cx).loaded && !is_there(panel.read(cx).wanted.now()) {
+            warm_up(panel, cx);
+        }
         return panel.update(cx, |p, _| p.left());
     }
     let (opening, keyboard) = panel.update(cx, |p, _| {
+        p.loaded = true;
         if p.opening {
             p.next = Some(turn);
         }
@@ -277,7 +284,7 @@ pub fn show(panel: &Entity<Panel>, turn: u32, text: Option<String>, cx: &mut App
 
 /// The first window of a program loads the graphics driver, the fonts and the shaders, which can take seconds. So this one, a pixel
 /// without color below everything else, comes and goes at the start, and the first real one is as quick as the others.
-pub fn warm_up(keys: Option<Keys>, cx: &mut App) {
+pub fn warm_up(panel: &Entity<Panel>, cx: &mut App) {
     struct Warm;
     impl Render for Warm {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -300,6 +307,10 @@ pub fn warm_up(keys: Option<Keys>, cx: &mut App) {
         ..Default::default()
     };
     crate::trace("warming up");
+    let keys = panel.update(cx, |p, _| {
+        p.loaded = true;
+        p.keys.clone()
+    });
     cx.open_window(options, move |window, cx| {
         window.on_next_frame(move |window, _| {
             crate::trace("warm");
@@ -339,6 +350,7 @@ impl Panel {
             keys,
             finds,
             early: vec![],
+            loaded: false,
             opening: false,
             next: None,
             window: None,

@@ -5,7 +5,7 @@
 # of what is typed earlier only the first letters may be missing, which the program below then has.
 # GAPS="0 10 20 40": only counts, in ROUNDS rounds for each number, how often a letter so many milliseconds after a real launcher key (Super+D)
 # goes to the program below. That is the time the compositor needs to start the command.
-# ONLY=replaced, ONLY=held or ONLY=texts: just this part.
+# ONLY=replaced, held, texts or unseen: just this part.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
@@ -79,6 +79,7 @@ inside() {
   held
   replaced
   texts
+  unseen
 
   if ! made_for_tests hang; then
     echo "  skipped  a launcher that hangs: only a development build can be told to"
@@ -155,6 +156,21 @@ texts() {
   say "a text for a window that is there replaces what is in it" until_yes 5 arrived later
   "$bin/launcher" hide; until_yes 3 gone
   say "and nothing of this goes to the program below" untouched
+  "$bin/launcher" quit; until_yes 10 ended $pid || true
+}
+# The first command starts the launcher and shows it, and the next one hides it before there was any window. Then nothing has loaded the graphics yet, and
+# the first window that somebody sees would take as long as at the very first start.
+unseen() {
+  made_for_tests slow || { echo "  skipped  hidden before the first window: only a development build can be slow on purpose"; return 0; }
+  LAUNCHER_TRACE=yes "$bin/launcher-ui" --seconds 40 --show --slow 1500 2> "$out/unseen" & local pid=$!
+  until_yes 10 grep -q "held back before the first window" "$out/unseen" || true; "$bin/launcher" hide
+  say "hidden before the first window opens: the graphics are loaded all the same" until_yes 15 grep -q ' warm$' "$out/unseen"
+  say "and no window was shown for that" not grep -q ' opening ' "$out/unseen"
+  "$bin/launcher" show; until_yes 8 grep -q ' settled 3$' "$out/unseen" || true; "$bin/launcher" hide; until_yes 3 gone
+  "$bin/launcher" quit; until_yes 10 ended $pid || true
+  LAUNCHER_TRACE=yes "$bin/launcher-ui" --seconds 20 --show 2> "$out/seen" & pid=$!; until_yes 10 grep -q ' settled 1$' "$out/seen" || true
+  "$bin/launcher" hide; until_yes 3 gone; sleep 0.5
+  say "a start that shows its window loads them only once" not grep -q 'warming up' "$out/seen"
   "$bin/launcher" quit; until_yes 10 ended $pid || true
 }
 # Does it know this option? A package doesn't, nor does a version from before the option. It ends at once then, the next command starts one without it,
