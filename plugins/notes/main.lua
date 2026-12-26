@@ -69,7 +69,11 @@ local function list()
   return { id = "list", title = more, list = rows, empty = #words > 0 and "Nothing found" or "No notes yet" }
 end
 
+-- A field that is told the same text as the last time keeps what was typed since. With another id it takes any text.
+local field, told, typed = "text", "", ""
+
 local function save(text)
+  typed = text
   local note = current and store.get(current)
   if note then
     if note.text == text then return end
@@ -92,6 +96,9 @@ end
 local function show()
   local note = current and store.get(current)
   if not note then current = nil end
+  local text = note and note.text or ""
+  if typed ~= told and typed ~= text then field = field == "text" and "again" or "text" end
+  told, typed = text, text
   local buttons = { { id = "new", label = "New note", tone = "accent" } }
   if note then buttons[2] = { id = "pin", label = note.pin and "Unpin" or "Pin to the top" } end
   local last = deleted[#deleted]
@@ -102,7 +109,7 @@ local function show()
       { id = "find", submit = false, form = { { id = "words", label = "Search", text = wanted } } },
       list(),
       { id = "note", column = 2, submit = "Save", form = {
-        { id = "text", label = "Note", text = note and note.text or "", lines = 16, hint = "Write something" },
+        { id = field, label = "Note", text = text, lines = 16, hint = "Write something" },
       } },
     },
     on = {
@@ -116,13 +123,13 @@ local function show()
         end
         show()
       end,
-      change = function(field, text)
-        if field == "text" then return save(text) end
+      change = function(_, text, card)
+        if card == "note" then return save(text) end
         wanted = text
         page.card("list", list())
       end,
       submit = function(values, card)
-        if card == "note" then return save(values.text) end
+        if card == "note" then return save(values[field] or values.text) end
         wanted = values.words
         local first = find(wanted)[1]
         current = first and first.key or current

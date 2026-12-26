@@ -290,6 +290,42 @@ fn notes() {
     assert_eq!((titles(&p), text(&p).as_str()), (vec!["Third".to_string()], "Third\n\nÜber wifi\nand more"));
 }
 
+/// The id of the field with the text of the note, and what it is told to hold.
+fn field(p: &Page) -> (String, String) {
+    let card = p.cards.iter().find(|c| c.id == "note").unwrap();
+    match &card.body {
+        Body::Form { fields, .. } => match &fields[0].input {
+            Input::Text { value, .. } => (fields[0].id.clone(), value.clone()),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+fn write(p: &Page, text: &str) -> PageEvent {
+    PageEvent::Change { card: "note".into(), field: field(p).0, value: json!(text) }
+}
+
+/// The window keeps what was typed into a field that is told the same as before. So the field for the next note needs another id.
+#[test]
+fn a_new_note_is_empty() {
+    let l = launcher("notes");
+    let p = open(&l, "notes");
+    let first = field(&p);
+    l.engine.page_event(&p, write(&p, "First"));
+    let p = send(&l, &p, PageEvent::Button("new".into()));
+    assert!(field(&p).0 != first.0 && field(&p).1.is_empty() && first.1.is_empty(), "{p:?}");
+    let p = send(&l, &p, PageEvent::Button("new".into()));
+    assert!(field(&p).0 != first.0, "nothing was typed, so it stays the same field");
+    // The same text in another note, after the first was changed.
+    l.text("note Milk");
+    l.text("note Milk");
+    let p = send(&l, &p, row("list", "note/000000000002", None));
+    let milk = field(&p);
+    l.engine.page_event(&p, write(&p, "Milk and eggs"));
+    let p = send(&l, &p, row("list", "note/000000000003", None));
+    assert!(field(&p).0 != milk.0 && field(&p).1 == milk.1, "{p:?}");
+}
+
 #[test]
 fn weather() {
     let l = launcher("weather");
