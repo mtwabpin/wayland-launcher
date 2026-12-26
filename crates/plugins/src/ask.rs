@@ -163,7 +163,6 @@ pub fn event(host: &Host, id: u64, question: &Question, event: PageEvent, activa
 }
 
 /// What the user decided with these `fields`. An error is for them: they stay on the page. It looks at folders on the disk.
-#[allow(dead_code)] // Pages with the list of plugins will use it.
 pub fn answer(host: &Host, m: &Manifest, values: &BTreeMap<String, Value>, old: &Choice) -> Result<Choice, String> {
     Ok(agreed(host, m, values, &folders(host, m, values)?, old))
 }
