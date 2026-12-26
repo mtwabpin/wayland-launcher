@@ -133,6 +133,10 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **A plugin whose folder is a link into the Nix store asks again when a new configuration gives it another folder.** Its data stays. A list of
   permissions in the settings may come later, if somebody needs it.
 - **A plugin that nobody agreed to has no commands**, because their names could be those of apps. `plugin add` asks.
+- **"Allow" counts only after half a second in which nothing was pressed or clicked and nothing has moved**, and looks paler until then: a yes should
+  be meant. A no needs no thought, so "Not now" and Escape work at once.
+- **If the window ever hangs, the next start shows the prompt and one line**, and not the log, the apps or what plugins show: what was on the screen may be
+  the reason. Nothing is deleted. Down brings all of it back, and only when it has been there for 3 seconds do the starts go on as always.
 
 ## How it is built
 - **At most 14 plugin workers at once, 64 MB each for the script and 192 MB for the whole process**, with separate places for commands, searches and timers: timers that hang can't block a command.
@@ -169,6 +173,8 @@ Choices made while building, one line each with the reason. The big ones (langua
   two seconds and a reset of the graphics card are bad ends. A later crash isn't, because a power cut looks the same. Logging out after two good
   seconds is a good end, and 10 minutes with pictures count as one too, but not after a reset: a shader that resets the card every 11 minutes would
   then do so for ever. The price: after two resets that another program caused, a good wallpaper is off too, until the user chooses it again.
+- **The window looks up in a list which font has a character**, instead of leaving that to the text system, which tries the fonts one after the other.
+  The list is read once, when a text needs it. The price is a layer of our own between GPUI and its text system, 1,400 lines with their tests.
 - **"plugin remove" first forgets what the plugin has stored, then deletes it.** If something fails between, the plugin is still there and asks again.
   The other way round, its data could be left for the next plugin with the same name.
 - **One format for all code, by `cargo fmt`, with lines of 140 characters.** Tables are left as they were written, since one entry per line makes them

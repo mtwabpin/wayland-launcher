@@ -232,12 +232,13 @@ Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `r
 - After 5 failures in a row on its own (timers, events, searches) a plugin is paused. No internet doesn't count.
 
 ## Permissions
-A plugin can't have the id of one that comes with the launcher, or lie in a folder that another plugin may use.
-Nothing runs before the user agreed, and until then a plugin's commands don't exist. An update that wants more, or another word for `search`,
-asks again. The id and the folder can't change: remove the plugin and add it again. If its folder disappears or is exchanged, its permissions
-end. `plugin info <plugin>` shows what is on, `plugin deny` switches it off. What you switched off stays off, also after an update, on the way back
-to an earlier version, after `backup restore` and in another folder: the page says so, and `plugin allow <plugin>` leaves it off until you name it,
-as in `plugin allow <plugin> internet`. (A launcher from before drop 9 that runs beside the new one forgets this for the plugins it decides about.)
+A plugin can't have the id of one that comes with the launcher, or lie in a folder that another plugin may use. Nothing runs before the user
+agreed, and until then a plugin's commands don't exist. "Allow" can be pressed when nothing has been pressed and nothing has moved for half a
+second. An update that wants more, or another word for `search`, asks again. The id and the folder can't change: remove the plugin and add it
+again. If its folder disappears or is exchanged, its permissions end. `plugin info <plugin>` shows what is on, `plugin deny` switches it off.
+What you switched off stays off, also after an update, on the way back to an earlier version, after `backup restore` and in another folder: the
+page says so, and `plugin allow <plugin>` leaves it off until you name it, as in `plugin allow <plugin> internet`. (A launcher from before drop 9
+that runs beside the new one forgets this for the plugins it decides about.)
 
 **`files`** works only in the folders that the user chose for this plugin, and never through a link that leads out of them. Refused is, for all:
 - the home folder itself and everything above it, also for reading only, because the launcher's own files are in there. The same goes for every

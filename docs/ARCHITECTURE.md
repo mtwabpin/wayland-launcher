@@ -146,7 +146,8 @@ Keep the code open beside this. Where a step names only a type, its file is in t
    `patience` does the same after 50 ms without those that are late. A slow provider (`Provider::slow`, only the plugins) updates the list when it is ready.
 5. Late answers are dropped twice: `Shared::answer` doesn't take results of an older search, and `Panel::results` drops everything that doesn't carry the
    newest number.
-6. `Panel::render` describes the new picture, and GPUI draws it.
+6. `Panel::render` describes the new picture, and GPUI draws it. Each line of text passes through `ui/letters.rs`, which names the font for characters
+   that the window's own font lacks, and keeps a line with words in both directions in the order that Unicode gives it.
 
 ### … Enter starts an app
 1. `Panel::key` gets the key. If the results aren't there yet, `Panel::wait` keeps it for at most half a second. Then `Panel::enter` decides: run
@@ -225,6 +226,7 @@ single number or a yes or no can also be an **atomic** (`AtomicU64`, `AtomicBool
 | the window's thread | GPUI has an event | `main` in `ui/main.rs` |
 | `keys` | the compositor sends a key, or an order comes | `Keys::start` in `ui/keys.rs` |
 | `on_time` (without a name) | the engine sends an event | `ui/main.rs` |
+| `fonts`, once | the list is read of which font has which characters | `ui/letters.rs`, with the first text that needs it |
 | `icons`, three of them | there are icons to load | `ui/icons.rs`, with the first icon |
 | `search-0` … one for each provider | there is a new query | `Engine::new` in `core/engine.rs` |
 | `patience` | a search has begun | the same |
