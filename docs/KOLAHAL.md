@@ -60,7 +60,8 @@ a little earlier the same day, at `f7244a4`. Not every part was used: the line o
 in `split`, chosen another city in `k-weather`, pressed the buttons of `elements` or deleted a deck in `cards`.
 
 **What this trial can't say:**
-- 35 of the 80 ask websites. They got invented answers, made after what each plugin reads. Whether the real websites still answer like that is unknown.
+- 35 of the 80 ask websites. In the trial they got invented answers, made after what each plugin reads. Later that day `aqi` and `wikipedia` asked the
+  real ones and got an answer (`aqi Lisbon`, `wikipedia Rust`). Whether the websites of the other 33 still answer like that is unknown.
   `claude`, `gemini`, `gpt`, `openrouter`, `aqi` and `youtube-subscribers` had an invented key as well.
 - `week`, `year` and `battery-life` have something to show only after days. The days before were invented and written into their own data.
 - Nobody waited for what a plugin does by itself at a certain time or every few hours. That it is started then is tested with plugins made for the tests.
