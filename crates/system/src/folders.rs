@@ -1,18 +1,26 @@
-//! How much room folders take. Only reads names and sizes. Links aren't followed, and nothing of another file system is entered: it
-//! could be a computer in the network that doesn't answer.
+//! How much room folders take. Only reads names and sizes. Links aren't followed, and nothing of another file system is entered or even touched: it could be
+//! a computer in the network that doesn't answer. Whatever changes meanwhile, it comes to an end with what it has found.
+use crate::look::Pulse;
 use rustix::fd::{AsFd, OwnedFd};
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Statx, StatxFlags, open, openat, statx};
+use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, RawDir, ResolveFlags, Statx, StatxFlags, openat, openat2, statx};
+use rustix::io::Errno;
 use std::collections::HashSet;
-use std::ffi::{CStr, OsStr, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
 
-/// Each level keeps a folder open.
-const DEEPEST: usize = 200;
+/// So many folders above the one that is read stay open. Of the others only the names are kept, so that a very deep tree doesn't use up the files that
+/// the launcher may open.
+const OPEN: usize = 32;
 /// Files with several names, whose room counts only once. Beyond this many they count each time.
 const MOST_LINKED: usize = 500_000;
-/// Ask whether to go on after this many files.
-const ROUND: u64 = 256;
+/// Bytes for the names of folders in one folder that are still to be looked at.
+const NAMES: usize = 32 << 20;
+/// Folders right below that are told one by one. The others are only counted.
+const TOLD: usize = 1000;
+/// The longest way to a folder that is named instead of the one it is in.
+const WAY: usize = 1000;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Room {
@@ -20,6 +28,8 @@ pub struct Room {
     pub files: u64,
     /// The folders right below, the largest first. Where one takes nearly everything of the one it is in, that one is named instead.
     pub folders: Vec<(PathBuf, u64)>,
+    /// How many more there are, and what they take together.
+    pub small: (usize, u64),
     /// What the files right in it take.
     pub direct: u64,
     /// Folders that couldn't be read.
@@ -30,126 +40,244 @@ pub struct Room {
     pub whole: bool,
 }
 
+/// Which file system it is, and where that is mounted: the same one can be in two places.
+type Place = (u32, u32, u64);
+
 struct Level {
-    dir: Dir,
     name: OsString,
+    /// Which folder it is, to know it again.
+    id: (Place, u64),
+    /// None: closed for now, because the way goes on far below.
+    folder: Option<OwnedFd>,
+    /// The folders in it that are still to be looked at, each with a zero at its end.
+    left: Vec<u8>,
     bytes: u64,
     /// The largest folder in it, and its way from here.
     largest: (u64, PathBuf),
 }
 
-/// Which file system it is, and where that is mounted: the same one can be in two places.
-type Place = (u32, u32, u64);
-
-/// `go_on` hears the bytes and the files so far, from time to time.
-pub fn room(folder: &Path, go_on: &mut dyn FnMut(u64, u64) -> bool) -> Result<Room, String> {
-    let why = |e: rustix::io::Errno| std::io::Error::from(e).to_string();
-    // The folder that somebody names may be a link.
-    let top = open(folder, OPEN, Mode::empty()).map_err(why)?;
-    let stat = look(&top, c"").map_err(why)?;
-    walk(Dir::new(top).map_err(why)?, stat.stx_blocks.saturating_mul(512), place(&stat), go_on)
+impl Level {
+    fn next(&mut self) -> Option<CString> {
+        self.left.pop()?;
+        let start = self.left.iter().rposition(|b| *b == 0).map_or(0, |at| at + 1);
+        CString::new(self.left.split_off(start)).ok()
+    }
 }
 
-/// `own` is what the folder itself takes, and only what is on `place` counts.
-fn walk(top: Dir, own: u64, place: Place, go_on: &mut dyn FnMut(u64, u64) -> bool) -> Result<Room, String> {
-    let mut room = Room::default();
-    let mut linked = HashSet::new();
-    let mut way = vec![Level { dir: top, name: OsString::new(), bytes: own, largest: Default::default() }];
-    room.direct = own;
-    room.bytes = own;
-    while let Some(level) = way.last_mut() {
-        let entry = match level.dir.read() {
-            Some(Ok(entry)) => entry,
-            end => {
-                room.closed += end.is_some() as usize;
-                let done = way.pop().expect("it was there a moment ago");
-                close(done, &mut way, &mut room);
+/// One walk through a folder.
+struct Walk<'a> {
+    /// Only what is on this one counts.
+    place: Place,
+    /// Where something else is mounted, by the way from the top.
+    mounted: &'a [PathBuf],
+    pulse: &'a Pulse,
+    linked: HashSet<u64>,
+    room: Room,
+    way: Vec<Level>,
+}
+
+/// `mounted` is what `Mounts::below` says about this folder. The numbers so far are in `pulse`.
+pub fn room(folder: &Path, mounted: &[PathBuf], pulse: &Pulse) -> std::io::Result<Room> {
+    // A thread that everything else goes before, on the processor and at the disk. It can't take that back, so it is one that is only for this.
+    let _ = rustix::process::setpriority_process(None, 19);
+    let top = openat(CWD, folder, READ, Mode::empty())?;
+    let stat = look(&top, c"")?;
+    Ok(Walk { place: place(&stat), mounted, pulse, linked: HashSet::new(), room: Room::default(), way: vec![] }.go(top, stat))
+}
+
+impl Walk<'_> {
+    fn go(mut self, top: OwnedFd, stat: Statx) -> Room {
+        self.room.bytes = taken(&stat);
+        let goes_on = self.enter(top, OsString::new(), &stat);
+        self.finish(goes_on)
+    }
+    /// All that is left in the levels.
+    fn finish(mut self, mut goes_on: bool) -> Room {
+        while goes_on && let Some(level) = self.way.last_mut() {
+            goes_on = match level.next() {
+                Some(name) => self.down(&name),
+                None => {
+                    self.up();
+                    true
+                }
+            };
+        }
+        self.keep_largest();
+        self.room.whole = goes_on;
+        self.room
+    }
+
+    /// Reads all names in a folder. False: nobody waits any more.
+    fn enter(&mut self, folder: OwnedFd, name: OsString, stat: &Statx) -> bool {
+        let mut level =
+            Level { name, id: (place(stat), stat.stx_ino), folder: None, left: vec![], bytes: taken(stat), largest: Default::default() };
+        let mounted = self.mounted_in(&level.name);
+        let mut unread = false;
+        let mut buffer = Vec::with_capacity(32 << 10);
+        let mut all = RawDir::new(&folder, buffer.spare_capacity_mut());
+        while let Some(entry) = all.next() {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    unread |= e != Errno::NOENT; // The folder itself is gone.
+                    break;
+                }
+            };
+            let name = entry.file_name();
+            if matches!(name.to_bytes(), b"." | b"..") {
                 continue;
             }
-        };
-        let name = entry.file_name();
-        if matches!(name.to_bytes(), b"." | b"..") {
-            continue;
-        }
-        let stat = match level.dir.fd().and_then(|fd| look(fd, name)) {
-            Ok(stat) => stat,
-            Err(_) => continue, // Gone in the meantime.
-        };
-        let is_folder = FileType::from_raw_mode(stat.stx_mode.into()) == FileType::Directory;
-        if is_folder && self::place(&stat) != place {
-            room.apart.push(path(&way, name));
-            continue;
-        }
-        if !is_folder
-            && stat.stx_nlink > 1
-            && (linked.contains(&stat.stx_ino) || (linked.len() < MOST_LINKED && !linked.insert(stat.stx_ino)))
-        {
-            continue;
-        }
-        let bytes = stat.stx_blocks.saturating_mul(512);
-        room.bytes = room.bytes.saturating_add(bytes);
-        room.files += 1;
-        if is_folder {
-            match enter(level, name).filter(|_| way.len() < DEEPEST) {
-                Some(dir) => way.push(Level { dir, name: OsStr::from_bytes(name.to_bytes()).into(), bytes, largest: Default::default() }),
-                None => {
-                    room.closed += 1;
-                    let level = way.last_mut().expect("it was there a moment ago");
-                    level.bytes += bytes;
+            if mounted.iter().any(|m| m.as_bytes() == name.to_bytes()) {
+                if entry.file_type() == FileType::Directory {
+                    self.apart(&level.name, name);
+                }
+                continue;
+            }
+            let mut kind = entry.file_type();
+            if kind != FileType::Directory {
+                match look(&folder, name) {
+                    // Some file systems don't say what it is.
+                    Ok(stat) if FileType::from_raw_mode(stat.stx_mode.into()) == FileType::Directory => kind = FileType::Directory,
+                    Ok(stat) => self.file(&stat, &mut level),
+                    Err(e) => unread |= e == Errno::ACCESS, // All others are gone in the meantime.
                 }
             }
-        } else {
-            level.bytes = level.bytes.saturating_add(bytes);
-            if way.len() == 1 {
-                room.direct = room.direct.saturating_add(bytes);
+            if kind == FileType::Directory {
+                if level.left.len() < NAMES {
+                    level.left.extend_from_slice(name.to_bytes_with_nul());
+                } else {
+                    self.room.closed += 1;
+                }
+            }
+            if !self.told() {
+                return false;
             }
         }
-        if room.files.is_multiple_of(ROUND) && !go_on(room.bytes, room.files) {
-            return Ok(room);
+        self.room.closed += unread as usize;
+        if self.way.is_empty() {
+            self.room.direct = level.bytes;
+        }
+        level.folder = Some(folder);
+        self.way.push(level);
+        if let Some(far) = self.way.len().checked_sub(OPEN + 1) {
+            self.way[far].folder = None;
+        }
+        true
+    }
+
+    /// The names in the folder that is entered now where something else is mounted.
+    fn mounted_in(&self, name: &OsStr) -> Vec<OsString> {
+        if self.mounted.iter().all(|m| m.components().count() <= self.way.len()) {
+            return vec![];
+        }
+        let here = path(&self.way, name);
+        let below = self.mounted.iter().filter_map(|m| m.strip_prefix(&here).ok()).filter(|m| m.components().count() == 1);
+        below.map(|m| m.as_os_str().to_owned()).collect()
+    }
+
+    fn file(&mut self, stat: &Statx, level: &mut Level) {
+        if stat.stx_nlink > 1
+            && (self.linked.contains(&stat.stx_ino) || (self.linked.len() < MOST_LINKED && !self.linked.insert(stat.stx_ino)))
+        {
+            return;
+        }
+        self.count(stat);
+        level.bytes = level.bytes.saturating_add(taken(stat));
+    }
+    fn count(&mut self, stat: &Statx) {
+        self.room.files += 1;
+        self.room.bytes = self.room.bytes.saturating_add(taken(stat));
+    }
+    fn told(&self) -> bool {
+        self.pulse.bytes.store(self.room.bytes, Relaxed);
+        self.pulse.files.store(self.room.files, Relaxed);
+        self.pulse.beat()
+    }
+    /// `inside` is a folder that isn't among the levels yet.
+    fn apart(&mut self, inside: &OsStr, name: &CStr) {
+        let path = path(&self.way, inside).join(OsStr::from_bytes(name.to_bytes()));
+        if self.room.apart.len() < TOLD && path.as_os_str().len() <= WAY * 4 {
+            self.room.apart.push(path);
         }
     }
-    room.folders.sort_by_key(|f| std::cmp::Reverse(f.1));
-    room.whole = true;
-    Ok(room)
-}
 
-/// The same on a thread that everything else goes before, on the processor and at the disk. A thread can't take that back, and the one
-/// of a command may go on to start an app.
-pub fn room_quietly(folder: &Path, go_on: &mut (dyn FnMut(u64, u64) -> bool + Send)) -> Result<Room, String> {
-    std::thread::scope(|scope| {
-        let work = || {
-            let _ = rustix::process::setpriority_process(None, 19);
-            room(folder, go_on)
+    /// Into the next folder of the last level.
+    fn down(&mut self, name: &CStr) -> bool {
+        let Some(above) = self.way.last_mut().and_then(|l| l.folder.as_ref()) else { return true };
+        // By its name alone nothing says whether something was mounted there a moment ago. Opened like this, that isn't even touched.
+        let flags = READ | OFlags::NOFOLLOW;
+        let folder = match openat2(above, name, flags, Mode::empty(), ResolveFlags::NO_XDEV) {
+            Err(Errno::NOSYS | Errno::PERM | Errno::INVAL) => openat(above, name, flags, Mode::empty()),
+            other => other,
         };
-        let thread = std::thread::Builder::new().name("storage".into()).spawn_scoped(scope, work).map_err(|e| e.to_string())?;
-        thread.join().unwrap_or_else(|_| Err("something went wrong".into()))
-    })
-}
+        let stat = match &folder {
+            Ok(folder) => look(folder, c""),
+            // Closed, but what it takes itself is known.
+            Err(Errno::ACCESS) => look(above, name),
+            Err(e) => Err(*e),
+        };
+        match (folder, stat) {
+            (Err(Errno::XDEV), _) => self.apart(OsStr::new(""), name),
+            (_, Ok(stat)) if place(&stat) != self.place => self.apart(OsStr::new(""), name),
+            (Ok(folder), Ok(stat)) => {
+                self.count(&stat);
+                return self.enter(folder, OsStr::from_bytes(name.to_bytes()).into(), &stat) && self.told();
+            }
+            (Err(_), Ok(stat)) => {
+                self.room.closed += 1;
+                self.count(&stat);
+                if let Some(above) = self.way.last_mut() {
+                    above.bytes = above.bytes.saturating_add(taken(&stat));
+                }
+            }
+            // Gone, or something else in the meantime.
+            (_, Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP)) => {}
+            (_, Err(_)) => self.room.closed += 1,
+        }
+        self.told()
+    }
 
-/// A folder is finished: the one it is in gets its room.
-fn close(done: Level, way: &mut [Level], room: &mut Room) {
-    let Some(above) = way.last_mut() else { return };
-    above.bytes = above.bytes.saturating_add(done.bytes);
-    // "~/.local" says little when nearly everything in it is "~/.local/share/Games".
-    let (bytes, path) = match done.largest {
-        (most, below) if most > done.bytes / 5 * 4 => (most, Path::new(&done.name).join(below)),
-        _ => (done.bytes, PathBuf::from(&done.name)),
-    };
-    if way.len() == 1 {
-        room.folders.push((path, bytes));
-    } else if let Some(above) = way.last_mut()
-        && bytes > above.largest.0
-    {
-        above.largest = (bytes, path);
+    /// A folder is finished: the one it is in gets its room.
+    fn up(&mut self) {
+        let Some(done) = self.way.pop() else { return };
+        let top = self.way.len() == 1;
+        let Some(above) = self.way.last_mut() else { return };
+        if above.folder.is_none() {
+            // It was closed on the way down. If the folder was moved meanwhile, the way up leads to another one, and that isn't what was asked for.
+            let back = done.folder.as_ref().and_then(|f| openat(f, c"..", UP, Mode::empty()).ok());
+            above.folder = back.filter(|f| look(f, c"").is_ok_and(|s| (place(&s), s.stx_ino) == above.id));
+            if above.folder.is_none() {
+                self.room.closed += above.left.iter().filter(|b| **b == 0).count();
+                above.left = vec![];
+            }
+        }
+        above.bytes = above.bytes.saturating_add(done.bytes);
+        // "~/.local" says little when nearly everything in it is "~/.local/share/Games".
+        let (bytes, path) = match done.largest {
+            (most, below) if most > done.bytes / 5 * 4 && below.as_os_str().len() < WAY => (most, Path::new(&done.name).join(below)),
+            _ => (done.bytes, PathBuf::from(&done.name)),
+        };
+        if top {
+            self.room.folders.push((path, bytes));
+            if self.room.folders.len() >= 2 * TOLD {
+                self.keep_largest();
+            }
+        } else if bytes > above.largest.0 {
+            above.largest = (bytes, path);
+        }
+    }
+
+    fn keep_largest(&mut self) {
+        let room = &mut self.room;
+        room.folders.sort_by_key(|f| std::cmp::Reverse(f.1));
+        for (_, bytes) in room.folders.drain(TOLD.min(room.folders.len())..) {
+            room.small = (room.small.0 + 1, room.small.1.saturating_add(bytes));
+        }
     }
 }
 
-const OPEN: OFlags = OFlags::DIRECTORY.union(OFlags::CLOEXEC).union(OFlags::NONBLOCK);
-
-fn enter(level: &Level, name: &CStr) -> Option<Dir> {
-    let fd: OwnedFd = openat(level.dir.fd().ok()?, name, OPEN | OFlags::NOFOLLOW, Mode::empty()).ok()?;
-    Dir::new(fd).ok()
-}
+const READ: OFlags = OFlags::DIRECTORY.union(OFlags::CLOEXEC).union(OFlags::NONBLOCK);
+const UP: OFlags = OFlags::DIRECTORY.union(OFlags::CLOEXEC).union(OFlags::PATH);
 
 /// Mounts nothing, follows no link and asks no computer in the network.
 fn look(at: impl AsFd, name: &CStr) -> rustix::io::Result<Statx> {
@@ -160,20 +288,32 @@ fn look(at: impl AsFd, name: &CStr) -> rustix::io::Result<Statx> {
 fn place(stat: &Statx) -> Place {
     (stat.stx_dev_major, stat.stx_dev_minor, stat.stx_mnt_id)
 }
+fn taken(stat: &Statx) -> u64 {
+    stat.stx_blocks.saturating_mul(512)
+}
 
-fn path(way: &[Level], name: &CStr) -> PathBuf {
-    way.iter().map(|l| l.name.as_os_str()).filter(|n| !n.is_empty()).chain([OsStr::from_bytes(name.to_bytes())]).collect()
+/// The way from the top to a folder in the last level.
+fn path(way: &[Level], name: &OsStr) -> PathBuf {
+    way.iter().map(|l| l.name.as_os_str()).chain([name]).filter(|n| !n.is_empty()).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::Folder;
+    use std::ffi::OsString;
     use std::fs;
+    use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     fn all(folder: &Path) -> Room {
-        room(folder, &mut |_, _| true).unwrap()
+        room(folder, &[], &Pulse::default()).unwrap()
+    }
+    fn walk<'a>(folder: &Path, pulse: &'a Pulse) -> (Walk<'a>, OwnedFd, Statx) {
+        let top = openat(CWD, folder, READ, Mode::empty()).unwrap();
+        let stat = look(&top, c"").unwrap();
+        let place = place(&stat);
+        (Walk { place, mounted: &[], pulse, linked: HashSet::new(), room: Room::default(), way: vec![] }, top, stat)
     }
 
     #[test]
@@ -203,53 +343,158 @@ mod tests {
         // A link that somebody names is meant.
         symlink(t.path("home"), t.path("way")).unwrap();
         assert_eq!(all(&t.path("way")), found);
-        assert!(room(&t.path("home/f"), &mut |_, _| true).is_err() && room(&t.path("none"), &mut |_, _| true).is_err());
+        for wrong in ["home/f", "none", "home/a/out/huge"] {
+            assert!(room(&t.path(wrong), &[], &Pulse::default()).is_err(), "{wrong}");
+        }
     }
 
     #[test]
-    fn closed_and_deep_ones_and_a_stop() {
-        let t = Folder::new("deep");
+    fn closed_ones_and_a_stop() {
+        let t = Folder::new("closed");
         t.file("home/shut/x", &"x".repeat(1_000_000));
+        t.file("home/names/x", &"x".repeat(1_000_000));
         t.file("home/open/x", "x");
-        fs::set_permissions(t.path("home/shut"), fs::Permissions::from_mode(0o000)).unwrap();
-        let mut deep = t.path("home/deep");
-        for _ in 0..DEEPEST + 20 {
-            deep.push("d");
-        }
-        fs::create_dir_all(&deep).unwrap();
+        let mode = |name: &str, mode: u32| fs::set_permissions(t.path(name), fs::Permissions::from_mode(mode)).unwrap();
+        mode("home/shut", 0o000);
+        mode("home/names", 0o400); // Its names can be read, and nothing else.
         let root = fs::metadata("/proc/self").unwrap().uid() == 0; // Nothing is closed for root.
         let found = all(&t.path("home"));
-        assert_eq!((found.closed, found.whole), (if root { 1 } else { 2 }, true));
-        fs::set_permissions(t.path("home/shut"), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!((found.closed, found.whole), (if root { 0 } else { 2 }, true));
+        assert!(root || found.bytes < 100_000);
+        mode("home/shut", 0o700);
+        mode("home/names", 0o700);
 
-        for n in 0..ROUND {
-            t.file(&format!("home/many/{n}"), "x");
+        // Nobody waits any more, or it has taken long enough: what is there by then is the answer.
+        let pulse = Pulse::default();
+        pulse.stop();
+        let found = room(&t.path("home"), &[], &pulse).unwrap();
+        assert!(!found.whole && found.files <= 1, "{found:?}");
+    }
+
+    /// Deeper than a path can be long, and than a program may have files open.
+    #[test]
+    fn a_very_deep_tree() {
+        let t = Folder::new("deep");
+        const LEVELS: usize = 3000;
+        let name = CString::new("d".repeat(100)).unwrap();
+        fs::create_dir(t.path("home")).unwrap();
+        let mut at = openat(CWD, t.path("home"), READ, Mode::empty()).unwrap();
+        for level in 0..LEVELS {
+            if level % 100 == 0 {
+                drop(openat(&at, c"file", OFlags::CREATE | OFlags::WRONLY, Mode::RWXU).unwrap());
+            }
+            rustix::fs::mkdirat(&at, &name, Mode::RWXU).unwrap();
+            at = openat(&at, &name, READ, Mode::empty()).unwrap();
         }
-        let mut asked = 0;
-        let stopped = room(&t.path("home"), &mut |bytes, files| {
-            asked += 1;
-            assert!(bytes > 0 && files == ROUND);
-            false
+        drop(at);
+        let found = all(&t.path("home"));
+        assert_eq!((found.files as usize, found.closed, found.whole), (LEVELS + LEVELS / 100, 0, true));
+        assert!(found.folders.len() == 1 && found.folders[0].0.as_os_str().len() < 2 * WAY, "{:?}", found.folders[0].0);
+        // `remove_dir_all` keeps each level open and could need more than it may.
+        assert!(std::process::Command::new("rm").arg("-r").arg(t.path("home")).status().unwrap().success());
+    }
+
+    #[test]
+    fn a_folder_that_is_moved_away_meanwhile() {
+        let t = Folder::new("moved");
+        let deep: PathBuf = (0..60).map(|n| n.to_string()).collect();
+        fs::create_dir_all(t.path("home").join(&deep)).unwrap();
+        for n in [0, 5, 10] {
+            let side: PathBuf = (0..n).map(|n| n.to_string()).collect();
+            t.file(&format!("home/{}/side/x", side.display()), "x");
+        }
+        t.file("other/5/secret/x", &"x".repeat(1_000_000));
+        let pulse = Pulse::default();
+        let (mut walk, top, stat) = walk(&t.path("home"), &pulse);
+        assert!(walk.enter(top, OsString::new(), &stat));
+        for n in 0..60 {
+            // The others wait in their level.
+            let level = walk.way.last_mut().unwrap();
+            let side = level.left.windows(5).any(|w| w == b"side\0");
+            level.left = if side { b"side\0".to_vec() } else { vec![] };
+            assert!(walk.down(&CString::new(n.to_string()).unwrap()));
+        }
+        assert_eq!(walk.way.iter().filter(|l| l.folder.is_some()).count(), OPEN);
+        // The way back up now leads through another folder.
+        fs::rename(t.path("home/0/1/2/3/4/5"), t.path("other/moved")).unwrap();
+        let found = walk.finish(true);
+        assert!(found.whole && found.bytes < 600_000, "nothing of another folder is in it: {found:?}");
+        assert_eq!(found.closed, 2, "“side” in the two folders above can't be reached any more");
+    }
+
+    /// Whatever others do to it, it comes to an end and nothing breaks.
+    #[test]
+    fn a_tree_that_changes_all_the_time() {
+        let t = Folder::new("changing");
+        for n in 0..200 {
+            t.file(&format!("home/{}/{n}/x", n % 10), "x");
+        }
+        t.file("outside/huge", &"x".repeat(20_000_000));
+        let end = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for n in (0..200).cycle().take_while(|_| !end.load(Relaxed)) {
+                    let (here, there) = (t.path(&format!("home/{}/{n}", n % 10)), t.path(&format!("home/{}/{n}", (n + 1) % 10)));
+                    let _ = fs::rename(&here, &there);
+                    // For a moment something else has its name.
+                    let _ = if n % 2 == 0 { symlink(t.path("outside"), &here) } else { fs::write(&here, "x") };
+                    let _ = fs::remove_file(&here);
+                    let _ = fs::rename(&there, &here);
+                }
+            });
+            for _ in 0..100 {
+                let found = all(&t.path("home"));
+                assert!(found.whole && found.bytes < 10_000_000, "{found:?}");
+            }
+            end.store(true, Relaxed);
         });
-        assert_eq!((stopped.unwrap().whole, asked), (false, 1));
     }
 
     #[test]
     fn other_file_systems_stay_out() {
         let t = Folder::new("apart");
         t.file("home/a/b/x", &"x".repeat(1_000_000));
+        t.file("home/c/y", "x");
         t.file("home/y", &"x".repeat(20_000));
-        let top = || open(t.path("home"), OPEN, Mode::empty()).unwrap();
-        let (dev, minor, mount) = place(&look(top(), c"").unwrap());
         // Nobody can mount something for a test, so the folders below are said to be somewhere else than the one that is looked through.
-        for other in [(dev, minor, mount + 1), (dev, minor + 1, mount)] {
-            let room = walk(Dir::new(top()).unwrap(), 0, other, &mut |_, _| true).unwrap();
-            assert_eq!((room.apart, room.folders, room.files, room.whole), (vec!["a".into()], vec![], 1, true));
+        let pulse = Pulse::default();
+        for other in [|p: Place| (p.0, p.1, p.2 + 1), |p: Place| (p.0, p.1 + 1, p.2)] {
+            let (mut walk, top, stat) = walk(&t.path("home"), &pulse);
+            walk.place = other(walk.place);
+            let mut room = walk.go(top, stat);
+            room.apart.sort();
+            assert_eq!((room.apart, room.folders, room.files, room.whole), (vec!["a".into(), "c".into()], vec![], 1, true));
             assert!(room.bytes < 100_000 && room.bytes == room.direct);
         }
+        // What the kernel says is mounted isn't even opened.
+        let room = room(&t.path("home"), &["a/b".into(), "c".into(), "none/x".into()], &pulse).unwrap();
+        let (mut apart, names) = (room.apart, room.folders.iter().map(|f| f.0.clone()).collect::<Vec<_>>());
+        apart.sort();
+        assert_eq!((apart, names, room.files), (vec!["a/b".into(), "c".into()], vec![PathBuf::from("a")], 2));
         // And a place is another one where something is mounted.
-        let of = |path: &str| place(&look(open(path, OPEN, Mode::empty()).unwrap(), c"").unwrap());
+        let of = |path: &str| place(&look(openat(CWD, path, READ, Mode::empty()).unwrap(), c"").unwrap());
         assert!(of("/") != of("/proc") && of("/proc") == of("/proc/self"));
+        let top = openat(CWD, "/", READ, Mode::empty()).unwrap();
+        assert_eq!(openat2(top, "proc", READ, Mode::empty(), ResolveFlags::NO_XDEV).err(), Some(Errno::XDEV));
+    }
+
+    #[test]
+    fn names_that_are_no_text_and_too_many_folders() {
+        let t = Folder::new("odd");
+        let odd = [&b"a\nb"[..], b"\xff\xfe", b"-rf", "\u{202e}cod".as_bytes(), &[b'l'; 255]];
+        for (n, name) in odd.iter().enumerate() {
+            let folder = t.path("home").join(OsString::from_vec(name.to_vec()));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("x"), "x".repeat(100_000 * (n + 1))).unwrap();
+        }
+        let found = all(&t.path("home"));
+        assert_eq!(found.folders.iter().rev().map(|f| f.0.as_os_str().as_bytes()).collect::<Vec<_>>(), odd);
+        for n in 0..2 * TOLD + 10 {
+            fs::create_dir(t.path(&format!("home/{n}"))).unwrap();
+        }
+        let many = all(&t.path("home"));
+        assert_eq!((many.folders.len(), many.small.0), (TOLD, TOLD + 10 + odd.len()));
+        assert_eq!(many.bytes, many.direct + many.small.1 + many.folders.iter().map(|f| f.1).sum::<u64>());
     }
 
     /// How long 100,000 files take, in a tree that it makes and deletes again, best on a real disk:

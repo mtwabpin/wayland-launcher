@@ -3347,10 +3347,13 @@ dependencies = [
 name = "launcher-system"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "jiff",
  "launcher-apps",
  "launcher-core",
+ "libc",
  "rustix",
+ "serde",
  "serde_json",
 ]
 

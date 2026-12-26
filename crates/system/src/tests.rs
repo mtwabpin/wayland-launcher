@@ -9,11 +9,15 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 fn system(t: &Folder, app: Option<Details>) -> System {
-    System { world: t.world(), ..System::new(Box::new(move |_| app.clone().ok_or("no app fits".into()))) }
+    System { world: Arc::new(t.world()), ..System::new(Box::new(move |_| app.clone().ok_or("no app fits".into()))) }
 }
 
 fn run(system: System, line: &str) -> Entry {
     let (engine, events) = Engine::new(Config::default(), Arc::new(Memory::default()), vec![Arc::new(system)]);
+    run_in(&engine, &events, line)
+}
+
+fn run_in(engine: &Arc<Engine>, events: &async_channel::Receiver<Event>, line: &str) -> Entry {
     let id = engine.submit(line).unwrap();
     loop {
         if let Event::Entry(e) = events.recv_blocking().unwrap()
@@ -160,25 +164,197 @@ fn storage_looks_and_deletes_nothing() {
     }
     assert!(good(system(&t, None), "storage Videos").contains("~/Videos/holiday"));
     assert!(t.path("home/me/Videos/holiday/film").exists());
-    for wrong in ["storage ~/none", "storage note"] {
+    for (wrong, says) in [("storage ~/none", "no such folder"), ("storage note", "isn’t a folder")] {
         let State::Failed(why) = run(system(&t, None), wrong).state else { panic!("{wrong}") };
-        assert!(why.contains("no such folder") && !why.contains("note"), "{why}");
+        assert!(why.contains(says) && !why.contains("note"), "{why}");
     }
 }
 
+/// What a folder is called can't pretend to be another folder, and what Enter does is never a surprise.
 #[test]
-fn storage_stops() {
-    let t = Folder::new("stop");
-    for n in 0..600 {
-        t.file(&format!("home/me/{n}"), "");
+fn storage_and_odd_names() {
+    use std::os::unix::ffi::OsStringExt;
+    let t = Folder::new("odd");
+    let odd = [&b"line\nbreak"[..], b"escape\x1b[2Jd", "\u{202e}txt.exe".as_bytes(), b"no\xfftext", &[b'l'; 255]];
+    let plain = [&b"-rf"[..], b"~", b"a && $ rm x | y", b"\"' \\ \"", "\u{5d0}\u{5d1} caf\u{e9}".as_bytes(), b" x "];
+    for (n, name) in odd.iter().chain(&plain).enumerate() {
+        let folder = t.path("home/me").join(std::ffi::OsString::from_vec(name.to_vec()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("x"), "x".repeat(20_000 * (n + 1))).unwrap();
     }
-    let mut rounds = 0;
-    let room = folders::room_quietly(&t.path("home/me"), &mut |_, _| {
-        rounds += 1;
-        rounds < 2
-    });
-    let room = room.unwrap();
-    assert_eq!((room.files, room.whole, rounds), (512, false, 2));
+    let entry = run(system(&t, None), "storage");
+    let rows: Vec<&Item> =
+        entry.blocks.iter().filter_map(|b| if let Block::List(rows) = b { Some(rows) } else { None }).flatten().collect();
+    assert_eq!(rows.len(), odd.len() + plain.len());
+    assert!(entry.text().chars().chain(rows.iter().flat_map(|r| r.title.chars())).all(|c| !c.is_control() || c == '\n'));
+    let mut copied = 0;
+    for row in rows {
+        match &row.action {
+            Action::Run(line) => {
+                let text = good(system(&t, None), line);
+                assert!(text.contains(&format!("{} takes ", row.title)), "{line}: {text}");
+            }
+            Action::Copy(text) => {
+                copied += 1;
+                assert!(text.is_ascii() && text.starts_with("$'") && row.subtitle.contains("can’t be shown"), "{text}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(copied, 4, "the long one can be typed");
+}
+
+/// Reads everything that is on the disk afterwards.
+#[test]
+fn names_and_paths_never_reach_the_disk() {
+    let t = Folder::new("disk");
+    let lines = "36 35 8:1 / /xyzzy-disk rw - ext4 /dev/sda1 rw\n37 35 0:9 / /xyzzy-nas rw - nfs4 xyzzy-host:/x rw\n";
+    t.file("proc/self/mountinfo", lines);
+    t.file("home/me/xyzzy-folder/xyzzy-file", &"x".repeat(2_000_000));
+    t.file("home/me/.config/xyzzy-app/x", "x");
+    t.file("etc/os-release", "PRETTY_NAME=\"Plugh Linux\"\n");
+    t.file("proc/sys/kernel/hostname", "xyzzy-host\n");
+    for card in ["enx001122334455", "xyzzy-net"] {
+        t.file(&format!("sys/class/net/{card}/statistics/rx_bytes"), "1000000\n");
+        t.file(&format!("sys/class/net/{card}/statistics/tx_bytes"), "1000000\n");
+        t.file(&format!("sys/class/net/{card}/address"), "00:11:22:33:44:55\n");
+        t.file(&format!("sys/class/net/{card}/device/x"), "");
+    }
+    let mut app = app(&t, "xyzzy-app.desktop", "xyzzy-web --app=https://xyzzy.example/key", None);
+    app.file = t.path("home/me/.local/share/applications/xyzzy-app.desktop");
+    let (store, problem) = launcher_core::Database::open(&t.path("log"));
+    assert_eq!(problem, None);
+    let aliases = [("room", "storage"), ("about", "fetch && info")].map(|(a, b)| (a.to_string(), b.to_string())).into();
+    let config = Config { aliases, ..Config::default() };
+    let (engine, events) = Engine::new(config, Arc::new(store), vec![Arc::new(system(&t, Some(app)))]);
+    for line in
+        ["storage", "storage xyzzy-folder", "storage xyzzy-none", "room xyzzy-folder", "info xyzzy", "about xyzzy", "fetch && storage"]
+    {
+        assert!(!engine.keeps(line) && engine.secret(line), "{line}");
+        let entry = run_in(&engine, &events, line);
+        assert!(line == "storage xyzzy-none" || entry.text().contains("xyzzy") || line.ends_with("storage"), "{line}: {}", entry.text());
+    }
+    let text = run_in(&engine, &events, "data").text();
+    assert!(text.contains("Cable 1") && text.contains("Cable 2") && !text.contains("0011"), "{text}");
+    assert!(engine.keeps("data") && run_in(&engine, &events, "fetch").text().contains("Plugh Linux"));
+    assert_eq!(engine.log(None, 100).iter().map(|e| e.input.as_str()).collect::<Vec<_>>(), ["fetch", "data"]);
+    drop((engine, events));
+    let on_disk = || {
+        let files = std::fs::read_dir(t.path("log")).unwrap().flatten().filter(|f| f.path().is_file());
+        files.map(|f| String::from_utf8_lossy(&std::fs::read(f.path()).unwrap()).into_owned()).collect::<String>()
+    };
+    let start = Instant::now();
+    while !on_disk().contains("Plugh Linux") {
+        assert!(start.elapsed() < Duration::from_secs(20), "`fetch` is kept");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for private in ["xyzzy", "001122334455", "00:11", "home/me", ".config"] {
+        assert!(!on_disk().contains(private), "{private}");
+    }
+}
+
+/// A folder that really never answers: a FUSE file system whose program says nothing, as a computer in the network that was switched off. Only root can
+/// mount it, so this test runs itself again as root of namespaces of its own. Nobody else sees that folder, and it is gone with the process.
+#[test]
+fn a_computer_that_does_not_answer() {
+    const INSIDE: &str = "LAUNCHER_TEST_INSIDE";
+    let as_root = |program: &std::ffi::OsStr| {
+        let mut command = std::process::Command::new("unshare");
+        command.args(["--user", "--map-root-user", "--mount"]).arg(program);
+        command
+    };
+    if std::env::var_os(INSIDE).is_none() {
+        let fuse = std::fs::OpenOptions::new().read(true).write(true).open("/dev/fuse").is_ok();
+        if !fuse || !as_root("true".as_ref()).status().is_ok_and(|s| s.success()) {
+            println!("not tried: this computer lets nobody mount a folder in a namespace");
+            return;
+        }
+        let me = std::env::current_exe().unwrap();
+        let out = as_root(me.as_os_str())
+            .args(["--exact", "tests::a_computer_that_does_not_answer", "--nocapture"])
+            .env(INSIDE, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    inside_the_namespace();
+}
+
+fn inside_the_namespace() {
+    use std::os::fd::AsRawFd;
+    let t = Folder::new("hanging");
+    let (root, nas) = (t.path(""), t.path("home/me/nas"));
+    let mounts = format!("1 0 8:1 / {} rw - ext4 /dev/sda1 rw\n2 1 0:9 / {} rw - fuse.sshfs nas rw\n", root.display(), nas.display());
+    t.file("proc/self/mountinfo", &mounts.replace("/ rw", " rw"));
+    t.file("proc/uptime", "100.0 1.0\n");
+    t.file("proc/sys/kernel/osrelease", "7.0\n");
+    t.file("home/me/Videos/film", &"x".repeat(3_000_000));
+    t.file("home/me/nas/x", "");
+    let fuse = std::fs::OpenOptions::new().read(true).write(true).open("/dev/fuse").unwrap();
+    let options = std::ffi::CString::new(format!("fd={},rootmode=40000,user_id=0,group_id=0", fuse.as_raw_fd())).unwrap();
+    let place = std::ffi::CString::new(t.path("home/me/nas").into_os_string().into_encoded_bytes()).unwrap();
+    // SAFETY: all four are strings that end with a zero, and the kernel only reads them.
+    let done = unsafe { libc::mount(c"nas".as_ptr(), place.as_ptr(), c"fuse.sshfs".as_ptr(), 0, options.as_ptr().cast()) };
+    assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
+    // Ways into it that nobody sees from their names.
+    t.link("home/me/nas/deep", "home/me/way");
+    t.link("home/me/nas/state", "home/me/.local/state");
+    t.link("home/me/nas/web", "home/me/.config/web/inside");
+    let mut web = app(&t, "web.desktop", "web", Some("bin/web"));
+    web.file = t.path("home/me/way/web.desktop");
+
+    let mut world = t.world();
+    world.patience = Duration::from_millis(700);
+    let system = System { world: Arc::new(world), ..system(&t, Some(web)) };
+    let looks = system.world.looks.clone();
+    let (engine, events) = Engine::new(Config::default(), Arc::new(Memory::default()), vec![Arc::new(system)]);
+    let timed = |line: &str| {
+        let start = Instant::now();
+        let entry = run_in(&engine, &events, line);
+        // Many times what it may take, because the computer can be busy. For ever would be longer.
+        assert!(start.elapsed() < Duration::from_secs(30), "{line} took {:?}", start.elapsed());
+        entry
+    };
+    // Whoever looks at the home folder doesn't touch it.
+    let text = timed("storage").text();
+    assert!(text.contains("so not asked: ~/nas") && text.contains("~ takes 3 MB") && !text.contains("Didn’t"), "{text}");
+    assert_eq!(looks.at_work(), 0);
+    // Whoever looks right at it hears it, and the next one at once.
+    for line in ["storage nas", "storage ~/nas/deep/x", "storage way", "storage way/../x"] {
+        let State::Failed(why) = timed(line).state else { panic!("{line}") };
+        assert!(why.contains("doesn’t answer. It is on another computer"), "{line}: {why}");
+    }
+    assert_eq!(looks.at_work(), 1);
+    let many: Vec<_> = (0..200).map(|_| engine.submit("storage nas").unwrap()).collect();
+    let mut left: std::collections::BTreeSet<_> = many.into_iter().collect();
+    while !left.is_empty() {
+        if let Event::Entry(e) = events.recv_blocking().unwrap()
+            && e.state != State::Running
+        {
+            left.remove(&e.id);
+        }
+    }
+    assert_eq!(looks.at_work(), 1);
+    // The others say what is missing, and everything else that they know.
+    let text = timed("info web").text();
+    assert!(
+        text.contains("Starts  web") && text.contains("Desktop file  ~/way/web.desktop") && text.contains("~/.config/web  ·  "),
+        "{text}"
+    );
+    assert!(matches!(timed("installs").state, State::Failed(_)));
+    assert!(timed("fetch").text().contains("Kernel") && timed("storage Videos").state == State::Done);
+    // A program in there can't even be looked for.
+    t.link("home/me/nas/bin", "bin");
+    t.file("sys/class/net/eth0/statistics/rx_bytes", "1000000\n");
+    t.file("sys/class/net/eth0/statistics/tx_bytes", "1000000\n");
+    t.file("sys/class/net/eth0/device/x", "");
+    let text = timed("data").text();
+    assert!(text.contains("Cable\t1 MB") && text.contains("Didn’t answer in time, so something is missing here: vnstat"), "{text}");
+    assert!(looks.at_work() <= 5, "{}", looks.at_work());
+    // The threads that wait in the kernel end with the process.
+    println!("{} threads wait for ever", looks.at_work());
 }
 
 #[test]
@@ -221,7 +397,8 @@ fn data_counts_real_cards_only() {
     assert!(good(system(&t, None), "data today").starts_with("Today\n\tReceived\tSent\nWi-Fi\t3 MB\t4 MB\n"));
     let text = good(system(&t, None), "data");
     assert!(text.contains("This month\n\tReceived\tSent\nWi-Fi\t8 MB\t9 MB\n") && !text.contains("vnstat"), "{text}");
-    assert!(matches!(run(system(&t, None), "data week").state, State::Failed(_)));
+    assert!(good(system(&t, None), "data week").starts_with("The last 7 days\n\tReceived\tSent\nWi-Fi\t3 MB\t4 MB\n"));
+    assert!(matches!(run(system(&t, None), "data year").state, State::Failed(_)));
 }
 
 #[test]
@@ -261,7 +438,7 @@ fn a_loop_does_not_read_the_files_each_time() {
         t.file("sys/class/power_supply/BAT0/capacity", level);
     };
     battery("80");
-    let system = System { world: t.world(), ..System::new(Box::new(|_| Err("nobody".into()))) };
+    let system = System { world: Arc::new(t.world()), ..System::new(Box::new(|_| Err("nobody".into()))) };
     let ask = |what: &str| system.answer(what, &Value::Null).unwrap().unwrap();
     let reads = || system.world.reads.load(Relaxed);
     let start = Instant::now();

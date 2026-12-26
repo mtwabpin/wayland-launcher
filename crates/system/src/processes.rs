@@ -1,4 +1,5 @@
 //! Whether an app runs, and what that costs. Only the user's own processes, as /proc shows them.
+use crate::look::Pulse;
 use crate::world::{World, read};
 use std::collections::HashMap;
 use std::fs;
@@ -13,7 +14,7 @@ const HOSTS: [&str; 14] =
     ["electron", "python", "python3", "node", "java", "bash", "sh", "dash", "perl", "ruby", "gjs", "gjs-console", "dotnet", "mono"];
 
 /// How to know a process of the app.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Signs {
     /// Ids that desktops write into the name of a unit: "firefox", "org.mozilla.firefox".
     pub ids: Vec<String>,
@@ -45,10 +46,17 @@ struct Process {
     started: u64,
 }
 
-pub fn running(world: &World, signs: &Signs) -> Option<Running> {
+/// None: nobody knows. A process can end at any moment, and then it just isn't one of them.
+pub fn running(world: &World, signs: &Signs, pulse: &Pulse) -> Option<Running> {
     let mut units: HashMap<String, Vec<Process>> = HashMap::new();
     let me = fs::metadata(world.at("proc/self")).ok()?.uid();
-    for folder in fs::read_dir(world.at("proc")).ok()?.flatten().filter(|e| e.file_name().as_encoded_bytes()[0].is_ascii_digit()) {
+    for folder in fs::read_dir(world.at("proc")).ok()?.flatten() {
+        if !pulse.beat() {
+            return None;
+        }
+        if !folder.file_name().as_encoded_bytes().first().is_some_and(u8::is_ascii_digit) {
+            continue;
+        }
         if folder.metadata().is_ok_and(|m| m.uid() == me)
             && let Some(process) = look(&folder.path())
         {
@@ -65,8 +73,11 @@ pub fn running(world: &World, signs: &Signs) -> Option<Running> {
     let mut sum = Running::default();
     for p in of_app {
         sum.processes += 1;
-        sum.memory += memory(&p.folder);
-        sum.processor += Duration::from_millis(p.ticks * 1000 / TICKS);
+        if !pulse.beat() {
+            return None;
+        }
+        sum.memory = sum.memory.saturating_add(memory(&p.folder));
+        sum.processor = sum.processor.saturating_add(Duration::from_millis(p.ticks.saturating_mul(1000 / TICKS)));
         sum.age = sum.age.max(Duration::try_from_secs_f64(up - p.started as f64 / TICKS as f64).unwrap_or_default());
     }
     Some(sum)
@@ -95,12 +106,21 @@ fn look(folder: &Path) -> Option<Process> {
     let number = |at: usize| after.get(at).and_then(|n| n.parse::<u64>().ok());
     Some(Process {
         unit: read(&folder.join("cgroup")).lines().find_map(|l| l.strip_prefix("0::")).map(unit).unwrap_or_default(),
-        program: fs::read_link(folder.join("exe")).unwrap_or_default(),
+        program: program(fs::read_link(folder.join("exe")).unwrap_or_default()),
         args: read(&folder.join("cmdline")).split('\0').take(20).map(String::from).collect(),
         ticks: number(11)?.saturating_add(number(12)?),
         started: number(19)?,
         folder: folder.into(),
     })
+}
+
+/// After an update the file that runs is gone, and the kernel adds a word to its name.
+fn program(path: PathBuf) -> PathBuf {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    match path.as_os_str().as_bytes().strip_suffix(b" (deleted)") {
+        Some(before) => std::ffi::OsString::from_vec(before.to_vec()).into(),
+        None => path,
+    }
 }
 
 /// "…/app.slice/app-gnome-firefox-123.scope/sub" is in "app-gnome-firefox-123.scope". Without a unit of an app, the whole path.
@@ -161,7 +181,7 @@ mod tests {
     }
 
     fn found(t: &Folder, signs: &Signs) -> usize {
-        running(&t.world(), signs).unwrap().processes
+        running(&t.world(), signs, &Pulse::default()).unwrap().processes
     }
 
     #[test]
@@ -185,7 +205,7 @@ mod tests {
         fake.process(14, "app-gnome-term-13.scope", "/nix/store/bbb-web-unwrapped-1/lib/.web-wrapped", &["web"], 5000);
         assert_eq!(found(&t, &web), 3);
         // A unit without a name whose first process is the app.
-        fake.process(15, "app-desk-900-1.scope", "/usr/bin/web", &["web"], 5000);
+        fake.process(15, "app-desk-900-1.scope", "/usr/bin/web (deleted)", &["web"], 5000);
         fake.process(16, "app-desk-900-1.scope", "/usr/bin/helper", &["helper"], 6000);
         assert_eq!(found(&t, &web), 5);
         // A program that runs the code of the app, and one that only looks at a file of it.
@@ -198,7 +218,7 @@ mod tests {
         );
         fake.process(18, "session.slice", "/usr/bin/editor", &["editor", "/nix/store/aaa-web-1/app.asar"], 6000);
         fake.process(19, "session.slice", "/usr/bin/python3.13", &["python3", "/usr/bin/other", "/usr/bin/web"], 6000);
-        let all = running(&t.world(), &web).unwrap();
+        let all = running(&t.world(), &web, &Pulse::default()).unwrap();
         let want = Running { processes: 6, memory: 6 * 102_400, processor: Duration::from_secs(12), age: Duration::from_millis(70_500) };
         assert_eq!(all, want);
         // One that has ended and one that ends right now.

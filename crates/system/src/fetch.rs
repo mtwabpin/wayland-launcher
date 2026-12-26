@@ -1,20 +1,22 @@
 //! `fetch`: the computer in a few lines. Neither the name of the user nor of the computer is in it, so that it can be shown to others.
-use crate::disks;
+use crate::look::Look;
 use crate::words::{fact, size, time};
 use crate::world::World;
 use launcher_core::{Block, Line, Output};
+use std::sync::Arc;
 use std::time::Duration;
 
-pub fn show(world: &World, out: &Output) {
-    let disks = disks::mounts(world);
+pub fn show(world: &Arc<World>, out: &Output) {
     let mut facts = facts(world);
-    // The disk with the home folder is the first.
-    if let Some(disk) = disks::disks(world, &disks, out).first() {
+    let look = Look::new(world, out);
+    // The one with the home folder.
+    if let Some(disk) = look.mounts.home(&look).and_then(|name| look.mounts.disk(name, &look)) {
         let of = disk.size.map(|all| format!(" of {}", size(all))).unwrap_or_default();
         facts.push(("Disk", format!("{} free{of}", size(disk.free))));
     }
     facts.push(("Launcher", env!("CARGO_PKG_VERSION").into()));
     out.block(Block::Text(facts.iter().map(|(label, value)| fact(label, value)).collect::<Vec<Line>>()));
+    look.end();
 }
 
 /// Only what is known.

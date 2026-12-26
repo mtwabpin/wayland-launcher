@@ -1,42 +1,49 @@
 //! `storage [<folder>]`: room on the disks, and what takes the most in the home folder. It only looks, nothing is deleted.
-use crate::disks::{self, Disk, Mount};
+use crate::disks::{Disk, Mount};
 use crate::folders::{self, Room};
-use crate::words::{count, size};
+use crate::look::{Look, No};
+use crate::words::{count, escaped, size};
 use crate::world::World;
+use launcher_core::entry::clean;
 use launcher_core::{Action, Block, Choice, Icon, Item, Kind, Line, Output, Tone};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 const MOST: usize = 12;
 /// The progress changes this often.
 const PACE: Duration = Duration::from_millis(250);
+/// After so long without a sign the user reads that it waits.
+const QUIET: Duration = Duration::from_secs(2);
+/// File systems below a folder that are asked how full they are.
+const APART: usize = 30;
 
-pub fn show(world: &World, folder: &str, out: &Output) -> Result<(), String> {
-    let mounts = disks::mounts(world);
-    if !folder.is_empty() {
-        let folder = named(world, folder);
-        if !folder.is_dir() {
-            return Err("there is no such folder".into());
+pub fn show(world: &Arc<World>, folder: &str, out: &Output) -> Result<(), String> {
+    let look = Look::new(world, out);
+    let folder = named(world, folder);
+    if folder == world.home {
+        for disk in look.mounts.disks(&look) {
+            out.block(bar(world, &disk));
         }
-        if disks::of(&mounts, &folder).is_some_and(Mount::far) {
-            out.dim("This folder is on another computer, so it can take a while");
+        let mut far: Vec<String> = look.mounts.far().take(MOST + 1).map(|m| world.short(&m.place)).collect();
+        if far.len() > MOST {
+            far[MOST] = "…".into();
         }
-        return look(world, &mounts, &folder, out);
+        if !far.is_empty() {
+            out.dim(&format!("On other computers, so not asked: {}", far.join(", ")));
+        }
     }
-    let disks = disks::disks(world, &mounts, out);
-    for disk in &disks {
-        out.block(bar(world, disk));
-    }
-    let far: Vec<String> = mounts.iter().filter(|m| m.far()).map(|m| world.short(&m.place)).collect();
-    if !far.is_empty() {
-        out.dim(&format!("On other computers, so not asked: {}", far.join(", ")));
-    }
-    look(world, &mounts, &world.home, out)
+    largest_in(&look, &folder)?;
+    look.end();
+    Ok(())
 }
 
 /// "~/Videos", a whole path, or one from the home folder on.
 fn named(world: &World, text: &str) -> PathBuf {
     match text.strip_prefix('~') {
+        _ if text.is_empty() => world.home.clone(),
         Some(rest) if rest.is_empty() || rest.starts_with('/') => world.home.join(rest.trim_start_matches('/')),
         _ => world.home.join(text),
     }
@@ -57,7 +64,7 @@ fn bar(world: &World, disk: &Disk) -> Block {
     }
     match disk.size {
         Some(all) if all > 0 => Block::Progress {
-            value: 1.0 - disk.free as f32 / all as f32,
+            value: (1.0 - disk.free as f32 / all as f32).clamp(0.0, 1.0),
             label: format!("{} free of {}  ·  {place}", size(disk.free), size(all)),
         },
         _ => Block::Text(vec![Line::plain(&format!("{} free  ·  {place}", size(disk.free)))]),
@@ -65,38 +72,75 @@ fn bar(world: &World, disk: &Disk) -> Block {
 }
 
 /// The largest folders in this one, looked for while the numbers go up.
-fn look(world: &World, mounts: &[Mount], folder: &Path, out: &Output) -> Result<(), String> {
+fn largest_in(look: &Look, folder: &Path) -> Result<(), String> {
+    let (world, out) = (look.world, look.out);
     let name = world.short(folder);
-    // How much there is altogether is only known when this folder is a file system of its own.
-    let real = folder.canonicalize().unwrap_or_else(|_| folder.into());
-    let expected = mounts.iter().find(|m| m.place == real).and_then(Mount::used).filter(|b| *b > 0);
-    let label = |bytes: u64, files: u64| format!("Looking through {name}: {} in {files} files so far", size(bytes));
-    let progress = |bytes: u64, files: u64| match expected {
-        Some(all) => Block::Progress { value: (bytes as f32 / all as f32).min(0.99), label: label(bytes, files) },
-        None => Block::Text(vec![Line::toned(&label(bytes, files), Tone::Dim)]),
+    let silent = |mount: Option<&Mount>| {
+        let place = mount.map(|m| world.short(&m.place)).filter(|p| *p != name).map(|p| format!(", which is on {p},")).unwrap_or_default();
+        let why = match mount {
+            Some(m) if m.far() => ". It is on another computer, which may be off or out of reach",
+            Some(m) if m.slow() => ". It may be on another computer, or the program behind it hangs",
+            _ => ". The disk may be asleep, very busy or broken",
+        };
+        format!("{name}{place} doesn’t answer{why}")
     };
-    let at = out.block(progress(0, 0));
-    let mut told = Instant::now();
-    let room = folders::room_quietly(folder, &mut |bytes, files| {
+    let busy = "too many folders are looked through at the same time. Wait for one, or stop it";
+    let Some(real) = look.real(folder) else {
+        return if out.stopped() { Ok(()) } else { Err(silent(look.mounts.of(folder))) };
+    };
+    let mount = look.mounts.of(&real);
+    if mount.is_some_and(Mount::far) {
+        out.dim("This folder is on another computer, so it can take a while");
+    }
+    // How much there is altogether is only known when this folder is a file system of its own.
+    let all = look.mounts.at(&real).and_then(|m| m.used(look)).filter(|b| *b > 0);
+    let progress = |bytes: u64, files: u64, quiet: bool| {
+        let label = match files {
+            _ if quiet => format!("Waiting for an answer from {name}"),
+            files => format!("Looking through {name}: {} in {files} files so far", size(bytes)),
+        };
+        match all {
+            Some(all) => Block::Progress { value: (bytes as f32 / all as f32).min(0.99), label },
+            None => Block::Text(vec![Line::toned(&label, Tone::Dim)]),
+        }
+    };
+    let at = out.block(progress(0, 0, false));
+    let (mut told, mut last, mut heard) = (Instant::now(), 0, Instant::now());
+    let mut watch = |pulse: &crate::look::Pulse| {
+        let (bytes, files) = (pulse.bytes.load(Relaxed), pulse.files.load(Relaxed));
+        if files != last {
+            (last, heard) = (files, Instant::now());
+        }
         if told.elapsed() >= PACE {
             told = Instant::now();
-            out.set(at, progress(bytes, files));
+            out.set(at, progress(bytes, files, heard.elapsed() > QUIET));
         }
-        !out.stopped()
-    });
-    let room = room.map_err(|why| format!("this folder can’t be read: {why}"))?;
-    if !room.whole {
-        out.set(at, Block::Text(vec![Line::toned(&format!("Stopped after {} files", room.files), Tone::Dim)]));
-        return Ok(());
-    }
+    };
+    let (mounted, top) = (look.mounts.below(&real), real.clone());
+    let room = match look.watched(&real, &mut watch, move |pulse| folders::room(&top, &mounted, pulse)) {
+        Ok(Ok(room)) => room,
+        Ok(Err(e)) => {
+            return Err(match e.kind() {
+                ErrorKind::NotFound => "there is no such folder".into(),
+                ErrorKind::NotADirectory => "this isn’t a folder".into(),
+                ErrorKind::PermissionDenied => "you may not look into this folder".into(),
+                _ => format!("this folder can’t be read: {e}"),
+            });
+        }
+        Err(No::Stopped) => {
+            out.set(at, Block::Text(vec![Line::toned(&format!("Stopped after {last} files"), Tone::Dim)]));
+            return Ok(());
+        }
+        Err(No::Silent) => return Err(silent(mount)),
+        Err(No::Busy) => return Err(busy.into()),
+    };
     let files = count(room.files as usize, "file", "files");
     out.set(at, Block::Text(vec![Line::plain(&format!("{name} takes {} with {files}", size(room.bytes)))]));
-    let all = largest(mounts, folder, &room);
-    let (shown, rest) = all.split_at(all.len().min(MOST));
-    if !shown.is_empty() {
-        out.block(Block::List(shown.iter().map(|b| b.item(world)).collect()));
+    let (all, small) = largest(look, folder, &real, &room);
+    if !all.is_empty() {
+        out.block(Block::List(all.iter().map(|b| b.item(world)).collect()));
     }
-    let notes = notes(&room, rest);
+    let notes = notes(&room, small);
     if !notes.is_empty() {
         out.dim(&notes.join("\n"));
     }
@@ -112,37 +156,48 @@ struct Below {
     apart: bool,
 }
 
-fn largest(mounts: &[Mount], folder: &Path, room: &Room) -> Vec<Below> {
-    let real = folder.canonicalize().unwrap_or_else(|_| folder.into());
+/// Those for the list, and how many smaller ones there are with how much in them.
+fn largest(look: &Look, folder: &Path, real: &Path, room: &Room) -> (Vec<Below>, (usize, u64)) {
     let counted = room.folders.iter().filter(|f| f.1 > 0);
     let counted = counted.map(|(path, bytes)| Below { path: folder.join(path), bytes: Some(*bytes), apart: false });
     // Nobody looks into these, but a whole file system knows itself how full it is.
-    let apart = room.apart.iter().map(|path| {
-        let bytes = mounts.iter().find(|m| m.place == real.join(path)).and_then(Mount::used);
-        Below { path: folder.join(path), bytes, apart: true }
+    let apart = room.apart.iter().enumerate().map(|(n, path)| {
+        let mount = look.mounts.at(&real.join(path)).filter(|_| n < APART);
+        Below { path: folder.join(path), bytes: mount.and_then(|m| m.used(look)), apart: true }
     });
     let mut all: Vec<Below> = counted.chain(apart).collect();
     all.sort_by_key(|b| std::cmp::Reverse(b.bytes.unwrap_or_default()));
-    all
+    let (mut n, mut bytes) = room.small;
+    for rest in all.drain(MOST.min(all.len())..) {
+        (n, bytes) = (n + 1, bytes.saturating_add(rest.bytes.unwrap_or_default()));
+    }
+    (all, (n, bytes))
 }
 
 impl Below {
     /// Enter looks into it.
     fn item(&self, world: &World) -> Item {
         let title = world.short(&self.path);
-        let about = self.bytes.map_or("size not known".into(), size);
+        let mut about = self.bytes.map_or("size not known".into(), size);
+        if self.apart {
+            about += ", a file system of its own and not counted above";
+        }
+        // What is shown must be the whole name. If signs in it can't be shown, it may look like another folder, so it can't be typed either.
+        let action = match self.path.to_str().filter(|p| clean(p) == **p) {
+            Some(_) => Action::Run(format!("storage {}", quoted(&title))),
+            None => {
+                about += ". Its name has signs that can’t be shown. Enter copies it for a terminal";
+                Action::Copy(escaped(&self.path))
+            }
+        };
         Item {
-            id: format!("folder:{title}"),
-            subtitle: if self.apart { format!("{about}, a file system of its own and not counted above") } else { about },
+            id: format!("folder:{}", escaped(&self.path)),
+            subtitle: about,
             icon: Icon::Builtin("file".into()),
             kind: Kind::Command,
             matched: vec![],
             score: 0,
-            // One with odd signs in its name can't be typed.
-            action: match self.path.to_str().filter(|p| launcher_core::entry::clean(p) == **p) {
-                Some(_) => Action::Run(format!("storage {}", quoted(&title))),
-                None => Action::Copy(title.clone()),
-            },
+            action,
             more: vec![],
             choice: Choice::Free,
             provider: String::new(),
@@ -151,11 +206,10 @@ impl Below {
     }
 }
 
-fn notes(room: &Room, rest: &[Below]) -> Vec<String> {
+fn notes(room: &Room, small: (usize, u64)) -> Vec<String> {
     let mut notes = vec![];
-    if !rest.is_empty() {
-        let bytes = rest.iter().filter_map(|b| b.bytes).sum();
-        notes.push(format!("{} with {} together", count(rest.len(), "smaller folder", "smaller folders"), size(bytes)));
+    if small.0 > 0 {
+        notes.push(format!("{} with {} together", count(small.0, "smaller folder", "smaller folders"), size(small.1)));
     }
     if room.direct >= 1_000_000 {
         notes.push(format!("{} in files that are in no folder there", size(room.direct)));

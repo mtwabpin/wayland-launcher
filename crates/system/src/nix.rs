@@ -1,15 +1,18 @@
 //! What the Nix store knows: from which package a file is, and how much room it takes. Only asks, see `ask.rs`.
+use crate::ask::{Question, paths};
+use crate::look::Look;
+use crate::words::cut;
 use crate::world::World;
-use launcher_core::Output;
-use launcher_core::entry::clean;
-use serde_json::Value;
+use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// For the whole system it takes about two seconds.
-const PATIENCE: Duration = Duration::from_secs(20);
+/// For one package it takes a moment, and for the whole system about two seconds, or more on a busy computer.
+pub const PATIENCE: Duration = Duration::from_secs(5);
+pub const LONG: Duration = Duration::from_secs(20);
+/// A large system has about 10 MB in it.
+const LIST: usize = 32 << 20;
 /// Everything that is installed, as one package. A file right in there belongs to no app.
 const COLLECTIONS: [&str; 5] = ["system-path", "user-environment", "home-manager-path", "home-manager-files", "etc"];
 /// What a package can be divided into. Part of its name, but not of its version.
@@ -23,16 +26,15 @@ pub struct Package {
     pub version: Option<String>,
 }
 
-/// The package that a file is from, wherever links lead.
-pub fn package(world: &World, file: &Path) -> Option<Package> {
-    let real = file.canonicalize().ok()?;
+/// The package that a file is from. `real` is where all links to it lead.
+pub fn package(world: &World, real: &Path) -> Option<Package> {
     let folder = real.strip_prefix(world.store()).ok()?.iter().next()?.to_str()?;
     let whole = folder.split_once('-')?.1;
     if COLLECTIONS.contains(&whole) {
         return None;
     }
     let (name, version) = split(whole);
-    Some(Package { folder: folder.into(), name: clean(name), version: version.map(clean) })
+    Some(Package { folder: folder.into(), name: cut(name, 100), version: version.map(|v| cut(v, 100)) })
 }
 
 /// By the rule of Nix: the version begins behind the first dash that no letter follows.
@@ -48,30 +50,40 @@ fn split(whole: &str) -> (&str, Option<&str>) {
 #[derive(Default)]
 pub struct Packages(HashMap<String, (u64, Vec<String>)>);
 
+/// What Nix says about one. Older versions have the path in here, newer ones in front of it.
+#[derive(Deserialize)]
+struct About {
+    #[serde(rename = "narSize")]
+    size: u64,
+    references: Vec<String>,
+    #[serde(default)]
+    path: String,
+}
+
 impl Packages {
     /// These and everything they need. The command only looks things up in the database of Nix, without the network.
-    pub fn ask(world: &World, of: &[PathBuf], out: &Output) -> Option<Packages> {
+    pub fn ask(look: &Look, of: &[PathBuf], patience: Duration) -> Option<Packages> {
         if of.is_empty() {
             return None;
         }
         // The first is for new versions, which want to be told, and the second for old ones, which don't know that word.
         [&["--json-format", "1"][..], &[]].iter().find_map(|format| {
             let before = ["--offline", "--extra-experimental-features", "nix-command", "path-info", "--recursive", "--json"];
-            let args: Vec<&OsStr> = before.iter().chain(*format).map(OsStr::new).chain(of.iter().map(|p| p.as_os_str())).collect();
-            Packages::read(&world.ask.ask("nix", &args, PATIENCE, out)?)
+            let mut question = Question::new("nix", &[&before, *format].concat(), patience, LIST);
+            question.args.extend(paths(of.iter().map(PathBuf::as_path)));
+            Packages::read(&look.ask(question)?)
         })
     }
 
     fn read(text: &str) -> Option<Packages> {
         let folder = |path: &str| path.rsplit('/').next().unwrap_or_default().to_string();
-        let one = |path: &str, about: &Value| {
-            let needs = about["references"].as_array()?.iter().filter_map(|r| r.as_str().map(folder)).collect();
-            Some((folder(path), (about["narSize"].as_u64()?, needs)))
-        };
-        let all: HashMap<_, _> = match serde_json::from_str(text).ok()? {
-            Value::Object(all) => all.iter().filter_map(|(path, about)| one(path, about)).collect(),
-            Value::Array(all) => all.iter().filter_map(|about| one(about["path"].as_str()?, about)).collect(),
-            _ => return None,
+        let one = |path: &str, about: &About| (folder(path), (about.size, about.references.iter().map(|r| folder(r)).collect()));
+        let all: HashMap<_, _> = if text.trim_start().starts_with('[') {
+            serde_json::from_str::<Vec<About>>(text).ok()?.iter().map(|about| one(&about.path, about)).collect()
+        } else {
+            // Null is for one that isn't there.
+            let all: HashMap<String, Option<About>> = serde_json::from_str(text).ok()?;
+            all.iter().filter_map(|(path, about)| Some(one(path, about.as_ref()?))).collect()
         };
         (!all.is_empty()).then_some(Packages(all))
     }
@@ -107,10 +119,11 @@ impl Packages {
 }
 
 /// Where the installed packages hang: the system, and what the user has installed.
-pub fn roots(world: &World) -> Vec<PathBuf> {
+pub fn roots(look: &Look) -> Vec<PathBuf> {
+    let world = look.world;
     let own = [world.state.join("nix/profile"), world.home.join(".nix-profile")];
     let all = [world.at("run/current-system"), world.at("nix/var/nix/profiles/default")].into_iter().chain(own);
-    let mut out: Vec<PathBuf> = all.filter_map(|link| link.canonicalize().ok()).filter(|p| p.starts_with(world.store())).collect();
+    let mut out: Vec<PathBuf> = all.filter_map(|link| look.real(&link)).filter(|p| p.starts_with(world.store())).collect();
     out.sort();
     out.dedup();
     out
@@ -143,7 +156,7 @@ mod tests {
         t.file("nix/store/bbb-system-path/bin/own", "");
         t.link("nix/store/aaa-app-1.2-bin/bin/app", "nix/store/bbb-system-path/bin/app");
         t.link("nix/store/bbb-system-path", "run/current-system");
-        let of = |file: &str| package(&world, &t.path(file));
+        let of = |file: &str| package(&world, &t.path(file).canonicalize().unwrap_or_default());
         assert_eq!(
             of("run/current-system/bin/app"),
             Some(Package { folder: "aaa-app-1.2-bin".into(), name: "app".into(), version: Some("1.2".into()) })
@@ -179,12 +192,13 @@ mod tests {
         let t = Folder::new("asked");
         let asked = t.path("asked");
         t.script("bin/nix", &format!("echo \"$@\" >> '{}'\ncase \"$*\" in *--json-format*) exit 1;; esac\necho '{ALL}'", asked.display()));
-        let world = t.world();
-        let all = Packages::ask(&world, &["/nix/store/a-app".into()], &output()).unwrap();
+        let (world, out) = (std::sync::Arc::new(t.world()), output());
+        let look = Look::new(&world, &out);
+        let all = Packages::ask(&look, &["/nix/store/a-app".into()], LONG).unwrap();
         assert_eq!(all.with_needs("p-part"), Some(10110));
         let start = "--offline --extra-experimental-features nix-command path-info --recursive --json";
         let want = format!("{start} --json-format 1 /nix/store/a-app\n{start} /nix/store/a-app\n");
         assert_eq!(std::fs::read_to_string(asked).unwrap(), want);
-        assert!(Packages::ask(&world, &[], &output()).is_none());
+        assert!(Packages::ask(&look, &[], LONG).is_none());
     }
 }
