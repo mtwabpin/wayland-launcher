@@ -350,6 +350,7 @@ impl State {
             }
             if self.asked.is_some_and(|a| a.elapsed() > if self.patience == PATIENCE { LIMIT } else { LIMIT_FIRST }) {
                 launcher_core::complain("the window hangs, so the program ends to give the keyboard back");
+                crate::folded::mark();
                 crate::leave(1);
             }
             if self.asked.is_none() && self.shown.is_some_and(|at| at <= Instant::now()) {

@@ -5,7 +5,7 @@
 # of what is typed earlier only the first letters may be missing, which the program below then has.
 # GAPS="0 10 20 40": only counts, in ROUNDS rounds for each number, how often a letter so many milliseconds after a real launcher key (Super+D)
 # goes to the program below. That is the time the compositor needs to start the command.
-# ONLY=replaced, held, texts, unseen, between, presses or cells: just this part.
+# ONLY=replaced, held, texts, unseen, between, presses, cells or folded: just this part.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
@@ -81,7 +81,7 @@ inside() {
   texts
   unseen
   between
-  presses; cells
+  presses; cells; folded
 
   if ! made_for_tests hang; then
     echo "  skipped  a launcher that hangs: only a development build can be told to"
@@ -118,6 +118,7 @@ held() {
   say "also when it was hidden at once" until_yes 17 ended $pid
   "$bin/launcher-ui" --seconds 60 --hang 3 2>/dev/null & pid=$!; sleep 6; "$bin/launcher" quit 2>/dev/null || true
   say "quit ends one that hangs" until_yes 12 ended $pid
+  rm -f "$XDG_STATE_HOME/launcher/unanswered" # The parts after this one want a start as always, see `folded`.
 }
 # Hidden and shown again when the first window is just about to take the keyboard over. It is out of date then, and must not let go of the keyboard for
 # the next one, which isn't there yet. Each window waits at that point here, so that this happens every time, and the keys are typed all through it.
@@ -373,6 +374,98 @@ presses() {
 click() { wlrctl pointer move -9999 -9999; wlrctl pointer move $(($1 * 4 / 5)) $(($2 * 4 / 5)); wlrctl pointer click left; } # a pixel of a screenshot
 # Does it know this option? A package doesn't, nor does a version from before the option. It ends at once then, the next command starts one without it,
 # and everything would seem to work.
+# After a window that hung, the next starts show the prompt and one line, and nothing that comes back by itself: whatever made it hang could do that again.
+# In a home of its own. What is on the screen is compared as a picture, below the prompt, where the caret doesn't blink.
+folded() (
+  made_for_tests hang || { echo "  skipped  starts after a window that hung: only a development build can be told to hang"; return 0; }
+  export XDG_STATE_HOME=$out/net/state XDG_DATA_HOME=$out/net/data XDG_CONFIG_HOME=$out/net/config XDG_CACHE_HOME=$out/net/cache XDG_DATA_DIRS=$out/net/none
+  local mark=$XDG_STATE_HOME/launcher/unanswered plugin=$XDG_DATA_HOME/launcher/plugins/again shots=$out/net pid=0 n what
+  mkdir -p "$plugin" "$XDG_DATA_HOME/applications" "$XDG_DATA_DIRS"
+  begin() { "$bin/launcher-ui" --seconds 60 --show "$@" 2>> "$out/net/said" & pid=$!; until_yes 10 there launcher || true; sleep 1.5; }
+  quits() { "$bin/launcher" quit; until_yes 10 ended $pid || true; }
+  enter() { wtype -- "$1"; sleep 0.4; wtype -k Return; sleep "${2:-0.8}"; }
+  below() { grim -t ppm - | magick - -crop 1048x640+436+232 +repage "$shots/$1.ppm"; }
+  alike() { [[ $(magick compare -metric AE "$shots/$1.ppm" "$shots/$2.ppm" null: 2>&1) =~ ^0( |$) ]]; }
+  stored() { cat "$XDG_STATE_HOME"/launcher/* 2>/dev/null | grep -qa "$1"; }
+  # Entries on the disk. The typed lines are something else: `clear` leaves them, and says so.
+  entries() { [[ $(python3 -I -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("select count(*) from entry").fetchone()[0])' "$XDG_STATE_HOME/launcher/log.db") == "$1" ]]; }
+  # What comes back at each start, one at a time. Each stands for what a feed, a notification or anything else that strangers write can bring.
+  manifest() { printf 'id = "again"\nname = "Again"\nversion = "1.0.0"\napi = 1\nmain = "main.lua"\nabout = "Made up"\nevents = ["start"]\n[[command]]\nname = "again"\nabout = "Its page"\n' > "$plugin/plugin.toml"; }
+  comes() {
+    local does=
+    case $1 in
+      refused-page) does='page.open { title = "By itself", cards = { { id = "a", text = "From a stranger" } } }';; # No plugin may do that. The log says so.
+      status) does='status("From a stranger", { tone = "warn" })';;
+      entry) does='log("From a stranger")';;
+    esac
+    printf 'on("start", function() %s end)\ncommand("again", function() page.open { title = "Asked for", cards = { { id = "a", text = "An answer" } } } end)\n' \
+      "$does" > "$plugin/main.lua"
+  }
+  manifest; comes nothing
+
+  begin; enter 'plugin allow again'; enter 'clear'; quits
+  say "quit leaves no mark" not test -e "$mark"
+  begin; below usual; kill -9 $pid; until_yes 5 ended $pid || true
+  say "nor does an end by force" not test -e "$mark"
+  begin --hang 3; until_yes 14 ended $pid || true
+  say "a window that hung does" test -e "$mark"
+  begin; below folded; wtype zzzz; sleep 0.8; below typed; quits
+  say "the next start is another one" not alike usual folded
+  say "and nobody has read the line, so the mark stays" test -e "$mark"
+
+  local app=$XDG_DATA_HOME/applications/netprobe.desktop
+  for what in refused-page status entry app log; do
+    comes "$what"
+    case $what in
+      app) printf '[Desktop Entry]\nType=Application\nName=Netprobe\nExec=true\n' > "$app"; rm -f "$mark"; begin; enter 'pin netprobe'; enter clear; quits;;
+      log) rm -f "$mark" "$app"; begin; enter clear; enter '$ echo in-the-log'; quits;;
+    esac
+    rm -f "$mark"; begin; below "usual-$what"; quits
+    touch "$mark"; begin; below "folded-$what"; wtype zzzz; sleep 0.8; below "typed-$what"; wtype -k Escape; quits
+    say "$what: usually it is there" not alike usual "usual-$what"
+    say "$what: and after a window that hung it isn't" alike folded "folded-$what"
+    say "$what: also not while something is typed" alike typed "typed-$what"
+  done
+
+  # Now the log has one entry. Several starts in a row that hang, also one in which the user wanted to see everything.
+  for n in 1 2 3; do
+    begin --hang 4; below "again-$n"; if ((n == 2)); then wtype -k Down; fi; until_yes 14 ended $pid || true
+    say "start $n in a row that hangs: folded" alike folded "again-$n"; say "start $n: the mark stays" test -e "$mark"
+  done
+  begin; below again-4; wtype -k Down; sleep 0.8; below open; kill -9 $pid; until_yes 5 ended $pid || true
+  say "the one after them is folded too" alike folded again-4
+  say "Down shows the log and all else" alike usual-log open
+  say "ended too soon after that, the mark stays" test -e "$mark"
+  begin; wtype -k Down; say "after a few seconds that went well it goes" until_yes 7 not test -e "$mark"; below open-2; quits
+  begin; below usual-again; quits; say "and everything is as before" alike usual-log usual-again
+
+  # What the user asks for is there: a page, what a line shows, and what a private one shows, which reaches no disk.
+  touch "$mark"; comes nothing; begin; enter again 1.2; below asked; wtype -k Escape; sleep 0.4
+  say "a page that was asked for comes" not alike folded asked
+  enter '$ echo kept-word'; below ran; say "so does what a line shows" not alike folded ran
+  enter ' $ echo secret-word'; say "the first is on the disk" until_yes 5 stored kept-word; say "the private one isn't" not stored secret-word
+  say "nobody has asked for the rest" test -e "$mark"
+  enter clear; say "clear empties the log, on the disk too" until_yes 5 entries 0
+  say "and then everything else comes back, and the mark goes" until_yes 7 not test -e "$mark"; quits
+
+  # Another session of the user hangs while this one works, and later that one starts again.
+  comes nothing; begin; touch "$mark"; enter '$ echo other-session'; below other; quits
+  begin; below other-folded; wtype -k Down; say "the mark of another session: folded once, and gone after Down" until_yes 7 not test -e "$mark"; quits
+  say "that start was folded" alike folded other-folded
+
+  # A reminder still rings, as a notification on a bus of our own.
+  if command -v dbus-daemon dbus-monitor > /dev/null; then
+    export DBUS_SESSION_BUS_ADDRESS=unix:path=$out/net/bus
+    dbus-daemon --session --nofork --nopidfile --address="$DBUS_SESSION_BUS_ADDRESS" 2> /dev/null & n=$!; until_yes 5 test -S "$out/net/bus" || true
+    dbus-monitor --session "interface='org.freedesktop.Notifications'" > "$out/net/rang" 2>&1 & what=$!; sleep 0.5
+    # Nobody shows notifications here. That the launcher asks whether somebody does is how a ringing timer is heard.
+    begin; enter 'timer 9s'; quits; touch "$mark"; begin; say "nothing rings yet" not grep -q GetCapabilities "$out/net/rang"
+    say "a timer rings after such a start" until_yes 14 grep -q GetCapabilities "$out/net/rang"
+    sleep 0.5; below rang; say "and its entry waits in the log" alike folded rang
+    quits; kill $what $n
+  else echo "  skipped  a timer that rings: no dbus-daemon here"; fi
+)
+
 made_for_tests() { ("$bin/launcher-ui" "--$1" 2>&1 || true) | grep -q 'needs a value'; }
 ended() { ! kill -0 "$1"; }
 
@@ -401,7 +494,7 @@ echo "\"Mod+D\" = { action = \"spawn $bin/launcher toggle\", repeat = false }" >
 echo "\"Mod+T\" = { action = \"spawn $out/new-text\", repeat = false }" >> "$out/nested.toml"
 printf '#!/bin/sh\nexec "%s" show "$ >>%s/foreign echo foreignT"\n' "$bin/launcher" "$out" > "$out/new-text"; chmod +x "$out/new-text"
 echo "\"Mod+F\" = { action = \"spawn touch $out/taken\", repeat = false }" >> "$out/nested.toml"
-"$root/tools/nested" -t $((700 + rounds * 16)) -o "${OUTPUTS:-1}" -c "$out/nested.toml" -- bash "$self" inside > "$out/said" 2>&1 || true
+"$root/tools/nested" -t $((950 + rounds * 16)) -o "${OUTPUTS:-1}" -c "$out/nested.toml" -- bash "$self" inside > "$out/said" 2>&1 || true
 grep -E '^  (ok|FAIL|round|skipped)' "$out/said" || true
 grep -q '^the end$' "$out/said" || { echo "  FAIL  it stopped before the end: $out/said"; exit 1; }
 ! grep -q FAIL "$out/said"

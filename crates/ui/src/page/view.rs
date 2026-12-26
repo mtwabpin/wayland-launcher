@@ -115,7 +115,7 @@ impl Panel {
 
     /// One line about a page without the keyboard, while the results or the log have the room.
     pub fn page_late(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (open, look) = (self.page.as_ref().filter(|p| p.asleep)?, Look::of(cx));
+        let (open, look) = (self.page.as_ref().filter(|p| p.asleep && !self.page_folded())?, Look::of(cx));
         let line = line(&open.state, "Ctrl+O", "open it", &look).id("late").cursor_pointer().hover(move |l| l.bg(look.hover));
         Some(line.on_click(cx.listener(|this, _, window, cx| this.page_wake(window, cx))).into_any_element())
     }

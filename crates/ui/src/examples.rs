@@ -44,6 +44,9 @@ pub fn key(at: usize, of: usize, key: &str) -> Did {
 
 impl Panel {
     pub fn examples(&self) -> Vec<Example> {
+        if self.folded() {
+            return vec![];
+        }
         examples(&self.log, &self.pins, &self.engine.commands())
     }
 
