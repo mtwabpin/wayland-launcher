@@ -558,7 +558,7 @@ fn a_checklist_in_the_log() {
 #[test]
 fn a_tick_changes_only_the_line_that_was_seen() {
     let l = launcher("notes");
-    let (sentence, yes) = ("This line has changed or is gone, so nothing was ticked", Some(true));
+    let sentence = "This line has changed or is gone, so nothing was ticked";
     let texts = ["- [ ] milk\n- [ ] eggs", "Plain"];
     fill(&l, "notes", "note", 2, |i| json!({ "text": texts[i - 1], "changed": i }));
     let now = || stored(&l, "notes", "note/000000000001")["text"].clone();
@@ -597,9 +597,18 @@ fn a_tick_changes_only_the_line_that_was_seen() {
     set(&long("c"));
     send(&l, &p, check(&row_of_b));
     assert_eq!(now(), json!(long("c")));
+}
 
-    // The list is gone, but not yet for the user: no note, another one, or one without a list.
-    set("- [ ] milk\n- [ ] eggs");
+/// The list is gone, but not yet for the user: no note, another one, or one without a list.
+#[test]
+fn a_press_on_a_list_that_is_gone() {
+    let l = launcher("notes");
+    let sentence = "This line has changed or is gone, so nothing was ticked";
+    let texts = ["- [ ] milk\n- [ ] eggs", "Plain"];
+    fill(&l, "notes", "note", 2, |i| json!({ "text": texts[i - 1], "changed": i }));
+    let now = || stored(&l, "notes", "note/000000000001")["text"].clone();
+    let check = |row: &str| PageEvent::Check { card: "lines".into(), row: row.into(), on: true };
+    let milk = lines(&open(&l, "notes milk"))[0].id.clone();
     for button in ["new", "delete"] {
         let list = open(&l, "notes milk");
         let press = |p: &Page| {
@@ -615,7 +624,7 @@ fn a_tick_changes_only_the_line_that_was_seen() {
             press(&send(&l, &list, row("list", "note/000000000001", Some("delete"))));
             let p = send(&l, &list, PageEvent::Button("undo".into()));
             assert_eq!((now(), p.cards[2].title.as_str()), (json!("- [ ] milk\n- [ ] eggs"), "0 of 2 done"));
-            assert_eq!(lines(&send(&l, &p, check(&lines(&p)[0].id)))[0].check, yes);
+            assert_eq!(lines(&send(&l, &p, check(&lines(&p)[0].id)))[0].check, Some(true));
         } else {
             assert_eq!(now(), json!("- [ ] milk\n- [ ] eggs"));
         }

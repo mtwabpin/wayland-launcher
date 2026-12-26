@@ -366,32 +366,8 @@ mod tests {
 
     #[test]
     fn a_password_in_an_address() {
-        for text in [
-            "https://ada:hunter2@a.example/feed",
-            "HTTPS://ada:hunter2@a.example",
-            "https://:hunter2@a.example",
-            "https://ada%40b.example:h%75nter%3A2@a.example:8443/x?y#z",
-            "postgres://ada:hunter2@localhost,b.example/db",
-            "git+ssh://ada:hunter2@a.example",
-            "smb://ada:it's@a.example",
-            "https://ada:h@unter2@a.example",
-            "https://ada:h:unter2@a.example",
-            "https://ada:пароль@a.example",
-            "https://a.example/ and\nhttps://ada:hunter2@b.example",
-            "https://a.example/?to=ftp://ada:hunter2@b.example",
-            "://://ada:hunter2@a.example",
-            // In another address, and in JSON, also when that is in JSON itself.
-            "https://a.example/?to=https%3A%2F%2Fada%3Ahunter2%40b.example%2Fx",
-            "https%3a%2f%2fada%3ahunter2%40b.example",
-            "https%3A//:hunter2@b.example",
-            r#"{"url":"https:\/\/ada:hunter2@a.example\/x"}"#,
-            r"https:\\/\\/ada:hunter2@a.example",
-            // A token in place of the name.
-            "https://made0up1made2up3made4@a.example/x.git",
-            "https://MADE_up-MADE_up-MADE_up-MADE_1@a.example",
-            "https://made0up1made2up3made4:@a.example",
-            "https%3A%2F%2Fmade0up1made2up3made4%40a.example",
-        ] {
+        let list = |sign| include_str!("../tests/addresses.txt").lines().filter_map(move |l| l.strip_prefix(sign));
+        for text in list("+ ").chain(["https://a.example/ and\nhttps://ada:hunter2@b.example"]) {
             assert!(has_password(text) && holds_key(text) && names_key(text) && line_holds_key(text), "{text}");
             for line in [format!("feeds add {text}"), format!("web \"{text}\""), format!("x={text}&& y"), format!("copy ({text})")] {
                 assert!(names_key(&line) && could_hold_key(&line), "{line}");
@@ -402,40 +378,7 @@ mod tests {
             }
             assert!(names_key(&format!("alias x = $ curl {text}")) && names_key(&format!("echo $HOME {text}")));
         }
-        for text in [
-            "",
-            "://",
-            "://@",
-            "://:@",
-            "mailto:ada@a.example",
-            "mailto:ada:x@a.example",
-            "git@a.example:ada/x.git",
-            "ssh://git@a.example:22/x",
-            "https://ada@a.example",
-            "https://ada:@a.example",
-            "http://localhost:8080/@name",
-            "http://localhost:8080?mail=ada@a.example",
-            "http://localhost:8080#ada@a.example",
-            "http://[::1]:8080/@name",
-            "a://b c:d@e",
-            "a://b:c\nd@e",
-            r#"{"url":"https://a.example:80","mail":"ada@a.example"}"#,
-            "<https://a.example:80>ada@a.example",
-            "12:30 lunch with @ada, see https://a.example",
-            // Names, however long, and an address of mail as a name.
-            "https://ada.lovelace.the.first%40mail.a.example@b.example",
-            "ssh://a-very-long-name-of-a-program@a.example",
-            "https://1234567890123456789012@a.example",
-            "https://made0up1made2up3mad@a.example",
-            "https://made0up1made2up3made4.a.example/@ada",
-            "https://a.example/?to=https%3A%2F%2Fb.example%3A8080%2F%40ada",
-            r#"{"url":"https:\/\/a.example:8080\/@ada"}"#,
-            r"C:\\a:b@c",
-            "100%@",
-            "%",
-            "%3A%2F%2F%40",
-            "https://%zz:@a.example",
-        ] {
+        for text in list("- ").chain(["", "a://b:c\nd@e"]) {
             assert!(!has_password(text) && !holds_key(text) && !names_key(text), "{text}");
         }
         // The rules for the other keys don't change behind a “$”.
