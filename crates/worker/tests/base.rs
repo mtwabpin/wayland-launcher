@@ -296,10 +296,9 @@ fn a_worker_that_lies() {
         // After the plugin's file, and after the command.
         (0..2).for_each(|_| say(wire::DONE, &[&[wire::DONE_OK], b"null"]));
         drop(file);
-        let (cat, says) = (tool("cat"), l.dir.join("says"));
-        std::fs::write(&program, format!("#!/bin/sh\n{cat} {} >&3\nexec {cat} <&3 >/dev/null\n", says.display())).unwrap();
-        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         if what == "a page far away" {
+            let (cat, says) = (common::tool("cat"), l.dir.join("says"));
+            common::script(&program, &format!("#!/bin/sh\n{cat} {} >&3\nexec {cat} <&3 >/dev/null\n", says.display()));
             l.text("plugin allow liar");
         }
         let e = l.run("go");
@@ -311,10 +310,4 @@ fn a_worker_that_lies() {
         let rows: i64 = db.query_row("SELECT (SELECT COUNT(*) FROM page) + (SELECT COUNT(*) FROM base)", [], |r| r.get(0)).unwrap();
         assert_eq!(rows, 0, "{what}");
     }
-}
-
-/// Where a program of the system is.
-fn tool(name: &str) -> String {
-    let path = std::env::var_os("PATH").unwrap();
-    std::env::split_paths(&path).map(|p| p.join(name)).find(|p| p.exists()).unwrap().display().to_string()
 }

@@ -315,6 +315,9 @@ As of 2026-12-26. Nothing here stops daily use.
   knows, the system's rules count.
 - The agenda learns of the todos in a restored backup at their next change, or at 9:00.
 - An alias with a name like `/x` counts more than the search of the log for x.
+- A plugin can't see whether a connection costs by the amount: `metered` in `device.network()` is always empty. Only NetworkManager knows it, over
+  D-Bus, and `crates/system` has no D-Bus. It would need a library, a connection with one time limit around all of it, and a bus for the tests, for
+  three of Kolahal's plugins that ask for the network at all.
 - `find` shows folders with the icon of a file, and a single letter takes 0.15 s with 200,000 names.
 - `storage` counts files that share their data on the disk (reflinks) each in full, and doesn't look into file systems that are mounted below a folder.
 - `installs` knows only the versions of a system or profile that are still there, and neither Flatpak nor other distributions. `data` can't say what one
