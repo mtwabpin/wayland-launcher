@@ -243,6 +243,7 @@ impl State {
         let title = if get(0).is_null() { "nil".into() } else { text(get(0)) };
         let style = |t: String| if markdown { marks::markdown(&t) } else { t };
         let mut e = Entry::new(style(title), style(text(body)));
+        e.even = [Value::from("1"), 1.into(), true.into()].contains(&ctx["mono"]);
         for a in items(&ctx["actions"]).iter().take(3).filter_map(action) {
             e.actions.push(a);
         }

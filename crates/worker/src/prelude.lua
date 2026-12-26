@@ -22,7 +22,7 @@ for _, name in ipairs(names) do
 end
 
 -- A block in the log that can change later: local p = out.progress(0, "Loading") p.set(1, "Done")
-for _, kind in ipairs { "text", "big", "table", "list", "progress" } do
+for _, kind in ipairs { "text", "grid", "big", "table", "list", "progress" } do
   local add = function(...)
     local ok, number = ask("out." .. kind, ...)
     if not ok then error(number, 2) end

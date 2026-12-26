@@ -152,6 +152,10 @@ pub fn block(kind: &str, args: &Args, plugin: &Plugin, private: bool) -> Result<
             let text = args.get(0).ok_or_else(|| wrong("there is no text"))?;
             Block::Text(lines(text, tone(args.get(1))?).map_err(|e| wrong(&e))?)
         }
+        "grid" => {
+            let text = args.get(0).ok_or_else(|| wrong("there is no text"))?;
+            Block::Output(lines(text, tone(args.get(1))?).map_err(|e| wrong(&e))?)
+        }
         "big" => Block::Big(clean(&args.text(0, "text")?)),
         "progress" => {
             let value = args.number(0, "value")? as f32;

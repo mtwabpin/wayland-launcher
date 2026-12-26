@@ -1,5 +1,5 @@
 //! Kolahal's forms: the values that a tap needs before it runs. There it is a sheet from the bottom of the screen, here a page of its own.
-use super::cards::{Action, View, What};
+use super::cards::{Action, View};
 use super::clock;
 use super::marks::plain;
 use super::values::{items, number, some, text};
@@ -110,8 +110,7 @@ impl Form {
                 card["id"] = CARD.into();
             }
         }
-        let back = Action { what: What::Back, label: "Cancel".into(), form: None, danger: false, above: false };
-        view.button(back, "normal");
+        view.back("Cancel");
         view
     }
 
@@ -303,6 +302,7 @@ impl Field {
 
 #[cfg(test)]
 mod tests {
+    use super::super::cards::What;
     use super::*;
 
     fn form(fields: Value) -> Form {

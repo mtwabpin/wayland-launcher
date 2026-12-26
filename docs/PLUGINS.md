@@ -91,7 +91,7 @@ place, and so does `throw "There is no such city"` in JavaScript, where `e.messa
 | Function | |
 |---|---|
 | `log(text, tone)`, `print(...)` | Lines in the log. From a search they go to `plugin log` |
-| `out.text(text, tone)`, `out.big(text)`, `out.progress(0.5, label)`, `out.table(head, rows)`, `out.list(rows)` | A block in the log. Each returns something with `set(...)`, which changes the block later |
+| `out.text(text, tone)`, `out.grid(text, tone)`, `out.big(text)`, `out.progress(0.5, label)`, `out.table(head, rows)`, `out.list(rows)` | A block in the log. In a grid all letters have the same width, for columns made with spaces and boards. Each returns something with `set(...)`, which changes the block later |
 | `store.get(key)`, `store.set(key, value)`, `store.remove(key)`, `store.keys(start)` | Its own data, 5 MB. Values are anything JSON can hold |
 | `store.add(list, value)`, `store.all(list)` | A list in the store. `add` returns the key; `all` returns `{ key, value }` in order |
 | `json.encode(value)`, `json.decode(text)` | In Lua, `null` stands for an empty place in a list |
@@ -173,9 +173,13 @@ command("todo", show)
 ```
 The plugin keeps running while its page is open, so variables stay. `page.open` again replaces the page, `page.card(id, card)` changes one card,
 `page.close()` closes it. A page opens only from a command, a result or another page. It has `title`, `tabs`, `tab`, `columns` (1 or 2), `cards`,
-`buttons = { { id = "add", label = "Add", tone = "accent" } }`, `keys = { { key = "space", label = "Pause" } }` and `every`, the seconds between ticks. New settings
+`buttons = { { id = "add", label = "Add", tone = "accent" } }`, `back`, `keys = { { key = "space", label = "Pause" } }` and `every`, the seconds between ticks. New settings
 reach it when it is opened again. With `screen = true` a page with a `grid` gets every key as `key(name)`: "a", "A", "space", "enter", "up", "ctrl-c".
-A key that is held down comes again and again, but Enter only once, and space too unless `screen = true`. Escape stays with the launcher. A grid of 80 × 25 fits well as the only card, and a click on it is `select(index)`, counted row by row.
+A key that is held down counts once, except arrows and the page keys. With `screen = true` every key but Enter comes again and again. Escape stays
+with the launcher. A grid of 80 × 25 fits well as the only card, and a click on it is `select(index)`, counted row by row.
+
+`back = "cancel"` names the button that leads back to where the user came from. Escape presses it, and a second Escape right after it goes to the
+prompt. Nobody agrees to anything with Escape, so `open`, `copy` and `run` are refused in what this button does.
 
 A page that comes more than a second after Enter, or after the user typed on, is shown without the keyboard until the user takes it. The window
 shows about 1000 lines and 100,000 letters of text, code and grids together, 2000 letters in a line, 300 in a title or cell, and 40,000 values
@@ -191,6 +195,7 @@ in all charts together, and says how much it left out. Values of fields and opti
 | `form = fields` | `submit`, the text of the button, or `false` for none: Enter in a field sends the form all the same. On a switch, choice, slider or date Enter only goes to the button. A field has `id`, `label`, `help`, `warn` and its value: `text = ""` (`hint`, `lines`), `choice = "a"` (`options = { "a", "b" }`), `switch = true`, `date = "2026-12-24"` or `slider = 5` (`min`, `max`, `step`). `file = true` lets the user choose a file: `submit` brings `{ name, text }` (4 MB, only text) or `nil`, and never where it is |
 | `code = ...` | `language` |
 | `grid = ...` | Text in fixed squares, for games and clocks |
+| `buttons = { { id = "undo", label = "Undo" } }` | Buttons for what stands above them, 20 at most. They send `button(id)` like those at the end of the page, so no two of them have the same id |
 | `image = "a.png"` | A file beside the main one, or `https://…` from one of the plugin's hosts: png, jpg, webp or gif, 4 MB at most. The page opens when they are there; one that can't be had leaves a line with the reason |
 | `shader = "a.frag"` | A file beside the main one, in GLSL with `void mainImage(out vec4 color, in vec2 p)`. It takes `params = { rain = 0.5 }`. Only for plugins that come with the launcher; this may change |
 
@@ -204,6 +209,9 @@ Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `r
 ## Limits
 - A run may use 5 seconds of processor time and 64 MB of memory (its whole process 192 MB at most), and take 2 minutes in all; a timer or
   event 1 minute. A search has 150 ms and 1.5 seconds.
+- What the launcher does for a plugin (its answers, cards, database and entries) may take 5 seconds of processor time at once. After that
+  the answers wait a little, so that this stays at 4 % of one processor core for all plugins together. Nothing is lost. A page with
+  30 pictures a second never waits, and neither does a run with a thousand calls.
 - All plugins together: 6 commands and open pages (4 pages at most), 4 timers and events, 4 searches at the same time. One plugin runs one
   timer and one event at a time; the others wait.
 - 50 requests and 20 MB from the web and files, 5 notifications, 3 links and 100 programs in one run. An answer or file has 4 MB at most,

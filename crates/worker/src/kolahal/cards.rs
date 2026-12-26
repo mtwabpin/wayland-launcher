@@ -9,8 +9,11 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Of a page together. More than that is a mistake of the plugin, and the launcher takes no more either.
 const CARDS: usize = 45;
+/// Below one card, or at the end of the page.
 const BUTTONS: usize = 18;
 const ROWS: usize = 500;
+/// Letters of a title together with what stands behind it. More would be cut off, beginning with the end.
+const TITLE: usize = 48;
 const POINTS: usize = 60;
 
 /// What a tap does. On a computer it is Enter on a row, or a button.
@@ -38,7 +41,10 @@ pub enum What {
 pub struct View {
     pub title: String,
     pub cards: Vec<Value>,
+    /// Those of the page itself. The ones of a card are a card of their own below it, see `below`.
     pub buttons: Vec<Value>,
+    /// Which of them leads back to what was there before.
+    pub back: Option<String>,
     pub tabs: Vec<String>,
     pub tab: usize,
     /// By their ids, see `name`.
@@ -112,8 +118,8 @@ pub fn pieces(lines: Vec<Line>) -> Value {
             all.push("\n".into());
         }
         match l {
-            Line::Text(p) => all.extend(p.iter().map(Piece::json)),
-            Line::Row { cells, .. } => {
+            Line::Text(p) | Line::Even(p) => all.extend(p.iter().map(Piece::json)),
+            Line::Row { cells, .. } | Line::Bar(cells) => {
                 for (i, c) in cells.iter().enumerate() {
                     all.extend((i > 0).then(|| "  ".into()));
                     all.extend(c.iter().map(Piece::json));
@@ -140,22 +146,37 @@ fn said(row: &Value) -> String {
     json!([row["title"], row["subtitle"], row["note"]]).to_string()
 }
 /// What a card is for the window.
-const KINDS: &[&str] = &["list", "form", "table", "stat", "chart", "progress", "grid", "image", "text"];
+const KINDS: &[&str] = &["list", "form", "table", "stat", "chart", "progress", "grid", "image", "text", "buttons"];
+
+/// The name of a button that keeps it when its values change: its label.
+fn by_label(a: &Action) -> String {
+    name(&["button", &a.label, asks(a)])
+}
+/// The name of a button that is another one as soon as it does something else.
+fn by_what(a: &Action) -> String {
+    name(&["does", &a.label, &format!("{:?}", a.what), asks(a)])
+}
+fn asks(a: &Action) -> &'static str {
+    if a.form.is_some() { "asks" } else { "" }
+}
 
 impl View {
     /// One in a row that says this. A number is only for rows that are the same in everything: then it doesn't matter which one it is.
     fn act(&mut self, row: &str, a: Action) -> String {
-        let id = name(&["row", row, &format!("{a:?}")]);
-        let n = self.same.entry(id.clone()).or_default();
-        *n += 1;
-        let id = if *n == 1 { id } else { format!("{id}-{n}") };
+        let id = self.free(name(&["row", row, &format!("{a:?}")]));
         self.actions.push((id.clone(), a));
         id
+    }
+    /// The same name again gets a number.
+    fn free(&mut self, id: String) -> String {
+        let n = self.same.entry(id.clone()).or_default();
+        *n += 1;
+        if *n == 1 { id } else { format!("{id}-{n}") }
     }
     pub fn action(&self, id: &str) -> Option<&Action> {
         self.actions.iter().find(|(name, _)| name == id).map(|(_, a)| a)
     }
-    /// One at the bottom of the page. The same one from a second card isn't there twice.
+    /// One more below the card at hand, or at the end of the page. The same one isn't there twice.
     ///
     /// Its label is its name, so that it keeps the focus when its values change, such as “+ 1” or “I knew it”. So a click that comes late, or the second one of
     /// a double click, does what the button does by then. That isn't good enough for one that deletes (`danger`) or opens something, and for two with the
@@ -175,31 +196,44 @@ impl View {
         if self.buttons.len() >= BUTTONS || self.buttons.iter().any(there) {
             return;
         }
-        let (label, tone) = (a.label.clone(), if a.danger { "error" } else { tone });
-        let asks = |a: &Action| if a.form.is_some() { "asks" } else { "" };
-        let does = |a: &Action| name(&["does", &a.label, &format!("{:?}", a.what), asks(a)]);
-        let mut twin = false;
-        for b in self.buttons.iter_mut().filter(|b| b["label"] == label.as_str()) {
-            twin = true;
-            if let Some((id, other)) = self.actions.iter_mut().find(|(id, _)| b["id"] == id.as_str()) {
-                *id = does(other);
-                b["id"] = id.clone().into();
-            }
-        }
         let id = match role {
             Some(role) => name(&["role", role, asks(&a)]),
-            None if twin || a.danger || matches!(a.what, What::Link(_)) => does(&a),
-            None => name(&["button", &label, asks(&a), if a.what == What::Back { "back" } else { "" }]),
+            None if self.twin(&a.label) || a.danger || matches!(a.what, What::Link(_)) => by_what(&a),
+            None => by_label(&a),
         };
+        let (id, label, tone) = (self.free(id), a.label.clone(), if a.danger { "error" } else { tone });
         self.actions.push((id.clone(), a));
         self.buttons.push(json!({ "id": id, "label": label, "tone": tone }));
     }
-    /// Take all buttons away again.
-    fn without_buttons(&mut self) -> Vec<Action> {
-        let ids: Vec<String> = std::mem::take(&mut self.buttons).iter().filter_map(|b| b["id"].as_str().map(String::from)).collect();
-        let (gone, left) = std::mem::take(&mut self.actions).into_iter().partition(|(id, _)| ids.contains(id));
-        self.actions = left;
-        gone.into_iter().map(|(_, a)| a).collect()
+    /// Is there a button with this label already? Then its label is no longer enough as its name either.
+    fn twin(&mut self, label: &str) -> bool {
+        let of_cards = self.cards.iter().filter_map(|c| c["buttons"].as_array()).flatten();
+        let there: Vec<String> =
+            of_cards.chain(&self.buttons).filter(|b| b["label"] == label).filter_map(|b| b["id"].as_str().map(String::from)).collect();
+        for old in &there {
+            let Some(at) = self.actions.iter().position(|(id, a)| id == old && *id == by_label(a)) else { continue };
+            let new = self.free(by_what(&self.actions[at].1));
+            self.actions[at].0 = new.clone();
+            let of_cards = self.cards.iter_mut().filter_map(|c| c.get_mut("buttons")?.as_array_mut()).flatten();
+            for b in of_cards.chain(&mut self.buttons).filter(|b| b["id"] == old.as_str()) {
+                b["id"] = new.clone().into();
+            }
+        }
+        !there.is_empty()
+    }
+    /// The way back to what was there before. Escape goes there too.
+    pub fn back(&mut self, label: &str) {
+        let id = name(&["back", label]);
+        self.actions.push((id.clone(), Action { what: What::Back, label: label.into(), form: None, danger: false, above: false }));
+        self.buttons.push(json!({ "id": id, "label": label }));
+        self.back = Some(id);
+    }
+    /// What there is to press for a card stands directly below it.
+    fn below(&mut self) {
+        let buttons = std::mem::take(&mut self.buttons);
+        if !buttons.is_empty() {
+            self.put("", json!({ "buttons": buttons }));
+        }
     }
     /// The window keeps the place, the search and what was typed for a card with the same id. So it is what kind of card it is, and the how manieth of them.
     pub fn put(&mut self, title: &str, mut body: Value) {
@@ -211,6 +245,33 @@ impl View {
             self.cards.push(body);
         }
     }
+    /// Text, with a card of its own for each table and all that must have columns in it.
+    pub fn text(&mut self, title: &str, lines: Vec<Line>) {
+        let mut title = title;
+        for (kind, mut args) in super::log::parts(lines) {
+            let first = args.first_mut().map(Value::take).unwrap_or_default();
+            match kind {
+                "table" => self.put(title, json!({ "head": first, "table": args.get(1) })),
+                "grid" => self.even(title, first),
+                kind => self.put(title, json!({ kind: first })),
+            }
+            title = "";
+        }
+    }
+    /// Pieces with letters of the same width. The window makes these as large as there is room for: as a terminal, they are no larger than other text.
+    fn even(&mut self, title: &str, pieces: Value) {
+        const COLUMNS: usize = 80;
+        let mut all = items(&pieces).to_vec();
+        let long = |line: &[Value]| line.iter().map(|p| text(some(&p["text"]).unwrap_or(p)).chars().count()).sum::<usize>();
+        let lines: Vec<usize> = all.split(|p| p == "\n").map(long).collect();
+        // The launcher takes no larger ones.
+        if lines.len() > 100 || lines.iter().any(|n| *n > 300) {
+            return self.put(title, json!({ "text": pieces }));
+        }
+        let end = all.iter().position(|p| p == "\n").unwrap_or(all.len());
+        all.insert(end, " ".repeat(COLUMNS.saturating_sub(lines[0])).into());
+        self.put(title, json!({ "grid": all }));
+    }
     fn moves(&mut self, seconds: f64) {
         self.every = Some(self.every.map_or(seconds, |e| e.min(seconds)));
     }
@@ -221,7 +282,16 @@ impl View {
         if cards.is_empty() {
             return Err("page: cards is needed: a list of 1 to 8 cards".into());
         }
-        self.title = joined([line(&p["title"]), line(&p["subtitle"])], " · ");
+        let (title, under) = (line(&p["title"]), line(&p["subtitle"]));
+        // The window has one line for both, and the tabs. What doesn't fit there is read before the first card.
+        if title.chars().count() + under.chars().count() <= TITLE && items(&p["views"]).is_empty() {
+            self.title = joined([title, under], " · ");
+        } else {
+            self.title = title;
+            if !under.is_empty() {
+                self.put("", json!({ "text": [dim(under)] }));
+            }
+        }
         for (i, c) in cards.iter().enumerate() {
             let kind = c["kind"].as_str().ok_or_else(|| format!("page: card {}: kind is needed: stat, text, list …", i + 1))?;
             self.card(kind, c, "", around).map_err(|e| format!("page: card {}: {e}", i + 1))?;
@@ -234,8 +304,6 @@ impl View {
             self.tabs.push(a.label.clone());
             self.views.push(a);
         }
-        // Those of the page go first, and those of its cards are there already.
-        let of_cards = self.without_buttons();
         for (name, before, after) in [("previous", "‹ ", ""), ("next", "", " ›")] {
             if let Some(mut a) = action(&p[name]) {
                 a.label = format!("{before}{}{after}", a.label);
@@ -245,9 +313,6 @@ impl View {
         items(&p["buttons"]).iter().enumerate().filter_map(|(i, b)| Some((i, action(b)?))).for_each(|(i, a)| {
             self.button(a, if i == 0 { "accent" } else { "normal" });
         });
-        for a in of_cards {
-            self.button(a, "normal");
-        }
         if let Some(a) = action(&p["refresh"]) {
             self.button(Action { label: "Refresh".into(), ..a }, "normal");
         }
@@ -284,7 +349,7 @@ impl View {
                 if !caption.is_empty() {
                     all.push(Line::Text(vec![Piece::new(caption, "dim", false)]));
                 }
-                self.put(&title, json!({ "text": pieces(all) }));
+                self.text(&title, all);
             }
             "list" => self.list(&title, c),
             "progress" => self.progress(&title, c),
@@ -360,8 +425,10 @@ impl View {
                 let cut = |l: Line| {
                     Line::Text(vec![Piece::new(
                         match l {
-                            Line::Text(p) => p.iter().map(|p| p.text.as_str()).collect::<String>().chars().take(200).collect::<String>(),
-                            Line::Row { .. } => String::new(),
+                            Line::Text(p) | Line::Even(p) => {
+                                p.iter().map(|p| p.text.as_str()).collect::<String>().chars().take(200).collect::<String>()
+                            }
+                            Line::Row { .. } | Line::Bar(_) => String::new(),
                         },
                         "",
                         false,
@@ -423,6 +490,7 @@ impl View {
                 self.button(a, "normal");
             }
         }
+        self.below();
     }
 
     /// The id of a row that says this. Without anything to do its place is enough.
@@ -842,19 +910,15 @@ impl View {
             None => self.put(title, json!({ "stat": clock::clock(at), "label": next_one.clone() })),
         }
         self.moves(60.0);
-        let mut lines = vec![Line::Text(vec![Piece::new(
-            format!("{} {}  {} {}", name.0, clock::clock(rises), name.1, clock::clock(sets)),
-            "dim",
-            false,
-        )])];
-        for p in items(&c["phases"]).iter().filter(|p| when(&p["at"]) > now) {
+        self.put("", json!({ "text": [dim(format!("{} {}  {} {}", name.0, clock::clock(rises), name.1, clock::clock(sets)))] }));
+        let row = |p: &Value| {
             let said = phase(number(&p["phase"]).unwrap_or(0.0), p["waxing"] == true);
-            lines.push(Line::Text(vec![
-                Piece::new(format!("{said}  "), "", false),
-                Piece::new(clock::day_name(when(&p["at"]), now), "dim", false),
-            ]));
+            vec![said.into(), clock::day_name(when(&p["at"]), now)]
+        };
+        let phases: Vec<Vec<String>> = items(&c["phases"]).iter().filter(|p| when(&p["at"]) > now).map(row).collect();
+        if !phases.is_empty() {
+            self.table_of("", vec![], phases);
         }
-        self.put("", json!({ "text": pieces(lines) }));
     }
 
     fn share(&mut self, title: &str, c: &Value) {
@@ -876,7 +940,7 @@ impl View {
                 &joined([line(&p["text"]), percent(share)], "  "),
             )
         };
-        self.put(title, json!({ "text": pieces(marks::lines(&parts.iter().map(bar).collect::<Vec<_>>().join("\n"))) }));
+        self.text(title, marks::lines(&parts.iter().map(bar).collect::<Vec<_>>().join("\n")));
     }
 
     fn trip(&mut self, title: &str, c: &Value, now: i64) {
@@ -908,6 +972,16 @@ impl View {
         }
     }
 
+    /// Buttons as rows of the log, which has none. A link is no use there without the page around it.
+    pub fn presses(&self, buttons: &[Value]) -> Vec<Value> {
+        let one = |b: &Value| {
+            let id = b["id"].as_str()?;
+            let a = self.action(id).filter(|a| matches!(a.what, What::Run(_)) && a.label != "Refresh")?;
+            Some(super::log::act(a, json!({ "id": id, "title": a.label })))
+        };
+        buttons.iter().filter_map(one).collect()
+    }
+
     /// The same as blocks for the log: `page.log`. Each is the name of an `out` function and its arguments.
     pub fn blocks(&self) -> Vec<(&'static str, Vec<Value>)> {
         let mut all = vec![("text", vec![json!([{ "text": self.title, "bold": true }])])];
@@ -929,6 +1003,9 @@ impl View {
                 let none = rows.iter().all(|r| r[0].is_empty());
                 rows.iter_mut().filter(|_| none).for_each(|r| drop(r.remove(0)));
                 all.push(("table", vec![json!([]), json!(rows)]));
+            } else if c["buttons"].is_array() {
+                let rows = self.presses(items(&c["buttons"]));
+                all.extend((!rows.is_empty()).then(|| ("list", vec![rows.into()])));
             } else if c["table"].is_array() {
                 all.push(("table", vec![c["head"].clone(), c["table"].clone()]));
             } else if !c["progress"].is_null() {
@@ -947,7 +1024,7 @@ impl View {
                         bars.push(marks::meter(0.0, if top > 0.0 { v / top } else { 0.0 }, "accent", &label, &shown(*v)));
                     }
                 }
-                all.push(("text", vec![pieces(marks::lines(&marks::more(bars.clone(), bars.len())))]));
+                all.extend(super::log::parts(marks::lines(&marks::more(bars.clone(), bars.len()))));
             } else {
                 let body = [&c["text"], &c["grid"], &c["code"]].into_iter().find(|v| !v.is_null()).cloned();
                 all.extend(body.map(|b| ("text", vec![b])));
@@ -1039,13 +1116,27 @@ mod tests {
             "previous": { "label": "May", "args": "may" }, "refresh": { "args": "" },
             "views": [{ "label": "Day", "args": "day" }, { "label": "Week", "args": "week", "on": true }],
         }));
-        assert_eq!((v.title.as_str(), &v.tabs[..], v.tab), ("Tides · Den Helder", &["Day".to_string(), "Week".into()][..], 1));
-        assert_eq!((&v.cards[0]["stat"], &v.cards[0]["label"]), (&json!("3 m"), &json!("now")));
+        assert_eq!((v.title.as_str(), &v.tabs[..], v.tab), ("Tides", &["Day".to_string(), "Week".into()][..], 1));
+        assert_eq!(v.cards[0]["text"][0]["text"], "Den Helder", "the tabs need the room behind the title");
+        assert_eq!((&v.cards[1]["stat"], &v.cards[1]["label"]), (&json!("3 m"), &json!("now")));
         let does = |b: &Value| (v.action(b["id"].as_str().unwrap()).unwrap().clone(), b["label"].clone(), b["tone"].clone());
         let all: Vec<_> = v.buttons.iter().map(does).collect();
         let labels: Vec<_> = all.iter().map(|(_, l, t)| (l.as_str().unwrap(), t.as_str().unwrap())).collect();
-        assert_eq!(labels, [("‹ May", "normal"), ("Add", "accent"), ("Delete", "error"), ("Refresh", "normal")]);
+        assert_eq!(labels, [("‹ May", "normal"), ("Add", "accent"), ("Refresh", "normal")]);
+        let below = &v.cards[2]["buttons"][0];
+        assert_eq!((&below["label"], &below["tone"], does(below).0.what), (&json!("Delete"), &json!("error"), What::Run("rm".into())));
         assert!(all[1].0.what == What::Run("add 5".into()) && all[1].0.above && !all[0].0.above);
+    }
+
+    /// What stands behind a title is never what gets cut off.
+    #[test]
+    fn a_long_title() {
+        let page = |title: &str| view(json!({ "title": title, "subtitle": "24 December 2026", "cards": [{ "kind": "stat", "value": 1 }] }));
+        let v = page("Tides");
+        assert_eq!((v.title.as_str(), v.cards.len()), ("Tides · 24 December 2026", 1));
+        let long = "How the tides of the northern sea were counted";
+        let v = page(long);
+        assert_eq!((v.title.as_str(), &v.cards[0]["text"][0]["text"], v.cards.len()), (long, &json!("24 December 2026"), 2));
     }
 
     #[test]
@@ -1108,7 +1199,8 @@ mod tests {
     #[test]
     fn a_counter() {
         let v = card(json!({ "kind": "counter", "value": 0.2, "step": 0.1, "min": 0.2, "tap": { "args": "set" } }));
-        let one = v.action(v.buttons[0]["id"].as_str().unwrap()).unwrap();
-        assert_eq!((v.buttons.len(), one.label.as_str(), &one.what), (1, "+ 0.1", &What::Run("set 0.3".into())));
+        let buttons = items(&v.cards[1]["buttons"]);
+        let one = v.action(buttons[0]["id"].as_str().unwrap()).unwrap();
+        assert_eq!((buttons.len(), one.label.as_str(), &one.what), (1, "+ 0.1", &What::Run("set 0.3".into())));
     }
 }
