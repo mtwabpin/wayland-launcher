@@ -21,6 +21,15 @@ gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-fas
 # Icons are decoded here, off the window's thread. The same versions as in GPUI, whose features they get.
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 resvg = { version = "=0.49.0", default-features = false }
+# To name the font for each character ourselves: what the text system under GPUI is made of, with the versions and features it has there.
+cosmic-text = "=0.19.0"
+unicode-bidi = { version = "=0.3.18", default-features = false, features = ["hardcoded-data"] }
+unicode-script = "=0.5.9"
+unicode-segmentation = "=1.14.0"
+icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+# Only for the names of two types in what GPUI asks of its platform.
+futures-channel = "=0.3.34"
+smallvec = "=1.16.7"
 # On GPUI's own Wayland connection: activation tokens and the blur region, which GPUI doesn't offer.
 wayland-client = "=0.31.15"
 wayland-protocols = { version = "=0.32.13", features = ["client", "staging", "unstable"] }

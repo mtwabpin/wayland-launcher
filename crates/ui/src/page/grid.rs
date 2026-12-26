@@ -9,15 +9,23 @@ use boxes::Shape;
 use gpui_kit::{prelude::*, *};
 use launcher_core::Line;
 use launcher_core::page::{Body, PageEvent};
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, hash_map::Entry};
+use std::time::{Duration, Instant};
 
 /// The least and the largest size of its letters, on a page among others and on one that is only this grid.
 const SIZES: (f32, f32) = (5., 32.);
 const LARGE: f32 = 120.;
 /// How thick a line made of characters is, as part of the size of the letters.
 const THIN: f32 = 0.07;
-/// So many different characters are remembered. More than any page has that is meant for reading.
+/// With more different characters than this, those that aren't in the last picture any more are forgotten.
 const MOST: usize = 4096;
+/// Finding the glyphs of characters that haven't been there yet may take about this long in one picture, and one part of so many of the time over all. A
+/// Chinese one takes a tenth of a millisecond, one that few fonts have more, and a page may send others all the time. What has to wait comes later.
+const AT_ONCE: Duration = Duration::from_millis(8);
+const PARTS: u32 = 4;
+/// At least so long until the picture with what had to wait.
+const NEXT: Duration = Duration::from_millis(30);
 
 /// What is in the cells.
 struct Cells {
@@ -50,7 +58,25 @@ struct Sign {
 #[derive(Default)]
 struct Glyphs {
     font: SharedString,
-    known: HashMap<(char, bool), Vec<Glyph>>,
+    /// With the number of the last picture that had it.
+    known: HashMap<(char, bool), (u32, Vec<Glyph>)>,
+    picture: u32,
+    /// Another picture is on its way, for characters that weren't in this one.
+    more: bool,
+}
+
+thread_local! {
+    /// When all the time that new characters have taken, in all grids together, has been waited for.
+    static EVEN: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// So long until the next new character may come.
+fn wait(even: Option<Instant>, now: Instant) -> Duration {
+    even.map_or(Duration::ZERO, |even| even.saturating_duration_since(now + AT_ONCE * PARTS))
+}
+
+fn spent(even: Option<Instant>, began: Instant, took: Duration) -> Instant {
+    even.map_or(began, |even| even.max(began)) + took * PARTS
 }
 
 /// Where it lies from the left end of the base line.
@@ -67,25 +93,43 @@ fn letters(bold: bool) -> Font {
 
 impl Glyphs {
     fn begin(&mut self) {
-        if self.font != mono() || self.known.len() > MOST {
+        if self.font != mono() {
             (self.font, self.known) = (mono(), HashMap::new());
         }
+        if self.known.len() > MOST {
+            self.known.retain(|_, (last, _)| *last == self.picture);
+        }
+        self.picture = self.picture.wrapping_add(1);
     }
 
-    fn of(&mut self, c: char, bold: bool, size: Pixels, window: &Window) -> &[Glyph] {
-        self.known.entry((c, bold)).or_insert_with(|| {
-            let run = TextRun {
-                len: c.len_utf8(),
-                font: letters(bold),
-                color: Hsla::default(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let line = window.text_system().layout_line(c.to_string(), size, &[run], None);
-            let glyphs = line.runs.iter().flat_map(|run| run.glyphs.iter().map(|g| (run.font_id, g)));
-            glyphs.map(|(font, g)| Glyph { font, id: g.id, at: g.position, colored: g.is_emoji }).collect()
-        })
+    /// None when there is no time for it now. The first time also when that began, because painting it takes longer then too.
+    fn of(&mut self, c: char, bold: bool, size: Pixels, window: &Window) -> Option<(&[Glyph], Option<Instant>)> {
+        let mut first = None;
+        let known = match self.known.entry((c, bold)) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(new) => {
+                let began = Instant::now();
+                // There are few of these, and they are quick. So a screen of letters is there at once.
+                if !wait(EVEN.get(), began).is_zero() && !c.is_ascii() {
+                    return None;
+                }
+                let run = TextRun {
+                    len: c.len_utf8(),
+                    font: letters(bold),
+                    color: Hsla::default(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window.text_system().layout_line(c.to_string(), size, &[run], None);
+                let glyphs = line.runs.iter().flat_map(|run| run.glyphs.iter().map(|g| (run.font_id, g)));
+                let glyphs = glyphs.map(|(font, g)| Glyph { font, id: g.id, at: g.position, colored: g.is_emoji }).collect();
+                first = Some(began);
+                new.insert((0, glyphs))
+            }
+        };
+        known.0 = self.picture;
+        Some((&known.1, first))
     }
 }
 
@@ -173,21 +217,40 @@ impl Cells {
         let glyphs = window.use_keyed_state(("glyphs", f32::from(fit.font).to_bits()), cx, |_, _| Glyphs::default());
         // One layer: nothing in it lies over anything else, so GPUI doesn't have to find out what does.
         window.paint_layer(Bounds::new(at, all), |window| {
-            glyphs.update(cx, |glyphs, _| {
+            glyphs.update(cx, |glyphs, cx| {
                 glyphs.begin();
+                let mut all = true;
                 for sign in &self.signs {
                     let cell = at + point(fit.cell.width * sign.column as f32, fit.cell.height * sign.row as f32);
                     if boxes::is_box(sign.c) {
                         paint_box(sign, Bounds::new(cell, fit.cell), fit.font, window);
                         continue;
                     }
-                    for g in glyphs.of(sign.c, sign.bold, fit.font, window) {
+                    let Some((known, first)) = glyphs.of(sign.c, sign.bold, fit.font, window) else {
+                        all = false;
+                        continue;
+                    };
+                    for g in known {
                         let at = cell + point(g.at.x, base + g.at.y);
                         let _ = match g.colored {
                             true => window.paint_emoji(at, g.font, g.id, fit.font),
                             false => window.paint_glyph(at, g.font, g.id, fit.font, sign.color),
                         };
                     }
+                    if let Some(began) = first {
+                        EVEN.set(Some(spent(EVEN.get(), began, began.elapsed())));
+                    }
+                }
+                if !all && !std::mem::replace(&mut glyphs.more, true) {
+                    let (view, next) = (window.current_view(), wait(EVEN.get(), Instant::now()).max(NEXT));
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(next).await;
+                        let _ = this.update(cx, |glyphs, cx| {
+                            glyphs.more = false;
+                            App::notify(cx, view);
+                        });
+                    })
+                    .detach();
                 }
             })
         });
@@ -308,9 +371,33 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cells, two};
+    use super::{AT_ONCE, Cells, PARTS, spent, two, wait};
     use crate::look::Look;
     use launcher_core::{Line, Span, Tone};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn new_characters_get_their_part_of_the_time() {
+        let began = Instant::now();
+        // Pictures with 2000 new characters each, for a minute. The clock goes on a little between two of them, also when nothing is done.
+        for one in [Duration::from_micros(100), Duration::from_millis(200)] {
+            let (mut even, mut now, mut taken) = (None, began, Duration::ZERO);
+            while now - began < Duration::from_secs(60) {
+                let picture = now;
+                for _ in 0..2000 {
+                    now += Duration::from_nanos(50);
+                    if wait(even, now).is_zero() {
+                        even = Some(spent(even, now, one));
+                        (now, taken) = (now + one, taken + one);
+                    }
+                }
+                assert!(now - picture <= AT_ONCE * 2 + one, "{:?} in one picture, {one:?} for each", now - picture);
+                now += Duration::from_millis(30);
+            }
+            assert!(taken < (now - began) / PARTS + AT_ONCE * 2 + one, "{taken:?} in a minute, {one:?} for each");
+            assert!(taken > (now - began) / PARTS / 2, "and it gets on: {taken:?}, {one:?} for each");
+        }
+    }
 
     fn span(text: &str, bold: bool) -> Span {
         Span { text: text.into(), tone: Tone::Good, bold }

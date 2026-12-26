@@ -90,9 +90,14 @@ pub struct Had {
 struct Was {
     r: usize,
     id: String,
-    /// The title without its numbers.
-    title: String,
+    /// The title without its numbers, if the plugin has given the row no other name.
+    title: Option<String>,
     ids: Vec<String>,
+}
+
+/// What a row says, without its numbers, if that is all its name.
+fn only_title(row: &ListRow) -> Option<String> {
+    (row.id == row.title).then(|| same::letters(&row.title))
 }
 
 /// What the user pressed on a page that is gone, to give it the focus when that page comes back.
@@ -444,13 +449,15 @@ impl State {
     }
     fn was(&self, c: usize, r: usize) -> Option<Was> {
         let (rows, row) = (self.list_rows(c), self.list_rows(c).get(r)?);
-        Some(Was { r, id: row.id.clone(), title: same::letters(&row.title), ids: rows.iter().map(|r| r.id.clone()).collect() })
+        Some(Was { r, id: row.id.clone(), title: only_title(row), ids: rows.iter().map(|r| r.id.clone()).collect() })
     }
-    /// Is this the same row? By its id, but some plugins make that from what the row says, such as "Tea 5 s". Then all rows are still there, and this one,
-    /// which wasn't there before, says the same but for its numbers.
+    /// Is this the same row? By its id, but without one from the plugin that is what the row says, such as "Tea 5 s". Then all rows are still there, and
+    /// this one, which wasn't there before, says the same but for its numbers. "Order 101" and "Order 102" with ids of their own are two things.
     fn is(&self, c: usize, r: usize, was: &Was) -> bool {
         let rows = self.list_rows(c);
-        let ticked = |row: &ListRow| rows.len() == was.ids.len() && !was.ids.contains(&row.id) && same::letters(&row.title) == was.title;
+        let ticked = |row: &ListRow| {
+            was.title.is_some() && only_title(row) == was.title && rows.len() == was.ids.len() && !was.ids.contains(&row.id)
+        };
         rows.get(r).is_some_and(|row| row.id == was.id || ticked(row))
     }
     fn list_rows(&self, c: usize) -> &[ListRow] {
@@ -1807,6 +1814,23 @@ mod tests {
         }
         s.card(timers(&["Tea 4 s", "Rice 89 s"]), false);
         assert_eq!((s.focus, s.taken.is_some()), (Some(Row(0, 1)), true));
+    }
+
+    #[test]
+    fn rows_with_names_of_their_own_that_differ_only_in_a_number() {
+        let orders = |from: usize, n: usize| {
+            let rows = (from..from + n).map(|i| ListRow { id: format!("o{i}"), title: format!("Order {i}"), ..row("", None) }).collect();
+            card("list", 0, Body::List { rows, search: false, empty: String::new() })
+        };
+        for n in [1, 5] {
+            for stop in [Row(0, 0), RowButton(0, 0, 1)] {
+                let mut s = open(page(vec![orders(101, n)]));
+                s.focus = Some(stop);
+                s.card(orders(101 + n, n), false);
+                assert_eq!((s.focus, s.taken.is_some()), (Some(Row(0, 0)), true), "another order, so Enter waits, and not on its button");
+                assert_eq!(press(&mut s, "enter"), Did::Nothing);
+            }
+        }
     }
 
     /// Without ids of their own they are called what they say.

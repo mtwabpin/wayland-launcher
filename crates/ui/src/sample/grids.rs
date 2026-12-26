@@ -35,6 +35,18 @@ pub fn signs() -> Vec<Line> {
     lines
 }
 
+/// Two thousand Chinese characters, each one only once.
+pub fn different() -> Vec<Line> {
+    let row = |from: u32| (from..from + 50).filter_map(char::from_u32).collect::<String>();
+    (0..40).map(|i| Line::plain(&row(0x4e00 + i * 50))).collect()
+}
+
+/// A line that is read from the right, between two of blocks that show where the grid begins and ends.
+pub fn from_the_right() -> Vec<Line> {
+    let edge = || Line::toned(&"█".repeat(24), Tone::Good);
+    vec![edge(), Line::plain("السلام عليكم ورحمة الله"), edge()]
+}
+
 /// Nothing but full blocks: one even rectangle, if they fill their cells.
 pub fn blocks() -> Vec<Line> {
     vec![Line::toned(&"█".repeat(20), Tone::Good); 10]

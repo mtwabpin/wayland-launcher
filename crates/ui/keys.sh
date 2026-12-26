@@ -243,6 +243,15 @@ cells() {
   read -r -a part <<< "$size"
   say "blocks are one rectangle, 20 by 10 cells: ${part[0]} x ${part[1]} pixels, filled ${part[2]}" \
     test "$((part[0] % 20)) $((part[1] % 10)) ${part[2]} $((part[0] > 200))" = "0 0 1 1"
+  # A line that is read from the right lies between two of blocks. If it hung out at a side, the blocks wouldn't fill the whole width.
+  sample; page 'from the right'; grim -t ppm "$out/right.ppm"; color=$(magick "$out/right.ppm" -format '%[hex:p{960,240}]' info:)
+  read -r -a part <<< "$(magick "$out/right.ppm" -crop 1040x165+440+236 +repage -fill black -opaque "#$color" -fill white +opaque black \
+    -trim +repage -crop '1x3@' +repage -format '%[fx:mean] ' info:)"
+  say "a line read from the right lies inside its grid: ${part[*]}" test "${part[0]} ${part[2]}" = "1 1" -a "${part[1]}" != 0
+  # Many characters that haven't been there yet come with several pictures, also when the page stays as it is. Here are 50 columns and 40 rows of 12 pixels.
+  sample; page different; sleep 2; grim -t ppm "$out/different.ppm"
+  size=$(magick "$out/different.ppm" -crop 600x480+660+245 +repage -colorspace gray -threshold 25% -scale '50x40!' -threshold 0 -format '%[fx:mean*2000]' info:)
+  say "different characters are all there: $size of 2000" test "$size" = 2000
   kill "$pid"; wait "$pid" || true
 }
 # A window with the made-up pages of sample/pages.rs, and one of these. Whoever calls them has `said`, where it writes to, and `pid`.
