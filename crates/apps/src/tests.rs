@@ -369,7 +369,7 @@ fn icons_are_there_from_the_start() {
             }
             assert!(start.elapsed() < Duration::from_secs(5) && lists.len() < 10, "{lists:?}");
         }
-        drop(lock(&apps.0.found)); // Until it has written down what it found.
+        apps.0.refresh(Duration::from_secs(20)).unwrap(); // Until it has written down what it found.
         lists.dedup();
         (apps, engine, events, lists)
     };
@@ -775,6 +775,86 @@ fn commands_change_what_is_shown() {
     );
 }
 
+/// A folder that really never answers, until the test wants it to: a FUSE file system whose program says nothing. Only root can mount it, so this test runs
+/// itself again as root of namespaces of its own. Nobody else sees that folder.
+#[test]
+fn a_folder_that_does_not_answer() {
+    const INSIDE: &str = "LAUNCHER_TEST_INSIDE";
+    let as_root = |program: &std::ffi::OsStr| {
+        let mut command = std::process::Command::new("unshare");
+        command.args(["--user", "--map-root-user", "--mount"]).arg(program);
+        command
+    };
+    if std::env::var_os(INSIDE).is_some() {
+        return inside_the_namespace();
+    }
+    let fuse = std::fs::OpenOptions::new().read(true).write(true).open("/dev/fuse").is_ok();
+    if !fuse || !as_root("true".as_ref()).status().is_ok_and(|s| s.success()) {
+        println!("not tried: this computer lets nobody mount a folder in a namespace");
+        return;
+    }
+    let me = std::env::current_exe().unwrap();
+    let test = ["--exact", "tests::a_folder_that_does_not_answer", "--nocapture"];
+    let out = as_root(me.as_os_str()).args(test).env(INSIDE, "1").output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+}
+
+fn inside_the_namespace() {
+    use std::os::fd::AsRawFd;
+    let t = Folder::new("silent");
+    let out = witness(&t, "bin/web");
+    entry(&t, "one/applications/web.desktop", "Web", "Exec=web");
+    let far = t.path("two/applications/far").display().to_string();
+    entry(&t, "one/applications/far.desktop", "Zfar", &format!("Exec={far}"));
+    let apps = Arc::new(apps(&t));
+    apps.opened();
+    assert_eq!(titles(&apps, ""), ["Web", "Zfar"]);
+
+    std::fs::create_dir_all(t.path("two/applications")).unwrap();
+    let fuse = std::fs::OpenOptions::new().read(true).write(true).open("/dev/fuse").unwrap();
+    let options = std::ffi::CString::new(format!("fd={},rootmode=40000,user_id=0,group_id=0", fuse.as_raw_fd())).unwrap();
+    let place = std::ffi::CString::new(t.path("two/applications").to_str().unwrap()).unwrap();
+    // SAFETY: all four are strings that end with a zero, and the kernel only reads them.
+    let done = unsafe { libc::mount(c"nas".as_ptr(), place.as_ptr(), c"fuse.sshfs".as_ptr(), 0, options.as_ptr().cast()) };
+    assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
+
+    // The window opens again and again. One waits for the folder, and nobody beside it.
+    let opened: Vec<_> = (0..50).map(|_| apps.clone()).map(|apps| std::thread::spawn(move || apps.opened())).collect();
+    let until = |done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let waiting = || opened.iter().filter(|o| !o.is_finished()).count();
+    until(&|| waiting() == 1);
+    // What is known goes on working, also what writes something down, and it waits only as long as a look may take.
+    apps.0.refresh(Duration::from_millis(100)).unwrap();
+    apps.0.change(|m| m.pinned.push("web.desktop".into())).unwrap();
+    apps.0.open(&apps.0.apps()[0], None, &Activation::default()).unwrap();
+    assert!(wait(&out).contains("web"));
+    entry(&t, "one/applications/new.desktop", "New", "Exec=web");
+    apps.opened();
+    assert_eq!((waiting(), titles(&apps, "")), (1, vec!["Web".to_string(), "Zfar".into()]));
+
+    // When nothing is known yet, nobody says that there is no such app.
+    let first = Arc::new(self::apps(&t));
+    let start = std::thread::spawn({
+        let first = first.clone();
+        move || first.opened()
+    });
+    until(&|| lock(&first.0.looking.0).since.is_some());
+    assert!(first.0.refresh(Duration::from_millis(10)).unwrap_err().contains("don’t answer"));
+
+    // Now the folder answers, with an error. The one that has waited for it finds what is new meanwhile, for all the others.
+    drop(fuse);
+    opened.into_iter().chain([start]).for_each(|o| o.join().unwrap());
+    assert_eq!((titles(&apps, ""), titles(&first, "").len()), (vec!["Web".to_string(), "New".into(), "Zfar".into()], 3));
+    settle(&apps);
+}
+
 /// `info` and `open` never mean different apps, and everything it shows works as it is.
 #[test]
 fn info_is_about_the_app_that_opens() {
@@ -866,7 +946,7 @@ fn a_backup_brings_it_back() {
         entry(t, "one/applications/b.desktop", "Beta", "Exec=true");
     }
     let (apps, new) = (apps(&t), self::apps(&other));
-    [&apps, &new].iter().for_each(|a| a.0.refresh());
+    [&apps, &new].iter().for_each(|a| a.0.refresh(WAITS).unwrap());
     apps.0.change(|m| m.names.extend([("b.desktop".into(), "Zulu".into())])).unwrap();
     apps.0.change(|m| (0..5).for_each(|_| m.opened("b.desktop", memory::now()))).unwrap();
     apps.0.change(|m| m.hidden.extend(["a.desktop".into()])).unwrap();

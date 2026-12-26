@@ -1,5 +1,5 @@
 //! What `info` shows about an app, as far as its desktop file knows it.
-use crate::{Apps, Ready, exec};
+use crate::{Apps, Ready, WAITS, exec};
 use launcher_core::{Action, Item};
 use serde_json::json;
 use std::path::PathBuf;
@@ -33,7 +33,7 @@ impl Apps {
         if text.is_empty() {
             return Err("name an app: info firefox".into());
         }
-        self.0.refresh();
+        self.0.refresh(WAITS)?;
         let apps = self.0.apps();
         let ready = self.0.meant(&apps, text)?;
         let app = &ready.app;

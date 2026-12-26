@@ -316,6 +316,8 @@ As of 2026-12-26. Nothing here stops daily use.
 - The agenda learns of the todos in a restored backup at their next change, or at 9:00.
 - An alias with a name like `/x` counts more than the search of the log for x.
 - `find` shows folders with the icon of a file, and a single letter takes 0.15 s with 200,000 names.
+- A thread that waits for a folder in the network that never answers can't be ended, not even with the launcher. If the launcher is killed meanwhile, the
+  next one starts only when that folder answers or is unmounted.
 - `storage` counts files that share their data on the disk (reflinks) each in full, and doesn't look into file systems that are mounted below a folder.
 - `installs` knows only the versions of a system or profile that are still there, and neither Flatpak nor other distributions. `data` can't say what one
   app had: that needs root. A network card that isn't here any more counts only if the kernel or udev gave it its name, and a line says what is left out.
