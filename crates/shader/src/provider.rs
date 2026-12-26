@@ -1,13 +1,12 @@
 //! The commands `wallpaper` and `shader`, wallpapers among the search results, and everything the wallpaper process has to be told.
-//! What happens on the open page is in `provider/events.rs`.
+//! What happens on the open page is in `provider/events.rs`, and the theme with the colours of the wallpaper in `provider/theme.rs`.
 mod backup;
 mod events;
+mod theme;
 
 use crate::follow::{clock, followed, let_follow, numbers};
 use crate::{
-    Choice, Follow, Gallery, Look, Param, Saved, client,
-    colours::{self, Colours},
-    date,
+    Choice, Follow, Gallery, Look, Param, Saved, client, date,
     gallery::{Entry, is_shader},
     page, settings, size,
     thumbs::{self, Small},
@@ -63,8 +62,10 @@ struct Shared {
     news: AtomicBool,
     /// Those that the wallpaper has kept from before this start. They count only for a moment, see `EARLY`.
     kept: Mutex<BTreeMap<String, f32>>,
-    /// For which wallpaper there are colours, see `colours`.
-    coloured: Mutex<Option<String>>,
+    /// For the colours that a theme can have from the wallpaper.
+    search: Mutex<theme::Search>,
+    /// The wallpaper hasn't got the theme in use yet, see `tell_theme`.
+    owed: AtomicBool,
     monitors: Mutex<Vec<Monitor>>,
     /// The window was opened since they were looked up.
     old_monitors: AtomicBool,
@@ -104,7 +105,7 @@ enum Job {
     Monitors,
     /// The numbers of plugins have changed. What they are when this is done counts.
     Values,
-    /// Another wallpaper is on, or another photo.
+    /// Another wallpaper is on, or another photo, or its file has changed.
     Colours,
 }
 
@@ -399,7 +400,7 @@ impl Shared {
                 Job::Settings(new) => {
                     self.read_shaders(&new);
                     self.keep();
-                    // The colours first, or the wallpaper would fade to the plain ones and then to its own.
+                    // The colours first, if they are known, or the wallpaper would fade to the plain ones and then to its own.
                     self.colours(&new);
                     let new = self.engine().map_or(new, |e| e.config());
                     match config.replace(new.clone()) {
@@ -408,8 +409,8 @@ impl Shared {
                             pace.early = (!launcher_core::lock(&self.kept).is_empty()).then(|| Instant::now() + EARLY);
                         }
                         Some(old) if client::running() => {
-                            if old.theme != new.theme {
-                                self.say(&Wallpaper::Theme { theme: new.theme.clone() });
+                            if old.theme != new.theme || self.owed.load(Relaxed) {
+                                self.tell_theme();
                             }
                             if old.wallpaper != new.wallpaper {
                                 self.say(&Wallpaper::Power { power: new.wallpaper.clone() });
@@ -444,7 +445,12 @@ impl Shared {
                         self.update(|p| if p.new_values(known) { vec![p.preview(), p.settings()] } else { vec![] });
                     }
                 }
-                Job::Colours => config.iter().for_each(|c| self.colours(c)),
+                Job::Colours => {
+                    config.iter().for_each(|c| self.colours(c));
+                    if self.owed.load(Relaxed) {
+                        self.tell_theme();
+                    }
+                }
             }
         }
     }
@@ -499,7 +505,7 @@ impl Shared {
     }
 
     fn greet(&self, config: &Config) {
-        self.say(&Wallpaper::Theme { theme: config.theme.clone() });
+        self.tell_theme();
         self.say(&Wallpaper::Power { power: config.wallpaper.clone() });
         self.say(&self.pause_or_resume());
         // Also when there are none: it may still have one of a plugin that is gone.
@@ -783,54 +789,14 @@ impl Shared {
         Ok(())
     }
 
-    /// The theme can have the colours of the wallpaper. Then they are worked out once for each wallpaper, by the process that can draw it, and
-    /// remembered: at the next start of the launcher nothing is drawn.
-    fn colours(&self, config: &Config) {
-        if !config.theme.follows.wallpaper {
-            return;
-        }
-        let saved = self.saved();
-        // One that took the wallpaper down isn't drawn here either.
-        let Some(choice) = current(&saved, None).ok().filter(|c| !saved.trying.refuses(&c.shader)) else {
-            *self.coloured.lock().unwrap() = None;
-            return self.surround(None);
-        };
-        let of = colours::key(&self.gallery, choice);
-        if *self.coloured.lock().unwrap() == Some(of.clone()) {
-            return;
-        }
-        // One that can't be drawn isn't tried again and again.
-        *self.coloured.lock().unwrap() = Some(of.clone());
-        let made = colours::remembered(&of).or_else(|| {
-            let made = colours::request(choice).ok()?;
-            colours::remember(&of, &made);
-            Some(made)
-        });
-        self.surround(made);
-    }
-
-    /// Another wallpaper is on, and the theme in use may have its colours.
-    fn other_colours(&self, engine: &Engine) {
-        if engine.config().theme.follows.wallpaper
-            && let Some(jobs) = self.jobs.get().and_then(Weak::upgrade)
-        {
-            let _ = jobs.send(Job::Colours);
-        }
-    }
-
-    fn surround(&self, colours: Option<Colours>) {
-        if let Some(engine) = self.engine() {
-            engine.surround(|around| around.wallpaper = colours.map(|c| c.0));
-        }
-    }
-
     /// Has the wallpaper show something else, and says what is wrong with it.
     fn show(self: &Arc<Shared>, message: &Wallpaper) -> Result<String, String> {
         let engine = self.engine().ok_or("The launcher is about to end")?;
         self.ensure(&engine.config())?;
         let problems = client::ask(message)?;
-        if !self.saved().any() {
-            client::quit(); // Nothing left to show.
+        // Nothing left to show. What the file says doesn't count for one that couldn't be saved.
+        if matches!(message, Wallpaper::Set { shader, .. } if shader == "off") && !self.saved().any() {
+            client::quit();
         }
         self.other_colours(&engine);
         Ok(problems)

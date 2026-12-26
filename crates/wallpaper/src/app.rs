@@ -522,7 +522,11 @@ impl App {
                 self.ready.insert(key.clone(), Rc::new(compiled));
                 match wish {
                     Wish::Again => {}
-                    Wish::Choose(output, choice) => self.choose(output, choice),
+                    Wish::Choose(output, choice) => {
+                        let lines: Vec<String> = self.error.take().into_iter().chain(self.choose(output, choice).err()).collect();
+                        self.error = Some(lines.join("\n")).filter(|e| !e.is_empty());
+                        answer = server::done(self.error.clone().unwrap_or_default());
+                    }
                     Wish::Play(choice) => {
                         if let Err(e) = self.play(key, choice) {
                             answer = failed(&e);
@@ -558,7 +562,8 @@ impl App {
         self.broken.insert(key, e);
     }
 
-    fn choose(&mut self, output: Option<String>, choice: Choice) {
+    /// An error means that it counts, but only until the next start.
+    fn choose(&mut self, output: Option<String>, choice: Choice) -> Result<(), String> {
         match output {
             Some(o) => drop(self.saved.monitors.insert(o, choice)),
             None => {
@@ -566,12 +571,21 @@ impl App {
                 self.saved.all = Some(choice);
             }
         }
-        self.save();
+        self.keep_values();
+        let saved = self.saved.save(&self.state).map_err(|e| format!("This counts only until the next start. {e}"));
+        if let Err(e) = &saved {
+            self.error = Some(e.clone());
+        }
+        saved
     }
 
     /// Puts one that is ready over the wallpaper, on all monitors.
     fn play(&mut self, key: Key, choice: Choice) -> Result<(), String> {
         let Some(compiled) = self.ready.get(&key).cloned() else { return Ok(()) };
+        // It took a moment to get ready, so that may have changed.
+        if let Some(why) = self.no_play() {
+            return Err(why.into());
+        }
         let name = compiled.source.name.clone();
         if compiled.shader.header.once.is_none() {
             return Err(format!("“{name}” doesn't play once, it goes on for ever"));
@@ -704,14 +718,14 @@ impl App {
                     let again: Vec<usize> = (0..self.screens.len())
                         .filter(|i| on(&self.screens[*i]) && self.saved.wanted(&self.screens[*i].name) == Some(&choice))
                         .collect();
-                    self.choose(output, choice);
+                    let problem = self.choose(output, choice).err().unwrap_or_default();
                     self.refresh();
                     for i in again {
                         if let (Some(v), mut tools) = self.split(i) {
                             v.again(&mut tools);
                         }
                     }
-                    done("")
+                    done(problem)
                 } else {
                     // The user wants to see it, whatever happened before.
                     self.saved.trying.afresh(&key.shader);

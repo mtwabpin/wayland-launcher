@@ -1,6 +1,7 @@
 //! Where shaders come from: the ones built in, and files the user puts into the `shaders` folders.
 use crate::{Header, agsl, careful, rgba, why};
-use launcher_core::paths;
+use launcher_core::{entry::clean, paths};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -73,7 +74,7 @@ impl Gallery {
         let mut out: Vec<Entry> = BUILTIN.iter().map(|b| entry(built_in(b))).collect();
         for file in self.files() {
             let Ok(text) = read(&file) else { continue };
-            let Some(name) = file.file_stem().and_then(|s| s.to_str()).map(String::from) else { continue };
+            let Some(name) = name_of(&file).filter(|n| !n.is_empty()) else { continue };
             out.retain(|e| e.id != name);
             out.push(entry(Source { name, text, path: Some(file), builtin: false }));
         }
@@ -104,10 +105,10 @@ impl Gallery {
         let id = if spec.starts_with("photo:") { "photo" } else { spec };
         if id.starts_with('/') {
             let path = PathBuf::from(id);
-            let name = path.file_name().map_or(id.into(), |n| n.to_string_lossy().into_owned());
+            let name = path.file_name().map_or(id.into(), |n| clean(&n.to_string_lossy()));
             return Ok(Source { name, text: read(&path)?, path: Some(path), builtin: false });
         }
-        if let Some(path) = self.files().into_iter().rfind(|p| p.file_stem().is_some_and(|s| s == id)) {
+        if let Some(path) = self.files().into_iter().rfind(|p| name_of(p).is_some_and(|n| n == id)) {
             return Ok(Source { name: id.into(), text: read(&path)?, path: Some(path), builtin: false });
         }
         if let Some((name, text)) = BUILTIN.iter().find(|(n, _)| *n == id) {
@@ -135,6 +136,11 @@ fn entry(source: Source) -> Entry {
     Entry { id: id.into(), title, header, path: source.path }
 }
 
+/// What a file in a folder for shaders is called. It is shown in many places, also in a terminal.
+fn name_of(file: &Path) -> Option<String> {
+    file.file_stem().and_then(|s| s.to_str()).map(clean)
+}
+
 /// The only place that says which files are shaders.
 pub fn is_shader(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "frag" || e == "glsl") || agsl::is_agsl(path)
@@ -142,11 +148,10 @@ pub fn is_shader(path: &Path) -> bool {
 
 fn read(path: &Path) -> Result<String, String> {
     let fail = |why: String| format!("Can't read {}: {why}", path.display());
-    let info = std::fs::metadata(path).map_err(|e| fail(why(&e)))?;
-    if !info.is_file() || info.len() > MAX_FILE {
-        return Err(fail("it isn't a text file of less than 1 MB".into()));
-    }
-    std::fs::read_to_string(path).map_err(|e| fail(why(&e)))
+    paths::read(path, MAX_FILE).map_err(|e| match e.kind() {
+        ErrorKind::Other => fail("it isn't a text file of less than 1 MB".into()),
+        _ => fail(why(&e)),
+    })
 }
 
 #[cfg(test)]
@@ -185,8 +190,15 @@ mod tests {
         std::fs::write(dir.join("b/pond.agsl"), "// @param big 0..10 = 5 Size @follow battery\n").unwrap();
         std::fs::write(dir.join("b/binary.frag"), [0xff, 0xfe]).unwrap();
         std::fs::write(dir.join("b/odd.agsl"), agsl::MISTAKE).unwrap();
+        std::fs::write(dir.join("a/s\u{1b}[31mea.frag"), "red").unwrap();
+        rustix::fs::mkfifoat(rustix::fs::CWD, dir.join("b/pipe.frag"), rustix::fs::Mode::RUSR).unwrap();
         let list = g.list();
-        assert_eq!(list.len(), BUILTIN.len() + 2);
+        assert_eq!(list.len(), BUILTIN.len() + 3);
+        // The name as it is shown is the one to find it by.
+        assert!(list.iter().any(|e| e.id == "s[31mea" && !e.title.contains('\u{1b}')));
+        assert_eq!(g.find("s[31mea").unwrap().text, "red");
+        let pipe = dir.join("b/pipe.frag");
+        assert!(g.find("pipe").unwrap_err().ends_with("it isn't a text file of less than 1 MB") && g.find(pipe.to_str().unwrap()).is_err());
         // One that our own code can't handle is there with the reason, and the others as always.
         assert!(list.iter().find(|e| e.id == "odd").unwrap().header.description.as_ref().unwrap().contains("made a mistake"));
         assert_eq!(list.iter().find(|e| e.id == "my_sky").unwrap().title, "My sky");

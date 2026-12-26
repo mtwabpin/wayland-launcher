@@ -133,7 +133,7 @@ is open**, so it can update one card instead of redrawing everything. Text is sh
 - **Header comments** set name, author, licence, frame rate and parameters. Parameters get sliders and choices.
 - **Inputs:** time, date, size, scale, pointer, theme colors, battery, one photo, and values from plugins (rain today, open todos).
   A setting can follow one of these values, in the file (`@follow battery / 20`) or chosen by the user. `@once 6` plays for six seconds and then
-  stands still.
+  stands still. As a wallpaper it plays again when a monitor comes back and when the wallpaper program starts, such as at the login.
 - **Wallpaper:** its own process, one background surface per monitor, a different shader per monitor if wanted.
 - **Images:** `shader export aurora --size 3840x2160 --at 12s -o aurora.png` renders any shader, or a shader applied to a photo, to a file.
   The image can be the wallpaper too, on any desktop.

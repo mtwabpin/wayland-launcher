@@ -260,6 +260,8 @@ impl View {
     }
 
     pub fn next(&mut self, rules: Rules, refresh: Ns) -> Next {
+        // What plays over the wallpaper is over then. It would stand there, or begin on another day.
+        self.dirty |= rules.never && self.play.take().is_some();
         let Some(scene) = self.scene.as_ref().filter(|_| self.configured) else { return Next::Nothing };
         if self.work.is_some() {
             return Next::Batch;
@@ -390,7 +392,8 @@ impl View {
         canvas.bind(t.renderer);
         let density = self.buffer.0 as f32 / self.logical.0 as f32;
         let started = now();
-        let timed = t.renderer.timed(|r| draw(r, t.look, &work.values, &work.scene, self.buffer, density, work.moment, from..to, self.cost));
+        let timed =
+            t.renderer.timed(|r| draw(r, t.look, &work.values, &work.scene, self.buffer, density, work.moment, from..to, self.cost));
         work.fence = t.egl.fence(&t.renderer.gl);
         if work.fence.is_none() {
             t.renderer.finish(std::time::Duration::from_secs(4));
