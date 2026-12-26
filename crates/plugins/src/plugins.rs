@@ -2,7 +2,7 @@
 use crate::background::{Background, tell_as, unattended};
 use crate::db::Db;
 use crate::files::User;
-use crate::host::{Host, Plugin, Status};
+use crate::host::{Host, Plugin, Status, about};
 use crate::places::For;
 use crate::process::{End, Wake};
 use crate::run::{Limits, Run, Stop};
@@ -76,6 +76,11 @@ impl Plugins {
     pub fn waits(&self, plugin: &str) -> bool {
         self.host.waits(plugin)
     }
+    /// Commands that run and pages that are open.
+    #[cfg(feature = "testing")]
+    pub fn busy(&self) -> usize {
+        self.host.places.used(For::User)
+    }
     pub fn new(options: Options) -> Result<Plugins, String> {
         Plugins::of(User::now(), options)
     }
@@ -96,11 +101,18 @@ impl Plugins {
     fn command(&self, plugin: &Arc<Plugin>, name: &str, args: Vec<Value>, activation: &Activation, out: &Output) -> Result<(), String> {
         let now = Instant::now(); // Others can be running, and then this waits for its turn.
         plugin.ready()?;
-        let wake = Wake::new()?;
-        let run = self
-            .host
-            .place(For::User)
-            .and_then(|place| Run::new(&self.host, plugin, Target::Entry(out.clone()), wake, place, self.host.limits()));
+        let (host, limits, wake) = (&self.host, self.host.limits(), Wake::new()?);
+        let stop = wake.clone();
+        out.on_stop(move || stop.stop());
+        let tell = |wait| {
+            if wait > Duration::from_secs(3) {
+                out.dim(&format!("{} has kept the launcher busy, and starts in {}", plugin.name(), about(wait)));
+            }
+        };
+        let run = host
+            .turn(plugin, &wake, limits.total, tell)
+            .and_then(|()| host.place(For::User))
+            .and_then(|place| Run::new(host, plugin, Target::Entry(out.clone()), wake, place, limits));
         let result = run.and_then(|mut run| {
             (run.activation, run.asked, run.user) = (activation.clone(), true, Some(now));
             let value = run.event("command", name, args, self.host.limits()).inspect_err(|_| leave(&run))?;
@@ -208,7 +220,8 @@ fn search_one(host: &Arc<Host>, plugin: &Arc<Plugin>, text: &str, private: bool,
     let result = result.and_then(|mut run| {
         (run.private, run.typing) = (private, true);
         let value = run.event("event", "search", vec![text.into()], Limits::SEARCH);
-        offline = run.used.offline;
+        // A search is short, and one that only came too late says nothing about the plugin either.
+        offline = run.used.offline || run.used.waited;
         values::items_of(&value?, plugin, private).map_err(Stop::Error)
     });
     prepare(host, plugin);
@@ -504,19 +517,22 @@ impl Plugins {
         let now = Instant::now();
         let target = Target::Later { engine: self.host.engine(), input: plugin.name().into(), source: Source::User, private, made: None };
         let wake = Wake::new()?;
-        let result =
-            self.host.place(For::User).and_then(|place| Run::new(&self.host, &plugin, target, wake, place, self.host.limits())).and_then(
-                |mut run| {
-                    (run.activation, run.asked, run.user) = (activation.clone(), true, Some(now));
-                    let result = run.event("event", "activate", vec![todo["data"].clone()], self.host.limits());
-                    run.screen.finish(None);
-                    match &result {
-                        Ok(_) => stay(run),
-                        Err(_) => leave(&run),
-                    }
-                    result
-                },
-            );
+        // There is no entry that would say why nothing happens, so this doesn't take long.
+        let run = self
+            .host
+            .turn(&plugin, &wake, Duration::from_secs(3), |_| ())
+            .and_then(|()| self.host.place(For::User))
+            .and_then(|place| Run::new(&self.host, &plugin, target, wake, place, self.host.limits()));
+        let result = run.and_then(|mut run| {
+            (run.activation, run.asked, run.user) = (activation.clone(), true, Some(now));
+            let result = run.event("event", "activate", vec![todo["data"].clone()], self.host.limits());
+            run.screen.finish(None);
+            match &result {
+                Ok(_) => stay(run),
+                Err(_) => leave(&run),
+            }
+            result
+        });
         match result {
             Ok(_) | Err(Stop::Worker(End::Stopped)) => Ok(After::Stay),
             Err(stop) => Err(stop.describe(plugin.name()).unwrap_or_default()),

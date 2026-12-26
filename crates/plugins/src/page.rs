@@ -532,7 +532,7 @@ fn change(run: &mut Run, name: &str, args: &[Value]) -> Result<Value, String> {
             let open = match &mut run.screen.page {
                 Some(open) => open,
                 none => {
-                    let (id, events) = run.host.open_page(&run.plugin.id);
+                    let (id, events) = run.host.open_page(&run.plugin.id, &run.wake);
                     none.insert(Open {
                         id,
                         engine: run.host.engine(),
@@ -670,6 +670,9 @@ pub fn stay(mut run: Run) {
         run.asked = !closed; // Closed means closed.
         let result = run.event("page", name, args, host.limits());
         run.screen.finish(None);
+        if result == Err(Stop::Closed) {
+            Stop::Closed.describe(plugin.name()).iter().for_each(|line| run.note(&format!("page: {line}")));
+        }
         if closed {
             host.forget_page(id);
             return;
@@ -688,7 +691,7 @@ pub fn stay(mut run: Run) {
                     p.show(Some(&line));
                 }
             }
-            Err(Stop::Worker(End::Stopped)) => break None,
+            Err(Stop::Worker(End::Stopped) | Stop::Closed) => break None,
             Err(stop) => break stop.describe(plugin.name()),
         }
     };
