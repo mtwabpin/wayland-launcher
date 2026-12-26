@@ -872,6 +872,10 @@ fn answering(answers: Vec<(String, String)>) -> Http {
                 let url = format!("{}{}", field("host: "), head.split(' ').nth(1).unwrap_or_default());
                 let found = answers.iter().find(|(part, _)| url.contains(&part.to_lowercase()) || url.contains(part.as_str()));
                 println!("  web: {} {url} {}", head.split(' ').next().unwrap_or_default(), if found.is_some() { "" } else { "NO ANSWER" });
+                // The keys are invented too, so that they can be shown.
+                let keys = ["authorization", "x-api-key", "x-goog-api-key"];
+                let is_key = |l: &&str| l.split(':').next().is_some_and(|n| keys.contains(&n.to_lowercase().as_str()));
+                head.lines().filter(is_key).for_each(|l| println!("  with {l}"));
                 let (status, text) = found.map_or(("404 Not Found", ""), |a| ("200 OK", a.1.as_str()));
                 // A picture is written as numbers.
                 let two = |s: &[u8]| u8::from_str_radix(std::str::from_utf8(s).ok()?, 16).ok();
