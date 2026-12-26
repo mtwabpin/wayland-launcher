@@ -7,6 +7,8 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::OpenOptions;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -98,6 +100,20 @@ fn now() -> i64 {
     std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64
 }
 
+/// The same rights as the file of the log.
+fn only_mine(path: &Path) -> std::io::Result<()> {
+    OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(path)?;
+    for end in ["", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(end);
+        match std::fs::metadata(&name) {
+            Ok(m) if m.permissions().mode() & 0o077 != 0 => std::fs::set_permissions(&name, std::fs::Permissions::from_mode(0o600))?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl Choice {
     /// The user agreed and didn't switch it off.
     pub fn active(&self) -> bool {
@@ -111,8 +127,9 @@ impl Db {
         let db = match path {
             Some(p) => {
                 if let Some(folder) = p.parent() {
-                    std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+                    crate::files::private_folder(folder)?;
                 }
+                only_mine(p).map_err(|e| format!("{}: {e}", p.display()))?;
                 Connection::open(p)
             }
             None => Connection::open_in_memory(),
@@ -857,6 +874,28 @@ mod tests {
         assert!(!turn(2, false, 1000) && !turn(2, true, 2999) && turn(1, false, 1000));
         assert!(db.step(true, |db| db.our_turn("b", 2, false, 1000, 2000)).unwrap());
         assert!(turn(2, false, 3000) && turn(2, false, 999));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_user_can_read_it() {
+        let dir = std::env::temp_dir().join(format!("only-mine-{}", std::process::id()));
+        let file = dir.join("launcher/plugins.sqlite");
+        let mode = |end: &str| {
+            let name = format!("{}{end}", file.display());
+            std::fs::metadata(name).unwrap().permissions().mode() & 0o777
+        };
+        let db = Db::open(Some(&file)).unwrap();
+        db.tell("a", 1);
+        assert_eq!((mode(""), mode("-wal"), mode("-shm")), (0o600, 0o600, 0o600));
+        assert_eq!(std::fs::metadata(dir.join("launcher")).unwrap().permissions().mode() & 0o077, 0);
+        // As an older launcher left it, or still has it open.
+        for end in ["", "-wal", "-shm"] {
+            std::fs::set_permissions(format!("{}{end}", file.display()), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let other = Db::open(Some(&file)).unwrap();
+        assert_eq!((mode(""), mode("-wal"), mode("-shm")), (0o600, 0o600, 0o600));
+        drop((db, other));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -94,6 +94,22 @@ impl Own {
                 None
             } else {
                 let value = settings::check(name, value, &loaded.themes, written)?;
+                let key = keys::find(name);
+                let texts = |value: Value| match value {
+                    Value::Array(all) => all,
+                    one => vec![one],
+                };
+                // What the user wrote into the file by hand may stay there.
+                let known = key.map_or(vec![], |key| texts(key.get(&mut loaded.config.clone())));
+                let new: Vec<Value> = texts(value.clone()).into_iter().filter(|one| !known.contains(one)).collect();
+                if new.iter().filter_map(Value::as_str).any(crate::secrets::names_key) {
+                    return Err("this looks like a key, and settings are kept in a file. So nothing was saved".into());
+                }
+                if key.is_some_and(Key::guarded) && new.iter().filter_map(Value::as_str).any(|text| text.contains("://")) {
+                    return Err("an address can have a key in it, and settings are kept in a file. “agenda add <address>” keeps it in the keyring. \
+                                So nothing was saved"
+                        .into());
+                }
                 if loaded.doubtful.contains(name) {
                     return Err(format!(
                         "“{name}” stays off, because there is a mistake about it in {}. “config” shows it",

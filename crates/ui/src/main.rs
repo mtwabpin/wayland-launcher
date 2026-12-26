@@ -37,7 +37,8 @@ struct Args {
     /// For tests: the window's thread hangs after so many seconds.
     #[cfg(debug_assertions)]
     hang: Option<f32>,
-    /// For tests: every window waits so many milliseconds before it takes the keyboard over, as on a busy computer.
+    /// For tests: every window waits so many milliseconds before it takes the keyboard over, as on a busy computer. So does the start with `--show`
+    /// before the first one, and a window in which F12 is pressed.
     #[cfg(debug_assertions)]
     slow: u64,
     /// For tests: the connection to the compositor ends after so many seconds.
@@ -173,12 +174,16 @@ fn main() {
         gpui_kit::init(cx);
         look::fonts(cx);
         look::apply(&engine.config(), cx);
-        let own = keys.clone();
-        let panel = cx.new(|cx| Panel::new(engine, keyboard, own, finds.clone(), wanted, icons, cx));
+        let panel = cx.new(|cx| Panel::new(engine, keyboard, keys, finds.clone(), wanted, icons, cx));
+        #[cfg(debug_assertions)]
+        if args.show && args.slow > 0 {
+            trace("held back before the first window");
+            std::thread::sleep(Duration::from_millis(args.slow));
+        }
         if args.show {
             panel::show(&panel, first, None, cx);
         } else {
-            panel::warm_up(keys, cx);
+            panel::warm_up(&panel, cx);
         }
         #[cfg(debug_assertions)]
         panel.update(cx, |p, _| p.slow = Duration::from_millis(args.slow));
@@ -233,6 +238,10 @@ fn main() {
                         let engine = cx.update(|cx| panel.read(cx).engine.clone());
                         cx.background_executor().spawn(async move { engine.end() }).await;
                         leave(0)
+                    }
+                    // Keys that this window got while it was busy may still wait behind this, and would be lost with it. One round of GPUI's loop brings them.
+                    if matches!(event, Event::Hide) && cx.update(|cx| panel.read(cx).window_there()) {
+                        cx.background_executor().timer(Duration::from_millis(1)).await;
                     }
                     cx.update(|cx| panel::event(&panel, turn, event, cx));
                     next = events.now();

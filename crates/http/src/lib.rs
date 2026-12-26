@@ -164,6 +164,12 @@ impl Http {
 
     /// The same for what isn't text, such as a picture.
     pub fn fetch_bytes(&self, rules: &[String], r: &Request) -> Result<Answer<Vec<u8>>, String> {
+        self.fetch_seen(rules, r, &mut vec![])
+    }
+
+    /// The same, and `seen` gets the name of every host that was asked on the way, also when there is no answer in the end. As in the rules: in small
+    /// letters, in punycode, and without the dot that a name can have at its end.
+    pub fn fetch_seen(&self, rules: &[String], r: &Request, seen: &mut Vec<String>) -> Result<Answer<Vec<u8>>, String> {
         let end = Instant::now() + r.timeout;
         let mut url = Url::parse(&r.url).map_err(|e| format!("this isn't an address: {e}"))?;
         let mut method = r.method.to_ascii_uppercase();
@@ -178,6 +184,7 @@ impl Http {
         for _ in 0..=REDIRECTS {
             self.check(&url, rules)?;
             url.set_fragment(None);
+            seen.push(url.host_str().unwrap_or_default().trim_end_matches('.').into());
             let answer = self.one(r, &url, &method, &headers, body.as_deref(), end)?;
             let next = answer.headers.get("location").filter(|_| [301, 302, 303, 307, 308].contains(&answer.status));
             let Some(next) = next else { return Ok(answer) };
@@ -300,6 +307,35 @@ mod tests {
         ] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
         }
+    }
+
+    /// Also when the last one gives no answer, and one that must not be asked isn't among them.
+    #[test]
+    fn the_hosts_on_the_way() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let http = Http::with_server(listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let head: Vec<String> = BufReader::new(&stream).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+                let answer = match head[0].split(' ').nth(1).unwrap() {
+                    "/good" => "302 Found\r\nLocation: http://B.Example.org./there",
+                    "/bad" => "302 Found\r\nLocation: http://b.example.org/nothing",
+                    "/there" => "200 OK",
+                    _ => continue, // It hangs up.
+                };
+                let _ = write!(&stream, "HTTP/1.1 {answer}\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        let ask = |path: &str, rules: &str| {
+            let (url, timeout) = (format!("http://A.example.org/{path}"), std::time::Duration::from_secs(20));
+            let request = Request { plugin: "x".into(), method: "GET".into(), url, headers: vec![], body: None, timeout, limit: 0 };
+            let mut seen = vec![];
+            (http.fetch_seen(&[rules.into()], &request, &mut seen).map(|a| a.status).ok(), seen.join(" "))
+        };
+        assert_eq!(ask("good", "*"), (Some(200), "a.example.org b.example.org".into()));
+        assert_eq!(ask("bad", "*"), (None, "a.example.org b.example.org".into()));
+        assert_eq!(ask("bad", "a.example.org"), (None, "a.example.org".into()));
     }
 
     #[test]

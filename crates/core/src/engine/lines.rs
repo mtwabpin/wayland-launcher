@@ -64,7 +64,7 @@ impl Engine {
 
     /// Goes through the commands as `run_text` does. A line that is broken, or that runs too many of them, only fails, but it would be saved too.
     fn any_private(&self, text: &str, aliases: &Aliases, left: &mut usize) -> bool {
-        if crate::secrets::holds_key(text) {
+        if crate::secrets::names_key(text) {
             return true;
         }
         let commands: Vec<&str> = match parse::pipes(text) {

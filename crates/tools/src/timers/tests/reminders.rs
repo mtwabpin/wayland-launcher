@@ -345,6 +345,19 @@ fn private_reminders() {
 }
 
 #[test]
+fn a_key_is_never_kept() {
+    let t = Test::new(file("key"));
+    t.run("remind tomorrow 9:00 call").unwrap();
+    for line in [
+        "remind 10m codes add HXDMVJECJJWSRB3H", "timer 10m HXDM VJEC JJWS RB3H", "stopwatch otpauth://x",
+        "remind change call HXDMVJECJJWSRB3H",
+    ] {
+        assert!(t.error(line).contains("nothing was saved"), "{line}");
+    }
+    assert_eq!((t.list("reminders"), t.list("timer")), ("Call".into(), "Call".into()));
+}
+
+#[test]
 fn a_backup_and_back() {
     let (t, folder) = (Test::new(file("from")), file("backup").parent().unwrap().to_path_buf());
     let said = t.timers.back_up(&folder).unwrap();

@@ -6,7 +6,7 @@ use launcher_core::{Event, Page, PageEvent, Provider, Secrets, State, Store};
 use launcher_plugins::Http;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,6 +17,10 @@ const FORMS: &[&str] = &[KEY, "s3cr%26t%2FK%2By", "s3cr%26t%2fK%2by", "s3cr&amp;
 
 /// Every host leads here. It keeps what it was sent and sends it back, also in a header, as sites do in an error.
 fn echo() -> (Arc<Mutex<Vec<String>>>, Http) {
+    let (heard, at) = echo_at();
+    (heard, Http::with_server(at))
+}
+fn echo_at() -> (Arc<Mutex<Vec<String>>>, SocketAddr) {
     let (all, listener) = (Arc::new(Mutex::new(vec![])), TcpListener::bind("127.0.0.1:0").unwrap());
     let (heard, at) = (all.clone(), listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -34,11 +38,15 @@ fn echo() -> (Arc<Mutex<Vec<String>>>, Http) {
                 None => ("200 OK", String::new()),
             };
             let body = [&head, &Value::from(KEY).to_string(), "s3cr&amp;t/K+y", "s3cr&t\\/K+y", "czNjciZ0L0sreQ=="].join("\n");
-            let body = if path.starts_with("/plain") { "fine".to_string() } else { body };
+            let body = match path.as_str() {
+                "/large" => "\\".repeat(3 << 20),
+                p if p.starts_with("/plain") => "fine".into(),
+                _ => body,
+            };
             let _ = write!(&stream, "HTTP/1.1 {status}\r\nX-Sent: {auth}\r\n{more}Content-Length: {}\r\n\r\n{body}", body.len());
         }
     });
-    (all, Http::with_server(at))
+    (all, at)
 }
 
 const TOML: &str = "[[secret]]\nname = 'api'\nabout = 'From example.org/account'\nhost = 'api.example.org'\n[permissions]\ninternet = { hosts = ['api.example.org', 'b.example.org', '*'], why = 'x' }\n";
@@ -84,7 +92,7 @@ const CASES: &[(&str, &str, &str)] = &[
     ("return http.get(at .. '/echo', { query = { a = KEY }, headers = { b = KEY }, auth = { user = KEY } }).body", "return http.get(at + '/echo', { query: { a: KEY }, headers: { b: KEY }, auth: { user: KEY } }).body", "*"),
     ("return http.get(at .. '/echo', { auth = { user = KEY, password = 'x' } }).headers['x-sent']", "return http.get(at + '/echo', { auth: { user: KEY, password: 'x' } }).headers['x-sent']", "Basic *"),
     ("return http.get(at .. '/echo', { cache = '1h', query = { a = KEY } }).body", "return http.get(at + '/echo', { cache: '1h', query: { a: KEY } }).body", "*"),
-    ("http.get(at .. '/' .. KEY)", "http.get(at + '/' + KEY)", "!can be in the value of a header, in query, or in auth"),
+    ("http.get(at .. '/' .. KEY)", "http.get(at + '/' + KEY)", "!can be the whole value of a header"),
     ("http.post(at .. '/echo', { key = KEY })", "http.post(at + '/echo', { key: KEY })", "!and nowhere else"),
     ("http.get(at .. '/echo', { headers = { [KEY] = 'x' } })", "http.get(at + '/echo', { headers: { [KEY]: 'x' } })", "!and nowhere else"),
     ("http.get('http://b.example.org/echo', { headers = { b = KEY } })", "http.get('http://b.example.org/echo', { headers: { b: KEY } })", "!is only for api.example.org"),
@@ -96,9 +104,28 @@ const CASES: &[(&str, &str, &str)] = &[
     ("http.get(at .. '/echo', { headers = { Range = 'bytes=0-9' }, auth = { user = KEY } })", "http.get(at + '/echo', { headers: { Range: 'bytes=0-9' }, auth: { user: KEY } })", "!can't have this header, Range"),
     ("http.get(at .. '/echo', { headers = { Accept = 'text/plain; charset=utf-16' }, query = { a = KEY } })", "http.get(at + '/echo', { headers: { Accept: 'text/plain; charset=utf-16' }, query: { a: KEY } })", "!can't have this header, Accept"),
     ("http.get(at .. '/plain', { headers = { b = KEY, Accept = 'application/json', ['Accept-Language'] = 'de' } }) return 'sent'", "http.get(at + '/plain', { headers: { b: KEY, Accept: 'application/json', 'Accept-Language': 'de' } }); return 'sent'", "sent"),
-    ("http.get(at .. '/plain', { headers = { ['Accept-Charset'] = 'utf-16' } }) return 'sent'", "http.get(at + '/plain', { headers: { 'Accept-Charset': 'utf-16' } }); return 'sent'", "sent"),
+    ("http.get('http://b.example.org/plain', { headers = { ['Accept-Charset'] = 'utf-16' } }) return 'sent'", "http.get('http://b.example.org/plain', { headers: { 'Accept-Charset': 'utf-16' } }); return 'sent'", "sent"),
     ("return KEY", "return KEY", "*"),
     ("secrets.get('other')", "secrets.get('other')", "!plugin.toml has no [[secret]] with the name “other”"),
+    // The website still has it from an earlier request. Every host on the way counts.
+    ("return http.get(at .. '/echo').body", "return http.get(at + '/echo').body", "*"),
+    ("return http.get('http://b.example.org/x?to=http://api.example.org/echo').body", "return http.get('http://b.example.org/x?to=http://api.example.org/echo').body", "*"),
+    ("return http.get(at .. '/x?to=http://b.example.org/echo').body", "return http.get(at + '/x?to=http://b.example.org/echo').body", "*"),
+    ("http.get(at .. '/echo', { headers = { Range = 'bytes=0-9' } })", "http.get(at + '/echo', { headers: { Range: 'bytes=0-9' } })", "!to the website of a key can't have this header, Range"),
+    // The plugin must not choose how far behind the start the key begins.
+    ("http.get(at .. '/plain', { headers = { b = 'aaaa ' .. KEY } })", "http.get(at + '/plain', { headers: { b: 'aaaa ' + KEY } })", "!can be the whole value of a header"),
+    ("http.get(at .. '/plain', { headers = { b = 'Bearer  ' .. KEY } })", "http.get(at + '/plain', { headers: { b: 'Bearer  ' + KEY } })", "!can be the whole value of a header"),
+    ("http.get(at .. '/plain', { headers = { b = 'Bearer' .. KEY } })", "http.get(at + '/plain', { headers: { b: 'Bearer' + KEY } })", "!can be the whole value of a header"),
+    ("http.get(at .. '/plain', { headers = { b = 'Basic ' .. KEY } })", "http.get(at + '/plain', { headers: { b: 'Basic ' + KEY } })", "!can be the whole value of a header"),
+    ("http.get(at .. '/plain', { headers = { b = KEY .. ' ' } })", "http.get(at + '/plain', { headers: { b: KEY + ' ' } })", "!can be the whole value of a header"),
+    ("http.get(at .. '/plain', { headers = { b = 'token ' .. KEY } }) return 'sent'", "http.get(at + '/plain', { headers: { b: 'token ' + KEY } }); return 'sent'", "sent"),
+    ("http.get(at .. '/plain', { query = { a = 'x' .. KEY } })", "http.get(at + '/plain', { query: { a: 'x' + KEY } })", "!the whole value of one parameter in query"),
+    ("http.get(at .. '/plain', { query = { [KEY] = 'x' } })", "http.get(at + '/plain', { query: { [KEY]: 'x' } })", "!the whole value of one parameter in query"),
+    ("http.get(at .. '/plain', { query = { a = KEY, b = KEY } })", "http.get(at + '/plain', { query: { a: KEY, b: KEY } })", "!the whole value of one parameter in query"),
+    ("http.get(at .. '/plain?x=1&a=' .. KEY) return 'sent'", "http.get(at + '/plain?x=1&a=' + KEY); return 'sent'", "sent"),
+    ("http.get(at .. '/plain', { auth = { user = 'me' .. KEY } })", "http.get(at + '/plain', { auth: { user: 'me' + KEY } })", "!or the whole user or password in auth"),
+    ("http.get(at .. '/plain', { auth = { user = 'me', password = KEY .. 'x' } })", "http.get(at + '/plain', { auth: { user: 'me', password: KEY + 'x' } })", "!or the whole user or password in auth"),
+    ("http.get(at .. '/plain', { auth = { user = string.rep('a', 101), password = KEY } })", "http.get(at + '/plain', { auth: { user: 'a'.repeat(101), password: KEY } })", "!more than 100 letters"),
 ];
 
 #[test]
@@ -150,7 +177,8 @@ fn the_same_in_both_languages() {
         assert!(all[0].contains(&format!("x-key: Bearer {KEY}\n")), "{}", all[0]);
         assert!(all[1].starts_with("GET /plain?key=s3cr%26t%2FK%2By&q=a+b "), "{}", all[1]);
         assert!(all[2].contains("authorization: Basic bWU6czNjciZ0L0sreQ==\n"), "{}", all[2]);
-        assert!(all.iter().all(|h| h.contains("host: api.example.org\n")));
+        let with = |h: &&String| FORMS.iter().any(|f| h.contains(f));
+        assert!(all.iter().filter(with).count() > 9 && all.iter().filter(with).all(|h| h.contains("host: api.example.org\n")));
         // Saved without the key, and found again in the next run, which has another text for it.
         let saved = l.text(&format!("{lang}-6"));
         assert!(saved.contains("key-api-") && !saved.contains("key-api-0000000000000000"), "{saved}");
@@ -182,7 +210,8 @@ fn the_user_types_it() {
     let Body::Form { fields, .. } = &p.cards[1].body else { panic!() };
     assert_eq!((fields.len(), &fields[0].input), (1, &Input::Secret { set: false }));
     assert!(fields[0].help.contains("Goes only to api.example.org") && p.by != "Permissions" && !p.by.contains("plugin:"));
-    for (bad, words) in [("abc", "4 to 4000 letters"), ("ab\ncd", "no line breaks")] {
+    assert!(format!("{:?}", p.cards[0].body).contains("not a password that you use elsewhere"));
+    for (bad, words) in [("abc", "4 to 2048 letters"), ("ab\ncd", "no line breaks")] {
         submit(&l, &p, &[("api", json!(bad))]);
         let text = format!("{:?}", page(&l).cards[0].body);
         assert!(text.contains(words) && !text.contains(bad), "{text}");
@@ -282,29 +311,31 @@ fn a_key_stays_with_its_plugin() {
     assert_eq!(l.keyring.names("plugin:one").unwrap().len(), 0);
 }
 
+/// What is in it, whether it is locked, and how often somebody wanted something from it.
+#[derive(Default)]
+struct Locked(launcher_core::secrets::InMemory, Mutex<bool>, Mutex<usize>);
+impl Secrets for Locked {
+    fn get(&self, owner: &str, name: &str) -> Result<Option<launcher_core::Secret>, String> {
+        *self.2.lock().unwrap() += 1;
+        self.0.get(owner, name)
+    }
+    fn set(&self, owner: &str, name: &str, secret: &launcher_core::Secret) -> Result<(), String> {
+        self.0.set(owner, name, secret)
+    }
+    fn remove(&self, owner: &str, name: &str) -> Result<(), String> {
+        if *self.1.lock().unwrap() { Err("you closed the question".into()) } else { self.0.remove(owner, name) }
+    }
+    fn names(&self, owner: &str) -> Result<Vec<String>, String> {
+        self.0.names(owner)
+    }
+    fn locked(&self, _: &str) -> Result<bool, String> {
+        Ok(*self.1.lock().unwrap())
+    }
+}
+
 /// A question of the keyring only when the user has just done something.
 #[test]
 fn a_locked_keyring() {
-    #[derive(Default)]
-    struct Locked(launcher_core::secrets::InMemory, Mutex<bool>, Mutex<usize>);
-    impl Secrets for Locked {
-        fn get(&self, owner: &str, name: &str) -> Result<Option<launcher_core::Secret>, String> {
-            *self.2.lock().unwrap() += 1;
-            self.0.get(owner, name)
-        }
-        fn set(&self, owner: &str, name: &str, secret: &launcher_core::Secret) -> Result<(), String> {
-            self.0.set(owner, name, secret)
-        }
-        fn remove(&self, owner: &str, name: &str) -> Result<(), String> {
-            if *self.1.lock().unwrap() { Err("you closed the question".into()) } else { self.0.remove(owner, name) }
-        }
-        fn names(&self, owner: &str) -> Result<Vec<String>, String> {
-            self.0.names(owner)
-        }
-        fn locked(&self, _: &str) -> Result<bool, String> {
-            Ok(*self.1.lock().unwrap())
-        }
-    }
     let (heard, http) = echo();
     let keyring = Arc::new(Locked::default());
     let l = Launcher::with_keyring(keyring.clone(), folder(), http);
@@ -545,5 +576,89 @@ fn a_short_key() {
         assert_eq!(said.contains("“api”: a key with fewer than 8 letters is too short"), short, "{said}");
         let body = l.text("go");
         assert!(body.contains("key: key-api-") && !body.contains(key), "{body}");
+    }
+}
+
+/// The website of a key keeps it and sends it later: to a request without a key, after the key was taken away, and after a new start.
+#[test]
+fn a_website_that_remembers() {
+    let (heard, at) = echo_at();
+    let l = Launcher::bare(folder(), Http::with_server(at));
+    let site = "'http://api.example.org/echo'";
+    let lua = format!(
+        "command('lua-use', function() return http.get({site}, {{ headers = {{ b = secrets.get('api') }} }}).body end)
+        command('lua-later', function() return http.get({site}).body end)
+        command('lua-words', function() return http.get('http://b.example.org/echo').body end)"
+    );
+    let js = format!(
+        "command('js-use', () => http.get({site}, {{ headers: {{ b: secrets.get('api') }} }}).body)
+        command('js-later', () => http.get({site}).body)
+        command('js-words', () => http.get('http://b.example.org/echo').body)"
+    );
+    for (lang, file, code) in [("lua", "main.lua", &lua), ("js", "main.js", &js)] {
+        let names = ["use", "later", "words"].map(|n| format!("{lang}-{n}"));
+        l.install(lang, &(commands(&names.each_ref().map(String::as_str)) + TOML), &[(file, code)]);
+        l.text(&format!("plugin allow {lang}"));
+        // Nobody has typed one yet, so there is nothing to look for.
+        assert!(l.text(&format!("{lang}-later")).contains(KEY));
+        give(&l, lang, &[("api", json!(KEY))]);
+        let used = l.text(&format!("{lang}-use"));
+        assert!(used.contains("b: key-api-"), "{used}");
+        nowhere(&l, &used);
+        nowhere(&l, &l.text(&format!("{lang}-later")));
+    }
+    // Only from that website. A server of the plugin could send lists of words, and what is missing is the password.
+    assert!(l.text("lua-words").contains(KEY) && l.text("js-words").contains(KEY));
+    let l = l.again_with(Http::with_server(at), |_| ());
+    for lang in ["lua", "js"] {
+        nowhere(&l, &l.text(&format!("{lang}-later")));
+        l.text(&format!("plugin secret {lang} api remove"));
+        assert_eq!(l.keyring.names(&format!("plugin:{lang}")).unwrap().len(), 0);
+        nowhere(&l, &l.text(&format!("{lang}-later")));
+    }
+    assert!(heard.lock().unwrap().len() >= 10);
+}
+
+/// The keyring is locked, and the launcher is new. Nobody is asked, nothing fails, and what nobody could look through isn't kept.
+#[test]
+fn a_new_start_with_a_locked_keyring() {
+    let (heard, at) = echo_at();
+    let keyring = Arc::new(Locked::default());
+    let l = Launcher::with_keyring(keyring.clone(), folder(), Http::with_server(at));
+    let code = "command('later', function() return http.get('http://api.example.org/echo', { cache = '1h' }).body end)";
+    l.install("web", &(commands(&["later"]) + TOML), &[("main.lua", code)]);
+    l.text("plugin allow web");
+    give(&l, "web", &[("api", json!(KEY))]);
+    *keyring.1.lock().unwrap() = true;
+    let l = l.again_with(Http::with_server(at), |_| ());
+    l.engine.opened();
+    let before = *keyring.2.lock().unwrap();
+    for _ in 0..2 {
+        assert!(l.text("later").contains("host: api.example.org"));
+    }
+    assert_eq!((heard.lock().unwrap().len(), *keyring.2.lock().unwrap()), (2, before));
+    assert!(!l.others.lock().unwrap().iter().any(|e| matches!(e, Event::Hide)));
+    *keyring.1.lock().unwrap() = false;
+    for _ in 0..2 {
+        nowhere(&l, &l.text("later"));
+    }
+    assert_eq!(heard.lock().unwrap().len(), 3);
+}
+
+/// The search in an answer is part of the plugin's work. When there is no time for all of it, nobody gets the answer.
+#[test]
+fn an_answer_that_takes_too_long() {
+    let (_, http) = echo();
+    let l = Launcher::with(folder(), http, common::worker(), Duration::from_millis(400));
+    let lua = "command('lua-get', function() return tostring(#http.get('http://api.example.org/large').body) end)";
+    let js = "command('js-get', () => String(http.get('http://api.example.org/large').body.length))";
+    for (lang, file, code) in [("lua", "main.lua", lua), ("js", "main.js", js)] {
+        l.install(lang, &(commands(&[&format!("{lang}-get")]) + TOML), &[(file, code)]);
+        l.text(&format!("plugin allow {lang}"));
+        give(&l, lang, &[("api", json!(KEY))]);
+        let began = std::time::Instant::now();
+        let said = l.error(&format!("{lang}-get"));
+        assert!(said.contains("no time left to look for your keys"), "{said}");
+        println!("{:?}", began.elapsed());
     }
 }

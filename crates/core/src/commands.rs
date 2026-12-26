@@ -534,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_never_becomes_an_alias() {
+    fn a_key_never_becomes_an_alias_or_a_setting() {
         let (dir, engine, _events, _commands) = start();
         for line in [
             "codes add otpauth://totp/a?secret=b", "HXDMVJECJJWSRB3H", "help | copy otpauth://totp/a",
@@ -545,6 +545,12 @@ mod tests {
             assert!(engine.secret(&format!("alias x = {line}")) && engine.history(9).is_empty(), "{line}");
         }
         assert!(!engine.config().aliases.contains_key("x"));
+        for line in
+            ["font.mono HXDMVJECJJWSRB3H", "files.folders + ~/HXDMVJECJJWSRB3H", "searches.x https://a.example/HXDMVJECJJWSRB3H?q=%s"]
+        {
+            let (state, _) = run(&engine, &format!("config {line}"));
+            assert!(matches!(&state, State::Failed(e) if e.contains("looks like a key")), "{line}: {state:?}");
+        }
         assert!(
             !fs::read_dir(dir.0.join("state")).into_iter().flatten().flatten().any(|f| fs::read(f.path()).is_ok_and(|t| !t.is_empty()))
         );
@@ -661,8 +667,11 @@ mod tests {
 
         // The address of a calendar may have a key in it.
         let line = "config calendar.sources https://a.example/top-secret.ics";
-        let said = run(line);
-        assert!(said.contains("https://a.example/…") && !said.contains("top-secret"), "{said}");
+        let said = fails(line);
+        assert!(
+            said.contains("“agenda add <address>”") && !said.contains("top-secret") && engine.config().calendar.sources.is_empty(),
+            "{said}"
+        );
         for line in [
             line, "config calendar.source https://a.example/top-secret.ics", "config set calendar.sources x",
             "alias c = config calendar.sources https://b",
@@ -887,9 +896,12 @@ mod tests {
         let p = newest(&|p| !field(p, "calendar.sources").unwrap().warn.is_empty());
         assert_eq!(field(&p, "calendar.sources").unwrap().id, first, "what was typed is still there");
         submit(&p, "add:calendar.sources", &[("calendar.sources", "https://a.example/key.ics")]);
+        let p = newest(&|p| field(p, "calendar.sources").unwrap().warn.contains("agenda add"));
+        assert!(engine.config().calendar.sources.is_empty(), "a key would be in a file");
+        submit(&p, "add:calendar.sources", &[("calendar.sources", "~/key.ics")]);
         let p = newest(&|p| !rows(p, "list:calendar.sources").is_empty() && field(p, "calendar.sources").unwrap().id != first);
-        assert_eq!(rows(&p, "list:calendar.sources")[0].title, "https://a.example/…");
-        press(&p, "list:calendar.sources", "https://a.example/key.ics");
+        assert_eq!(rows(&p, "list:calendar.sources")[0].title, "~/key.ics");
+        press(&p, "list:calendar.sources", "~/key.ics");
         newest(&|p| rows(p, "list:calendar.sources").is_empty());
         assert!(engine.config().calendar.sources.is_empty());
 

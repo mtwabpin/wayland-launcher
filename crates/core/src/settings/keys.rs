@@ -150,7 +150,7 @@ pub static KEYS: &[Key] = &[
     key("wallpaper.idle", Wallpaper, "Stop when nobody is there", "After so many seconds without a key or the mouse. 0: never",
         whole(0., 1e6).slider(0., 1800., 30.), Free, |c| &mut c.wallpaper.idle),
 
-    key("calendar.sources", Calendar, "Calendars", "One in each line: .ics files, folders with them, or https addresses. They are only read",
+    key("calendar.sources", Calendar, "Calendars", "One in each line: .ics files, or folders with them. They are only read. For an address there is “agenda add <address>”",
         List(rule("a list of .ics files, folders and https addresses such as [\"~/Calendars\", \"https://example.org/me.ics\"]", source)),
         Off, |c| &mut c.calendar.sources),
     key("calendar.days", Calendar, "Days", "How many “agenda” shows", whole(1., 90.).slider(1., 31., 1.), Free, |c| &mut c.calendar.days),

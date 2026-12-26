@@ -48,15 +48,20 @@ impl Panel {
             open.pointing = false;
         }
         let Some(open) = self.window.as_ref().filter(|w| w.handle == window.window_handle()) else { return false };
-        // The launcher was hidden and shown again, and this window is still there with the keyboard: the key is for the next one.
+        // The launcher was hidden and shown again, and this window was busy meanwhile and still had the keyboard: the key is for the next one.
         let now = self.wanted.now();
         if !self.blind && now > open.turn && is_there(now) {
-            self.take_found(window, cx); // Those from before it.
-            self.early.push((now, key.clone()));
+            crate::trace_key("the window before", key);
+            self.earlier.push((now, key.clone()));
             return true;
         }
         if !self.blind {
             crate::trace_key("the window", key);
+        }
+        #[cfg(debug_assertions)]
+        if key.key == "f12" && !self.slow.is_zero() {
+            crate::trace("held back");
+            std::thread::sleep(self.slow);
         }
         // An Enter held down counts once, and none counts for a text that nobody can have read yet.
         if key.key == "enter" && !self.blind {

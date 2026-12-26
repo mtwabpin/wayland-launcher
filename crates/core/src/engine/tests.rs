@@ -464,6 +464,8 @@ fn what_never_reaches_the_disk() {
     for line in [
         "look xyzzy", "l xyzzy", "ll xyzzy", "echo xyzzy && look 1", "echo 1 && look xyzzy", "look xyzzy | echo", "look \"xyzzy",
         "echo 1 && && l xyzzy", " echo xyzzy", "lo\u{1}ok xyzzy", "\u{1} echo xyzzy",
+        // Whatever the command is: a key leaves no trace.
+        "echo xyzzy HXDMVJECJJWSRB3H", "$ echo xyzzy -b hxdmvjecjjwsrb3h | sort", "loop xyzzy hxdm vjec jjws rb3h",
     ] {
         let clean = line.replace('\u{1}', "");
         assert!(!engine.keeps(&clean), "{line}");

@@ -162,6 +162,8 @@ pub struct Run {
     pub base: crate::base::Part,
     end: Instant,
     total: Duration,
+    /// When the processor time of this thread gets here, the launcher has worked long enough for the event at hand.
+    enough: Duration,
 }
 
 #[derive(Default)]
@@ -177,6 +179,8 @@ pub struct Used {
     pub commands: usize,
     /// In the user's lists.
     pub entries: usize,
+    /// The keyring was asked for keys from before the launcher started.
+    pub looked: bool,
     /// The web didn't answer: the reason why this run failed may not be the plugin's fault.
     pub offline: bool,
 }
@@ -239,6 +243,7 @@ impl Run {
             base: Default::default(),
             end: Instant::now(),
             total: Duration::ZERO,
+            enough: Duration::ZERO,
         };
         let may = |id| plugin.manifest.as_ref().is_some_and(|m| m.permissions.check(&plugin.choice(), id).is_ok());
         let header = plugin.manifest.as_ref().and_then(|m| m.kolahal.as_ref());
@@ -305,6 +310,7 @@ impl Run {
                 wire::CALL | wire::PAGES => {
                     self.may()?;
                     looked = Instant::now();
+                    self.enough = (before + limits.work + GRACE).saturating_sub(self.worker.used());
                     let answer = if kind == wire::CALL { api::answer(self, &body)? } else { base::answer(self, &body)? };
                     // A worker that doesn't read its answers is stopped by the same clock.
                     let until = self.end.min(Instant::now() + limits.work * PATIENCE);
@@ -345,6 +351,15 @@ impl Run {
     /// How long something the plugin asked for may take at most.
     pub fn left(&self) -> Duration {
         self.end.saturating_duration_since(Instant::now())
+    }
+
+    /// Is there still time for something that takes long and is done here? It is part of the plugin's work.
+    pub fn goes_on(&self) -> bool {
+        !self.wake.stopped() && !self.left().is_zero() && ours() < self.enough
+    }
+    /// If the user doesn't want it any more.
+    pub fn stopped(&self) -> Option<Stop> {
+        self.wake.stopped().then_some(Stop::Worker(End::Stopped))
     }
 
     /// Do something slow on another thread, so that stopping the run doesn't have to wait for it.
