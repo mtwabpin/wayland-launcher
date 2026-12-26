@@ -2,6 +2,8 @@
 # Does every click reach the window? The surface that notices a click beside it is made by another thread, and must never lie above it. Here that
 # thread gets only what is left of a busy processor, so that the wrong order, if there is one, comes each time and not one time in twenty.
 #   crates/ui/clicks.sh [folder for screenshots]      after `tools/build`, about a minute
+# The kind "again" also passes with `drop-7`, so it says nothing about the fault that `drop-7.1` repaired, a window that is replaced while it opens.
+# `ONLY=replaced crates/ui/keys.sh` is the test for that one.
 # UI_BIN: a folder with other programs to test. ROUNDS: how often each, 10 if it isn't set. KINDS: only these of "key text quick again page".
 # SLOW=no: without the busy processor. TRACE=yes: log-real says what the launcher does and who hears which key, and with
 # TRACE=all also what it and the compositor say to each other, which takes time and so changes what happens.
