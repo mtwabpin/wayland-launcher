@@ -545,7 +545,12 @@ mod tests {
             assert!(engine.secret(&format!("alias x = {line}")) && engine.history(9).is_empty(), "{line}");
         }
         assert!(!engine.config().aliases.contains_key("x"));
-        assert!(matches!(run(&engine, "config font.mono HXDMVJECJJWSRB3H").0, State::Failed(e) if e.contains("looks like a key")));
+        for line in
+            ["font.mono HXDMVJECJJWSRB3H", "files.folders + ~/HXDMVJECJJWSRB3H", "searches.x https://a.example/HXDMVJECJJWSRB3H?q=%s"]
+        {
+            let (state, _) = run(&engine, &format!("config {line}"));
+            assert!(matches!(&state, State::Failed(e) if e.contains("looks like a key")), "{line}: {state:?}");
+        }
         assert!(
             !fs::read_dir(dir.0.join("state")).into_iter().flatten().flatten().any(|f| fs::read(f.path()).is_ok_and(|t| !t.is_empty()))
         );

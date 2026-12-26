@@ -92,19 +92,20 @@ impl Own {
             }
             if value.is_null() {
                 None
-            } else if value.as_str().is_some_and(crate::secrets::names_key) {
-                return Err("this looks like a key, and settings are kept in a file. So nothing was saved".into());
             } else {
                 let value = settings::check(name, value, &loaded.themes, written)?;
-                // What the user wrote into the file by hand may stay there.
-                let known = |address: &Value| match keys::find(name).map(|key| key.get(&mut loaded.config.clone())) {
-                    Some(Value::Array(all)) => all.contains(address),
-                    _ => false,
+                let key = keys::find(name);
+                let texts = |value: Value| match value {
+                    Value::Array(all) => all,
+                    one => vec![one],
                 };
-                let address = |one: &Value| one.as_str().is_some_and(|text| text.contains("://"));
-                if keys::find(name).is_some_and(Key::guarded)
-                    && value.as_array().is_some_and(|all| all.iter().any(|a| address(a) && !known(a)))
-                {
+                // What the user wrote into the file by hand may stay there.
+                let known = key.map_or(vec![], |key| texts(key.get(&mut loaded.config.clone())));
+                let new: Vec<Value> = texts(value.clone()).into_iter().filter(|one| !known.contains(one)).collect();
+                if new.iter().filter_map(Value::as_str).any(crate::secrets::names_key) {
+                    return Err("this looks like a key, and settings are kept in a file. So nothing was saved".into());
+                }
+                if key.is_some_and(Key::guarded) && new.iter().filter_map(Value::as_str).any(|text| text.contains("://")) {
                     return Err("an address can have a key in it, and settings are kept in a file. “agenda add <address>” keeps it in the keyring. \
                                 So nothing was saved"
                         .into());
