@@ -236,7 +236,7 @@ fn hint(p: &Plugin, m: &manifest::Manifest) -> String {
     text
 }
 
-/// `plugin allow weather`: agree to all it asks for, except programs, which have to be named.
+/// `plugin allow weather`: agree to all it asks for, except programs and what was switched off before, which have to be named.
 /// `plugin allow weather internet`: only this one. `plugin allow notes files ~/notes`: with a folder.
 fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), String> {
     let Some(m) = &p.manifest else { return p.ready().map(drop) };
@@ -245,7 +245,7 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
     // Folders that were given for reading don't count when it wants to write.
     let before = p.choice();
     let nowhere = before.folders.is_empty() || m.permissions.new_since(before.agreed.as_ref()).contains(&"files");
-    let ids: Vec<&str> = match which {
+    let all: Vec<&str> = match which {
         [] => wants.iter().map(|w| w.id).filter(|id| *id != "exec" && !(*id == "files" && nowhere)).collect(),
         ["files", path] => {
             folder = Some(files::check_choice(&host.user, &home(path), &host.taken(), m.permissions.writes())?);
@@ -256,21 +256,25 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
         }
         ids => ids.to_vec(),
     };
-    if let Some(bad) = ids.iter().find(|id| !wants.iter().any(|w| w.id == **id)) {
+    if let Some(bad) = all.iter().find(|id| !wants.iter().any(|w| w.id == **id)) {
         let names: Vec<&str> = wants.iter().map(|w| w.id).collect();
         let names = if names.is_empty() { "nothing".into() } else { names.join(", ") };
         return Err(format!("{} doesn't ask for “{}”. It asks for: {names}", p.name(), clean(bad)));
     }
-    let leftover = p.leftover();
+    let (leftover, mut stay) = (p.leftover(), vec![]);
     host.decide(p, |c| {
+        // Without names it means what the plugin wants, but nobody switches something on again that way without noticing.
+        let off = c.left_off();
+        let (kept, ids): (Vec<&str>, Vec<&str>) = all.iter().copied().partition(|id| which.is_empty() && off.contains(*id));
+        stay = kept;
         // What an update added and the user doesn't name here stays off, also when a smaller part of it was on before.
         let new = m.permissions.new_since(c.agreed.as_ref());
-        c.allowed.retain(|id| !new.contains(&id.as_str()));
+        let before = c.allowed.iter().filter(|id| !new.contains(&id.as_str())).cloned();
+        let allowed = before.chain(ids.iter().map(|id| id.to_string())).collect();
         if new.contains(&"files") {
             c.folders.clear();
         }
-        (c.on, c.paused, c.failures, c.agreed) = (true, false, 0, Some(m.permissions.clone()));
-        c.allowed.extend(ids.iter().map(|id| id.to_string()));
+        c.decide(&m.permissions, allowed);
         if let Some(new) = folder {
             // One that isn't allowed any more has kept it from running.
             c.folders.retain(|f| *f != new && host.user.fit(&files::existing(f), m.permissions.writes()).is_ok());
@@ -290,10 +294,9 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
     }
     for w in wants.iter().filter(|w| !choice.allowed.contains(w.id)) {
         let more = if w.id == "files" { " <folder>" } else { "" };
-        l.push(Line::toned(
-            &format!("{} is still off: {}. Type “plugin allow {} {}{more}” to allow it", w.title, w.detail, p.id, w.id),
-            Tone::Warn,
-        ));
+        let how =
+            if stay.contains(&w.id) { " stays off, because you switched it off".into() } else { format!(" is still off: {}", w.detail) };
+        l.push(Line::toned(&format!("{}{how}. Type “plugin allow {} {}{more}” to allow it", w.title, p.id, w.id), Tone::Warn));
         l.extend(w.warning.as_ref().map(|t| Line::toned(t, Tone::Error)));
     }
     out.block(Block::Text(l));
@@ -309,6 +312,10 @@ fn deny(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), Str
         if which.is_empty() || which.contains(&"files") {
             c.folders.clear();
         }
+        // Also what nobody has asked for yet: the user has said no to it.
+        let all = p.manifest.iter().flat_map(|m| m.permissions.wants()).map(|w| w.id).filter(|_| which.is_empty());
+        c.off = c.left_off();
+        c.off.extend(all.chain(which.iter().copied()).map(String::from));
     })?;
     host.reload(); // Another plugin may lie in a folder that is free now.
     refresh(host);

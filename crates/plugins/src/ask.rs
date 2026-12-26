@@ -60,21 +60,19 @@ fn show_with(host: &Host, p: &Plugin, line: Option<String>, press: u64, private:
 /// One switch for each permission that this manifest asks for. `choice`: what the user has decided about the plugin until now.
 pub fn fields(m: &Manifest, choice: &Choice) -> Vec<Field> {
     let new = choice.agreed.as_ref().map(|old| m.permissions.more_than(old));
+    let left_off = choice.left_off();
     let mut fields = vec![];
     for w in m.permissions.wants() {
         let is_new = new.as_ref().is_some_and(|n| n.contains(&w.id));
-        // Programs have to be switched on by hand. What the user switched off before stays off, also when the plugin wants more of it now.
-        let asked = choice.agreed.as_ref().is_some_and(|old| old.wants().iter().any(|o| o.id == w.id));
-        let on = (!asked || choice.allowed.contains(w.id)) && !(w.id == "exec" && (!asked || is_new));
+        // Programs have to be switched on by hand. What the user switched off before stays off, also when the plugin
+        // wants more of it now, or asks again after a version that didn't.
+        let off = left_off.contains(w.id);
+        let on = !off && !(w.id == "exec" && (!choice.asked(w.id) || is_new));
         fields.push(Field {
             id: w.id.into(),
             label: if is_new { format!("{} (new)", w.title) } else { w.title.into() },
             // Said in words too, or nobody would know later why something doesn't work.
-            help: if asked && !choice.allowed.contains(w.id) {
-                format!("You switched this off. {}", clean(&w.text()))
-            } else {
-                clean(&w.text())
-            },
+            help: if off { format!("You switched this off. {}", clean(&w.text())) } else { clean(&w.text()) },
             warn: w.warning.unwrap_or_default(),
             input: Input::Switch(on),
         });
@@ -191,8 +189,7 @@ fn folders(host: &Host, m: &Manifest, values: &BTreeMap<String, Value>) -> Resul
 fn agreed(host: &Host, m: &Manifest, values: &BTreeMap<String, Value>, folders: &[PathBuf], old: &Choice) -> Choice {
     let mut c = old.clone();
     let new = m.permissions.new_since(c.agreed.as_ref());
-    c.allowed = m.permissions.wants().iter().map(|w| w.id).filter(|id| on(values, id)).map(String::from).collect();
-    (c.on, c.paused, c.failures, c.agreed) = (true, false, 0, Some(m.permissions.clone()));
+    c.decide(&m.permissions, m.permissions.wants().iter().map(|w| w.id).filter(|id| on(values, id)).map(String::from).collect());
     // The folders after the first were given with a command; they stay as long as files are allowed and it can do no more with them.
     let fits = |f: &&PathBuf| host.user.fit(&files::existing(f), m.permissions.writes()).is_ok();
     let more = c.folders.iter().skip(1).filter(|f| !new.contains(&"files") && !folders.contains(f)).filter(fits).cloned();

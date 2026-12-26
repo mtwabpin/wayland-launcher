@@ -923,7 +923,8 @@ fn put(db: &Step, c: &Coming, from: &Path) -> Result<(), String> {
     if data.shipped {
         db.0.execute("INSERT OR REPLACE INTO linked (folder, id) VALUES (?1, ?1)", [id]).map_err(text)?;
     }
-    let choice = Choice { place: Some(c.place.clone()), ..Choice::default() };
+    // What the user had left off isn't from the backup, and stays off when the plugin asks.
+    let choice = Choice { place: Some(c.place.clone()), off: db.choice(id)?.left_off(), ..Choice::default() };
     let value = serde_json::to_string(&choice).map_err(|e| e.to_string())?;
     db.0.execute("INSERT OR REPLACE INTO choice VALUES (?1, ?2)", params![id, value]).map_err(text).map(drop)
 }

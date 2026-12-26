@@ -119,10 +119,14 @@ fn page(l: &Launcher) -> Arc<Page> {
 /// The answer to a line, and the page that it opened.
 fn asks(l: &Launcher, line: &str) -> (String, Arc<Page>) {
     let text = l.text(line);
+    (text, opened(l))
+}
+/// The last page that came with the last line, or the next one.
+fn opened(l: &Launcher) -> Arc<Page> {
     let mut others = l.others.lock().unwrap();
     let pages: Vec<Arc<Page>> = others.drain(..).filter_map(|e| if let Event::Page(p) = e { Some(p) } else { None }).collect();
     drop(others);
-    (text, pages.last().cloned().unwrap_or_else(|| page(l)))
+    pages.last().cloned().unwrap_or_else(|| page(l))
 }
 fn fields(p: &Page) -> Vec<Field> {
     p.cards.iter().find_map(|c| if let Body::Form { fields, .. } = &c.body { Some(fields.clone()) } else { None }).unwrap()
@@ -1018,6 +1022,253 @@ fn a_wider_right_that_was_off() {
     agree(&l, &p);
     said(&l);
     assert!(l.text("moon") == "new" && l.text("plugin info moon").contains("Internet  not allowed"));
+}
+
+// ---------- what was switched off stays off, whichever version asks ----------
+
+const BOTH: &str = "-- @uses internet clipboard\n-- @connects example.org";
+/// The switch of a permission: is it on, and does the page say that the user has switched it off?
+fn switch(p: &Page, id: &str) -> (bool, bool) {
+    let field = fields(p).into_iter().find(|f| f.id == id).unwrap_or_else(|| panic!("no {id}: {p:?}"));
+    (field.input == Input::Switch(true), field.help.starts_with("You switched this off."))
+}
+const ON: (bool, bool) = (true, false);
+const OFF: (bool, bool) = (false, true);
+
+/// The page that asks for a plugin which nobody has agreed to.
+fn question(l: &Launcher) -> Arc<Page> {
+    assert!(l.asks("moon"));
+    l.run(&format!("plugin add {}", plugins(l).join("moon").display()));
+    let p = opened(l);
+    assert!(p.title.starts_with("Allow "), "{}", p.title);
+    p
+}
+fn later(l: &Launcher, p: &Page) {
+    l.engine.page_event(p, PageEvent::Button("later".into()));
+    closed(l, p.id);
+}
+/// Say yes to this way back, or to this update, and see that the internet is still off.
+fn yes_and_still_off(l: &Launcher, p: &Page) {
+    agree(l, p);
+    said(l);
+    assert!(l.text("plugin info moon").contains("Internet  not allowed"), "{}", choice(l, "moon"));
+}
+/// The user puts another folder in the place of the plugin's, with the same files.
+fn by_hand(l: &Launcher) {
+    let (moon, aside) = (plugins(l).join("moon"), l.dir.join("aside"));
+    std::fs::rename(&moon, &aside).unwrap();
+    std::fs::create_dir(&moon).unwrap();
+    for file in std::fs::read_dir(&aside).unwrap().flatten() {
+        std::fs::copy(file.path(), moon.join(file.file_name())).unwrap();
+    }
+    std::fs::remove_dir_all(&aside).unwrap();
+    l.text("plugin reload");
+}
+
+#[test]
+fn back_to_a_version_that_nobody_agreed_to() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    moon(&lists, &hub, 0, &[("moon.lua", &code("moon", NET, "full"))]);
+    let l = Launcher::new(folder(), hub.http());
+    let (_, p) = asks(&l, "plugin get moon");
+    later(&l, &p);
+    moon(&lists, &hub, 1, &[("moon.lua", &code("moon", NET, "new"))]);
+    update(&l, "plugin update moon");
+    l.text("plugin allow moon");
+    l.text("plugin deny moon internet");
+    let (_, p) = asks(&l, "plugin update moon back");
+    assert_eq!(switch(&p, "internet"), OFF);
+    yes_and_still_off(&l, &p);
+}
+
+/// The user agreed to the first version, and then it wanted more without an answer. That was asked for with the update, and left off.
+#[test]
+fn back_to_a_version_that_wants_more_than_was_agreed_to() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    moon(&lists, &hub, 0, &[("moon.lua", &code("moon", "-- @uses clipboard", "full"))]);
+    let l = Launcher::new(folder(), hub.http());
+    get(&l, "moon");
+    std::fs::write(plugins(&l).join("moon/moon.lua"), code("moon", BOTH, "full")).unwrap();
+    l.text("plugin reload");
+    moon(&lists, &hub, 1, &[("moon.lua", &code("moon", BOTH, "new"))]);
+    update(&l, "plugin update moon");
+    l.text("plugin deny moon internet");
+    let (_, p) = asks(&l, "plugin update moon back");
+    assert_eq!((switch(&p, "internet"), switch(&p, "copy")), (OFF, ON));
+    yes_and_still_off(&l, &p);
+}
+
+/// Off in the version before, and the one now says nothing about it, or means other websites. (Whoever takes only the choice of now fails here.)
+#[test]
+fn off_only_in_the_version_before() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    let elsewhere = "-- @uses internet\n-- @connects example.net";
+    for now in ["-- @uses clipboard commands", elsewhere] {
+        moon(&lists, &hub, 0, &[("moon.lua", &code("moon", BOTH, "full"))]);
+        let l = Launcher::new(folder(), hub.http());
+        get(&l, "moon");
+        l.text("plugin deny moon internet");
+        moon(&lists, &hub, 1, &[("moon.lua", &code("moon", now, "new"))]);
+        update(&l, "plugin update moon");
+        if now == elsewhere {
+            l.text("plugin allow moon internet");
+        }
+        let (_, p) = asks(&l, "plugin update moon back");
+        assert_eq!((switch(&p, "internet"), switch(&p, "copy")), (OFF, ON), "{now}");
+        yes_and_still_off(&l, &p);
+    }
+}
+
+/// Also if a launcher that didn't keep this yet has written the choice.
+#[test]
+fn off_with_versions_in_between() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    for old in [false, true] {
+        moon(&lists, &hub, 0, &[("moon.lua", &code("moon", NET, "full"))]);
+        let mut l = Launcher::new(folder(), hub.http());
+        get(&l, "moon");
+        l.text("plugin deny moon internet");
+        assert_eq!(choice(&l, "moon")["off"], json!(["internet"]));
+        if old {
+            l = l.again_with(hub.http(), |dir| {
+                testing::sql(&dir.join("launcher/plugins.sqlite"), "UPDATE choice SET value = json_remove(value, '$.off')")
+            });
+            assert!(choice(&l, "moon")["off"].is_null() && !l.asks("moon"));
+        }
+        for says in ["one", "two"] {
+            moon(&lists, &hub, 1, &[("moon.lua", &code("moon", "", says))]);
+            update(&l, "plugin update moon");
+        }
+        moon(&lists, &hub, 2, &[("moon.lua", &code("moon", NET, "third"))]);
+        let (_, p) = asks(&l, "plugin update moon");
+        assert_eq!(switch(&p, "internet"), OFF, "{old}");
+        assert!(
+            text(&p).contains("you switched it off, and it stays off: Internet") && !text(&p).contains("New permission: Internet"),
+            "{}",
+            text(&p)
+        );
+        yes_and_still_off(&l, &p);
+        // Switched on again, that is forgotten.
+        l.text("plugin allow moon internet");
+        assert!(choice(&l, "moon")["off"].is_null());
+    }
+}
+
+/// Everything about the plugin comes from the backup, but not what it may do. So the page has to know what the user had switched off here.
+#[test]
+fn off_after_a_backup() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    moon(&lists, &hub, 0, &[("moon.lua", &code("moon", BOTH, "full"))]);
+    let l = Launcher::new(folder(), hub.http());
+    get(&l, "moon");
+    l.text("plugin deny moon internet");
+    let backup = backup_of(&l);
+    std::fs::write(plugins(&l).join("moon/mine.lua"), "mine").unwrap(); // Or there is nothing to restore.
+    l.text("plugin reload");
+    let before = all_of(&l, "moon");
+    let file = backup.join("moon/data.json");
+    let mut value: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(value.get("off").is_none() && value.get("choice").is_none(), "{value}");
+    for off in [json!([]), json!(["copy"])] {
+        (value["off"], value["choice"]) = (off.clone(), json!({ "on": true, "off": off, "allowed": ["internet"] }));
+        std::fs::write(&file, value.to_string()).unwrap();
+        let name = format!("one{off}");
+        restored(&l, &backup, &name);
+        assert_eq!(choice(&l, "moon")["off"], json!(["internet"]), "only the user has a say in this");
+        let p = question(&l);
+        assert_eq!((switch(&p, "internet"), switch(&p, "copy")), (OFF, ON));
+        agree(&l, &p);
+        closed(&l, p.id);
+        assert_eq!(choice(&l, "moon")["allowed"], json!(["copy", "open"]));
+        l.plugins.undo(&l.dir.join(&name), &way(&l, &format!("two{off}"))).unwrap();
+        assert_eq!(all_of(&l, "moon"), before);
+    }
+    // A no before the yes counts here, too.
+    restored(&l, &backup, "three");
+    l.text("plugin deny moon copy");
+    let p = question(&l);
+    assert_eq!((switch(&p, "internet"), switch(&p, "copy")), (OFF, OFF));
+    later(&l, &p);
+    let text = l.text("plugin allow moon");
+    assert!(text.contains("Clipboard stays off, because you switched it off") && text.contains("Internet stays off"), "{text}");
+    assert_eq!(choice(&l, "moon")["allowed"], json!(["open"]));
+}
+
+#[test]
+fn off_after_another_folder() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    moon(&lists, &hub, 0, &[("moon.lua", &code("moon", NET, "full"))]);
+    let l = Launcher::new(folder(), hub.http());
+    get(&l, "moon");
+    l.text("plugin deny moon internet");
+    by_hand(&l);
+    let p = question(&l);
+    assert_eq!(switch(&p, "internet"), OFF);
+    agree(&l, &p);
+    closed(&l, p.id);
+    assert!(l.text("plugin info moon").contains("Internet  not allowed"));
+
+    // On for other websites, and then nobody has agreed any more. Back in the first version it asks later, and still knows it.
+    moon(&lists, &hub, 1, &[("moon.lua", &code("moon", "-- @uses internet\n-- @connects example.net", "new"))]);
+    update(&l, "plugin update moon");
+    l.text("plugin allow moon internet");
+    by_hand(&l);
+    let p = question(&l);
+    assert_eq!(switch(&p, "internet"), ON);
+    later(&l, &p);
+    update(&l, "plugin update moon back");
+    let p = question(&l);
+    assert_eq!(switch(&p, "internet"), OFF);
+    later(&l, &p);
+
+    // With everything else this is forgotten, too.
+    l.text("plugin forget moon yes");
+    assert_eq!((choice(&l, "moon"), switch(&question(&l), "internet")), (Value::Null, ON));
+}
+
+/// Nobody has asked yet, or the plugin only asks for it in a later version. A no is a no.
+#[test]
+fn off_before_the_first_yes() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    for all in [false, true] {
+        moon(&lists, &hub, 0, &[("moon.lua", &code("moon", BOTH, "full"))]);
+        let l = Launcher::new(folder(), hub.http());
+        let (_, p) = asks(&l, "plugin get moon");
+        later(&l, &p);
+        for line in if all { &["plugin deny moon"][..] } else { &["plugin deny moon files", "plugin deny moon internet"] } {
+            l.text(line);
+        }
+        let p = question(&l);
+        assert_eq!((switch(&p, "internet"), switch(&p, "copy")), (OFF, if all { OFF } else { ON }));
+        assert!(!format!("{p:?}").contains("is still there"), "nothing of an earlier one: {p:?}");
+        later(&l, &p);
+        let text = l.text("plugin allow moon");
+        assert!(text.contains("Internet stays off, because you switched it off"), "{text}");
+        assert_eq!(choice(&l, "moon")["allowed"], if all { json!([]) } else { json!(["copy", "open"]) });
+        moon(&lists, &hub, 1, &[("moon.lua", &code("moon", "-- @uses files clipboard", "new"))]);
+        let (_, p) = asks(&l, "plugin update moon");
+        assert_eq!(switch(&p, "files"), if all { ON } else { OFF });
+    }
+}
+
+/// Without names it means what the plugin wants, and that switches nothing on again.
+#[test]
+fn allow_without_names() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    moon(&lists, &hub, 0, &[("moon.lua", &code("moon", BOTH, "full"))]);
+    let l = Launcher::new(folder(), hub.http());
+    let (_, p) = asks(&l, "plugin get moon");
+    later(&l, &p);
+    let all = json!(["copy", "internet", "open"]); // With the internet it may open links, too.
+    let text = l.text("plugin allow moon");
+    assert!(choice(&l, "moon")["allowed"] == all && !text.contains("off"), "{text}");
+    l.text("plugin deny moon internet");
+    let text = l.text("plugin allow moon");
+    let says = "Internet stays off, because you switched it off. Type “plugin allow moon internet” to allow it";
+    assert!(text.contains(says) && choice(&l, "moon")["allowed"] == json!(["copy", "open"]), "{text}");
+    let text = l.text("plugin allow moon internet");
+    assert!(choice(&l, "moon")["allowed"] == all && !text.contains("off"), "{text}");
+    assert!(choice(&l, "moon")["off"].is_null());
 }
 
 /// Found by a reviewer: a launcher ends in the middle of an update, and another one, which was there all the time, brings back a backup. What the

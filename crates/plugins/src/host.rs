@@ -149,9 +149,12 @@ fn belongs(choice: Choice, place: &Path, stamp: &str) -> Choice {
     if choice.place.as_deref() == Some(place) && (choice.agreed.is_none() || same) {
         return choice;
     }
+    if choice.place.as_ref().is_some_and(|p| p != place) {
+        return Choice::default();
+    }
     // An older launcher didn't keep the place, so nobody knows whose data this is.
-    let unknown = (choice.agreed.is_some() || choice.on) && choice.place.as_ref().is_none_or(|p| p == place);
-    Choice { on: unknown && choice.on, place: unknown.then(|| place.into()), ..Choice::default() }
+    let unknown = choice.agreed.is_some() || choice.on;
+    Choice { place: unknown.then(|| place.into()), ..choice.ended() }
 }
 
 /// Does the user allow this now, by what is saved?
@@ -395,7 +398,7 @@ impl Host {
             // The other one may have changed its code already, so what the user agreed to doesn't count any more.
             let choice = p.choice.get_mut().unwrap();
             if choice.agreed.is_some() {
-                *choice = Choice { on: choice.on, place: choice.place.take(), ..Choice::default() };
+                *choice = std::mem::take(choice).ended();
                 let _ = self.db.choose(&p.id, choice);
             }
         }
@@ -562,7 +565,7 @@ impl Host {
             };
             if ended(&self.db.choice(&id)) {
                 // Once more, in one step with the change: the launcher in another session may be exchanging the folder and the choice just now.
-                let end = |old: Choice| ended(&old).then(|| Choice { on: old.on, place: old.place, ..Choice::default() });
+                let end = |old: Choice| ended(&old).then(|| old.ended());
                 let _ = self.db.change_choice(&id, end);
             }
         }

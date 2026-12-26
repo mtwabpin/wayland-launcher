@@ -42,6 +42,10 @@ pub struct Choice {
     pub agreed: Option<Permissions>,
     /// The permissions that are switched on, by name.
     pub allowed: BTreeSet<String>,
+    /// Those that the user was asked for and left off, by name, also if the plugin doesn't ask for them any more. They allow nothing: they are only
+    /// off when it asks again. A choice from before this was kept has none, so use `left_off`.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub off: BTreeSet<String>,
     /// Folders the user chose for the files permission.
     pub folders: Vec<PathBuf>,
     /// The keys that the user typed for it, by name, and the site that each goes to. The keys themselves are in the keyring.
@@ -118,6 +122,26 @@ impl Choice {
     /// The user agreed and didn't switch it off.
     pub fn active(&self) -> bool {
         self.on && self.agreed.is_some()
+    }
+    /// Was the user asked for this permission when they agreed?
+    pub fn asked(&self, id: &str) -> bool {
+        self.agreed.iter().any(|a| a.wants().iter().any(|w| w.id == id))
+    }
+    /// Every permission that the user was asked for and left off, now or in an earlier version.
+    pub fn left_off(&self) -> BTreeSet<String> {
+        let now = self.agreed.iter().flat_map(|a| a.wants()).map(|w| w.id.to_string());
+        self.off.iter().cloned().chain(now).filter(|id| !self.allowed.contains(id)).collect()
+    }
+    /// The user has decided about everything that the plugin `wants`.
+    pub fn decide(&mut self, wants: &Permissions, allowed: BTreeSet<String>) {
+        self.off = self.left_off();
+        (self.agreed, self.allowed) = (Some(wants.clone()), allowed);
+        self.off = self.left_off();
+        (self.on, self.paused, self.failures) = (true, false, 0);
+    }
+    /// Nobody has agreed to anything any more, and the plugin has to ask again.
+    pub fn ended(self) -> Choice {
+        Choice { off: self.left_off(), on: self.on, place: self.place, ..Choice::default() }
     }
 }
 
@@ -656,6 +680,34 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The launcher of drop 8 wrote choices without `off`, and has to read those that have it.
+    #[test]
+    fn a_choice_of_an_older_launcher() {
+        #[derive(Default, PartialEq, Debug, Deserialize)]
+        #[serde(default)]
+        struct Older {
+            on: bool,
+            agreed: Option<Permissions>,
+            allowed: BTreeSet<String>,
+            folders: Vec<PathBuf>,
+            keys: BTreeMap<String, String>,
+            failures: u32,
+            paused: bool,
+            place: Option<PathBuf>,
+            folder: String,
+        }
+        let set = |ids: &[&str]| ids.iter().map(|i| i.to_string()).collect::<BTreeSet<_>>();
+        let old = r#"{"on":true,"agreed":{"internet":{"hosts":["example.org"],"why":"x"},"copy":{"why":"y"}},"allowed":["copy"],"folders":[],"failures":0,"paused":false,"place":"","folder":"1-2"}"#;
+        let mut c: Choice = serde_json::from_str(old).unwrap();
+        assert_eq!((&c.off, c.left_off(), c.active()), (&set(&[]), set(&["internet"]), true));
+        assert_eq!(serde_json::to_string(&c).unwrap(), old, "as long as nobody decides anything, nothing changes");
+        c.decide(&Permissions { copy: c.agreed.clone().unwrap().copy, ..Permissions::default() }, set(&["copy"]));
+        assert_eq!((&c.off, c.left_off()), (&set(&["internet"]), set(&["internet"])));
+        let new = serde_json::to_string(&c).unwrap();
+        let read: Older = serde_json::from_str(&new).unwrap();
+        assert!(new.contains(r#""off":["internet"]"#) && read.on && read.allowed == c.allowed && read.agreed == c.agreed, "{new}");
+    }
 
     #[test]
     fn plugins_are_apart_and_limited() {

@@ -484,13 +484,19 @@ fn earlier(host: &Host, p: &Plugin, saved: &Saved) -> Result<(Version, Choice), 
     Ok((Version { files, manifest, origin: before.origin }, returning(before.choice, &p.choice())))
 }
 
-/// What a version may do that comes back: what it was allowed then, and nothing that the user has switched off or taken away since.
+/// What a version may do that comes back. What was off in one of the two is off: that it is on now can be for other websites. A version that
+/// wasn't asked for a permission, or that nobody has agreed to, says nothing about it.
 fn returning(mut then: Choice, now: &Choice) -> Choice {
-    let wants: Vec<&str> = now.agreed.iter().flat_map(|a| a.wants()).map(|w| w.id).collect();
-    then.allowed.retain(|id| !wants.contains(&id.as_str()) || now.allowed.contains(id));
-    // A version that wants no files has no folders, and that says nothing about those of before. Keys stay whatever a version wants.
-    then.folders.retain(|f| !wants.contains(&"files") || now.folders.contains(f));
+    then.off = &then.left_off() | &now.left_off();
+    then.allowed = &(&then.allowed | &now.allowed) - &then.off;
+    match (then.asked("files"), now.asked("files")) {
+        (true, true) => then.folders.retain(|f| now.folders.contains(f)),
+        (true, false) => {}
+        (false, _) => then.folders = now.folders.clone(),
+    }
+    // Keys stay whatever a version wants.
     then.keys.retain(|name, site| now.keys.get(name) == Some(site));
+    then.agreed = then.agreed.or_else(|| now.agreed.clone());
     then
 }
 
@@ -651,10 +657,10 @@ impl Offer {
         }
         if let Some(old) = &self.choice.agreed {
             let new = self.new.manifest.permissions.more_than(old);
-            let wants = self.new.manifest.permissions.wants();
+            let (wants, left_off) = (self.new.manifest.permissions.wants(), self.base.left_off());
             for w in wants.iter().filter(|w| new.contains(&w.id)) {
-                let off = old.wants().iter().any(|o| o.id == w.id) && !self.base.allowed.contains(w.id);
-                let what = if off { "It wants more, but you switched it off, and it stays off" } else { "New permission" };
+                let what =
+                    if left_off.contains(w.id) { "It wants more, but you switched it off, and it stays off" } else { "New permission" };
                 lines.push(Line(vec![span(format!("{what}: {}  ", w.title), Tone::Warn), span(w.text(), Tone::Dim)]));
             }
             if new.is_empty() {
@@ -748,8 +754,15 @@ impl Offer {
                 }
                 swapped = draft.check().and_then(|()| draft.exchange(id));
                 ends("update exchanged");
+                if swapped.is_err() {
+                    return None;
+                }
+                let Some(new) = agreed else {
+                    // It asks later, and has to know then what was off in the version that comes back.
+                    let off = &now.off | &self.base.off;
+                    return (off != now.off).then(|| Choice { off, ..now });
+                };
                 // One that the user has switched off stays off.
-                let new = agreed.filter(|_| swapped.is_ok())?;
                 Some(Choice { on: self.choice.on, folder: stamp, ..new })
             });
             if kept.is_err() && draft.swapped() {
