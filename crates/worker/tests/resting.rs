@@ -113,6 +113,20 @@ fn the_same_command_again() {
     }
 }
 
+/// A page that is open and does nothing isn't a command at work: the others don't wait until the user closes it.
+#[test]
+fn a_command_beside_an_open_page() {
+    let l = launcher("command('slow', function() open() end) command('read', function() return 'read' end)");
+    let pages = [page(&l), page(&l)];
+    let start = Instant::now();
+    assert_eq!((l.text("read").as_str(), l.plugins.busy()), ("read", 2));
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    for p in &pages {
+        close(&l, p);
+    }
+    wait("their places", || l.plugins.busy() == 0);
+}
+
 /// Every other way to end one that waits: its entry is stopped, it is switched off, it goes away.
 #[test]
 fn the_other_ways_to_end() {
