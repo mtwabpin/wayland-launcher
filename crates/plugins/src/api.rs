@@ -2,7 +2,7 @@
 use crate::db::Step;
 use crate::run::{Run, Stop};
 use crate::values::{Args, any_text, block, list, object, tone};
-use crate::{exec, files, keys, later, lists, manifest, outside, page, time};
+use crate::{exec, files, keys, later, lists, manifest, outside, pace, page, time};
 use launcher_core::Event;
 use launcher_core::entry::clean;
 use launcher_http as http;
@@ -44,6 +44,7 @@ pub fn answer(run: &mut Run, body: &[u8]) -> Result<Json, Stop> {
 }
 
 fn call(run: &mut Run, a: &Args) -> Result<Json, Stop> {
+    run.costs(pace::price(a.name));
     let answer = match a.name {
         "http.json" => return Ok(web(run, a)?.and_then(|v| content(run, a, v))),
         "store.get" | "store.all" => return Ok(stored(run, a)),

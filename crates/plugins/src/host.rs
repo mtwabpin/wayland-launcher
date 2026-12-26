@@ -5,6 +5,7 @@ use crate::db::{Choice, Db, Step};
 use crate::files::{self, Held, User};
 use crate::manifest::{self, Manifest};
 use crate::outside::Shown;
+use crate::pace::Pace;
 use crate::page::Message;
 use crate::places::{For, Place, Places};
 use crate::process::{Spawner, Wake};
@@ -177,6 +178,7 @@ pub struct Host {
     pub known: keys::Known,
     pub spawner: Spawner,
     places: Arc<Places>,
+    pub pace: Pace,
     pub turns: Turns,
     pub shown: Shown,
     /// Plugins whose lists another plugin has changed. They hear of it.
@@ -243,6 +245,7 @@ impl Host {
             work,
             spawner: Spawner::new(worker),
             places: Arc::default(),
+            pace: Pace::default(),
             turns: Turns::default(),
             shown: Shown::default(),
             changed: Mutex::default(),

@@ -56,6 +56,15 @@ impl Wake {
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
     }
+    /// Until then, or until somebody rings.
+    pub fn sleep(&self, until: Instant) {
+        let ms = until.saturating_duration_since(Instant::now()).as_micros().div_ceil(1000) as c_int;
+        let mut fd = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: `fd` is the one entry that the call is told of. It writes to its `revents`.
+        if unsafe { libc::poll(&mut fd, 1, ms) } > 0 {
+            self.calm();
+        }
+    }
     /// Readable after a ring, until `calm`.
     pub fn fd(&self) -> RawFd {
         self.fd.as_raw_fd()
