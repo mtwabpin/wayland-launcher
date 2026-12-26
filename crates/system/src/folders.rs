@@ -13,8 +13,8 @@ use std::sync::atomic::Ordering::Relaxed;
 /// So many folders above the one that is read stay open. Of the others only the names are kept, so that a very deep tree doesn't use up the files that
 /// the launcher may open.
 const OPEN: usize = 32;
-/// Files with several names, whose room counts only once. Beyond this many they count each time.
-const MOST_LINKED: usize = 500_000;
+/// Files with several names that are remembered, so that each counts only once. These are the most that fit into 19 MB.
+const MOST_LINKED: usize = 1_800_000;
 /// Bytes for the names of folders in one folder that are still to be looked at.
 const NAMES: usize = 32 << 20;
 /// Folders right below that are told one by one. The others are only counted.
@@ -25,6 +25,7 @@ const WAY: usize = 1000;
 #[derive(Debug, Default, PartialEq)]
 pub struct Room {
     pub bytes: u64,
+    /// Without folders and links. One with several names is one file.
     pub files: u64,
     /// The folders right below, the largest first. Where one takes nearly everything of the one it is in, that one is named instead.
     pub folders: Vec<(PathBuf, u64)>,
@@ -38,6 +39,8 @@ pub struct Room {
     pub apart: Vec<PathBuf>,
     /// False: somebody stopped it, and there is more than this.
     pub whole: bool,
+    /// There were too many files with several names to remember all of them, so the sums are only about right.
+    pub guessed: bool,
 }
 
 /// Which file system it is, and where that is mounted: the same one can be in two places.
@@ -72,20 +75,30 @@ struct Walk<'a> {
     mounted: &'a [PathBuf],
     pulse: &'a Pulse,
     linked: HashSet<u64>,
+    most_linked: usize,
+    /// Parts of files with several names that aren't remembered.
+    parts: f64,
     room: Room,
     way: Vec<Level>,
 }
 
 /// `mounted` is what `Mounts::below` says about this folder. The numbers so far are in `pulse`.
 pub fn room(folder: &Path, mounted: &[PathBuf], pulse: &Pulse) -> std::io::Result<Room> {
+    walk(folder, mounted, pulse, MOST_LINKED)
+}
+
+fn walk(folder: &Path, mounted: &[PathBuf], pulse: &Pulse, most_linked: usize) -> std::io::Result<Room> {
     // A thread that everything else goes before, on the processor and at the disk. It can't take that back, so it is one that is only for this.
     let _ = rustix::process::setpriority_process(None, 19);
     let top = openat(CWD, folder, READ, Mode::empty())?;
     let stat = look(&top, c"")?;
-    Ok(Walk { place: place(&stat), mounted, pulse, linked: HashSet::new(), room: Room::default(), way: vec![] }.go(top, stat))
+    Ok(Walk::new(&stat, mounted, pulse, most_linked).go(top, stat))
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
+    fn new(top: &Statx, mounted: &'a [PathBuf], pulse: &'a Pulse, most_linked: usize) -> Walk<'a> {
+        Walk { place: place(top), mounted, pulse, linked: HashSet::new(), most_linked, parts: 0.0, room: Room::default(), way: vec![] }
+    }
     fn go(mut self, top: OwnedFd, stat: Statx) -> Room {
         self.room.bytes = taken(&stat);
         let goes_on = self.enter(top, OsString::new(), &stat);
@@ -103,6 +116,7 @@ impl Walk<'_> {
             };
         }
         self.keep_largest();
+        self.room.files += self.parts.round() as u64;
         self.room.whole = goes_on;
         self.room
     }
@@ -176,17 +190,28 @@ impl Walk<'_> {
     }
 
     fn file(&mut self, stat: &Statx, level: &mut Level) {
-        if stat.stx_nlink > 1
-            && (self.linked.contains(&stat.stx_ino) || (self.linked.len() < MOST_LINKED && !self.linked.insert(stat.stx_ino)))
-        {
+        let is_file = FileType::from_raw_mode(stat.stx_mode.into()) == FileType::RegularFile;
+        let names = stat.stx_nlink.max(1);
+        let mut bytes = taken(stat);
+        if names > 1 && self.linked.contains(&stat.stx_ino) {
             return;
         }
-        self.count(stat);
-        level.bytes = level.bytes.saturating_add(taken(stat));
+        if names > 1 && self.linked.len() >= self.most_linked {
+            // Nobody will know it again, so each of its names gets its part. With all of them in here the sum is right.
+            bytes /= u64::from(names);
+            self.parts += if is_file { 1.0 / f64::from(names) } else { 0.0 };
+            self.room.guessed = true;
+        } else {
+            if names > 1 {
+                self.linked.insert(stat.stx_ino);
+            }
+            self.room.files += u64::from(is_file);
+        }
+        self.count(bytes);
+        level.bytes = level.bytes.saturating_add(bytes);
     }
-    fn count(&mut self, stat: &Statx) {
-        self.room.files += 1;
-        self.room.bytes = self.room.bytes.saturating_add(taken(stat));
+    fn count(&mut self, bytes: u64) {
+        self.room.bytes = self.room.bytes.saturating_add(bytes);
     }
     fn told(&self) -> bool {
         self.pulse.bytes.store(self.room.bytes, Relaxed);
@@ -220,12 +245,12 @@ impl Walk<'_> {
             (Err(Errno::XDEV), _) => self.apart(OsStr::new(""), name),
             (_, Ok(stat)) if place(&stat) != self.place => self.apart(OsStr::new(""), name),
             (Ok(folder), Ok(stat)) => {
-                self.count(&stat);
+                self.count(taken(&stat));
                 return self.enter(folder, OsStr::from_bytes(name.to_bytes()).into(), &stat) && self.told();
             }
             (Err(_), Ok(stat)) => {
                 self.room.closed += 1;
-                self.count(&stat);
+                self.count(taken(&stat));
                 if let Some(above) = self.way.last_mut() {
                     above.bytes = above.bytes.saturating_add(taken(&stat));
                 }
@@ -309,11 +334,10 @@ mod tests {
     fn all(folder: &Path) -> Room {
         room(folder, &[], &Pulse::default()).unwrap()
     }
-    fn walk<'a>(folder: &Path, pulse: &'a Pulse) -> (Walk<'a>, OwnedFd, Statx) {
+    fn begun<'a>(folder: &Path, pulse: &'a Pulse) -> (Walk<'a>, OwnedFd, Statx) {
         let top = openat(CWD, folder, READ, Mode::empty()).unwrap();
         let stat = look(&top, c"").unwrap();
-        let place = place(&stat);
-        (Walk { place, mounted: &[], pulse, linked: HashSet::new(), room: Room::default(), way: vec![] }, top, stat)
+        (Walk::new(&stat, &[], pulse, MOST_LINKED), top, stat)
     }
 
     #[test]
@@ -371,6 +395,25 @@ mod tests {
         assert!(!found.whole && found.files <= 1, "{found:?}");
     }
 
+    /// More files with several names than are remembered: the sum stays right when all names are in here, and somebody hears that it is a guess.
+    #[test]
+    fn many_files_with_several_names() {
+        let t = Folder::new("linked");
+        for file in 0..6 {
+            t.file(&format!("home/{file}"), &"x".repeat(1_200_000));
+            for name in 0..5 {
+                fs::hard_link(t.path(&format!("home/{file}")), t.path(&format!("home/{file}-{name}"))).unwrap();
+            }
+        }
+        let right = all(&t.path("home"));
+        assert_eq!((right.files, right.guessed), (6, false));
+        for most in [0, 3] {
+            let guess = walk(&t.path("home"), &[], &Pulse::default(), most).unwrap();
+            assert_eq!((guess.files, guess.guessed), (6, true));
+            assert!(right.bytes - guess.bytes < 200, "{} instead of {}", guess.bytes, right.bytes);
+        }
+    }
+
     /// Deeper than a path can be long, and than a program may have files open.
     #[test]
     fn a_very_deep_tree() {
@@ -388,7 +431,7 @@ mod tests {
         }
         drop(at);
         let found = all(&t.path("home"));
-        assert_eq!((found.files as usize, found.closed, found.whole), (LEVELS + LEVELS / 100, 0, true));
+        assert_eq!((found.files as usize, found.closed, found.whole), (LEVELS / 100, 0, true));
         assert!(found.folders.len() == 1 && found.folders[0].0.as_os_str().len() < 2 * WAY, "{:?}", found.folders[0].0);
         // `remove_dir_all` keeps each level open and could need more than it may.
         assert!(std::process::Command::new("rm").arg("-r").arg(t.path("home")).status().unwrap().success());
@@ -405,7 +448,7 @@ mod tests {
         }
         t.file("other/5/secret/x", &"x".repeat(1_000_000));
         let pulse = Pulse::default();
-        let (mut walk, top, stat) = walk(&t.path("home"), &pulse);
+        let (mut walk, top, stat) = begun(&t.path("home"), &pulse);
         assert!(walk.enter(top, OsString::new(), &stat));
         for n in 0..60 {
             // The others wait in their level.
@@ -459,7 +502,7 @@ mod tests {
         // Nobody can mount something for a test, so the folders below are said to be somewhere else than the one that is looked through.
         let pulse = Pulse::default();
         for other in [|p: Place| (p.0, p.1, p.2 + 1), |p: Place| (p.0, p.1 + 1, p.2)] {
-            let (mut walk, top, stat) = walk(&t.path("home"), &pulse);
+            let (mut walk, top, stat) = begun(&t.path("home"), &pulse);
             walk.place = other(walk.place);
             let mut room = walk.go(top, stat);
             room.apart.sort();
@@ -470,7 +513,7 @@ mod tests {
         let room = room(&t.path("home"), &["a/b".into(), "c".into(), "none/x".into()], &pulse).unwrap();
         let (mut apart, names) = (room.apart, room.folders.iter().map(|f| f.0.clone()).collect::<Vec<_>>());
         apart.sort();
-        assert_eq!((apart, names, room.files), (vec!["a/b".into(), "c".into()], vec![PathBuf::from("a")], 2));
+        assert_eq!((apart, names, room.files), (vec!["a/b".into(), "c".into()], vec![PathBuf::from("a")], 1));
         // And a place is another one where something is mounted.
         let of = |path: &str| place(&look(openat(CWD, path, READ, Mode::empty()).unwrap(), c"").unwrap());
         assert!(of("/") != of("/proc") && of("/proc") == of("/proc/self"));
@@ -511,8 +554,8 @@ mod tests {
         for round in 1..=3 {
             let start = std::time::Instant::now();
             let found = all(&t.path(""));
-            println!("{round}: {} files and folders in {:?}", found.files, start.elapsed());
-            assert_eq!(found.files, 100_000 + 5000 + 100 + 10);
+            println!("{round}: {} files in 5110 folders in {:?}", found.files, start.elapsed());
+            assert_eq!(found.files, 100_000);
         }
     }
 }

@@ -276,9 +276,25 @@ fn storage_looks_and_deletes_nothing() {
     assert!(good(system(&t, None), "storage Videos").contains("~/Videos/holiday"));
     assert!(t.path("home/me/Videos/holiday/film").exists());
     for (wrong, says) in [("storage ~/none", "no such folder"), ("storage note", "isn’t a folder")] {
-        let State::Failed(why) = run(system(&t, None), wrong).state else { panic!("{wrong}") };
+        let entry = run(system(&t, None), wrong);
+        // Only this sentence, and not a word about looking through it.
+        assert_eq!(entry.text().lines().count(), 1, "{}", entry.text());
+        let State::Failed(why) = entry.state else { panic!("{wrong}") };
         assert!(why.contains(says) && !why.contains("note"), "{why}");
     }
+}
+
+/// As many files as `find -type f` finds, without the folders, and one file with two names is one.
+#[test]
+fn storage_counts_files() {
+    let t = Folder::new("files");
+    for n in 0..7 {
+        t.file(&format!("home/me/a/b{n}/c/d/file"), "x");
+    }
+    std::fs::hard_link(t.path("home/me/a/b0/c/d/file"), t.path("home/me/a/again")).unwrap();
+    t.link("home/me/a/b0", "home/me/a/way");
+    let text = good(system(&t, None), "storage");
+    assert!(text.contains("with 7 files"), "{text}");
 }
 
 /// What a folder is called can't pretend to be another folder, and what Enter does is never a surprise.
@@ -434,7 +450,9 @@ fn inside_the_namespace() {
     assert_eq!(looks.at_work(), 0);
     // Whoever looks right at it hears it, and the next one at once.
     for line in ["storage nas", "storage ~/nas/deep/x", "storage way", "storage way/../x"] {
-        let State::Failed(why) = timed(line).state else { panic!("{line}") };
+        let entry = timed(line);
+        assert!(!entry.text().contains("Looking") && !entry.text().contains("Waiting"), "{}", entry.text());
+        let State::Failed(why) = entry.state else { panic!("{line}") };
         assert!(why.contains("doesn’t answer. It is on another computer"), "{line}: {why}");
     }
     assert_eq!(looks.at_work(), 1);
