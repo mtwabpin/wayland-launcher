@@ -5,7 +5,7 @@
 # of what is typed earlier only the first letters may be missing, which the program below then has.
 # GAPS="0 10 20 40": only counts, in ROUNDS rounds for each number, how often a letter so many milliseconds after a real launcher key (Super+D)
 # goes to the program below. That is the time the compositor needs to start the command.
-# ONLY=replaced or ONLY=held: just this part.
+# ONLY=replaced, ONLY=held or ONLY=texts: just this part.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
@@ -78,6 +78,7 @@ inside() {
 
   held
   replaced
+  texts
 
   if ! made_for_tests hang; then
     echo "  skipped  a launcher that hangs: only a development build can be told to"
@@ -133,7 +134,29 @@ replaced() {
   say "and nothing goes to the program below" untouched
   "$bin/launcher" quit; until_yes 10 ended $pid || true
 }
-held_back() { grep -c "held back" "$out/replaced" || true; }
+held_back() { grep -c "held back" "$out/${1:-replaced}" || true; }
+# `launcher show`, and then `launcher show <text>` before the window has the keyboard. What is typed before and after the second one belongs after the text.
+# The window is slow here as in `replaced`, so that all of it happens while it opens.
+texts() {
+  local i whole=0 stopped=0 before
+  made_for_tests slow || { echo "  skipped  a text that comes while the window opens: only a development build can be slow on purpose"; return 0; }
+  LAUNCHER_TRACE=yes "$bin/launcher-ui" --seconds 90 --slow 1500 2> "$out/texts" & local pid=$!; sleep 3; : > "$out/below"
+  for i in 1 2 3 4 5; do
+    before=$(held_back texts); "$bin/launcher" show; if until_yes 5 eval '(($(held_back texts) > before))'; then stopped=$((stopped + 1)); fi
+    wtype -d 5 abcdefghijklm; "$bin/launcher" show "\$ >>$out/arrived echo text$i-"; wtype -d 5 nopqrstuvwxyz -k Return
+    if until_yes 5 arrived "text$i"; then whole=$((whole + 1)); fi
+    "$bin/launcher" hide; until_yes 3 gone; sleep 0.3
+  done
+  say "each window was stopped before it had the keyboard: $stopped of 5" test $stopped = 5
+  say "a text that comes meanwhile: what is typed before and after it follows it in $whole of 5 rounds" test $whole = 5
+  # Later it takes the place of what is there, as always.
+  "$bin/launcher" show; until_yes 8 eval 'grep -q "settled 11$" "$out/texts"'; wtype -d 5 "old words"; sleep 0.3
+  "$bin/launcher" show "\$ >>$out/arrived echo later-"; sleep 0.5; wtype -d 5 abcdefghijklmnopqrstuvwxyz -k Return
+  say "a text for a window that is there replaces what is in it" until_yes 5 arrived later
+  "$bin/launcher" hide; until_yes 3 gone
+  say "and nothing of this goes to the program below" untouched
+  "$bin/launcher" quit; until_yes 10 ended $pid || true
+}
 # Does it know this option? A package doesn't, nor does a version from before the option. It ends at once then, the next command starts one without it,
 # and everything would seem to work.
 made_for_tests() { ("$bin/launcher-ui" "--$1" 2>&1 || true) | grep -q 'needs a value'; }

@@ -52,8 +52,8 @@ pub struct Panel {
     /// Keys from before the window was there, with the time they belong to.
     early: Vec<(u32, Keystroke)>,
     opening: bool,
-    /// What was asked for while it was opening: another one for a newer time, or only a text for this one.
-    next: Option<(u32, Option<String>)>,
+    /// The newest time it was asked for while it was opening.
+    next: Option<u32>,
     window: Option<Open>,
 
     pub text: String,
@@ -116,6 +116,8 @@ struct Open {
     had_focus: bool,
     /// The window has the keyboard, and all keys from before.
     settled: bool,
+    /// The text it was opened with, or got from `show` before it had the keyboard. The rest of the prompt has been typed.
+    given: String,
     /// Where the pointer was last seen.
     pointer: Option<Point<Pixels>>,
     /// It has moved since the last key. One that only lies there marks nothing, whatever comes to lie below it.
@@ -126,12 +128,7 @@ struct Open {
 /// Everything the engine reports. With the window, when there is one.
 pub fn event(panel: &Entity<Panel>, turn: u32, event: Event, cx: &mut App) {
     match event {
-        Event::Show { text, .. } => {
-            if text.is_some() && panel.read(cx).awake() {
-                panel.update(cx, |p, cx| p.page_close(true, None, cx)); // It is for the prompt.
-            }
-            return show(panel, turn, text, cx);
-        }
+        Event::Show { text, .. } => return show(panel, turn, text, cx),
         // Only what is older: it may be wanted again since then.
         Event::Hide => {
             let there = panel.read(cx).window_there();
@@ -200,14 +197,20 @@ fn with_edge(panel: Size<Pixels>) -> Size<Pixels> {
     panel.map(|side| side + look::px(2. * EDGE))
 }
 
-/// Opens the window, or puts the text into the one that is there.
+/// Opens the window, or puts the text into the one that is there. What an opening window shall have in its prompt waits in `wanted`.
 pub fn show(panel: &Entity<Panel>, turn: u32, text: Option<String>, cx: &mut App) {
     hide(panel, turn, cx); // It would lie below the new surface of `keys`.
     let (handle, wanted) = (panel.read(cx).window.as_ref().map(|w| w.handle), panel.read(cx).wanted.now() == turn);
     if let Some(handle) = handle {
-        if let Some(text) = text {
-            let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.refill(&text, window, cx)));
-        }
+        let _ = handle.update(cx, |_, window, cx| {
+            panel.update(cx, |p, cx| match text {
+                Some(text) => {
+                    p.make_room(cx);
+                    p.refill(&text, window, cx)
+                }
+                None => p.put_before(window, cx),
+            })
+        });
         return;
     }
     // It is hidden again, or even shown again, and the event that says so is on its way.
@@ -216,8 +219,7 @@ pub fn show(panel: &Entity<Panel>, turn: u32, text: Option<String>, cx: &mut App
     }
     let (opening, keyboard) = panel.update(cx, |p, _| {
         if p.opening {
-            let before = p.next.take().filter(|n| n.0 == turn).and_then(|n| n.1);
-            p.next = Some((turn, text.clone().or(before)));
+            p.next = Some(turn);
         }
         (std::mem::replace(&mut p.opening, true), p.keyboard)
     });
@@ -245,7 +247,7 @@ pub fn show(panel: &Entity<Panel>, turn: u32, text: Option<String>, cx: &mut App
     let view = panel.clone();
     crate::trace(&format!("opening {turn}"));
     let task = cx.open_window(options, move |window, cx| {
-        view.update(cx, |p, cx| p.opened(turn, panel_size, text, window, cx));
+        view.update(cx, |p, cx| p.opened(turn, panel_size, window, cx));
         view
     });
     let panel = panel.clone();
@@ -265,8 +267,8 @@ pub fn show(panel: &Entity<Panel>, turn: u32, text: Option<String>, cx: &mut App
             if let Some(handle) = old {
                 let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.close(window, cx)));
             }
-            if let Some((turn, text)) = next {
-                show(&panel, turn, text, cx);
+            if let Some(turn) = next {
+                show(&panel, turn, None, cx);
             }
         });
     })
@@ -379,7 +381,7 @@ impl Panel {
 
     // ---------- the window ----------
 
-    fn opened(&mut self, turn: u32, size: Size<Pixels>, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn opened(&mut self, turn: u32, size: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         crate::trace(&format!("opened {turn}"));
         if self.wayland.is_none() {
             self.wayland = Wayland::new(window);
@@ -408,6 +410,11 @@ impl Panel {
                 }
             }),
         ];
+        let text = self.wanted.text(turn);
+        if text.is_some() {
+            self.make_room(cx);
+        }
+        let text = text.unwrap_or_default();
         self.window = Some(Open {
             handle: window.window_handle(),
             turn,
@@ -417,6 +424,7 @@ impl Panel {
             size,
             had_focus: false,
             settled: false,
+            given: text.clone(),
             pointer: None,
             pointing: false,
             _subscriptions: subscriptions,
@@ -429,7 +437,7 @@ impl Panel {
         if self.dialog.tell_shown() {
             self.engine.opened();
         }
-        self.fill(&text.unwrap_or_default(), window, cx);
+        self.fill(&text, window, cx);
         self.page_focus(window, cx);
         for (of, key) in std::mem::take(&mut self.early) {
             self.heard(Found::Key(of, key), Some(window), cx);
@@ -468,13 +476,33 @@ impl Panel {
             std::thread::sleep(self.slow);
         }
         // One that is out of date gets no keyboard: the next one needs it.
-        if let Some(keys) = &self.keys
-            && self.wanted.now() == open.turn
-            && !std::mem::replace(&mut open.settled, true)
-        {
+        if self.wanted.now() != open.turn || std::mem::replace(&mut open.settled, true) {
+            return;
+        }
+        if let Some(keys) = &self.keys {
             keys.settle(open.turn);
             crate::trace(&format!("settled {}", open.turn));
-            self.take_found(window, cx);
+        }
+        self.wanted.settled(open.turn);
+        self.put_before(window, cx);
+        self.take_found(window, cx);
+    }
+
+    /// Text from `show` that came before the window had the keyboard goes before what has been typed.
+    fn put_before(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.window.as_ref().and_then(|w| self.wanted.text(w.turn)) else { return };
+        self.make_room(cx);
+        let Some(open) = &mut self.window else { return };
+        let given = std::mem::replace(&mut open.given, text.clone());
+        let typed = self.text.strip_prefix(&given).unwrap_or_default();
+        let text = text + typed;
+        self.refill(&text, window, cx);
+    }
+
+    /// Text is coming for the prompt, so a page can't keep the keyboard.
+    fn make_room(&mut self, cx: &mut Context<Self>) {
+        if self.awake() {
+            self.page_close(true, None, cx);
         }
     }
 
@@ -488,7 +516,10 @@ impl Panel {
         let own = self.window.as_ref().map(|w| w.turn);
         match (found, window) {
             (Found::StillThere, _) => self.keys.iter().for_each(Keys::answer),
-            (Found::Key(turn, key), Some(window)) if own == Some(turn) => self.caught(&key, window, cx),
+            (Found::Key(turn, key), Some(window)) if own == Some(turn) => {
+                self.put_before(window, cx); // Not later: the key may be Enter.
+                self.caught(&key, window, cx)
+            }
             // For a window that is still to come. If it has been there already, nobody wants the key any more.
             (Found::Key(turn, key), _) if own.is_none_or(|own| own < turn) => self.early.push((turn, key)),
             (Found::Key(..), _) => {}
