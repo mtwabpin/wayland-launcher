@@ -97,7 +97,9 @@ impl Panel {
         let take = take.on_click(cx.listener(|this, _, window, cx| this.page_wake(window, cx)));
         let me = cx.weak_entity();
         let drawn = move |_: Bounds<Pixels>, window: &mut Window, cx: &mut App| drop(me.update(cx, |this, cx| this.page_drawn(window, cx)));
-        let next = self.behind.as_ref().map(|b| line(&b.state, "", "comes when you close this page", &look));
+        // Not below a question of the launcher: a page that comes and goes would move its buttons.
+        let next = self.behind.as_ref().filter(|_| !open.asks());
+        let next = next.map(|b| line(&b.state, "", "comes when you close this page", &look));
         div()
             .relative()
             .track_focus(&open.focus)

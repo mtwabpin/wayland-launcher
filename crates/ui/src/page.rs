@@ -403,6 +403,7 @@ impl Panel {
     /// that it stands still together with it. There is none for other pages, nor when the pause is over.
     pub fn page_rests(&mut self, cx: &mut Context<Self>) {
         let Some(open) = self.page.as_mut().filter(|o| !o.asleep && o.waits.is_none() && !o.state.rested()) else { return };
+        cx.notify(); // Its buttons get paler, also after a key that does nothing else.
         open.waits = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(state::TICK).await;
