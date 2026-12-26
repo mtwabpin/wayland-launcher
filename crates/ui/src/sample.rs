@@ -21,7 +21,8 @@ pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
     let key = icons.join("toggle");
     let providers: Vec<Arc<dyn Provider>> =
         vec![Arc::new(Sample(icons, OnceLock::new(), AtomicBool::new(false))), Arc::new(launcher_core::find::Find::default())];
-    let started = Engine::new(Config { theme, ..Config::default() }, Arc::new(Memory::default()), providers);
+    let glass = std::env::var("SAMPLE_GLASS").ok().and_then(|g| g.parse().ok()).unwrap_or(Config::default().glass);
+    let started = Engine::new(Config { theme, glass, ..Config::default() }, Arc::new(Memory::default()), providers);
     // There is no socket. Whoever makes this file presses the launcher's key.
     let engine = Arc::downgrade(&started.0);
     std::thread::spawn(move || {

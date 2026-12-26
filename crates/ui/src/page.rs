@@ -106,6 +106,11 @@ impl Open {
     fn is(&self, provider: &str, page: u64) -> bool {
         self.state.page.provider == provider && self.state.page.id == page
     }
+    /// The launcher asks something here.
+    pub fn asks(&self) -> bool {
+        self.state.page.by == state::PERMISSIONS
+    }
+
     /// The text field with the focus.
     fn text(&self) -> Option<&Text> {
         self.texts.get(&self.state.name(self.state.focus?)?)

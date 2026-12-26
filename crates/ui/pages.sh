@@ -6,7 +6,7 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
-parts=(question late todo held form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters search tabs sight next buttons back)
+parts=(question late todo held form secret screen charts pictures load shaders themes glass wallpaper outside unknown status codes strangers letters search tabs sight next buttons back)
 limit=70 # Seconds for one part.
 
 question() {
@@ -311,6 +311,16 @@ themes() {
   done
   export SAMPLE_THEME=gruvbox-light
   for p in todo form charts pictures; do start $p-light; page $p; shot $p-light; done
+}
+glass() {
+  # A window as clear as glass, and behind it one in the colour of the text: a question can be read all the same.
+  local text='#ebdbb2'
+  export SAMPLE_GLASS=1
+  swaybg -c "$text" >/dev/null 2>&1 & sleep 0.5
+  start glass; page todo; shot glass-page; wtype -k Escape; sleep 0.3; page permissions; shot glass-question
+  far() { magick "$shots/$1.png" -crop 1x1+1200+700 +repage -format '%[fx:(luminance)]' info:; }
+  say "the setting is there: a page is as clear as that ($(far glass-page))" test "$(far glass-page | cut -c1-4)" = "$(magick xc:"$text" -format '%[fx:luminance]' info: | cut -c1-4)"
+  say "but not the question ($(far glass-question))" awk -v a="$(far glass-question)" 'BEGIN { exit !(a < 0.35) }'
 }
 wallpaper() {
   # Our own page about the wallpaper, in the real program.

@@ -316,6 +316,8 @@ impl Render for Panel {
         crate::trace("draw");
         let (input, results, shape, most) = (open.input.clone(), open.results.clone(), open.shape.clone(), open.size);
         let look = Look::of(cx);
+        // What the launcher asks can be read whatever is behind the window.
+        let asks = self.page.as_ref().is_some_and(|p| p.asks()) && (self.awake() || self.page_below());
         let content = div()
             .id("panel")
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
@@ -329,7 +331,7 @@ impl Render for Panel {
             .rounded(px(RADIUS))
             .border_1()
             .border_color(look.border)
-            .bg(look.glass);
+            .bg(if asks { look.solid } else { look.glass });
         let late = self.page_late(cx);
         let content = match (self.awake(), self.text.trim().is_empty() || self.searching()) {
             (true, _) => content.child(self.page_view(window, cx)),
