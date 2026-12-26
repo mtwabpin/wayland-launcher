@@ -37,7 +37,7 @@ pub fn places(line: &LineLayout) -> impl Iterator<Item = Pixels> {
     line.runs.iter().flat_map(|run| run.glyphs.iter().map(|g| g.position.x))
 }
 
-pub const TEXTS: [&str; 16] = [
+pub const TEXTS: [&str; 17] = [
     "plain -> != fi",
     "Grüße, Ünïcödé, Ελλάδα, Привет",
     "c\u{327}a\u{301}\u{323}va e\u{301} \u{1e69} \u{1ed9}",
@@ -54,6 +54,7 @@ pub const TEXTS: [&str; 16] = [
     "\u{31388}",
     "x\u{31388}שלום\u{31389}עולם\u{50000}🙂 ß",
     "a\u{1ab0}\u{301}\u{1abf}b\tc\u{7f}\u{85}d",
+    "a\u{31388}\tb\tאבג\t1\u{31388}\tc",
 ];
 
 /// Whether the fonts of this computer have everything in a text. Where they don't, the boxes are as wide and as many, but some have another index.
@@ -109,7 +110,8 @@ fn every_index_belongs_to_the_text_that_came_in() {
     read(&letters);
     let known = |text: &&str| complete(&letters, text, run(&letters, "Fira Sans", text.len())) || text.contains('\u{31388}');
     let text = TEXTS.into_iter().filter(known).collect::<Vec<_>>().join(" ");
-    let third = text.floor_char_boundary(text.len() / 3);
+    // Not within an emoji of several characters: ours stays whole there.
+    let third = text[..text.floor_char_boundary(text.len() / 3)].rfind(' ').unwrap_or(0);
     let runs = [run(&letters, "Fira Sans", third), run(&letters, "Fira Mono", text.len() - third)];
     let (ours, theirs) = (letters.layout_line(&text, px(15.), &runs), letters.inner.layout_line(&text, px(15.), &runs));
     for i in 0..=text.len() {
@@ -258,5 +260,37 @@ fn a_long_line_takes_as_long_as_it_is_long() {
         let start = std::time::Instant::now();
         letters.layout_line(&text, px(15.), &[run(&letters, "Fira Sans", text.len())]);
         assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    }
+}
+
+#[test]
+fn only_so_many_marks_of_a_letter_get_a_glyph() {
+    let (letters, _news) = letters();
+    read(&letters);
+    let long = super::LONG;
+    let width = |part: &str, many: usize| {
+        let text = "ab".to_string() + &part.repeat(many) + "cd";
+        let line = letters.layout_line(&text, px(15.), &[run(&letters, "Fira Mono", text.len())]);
+        let glyphs: Vec<_> = line.runs.iter().flat_map(|run| run.glyphs.iter()).collect();
+        assert_eq!(line.len, text.len());
+        // What comes after them is there, and in its place.
+        let last = glyphs.iter().map(|glyph| glyph.index).max();
+        assert_eq!(last, Some(text.len() - 1), "{part:?}");
+        assert!(line.closest_index_for_x(line.width) == text.len() && line.x_for_index(text.len() - 2) < line.width);
+        assert!(glyphs.len() < 2 * long, "{part:?}: {}", glyphs.len());
+        line.width
+    };
+    // Marks with a font and without, characters that can't be seen, and clusters of other kinds: joined emoji, old Korean, Devanagari.
+    let parts = [
+        "\u{301}", "\u{301}\u{10efd}", "\u{200b}", "\u{200d}", "\u{2060}", "\u{ad}", "\u{fe0f}", "\u{e0061}", "\u{2066}\u{2069}",
+        "\u{202b}\u{202c}",
+    ];
+    for part in parts.into_iter().chain(["\u{200d}\u{1f469}", "\u{1100}", "\u{94d}\u{915}"]) {
+        assert_eq!(width(part, 2_000), width(part, 200), "{part:?}");
+    }
+    // Usual text has all of its glyphs, whatever its length.
+    for text in ["漢字".repeat(100), "e\u{301}".repeat(100), "שׁ".repeat(100), "🇩🇪👩🏽\u{200d}🚀".repeat(50), "क\u{94d}ष".repeat(50)]
+    {
+        assert!(super::crowded(&text).is_empty(), "{text}");
     }
 }

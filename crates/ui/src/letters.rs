@@ -31,7 +31,7 @@ const SEARCHES: Duration = Duration::from_millis(40);
 const PATIENCE: Duration = Duration::from_millis(150);
 /// So many characters are remembered with their fonts. Then it begins again.
 const MOST: usize = 4096;
-/// A letter with more marks than this is none of any language. No font is looked for that has them all.
+/// A letter with more marks than this is none of any language. No font is looked for that has them all, and the others get no glyph.
 const LONG: usize = 64;
 
 static TURN: AtomicU32 = AtomicU32::new(0);
@@ -75,8 +75,8 @@ struct State {
     patience: Duration,
     /// Something was drawn as missing that perhaps isn't.
     guessed: bool,
-    /// The number of a font as the helper of another one.
-    helpers: HashMap<(FontId, SharedString, u16), Option<FontId>>,
+    /// The number of a face as the helper of a font. Not of its family: the italic one may lack what the upright one has.
+    helpers: HashMap<(FontId, usize), Option<FontId>>,
     found: HashMap<(FontId, char), Option<FontId>>,
 }
 
@@ -157,16 +157,17 @@ impl Letters {
         has(&|c| self.inner.glyph_for_char(font, c).is_some(), c)
     }
 
-    /// The fonts of the text have all of it, and it is only read from the left.
+    /// The fonts of the text have all of it, it is only read from the left, and all of it gets a glyph.
     fn usual(&self, text: &str, runs: &[FontRun], state: &State) -> bool {
         let plain = |run: &FontRun| state.asked.get(&run.font_id).is_some_and(|a| a.plain);
         if text.bytes().all(|b| matches!(b, b' '..=b'~')) && runs.iter().all(plain) {
             return true;
         }
-        let all = parts(text, runs).all(|(at, run)| {
-            let plain = plain(run);
-            text[at].chars().all(|c| (plain && matches!(c, ' '..='~')) || self.has(run.font_id, c))
-        });
+        let all = crowded(text).is_empty()
+            && parts(text, runs).all(|(at, run)| {
+                let plain = plain(run);
+                text[at].chars().all(|c| (plain && matches!(c, ' '..='~')) || self.has(run.font_id, c))
+            });
         all && !order::turns(text)
     }
 
@@ -192,6 +193,9 @@ impl Letters {
 
     /// One font for all of it. If there is none, the one that has its start, and what that one lacks is missing.
     fn cluster(&self, mut cluster: &str, own: FontId, script: Option<Script>, state: &mut State, pieces: &mut Vec<Piece>) {
+        if cluster.is_empty() {
+            return;
+        }
         let whole = match cluster.chars().all(|c| self.has(own, c)) {
             true => Some(own),
             false if cluster.chars().nth(LONG).is_some() => None,
@@ -226,9 +230,8 @@ impl Letters {
         }
         let needed: Vec<char> = cluster.chars().filter(|c| !ignorable(*c)).collect();
         let font = asked.get(&own).map(|a| a.font.clone()).unwrap_or_default();
-        let helper = fonts.with(&needed, &font, script).into_iter().find_map(|(family, weight)| {
-            let key = (own, family.clone(), weight);
-            let id = *helpers.entry(key).or_insert_with(|| self.as_helper(&font, own, &family, weight, &needed));
+        let helper = fonts.with(&needed, &font, script).into_iter().find_map(|(face, family, weight)| {
+            let id = *helpers.entry((own, face)).or_insert_with(|| self.as_helper(&font, own, &family, weight, &needed));
             // The text system chooses among the faces of a family by itself.
             id.filter(|id| needed.iter().all(|c| self.has(*id, *c)))
         });
@@ -271,11 +274,20 @@ impl Letters {
     }
 
     /// A line in pieces.
-    fn compose(&self, text: &str, size: Pixels, runs: &[FontRun], pieces: &[Piece]) -> LineLayout {
-        let order = Order::of(text);
+    fn compose(&self, text: &str, size: Pixels, runs: &[FontRun], pieces: &[Piece], order: Option<Order>) -> LineLayout {
         let stretches = self.stretches(text, pieces, order.as_ref());
         let mut widths = HashMap::new();
-        let mut laid: Vec<(Glyphs, Pixels)> = stretches.iter().map(|stretch| self.lay(stretch, size, &mut widths)).collect();
+        let (mut laid, mut before): (Vec<(Glyphs, Pixels)>, _) = (vec![], px(0.));
+        for stretch in &stretches {
+            let (glyphs, mut wide) = self.lay(stretch, size, &mut widths);
+            // A tab goes to the next one of the places that are as far from each other as it is wide alone.
+            if stretch.text.ends_with('\t') && wide > px(0.) {
+                // A bit more, as the sum may be a bit less than such a place that it has reached.
+                wide = wide * ((before / wide + 0.001).floor() + 1.) - before;
+            }
+            before += wide;
+            laid.push((glyphs, wide));
+        }
         let levels: Vec<u8> = stretches.iter().map(|stretch| stretch.level).collect();
         let base = order.map_or(0, |order| order.base);
         let (mut places, mut width) = (order::on_screen(&levels), px(0.));
@@ -302,7 +314,7 @@ impl Letters {
         LineLayout { runs: in_runs(glyphs.collect()), width, len: text.len(), ..alone }
     }
 
-    /// The parts that are laid out alone. One is enough for a text that is only read from the left.
+    /// The parts that are laid out alone. One is enough for a text that is only read from the left, but for tabs.
     fn stretches(&self, text: &str, pieces: &[Piece], order: Option<&Order>) -> Vec<Stretch> {
         let mut all: Vec<Stretch> = vec![];
         let joined = joined(text);
@@ -320,8 +332,10 @@ impl Letters {
                 }
                 let level = order.map_or(0, |order| order.levels[at]);
                 // Each has one font, so that the parts of a word keep their order too.
-                let begins =
-                    |last: &Stretch| order.is_some() && (last.level != level || last.fonts.last().is_none_or(|run| run.font_id != font));
+                let begins = |last: &Stretch| {
+                    let other = last.level != level || last.fonts.last().is_none_or(|run| run.font_id != font);
+                    order.is_some() && other || c == '\t' || last.text.ends_with('\t')
+                };
                 // Letters that join do so across a cut as well: this invisible character stands for the neighbour.
                 let other = |last: &Stretch| missing || piece.font.is_none() || last.fonts.last().is_some_and(|run| run.font_id != font);
                 let joins = joined.get(at) == Some(&true) && all.last().is_some_and(|last| last.level == level && other(last));
@@ -444,7 +458,7 @@ impl Letters {
     }
 
     fn line(&self, text: &str, size: Pixels, runs: &[FontRun]) -> LineLayout {
-        let mut state = self.state();
+        let state = self.state();
         if self.usual(text, runs, &state) {
             drop(state);
             return self.inner.layout_line(text, size, runs);
@@ -453,14 +467,43 @@ impl Letters {
             drop(state);
             return self.paragraphs(text, size, runs);
         }
+        drop(state);
+        let (out, order) = (crowded(text), Order::of(text));
+        if out.is_empty() {
+            return self.in_pieces(text, size, runs, order);
+        }
+        // The rest is laid out as if they weren't there. Only the order is that of the whole text.
+        let mut out = out.into_iter().peekable();
+        let (mut rest, mut back) = (String::new(), vec![]);
+        for (i, c) in text.char_indices() {
+            while out.next_if(|range| range.end <= i).is_some() {}
+            if out.peek().is_none_or(|range| !range.contains(&i)) {
+                rest.push(c);
+                back.extend(i..i + c.len_utf8());
+            }
+        }
+        let place = |i: usize| back.partition_point(|at| *at < i);
+        let runs = parts(text, runs).map(|(at, run)| FontRun { len: place(at.end) - place(at.start), font_id: run.font_id });
+        let order = order.map(|order| Order { levels: back.iter().map(|i| order.levels[*i]).collect(), ..order });
+        let line = self.in_pieces(&rest, size, &runs.filter(|run| run.len > 0).collect::<Vec<_>>(), order);
+        let glyphs = line.runs.into_iter().flat_map(|run| run.glyphs.into_vec().into_iter().map(move |glyph| (run.font_id, glyph)));
+        let glyphs = glyphs.map(|(font, glyph)| (font, ShapedGlyph { index: back.get(glyph.index).map_or(text.len(), |i| *i), ..glyph }));
+        LineLayout { runs: in_runs(glyphs.collect()), len: text.len(), ..line }
+    }
+
+    /// A line that needs more than its own fonts, or an order.
+    fn in_pieces(&self, text: &str, size: Pixels, runs: &[FontRun], order: Option<Order>) -> LineLayout {
+        let mut state = self.state();
         let mut pieces = self.pieces(text, runs, &mut state);
         let strange = pieces.iter().filter(|p| p.font.is_none()).map(|p| text[p.at.clone()].chars().count()).sum::<usize>();
         if strange > 0 && !matches!(state.known, Known::All(_)) {
             if strange <= FEW && !state.searches.is_zero() {
                 let start = Instant::now();
                 pieces.iter_mut().for_each(|piece| piece.font = Some(piece.font.unwrap_or(piece.own)));
-                let turns = order::turns(text);
-                let line = if turns { self.compose(text, size, runs, &pieces) } else { self.inner.layout_line(text, size, runs) };
+                let line = match order {
+                    Some(_) => self.compose(text, size, runs, &pieces, order),
+                    None => self.inner.layout_line(text, size, runs),
+                };
                 state.searches = state.searches.saturating_sub(start.elapsed());
                 return line;
             }
@@ -474,7 +517,7 @@ impl Letters {
             pieces = self.pieces(text, runs, &mut state);
         }
         drop(state);
-        self.compose(text, size, runs, &pieces)
+        self.compose(text, size, runs, &pieces, order)
     }
 }
 
@@ -487,6 +530,31 @@ fn in_runs(glyphs: Glyphs) -> Vec<ShapedRun> {
         }
     }
     runs.into_iter().map(|(font_id, glyphs)| ShapedRun { font_id, glyphs: ShapedGlyphs::from_vec(glyphs) }).collect()
+}
+
+/// What gets no glyph: marks and characters that can't be seen, when there are more than `LONG` in a row. GPUI doesn't shorten a letter with its
+/// marks, and lays out all of a line many times to find that out. Their places in the text stay, beside the last one that has a glyph.
+fn crowded(text: &str) -> Vec<Range<usize>> {
+    let (mut out, mut row): (Vec<Range<usize>>, _) = (vec![], 0);
+    if text.len() <= LONG {
+        return out;
+    }
+    for (start, cluster) in text.grapheme_indices(true) {
+        for (i, c) in cluster.char_indices() {
+            if c.is_ascii() || i == 0 && !ignorable(c) {
+                row = 0;
+                continue;
+            }
+            row += 1;
+            let at = start + i;
+            match out.last_mut() {
+                _ if row <= LONG => {}
+                Some(last) if last.end == at => last.end += c.len_utf8(),
+                _ => out.push(at..at + c.len_utf8()),
+            }
+        }
+    }
+    out
 }
 
 /// For each place in a text, whether the letters before and after it join, as in Arabic. Marks between them don't count.
