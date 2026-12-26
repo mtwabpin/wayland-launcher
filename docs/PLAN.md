@@ -294,8 +294,8 @@ As of 2026-12-25. Nothing here stops daily use.
 - Two sessions of the same user share the file with the reminders. One can ring in both, or get lost when both change it in the same moment.
 - The buttons of a reminder's notification do nothing any more after a day, or when more than 20 of them are open.
 - `undo` in a second launcher reaches over a backup that was restored in the first.
-- `backup undo` leaves themes, shaders and plugins that the backup added. Restoring needs up to 1 GB of disk for a moment. What a plugin had planned
-  comes late when the backup is old.
+- `backup undo` knows only the last restore. Several ways back would be better. Restoring needs up to 1 GB of disk for a moment. What a plugin had
+  planned comes late when the backup is old.
 - Fonts and pictures make the window 6 MB larger than in `drop-7.1`, measured on a busy computer.
 - The agenda leaves out tasks in calendar files, changes to "this and all later" events, a second rule for one event, and calendar servers at home or
   with a port of their own. Events that somebody declined are shown like all others. When a file describes a time zone under a name that the system
