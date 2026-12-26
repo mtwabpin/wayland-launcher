@@ -5,7 +5,7 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use launcher_core::{Action, Due, DueKind, Icon, Item, Kind, Line, Span, Tone};
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// One thing on one day.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,7 +21,20 @@ pub struct Row {
 pub struct Day {
     pub date: Date,
     pub rows: Vec<Row>,
+    /// How many are left out, because it would be too long.
+    pub more: usize,
 }
+
+impl Day {
+    pub fn title(&self, today: Date) -> String {
+        let more = if self.more > 0 { format!(" · {} more", self.more) } else { String::new() };
+        heading(self.date, today) + &more
+    }
+}
+
+/// Rows of one day, and of all days together.
+const MOST: usize = 200;
+const ROWS: usize = 2000;
 
 pub fn zoned(ms: i64, zone: &TimeZone) -> ZonedDateTime {
     Timestamp::from_millisecond(ms).unwrap_or_default().to_zoned_datetime(zone.clone())
@@ -52,53 +65,125 @@ pub fn heading(day: Date, today: Date) -> String {
     format!("{name}{}", date(day, today))
 }
 
-/// Each day that has something. What lasts several days is on each of them. Today leaves out what is over, and begins with what is overdue.
-pub fn days(all: &[Due], range: Days, now: &ZonedDateTime) -> Vec<Day> {
-    let (zone, today, moment) = (now.time_zone(), now.date(), now.timestamp().as_millisecond());
-    let mut out: Vec<Day> =
-        (0..range.count).filter_map(|n| range.first.checked_add(n.days()).ok()).map(|date| Day { date, rows: vec![] }).collect();
-    for due in all {
-        let from = zoned(due.from, zone).date();
-        if due.kind == DueKind::Todo && from < today {
-            if let Some(day) = out.iter_mut().find(|d| d.date == today) {
-                day.rows.push(Row { when: "Overdue".into(), now: false, due: due.clone() });
-            }
-            continue;
+/// How something stands on one day.
+#[derive(Clone, Copy, PartialEq)]
+enum On {
+    Overdue,
+    AllDay,
+    /// It has no end, or one on the same day.
+    At,
+    Begins,
+    Ends,
+    /// A todo for this day.
+    AnyTime,
+}
+
+struct Dated<'a> {
+    due: &'a Due,
+    /// Its days.
+    from: Date,
+    last: Date,
+    /// When it ends, if that isn't when it begins.
+    to: Option<i64>,
+}
+
+impl Dated<'_> {
+    /// None: it isn't on this day. Today leaves out what is over, and has what is overdue.
+    fn on(&self, day: Date, now: &ZonedDateTime) -> Option<On> {
+        let (due, today) = (self.due, now.date());
+        let todo = due.kind == DueKind::Todo;
+        if todo && self.from < today {
+            return (day == today).then_some(On::Overdue);
         }
-        // The end isn't a part of it any more, so what ends at midnight isn't on the next day.
-        let last = due.to.filter(|to| *to > due.from).map_or(from, |to| zoned(to - 1, zone).date());
-        for day in out.iter_mut().filter(|d| (from..=last).contains(&d.date)) {
-            let over = due.to.unwrap_or(due.from).max(due.from) <= moment;
-            if day.date == today && over && !due.whole_day && due.kind != DueKind::Todo {
-                continue;
-            }
-            let time = |ms| clock(&zoned(ms, zone));
-            let when = match (due.whole_day, due.to.filter(|to| *to > due.from)) {
-                (true, _) if due.kind == DueKind::Todo => "Any time".into(),
-                (true, _) => "All day".into(),
-                (_, None) => time(due.from),
-                (_, Some(to)) if from == last => format!("{}–{}", time(due.from), time(to)),
-                (..) if day.date == from => format!("From {}", time(due.from)),
-                (_, Some(to)) if day.date == last && starts(last.saturating_add(1.day()), zone) != to => format!("Until {}", time(to)),
-                _ => "All day".into(),
-            };
-            let on = !due.whole_day && due.from <= moment && due.to.is_some_and(|to| moment < to) && day.date == today;
-            day.rows.push(Row { when, now: on, due: due.clone() });
+        let over = || self.to.unwrap_or(due.from) <= now.timestamp().as_millisecond();
+        if !(self.from..=self.last).contains(&day) || (day == today && !due.whole_day && !todo && over()) {
+            return None;
+        }
+        Some(match self.to {
+            _ if due.whole_day && todo => On::AnyTime,
+            _ if due.whole_day => On::AllDay,
+            None => On::At,
+            Some(_) if self.from == self.last => On::At,
+            Some(_) if day == self.from => On::Begins,
+            Some(to) if day == self.last && starts(day.saturating_add(1.day()), now.time_zone()) != to => On::Ends,
+            _ => On::AllDay,
+        })
+    }
+
+    /// Overdue, whole days, times of the day, todos without a time.
+    fn place(&self, on: On) -> (u8, i64) {
+        match on {
+            On::Overdue => (0, self.due.from),
+            On::AllDay => (1, self.due.from),
+            On::At | On::Begins => (2, self.due.from),
+            On::Ends => (2, self.to.unwrap_or_default()),
+            On::AnyTime => (3, self.due.from),
         }
     }
-    for day in &mut out {
-        // Overdue, whole days, times of the day, todos without a time.
-        let place = |r: &Row| match r.when.as_str() {
-            "Overdue" => (0, r.due.from),
-            "All day" => (1, r.due.from),
-            "Any time" => (3, r.due.from),
-            when if when.starts_with("Until") => (2, r.due.to.unwrap_or_default()),
-            _ => (2, r.due.from),
+
+    fn row(&self, on: On, day: Date, now: &ZonedDateTime) -> Row {
+        let (from, moment) = (self.due.from, now.timestamp().as_millisecond());
+        let time = |ms| clock(&zoned(ms, now.time_zone()));
+        let when = match (on, self.to) {
+            (On::Overdue, _) => "Overdue".into(),
+            (On::AllDay, _) => "All day".into(),
+            (On::AnyTime, _) => "Any time".into(),
+            (On::Begins, _) => format!("From {}", time(from)),
+            (On::Ends, to) => format!("Until {}", time(to.unwrap_or(from))),
+            (On::At, Some(to)) => format!("{}–{}", time(from), time(to)),
+            (On::At, None) => time(from),
         };
-        day.rows.sort_by_cached_key(|r| (place(r), r.due.title.clone()));
+        let lasts = !self.due.whole_day && from <= moment && self.to.is_some_and(|to| moment < to);
+        Row { when, now: lasts && on != On::Overdue && day == now.date(), due: self.due.clone() }
     }
-    out.retain(|d| !d.rows.is_empty());
-    out
+}
+
+/// Each day that has something. What lasts several days is on each of them.
+pub fn days(all: &[Due], range: Days, now: &ZonedDateTime) -> Vec<Day> {
+    let date = |ms| zoned(ms, now.time_zone()).date();
+    let dated = all.iter().map(|due| {
+        let to = due.to.filter(|to| *to > due.from);
+        // The end isn't a part of it any more, so what ends at midnight isn't on the next day.
+        Dated { due, from: date(due.from), last: date(to.map_or(due.from, |to| to - 1)), to }
+    });
+    let all: Vec<Dated> = dated.collect();
+    let days = (0..range.count).filter_map(|n| range.first.checked_add(n.days()).ok());
+    // Only counted at first: thousands of events that last for months would be millions of rows.
+    let days: Vec<(Date, usize)> =
+        days.map(|day| (day, all.iter().filter(|d| d.on(day, now).is_some()).count())).filter(|(_, n)| *n > 0).collect();
+    let rows: usize = days.iter().map(|(_, n)| *n.min(&MOST)).sum();
+    let most = if rows > ROWS { MOST.min(ROWS / days.len()) } else { MOST };
+    let day = |(day, count): (Date, usize)| {
+        let mut on: Vec<_> = all.iter().filter_map(|d| Some((d, d.on(day, now)?))).collect();
+        on.sort_by(|(a, x), (b, y)| (a.place(*x), &a.due.title).cmp(&(b.place(*y), &b.due.title)));
+        let on = fair(on, most, |(d, _)| owner_of(d.due));
+        Day { date: day, more: count - on.len(), rows: on.into_iter().map(|(d, on)| d.row(on, day, now)).collect() }
+    };
+    days.into_iter().map(day).collect()
+}
+
+/// The first of them, but of each owner as many as of any other: whoever has hundreds must not push the others away. Their order stays.
+pub fn fair<T>(all: Vec<T>, most: usize, whose: impl Fn(&T) -> u64) -> Vec<T> {
+    if all.len() <= most {
+        return all;
+    }
+    let mut had: HashMap<u64, usize> = HashMap::new();
+    let turn = |(at, one): (usize, &T)| {
+        let turn = had.entry(whose(one)).or_default();
+        *turn += 1;
+        (*turn, at)
+    };
+    let mut turns: Vec<(usize, usize)> = all.iter().enumerate().map(turn).collect();
+    turns.sort();
+    let keep: BTreeSet<usize> = turns.into_iter().take(most).map(|(_, at)| at).collect();
+    all.into_iter().enumerate().filter(|(at, _)| keep.contains(at)).map(|(_, one)| one).collect()
+}
+
+/// Which calendar, or which other part of the launcher.
+fn owner_of(due: &Due) -> u64 {
+    // Two calendars can have the same name, so ours have a number in front of their ids.
+    let calendar = if due.provider == crate::ID { due.id.split('-').next().unwrap_or_default() } else { &due.source };
+    crate::ics::hash(&format!("{}\n{calendar}", due.provider))
 }
 
 /// What stands behind the title: what it is, where, and when it was due.

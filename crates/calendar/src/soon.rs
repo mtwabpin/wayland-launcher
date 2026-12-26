@@ -1,5 +1,6 @@
 //! What comes next, for the search: whoever types the title of an event sees when it is. It is one short list, made when somebody types and kept
 //! until it is old, so that no letter waits for a file.
+use crate::shelf::mark;
 use crate::show::{self, zoned};
 use crate::{Inner, due, lock, now_ms, thread, web};
 use jiff::tz::TimeZone;
@@ -130,19 +131,18 @@ impl Inner {
             let _hold = me.hold();
             let now = now_ms();
             let web: Vec<String> = me.sources.all().0.into_iter().filter(|s| s.host().is_some()).map(|s| s.id).collect();
-            let mut next: HashMap<u64, (Due, bool)> = HashMap::new();
-            me.shelf().between(now, now + DAYS * DAY, |calendar, _, event, when| {
-                let due = due(calendar, event, when);
-                if due.to.unwrap_or(due.from) <= now || (next.len() >= MOST && !next.contains_key(&event.id)) {
-                    return;
-                }
-                let known = next.get(&event.id).map_or(i64::MAX, |n| n.0.from);
-                if due.from < known {
-                    next.insert(event.id, (due, web.contains(&calendar.source)));
+            let mut next: HashMap<(u64, u64, u64), (Due, bool)> = HashMap::new();
+            // Nobody has asked for a list here, so what is missing in it isn't told.
+            me.shelf().between(now, now + DAYS * DAY, |calendar, file, event, when| {
+                let key = (calendar.id, event.id, mark(file, event));
+                if when.to * 1000 > now && next.get(&key).is_none_or(|n| when.from * 1000 < n.0.from) {
+                    next.insert(key, (due(calendar, file, event, when), web.contains(&calendar.source)));
                 }
             });
-            let one = |(due, web): (Due, bool)| One { texts: Texts::new(&due.title, [due.note.as_str()]), due, web };
-            let soon = Soon { made: now, all: next.into_values().map(one).collect() };
+            let mut next: Vec<_> = next.into_iter().collect();
+            next.sort_by(|a, b| (a.1.0.from, a.0).cmp(&(b.1.0.from, b.0)));
+            let one = |(_, (due, web)): (_, (Due, bool))| One { texts: Texts::new(&due.title, [due.note.as_str()]), due, web };
+            let soon = Soon { made: now, all: show::fair(next, MOST, |n| n.0.0).into_iter().map(one).collect() };
             let mut state = lock(&me.state);
             let changed = state.soon.as_ref().is_none_or(|old| !old.same(&soon));
             state.soon = Some(Arc::new(soon));

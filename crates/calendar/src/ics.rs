@@ -1,7 +1,8 @@
 //! Reads calendar files (iCalendar, RFC 5545). They come from strangers and from programs with mistakes: so every line, text, list and number
 //! has a limit, what can't be read is left out and counted, and nothing is kept but what the agenda shows.
-use crate::event::{Event, Length};
-use crate::rule::{Fuel, Rule};
+pub use crate::budget::Budget;
+use crate::event::{Event, Length, Replaced};
+use crate::rule::Rule;
 use crate::zone::{self, Change};
 use jiff::Span;
 use jiff::civil::{Date, DateTime, Time};
@@ -9,7 +10,7 @@ use jiff::tz::TimeZone;
 use launcher_core::entry::clean;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Result};
-use std::time::Instant;
+use std::sync::Arc;
 
 /// Of a line, with everything that is folded into it. The rest is dropped: attached files are megabytes long.
 const LINE: usize = 64 << 10;
@@ -22,20 +23,8 @@ const DATES: usize = 10_000;
 /// How deep one part may lie in another.
 const DEPTH: usize = 100;
 
-/// What reading all calendars together may cost.
-pub struct Budget {
-    pub events: usize,
-    /// Bytes of memory, about.
-    pub memory: usize,
-    pub fuel: Fuel,
-    pub end: Instant,
-}
-
-impl Budget {
-    fn left(&self) -> bool {
-        self.events > 0 && self.memory > 0 && self.fuel.0 > 0 && Instant::now() < self.end
-    }
-}
+/// What counting one rule, or working out one zone, may cost. One that needs more must not leave the others without anything.
+const ONCE: u64 = 1_000_000;
 
 #[derive(Default)]
 pub struct Found {
@@ -46,6 +35,10 @@ pub struct Found {
     pub broken: usize,
     /// The file ends as it should, and nothing was left out because of the budget.
     pub whole: bool,
+    /// Something was left out because of the budget.
+    pub full: bool,
+    /// Bytes of what several events have together.
+    pub shared: usize,
 }
 
 /// Logical lines: a line that begins with a space goes on with the one before.
@@ -193,8 +186,12 @@ impl Stamp {
     /// "20261225", "20261225T100000", "20261225T100000Z".
     pub fn read(text: &str) -> Option<Stamp> {
         let text = text.trim();
+        // Before it is cut anywhere: a letter of several bytes has no place for that.
+        if !text.is_ascii() {
+            return None;
+        }
         let number = |part: &str| part.bytes().all(|b| b.is_ascii_digit()).then(|| part.parse::<i16>().ok())?;
-        let (day, clock) = (text.get(..8)?, text.get(8..)?);
+        let (day, clock) = text.split_at_checked(8)?;
         let date = Date::new(number(&day[..4])?, number(&day[4..6])? as i8, number(&day[6..])? as i8).ok()?;
         // Whoever adds and subtracts a little must not fall off the end.
         if !(1..=9990).contains(&date.year()) {
@@ -302,14 +299,31 @@ impl Zones {
         u16::try_from(at).ok()
     }
 
-    /// What the numbers stand for. None: nobody knows this zone, and then it is the clock here that counts.
-    fn all(&self, fuel: &mut Fuel) -> Vec<Option<TimeZone>> {
+    /// What the numbers stand for.
+    fn all(&self, budget: &mut Budget) -> Vec<Known> {
+        let mut described = |changes: &[Change]| {
+            if !budget.left() {
+                return Known::Strange;
+            }
+            let Some((zone, size)) = budget.fuel.part(ONCE, |fuel| zone::described(changes, fuel)) else { return Known::Strange };
+            budget.take(size);
+            Known::Zone(zone)
+        };
         let mut one = |name: &String| {
             let own = self.own.get(name);
-            zone::named(name).or_else(|| zone::named(own?.0.as_ref()?)).or_else(|| zone::described(&own?.1, fuel))
+            let known = zone::named(name).or_else(|| zone::named(own?.0.as_ref()?));
+            known.map(Known::Zone).or_else(|| Some(described(&own?.1))).unwrap_or(Known::Nobody)
         };
         self.names.iter().map(&mut one).collect()
     }
+}
+
+enum Known {
+    Zone(TimeZone),
+    /// The file describes it, but in a way that we can't work out.
+    Strange,
+    /// Nobody knows this name. Then it is the clock here that counts.
+    Nobody,
 }
 
 /// Where the reader is.
@@ -332,7 +346,14 @@ pub fn read(input: impl BufRead, here: &TimeZone, budget: &mut Budget) -> Result
     let mut unknown = 0;
     let mut full = false;
     let mut ended = false;
+    let mut looked = 0;
     while let Some(line) = lines.next()? {
+        looked += 1;
+        // Not only at the end of an event: one may have no end.
+        if raw.size().max(change.size()) > budget.memory || (looked % 64 == 0 && budget.late()) {
+            full = true;
+            break;
+        }
         let Some(p) = Property::read(&line) else { continue };
         let what = p.value.trim().to_ascii_uppercase();
         match p.name.as_str() {
@@ -359,7 +380,7 @@ pub fn read(input: impl BufRead, here: &TimeZone, budget: &mut Budget) -> Result
                     "VEVENT" if part == Part::Event => {
                         (part, unknown) = (Part::Outside, 0);
                         let raw = std::mem::take(&mut raw);
-                        budget.memory = budget.memory.saturating_sub(raw.size());
+                        budget.take(raw.size());
                         if !budget.left() {
                             full = true;
                             break;
@@ -378,8 +399,10 @@ pub fn read(input: impl BufRead, here: &TimeZone, budget: &mut Budget) -> Result
                     }
                     "STANDARD" | "DAYLIGHT" if part == Part::Change => {
                         part = Part::Zone;
+                        let change = std::mem::take(&mut change);
                         if zone.1.len() < ZONES {
-                            zone.1.push(std::mem::take(&mut change));
+                            budget.take(change.size());
+                            zone.1.push(change);
                         }
                     }
                     _ => unknown = unknown.saturating_sub(1),
@@ -412,17 +435,12 @@ pub fn read(input: impl BufRead, here: &TimeZone, budget: &mut Budget) -> Result
                 _ => {}
             },
         }
-        // Not only at the end of an event: one may have no end.
-        if raw.size() > budget.memory {
-            full = true;
-            break;
-        }
     }
-    found.whole = ended && !full;
-    let all = zones.all(&mut budget.fuel);
-    let put = |found: &mut Found, raws: Vec<Raw>, budget: &mut Budget| settle(found, raws, &all, here, budget);
-    put(&mut found, raws, budget);
-    found.whole &= budget.fuel.0 > 0;
+    found.full = full;
+    let all = zones.all(budget);
+    settle(&mut found, raws, &all, here, budget);
+    found.full |= budget.fuel.0 == 0 || budget.memory == 0;
+    found.whole = ended && !found.full;
     Ok(found)
 }
 
@@ -440,14 +458,18 @@ fn offset(text: &str) -> Option<i32> {
 
 /// One line of an event.
 fn event(raw: &mut Raw, p: &Property, zones: &mut Zones) {
+    // Looked for once, because one line can have thousands of dates.
+    let mut zone = None;
     let mut stamp = |text: &str| {
         let mut stamp = Stamp::read(text)?;
         if !stamp.utc && !stamp.dated {
-            stamp.zone = p.param("TZID").and_then(|name| zones.number(name));
+            stamp.zone = *zone.get_or_insert_with(|| p.param("TZID").and_then(|name| zones.number(name)));
         }
         Some(stamp)
     };
     match p.name.as_str() {
+        #[cfg(test)]
+        "X-CRASH" => panic!("on purpose"),
         "UID" => raw.id = Some(hash(p.value)),
         "SUMMARY" => raw.title = short(&p.text()),
         "LOCATION" => raw.place = short(&p.text()),
@@ -494,40 +516,51 @@ fn newest(mut raws: Vec<Raw>) -> Vec<Raw> {
     // Some programs give the same UID to different events, so without a number only what is the same twice is left out.
     let mut seen = HashSet::new();
     raws.retain(|r| key(r).is_none_or(|k| last.get(&k) == Some(&r.sequence) && seen.insert((k, r.start.map(|s| s.time), hash(&r.title)))));
-    // One that stood in for another, and was then deleted.
-    let deleted: HashSet<(u64, DateTime, u32)> = raws
-        .iter()
-        .filter(|r| r.instead.is_none() && r.sequence > 0)
-        .flat_map(|r| r.except.iter().filter_map(|s| Some((r.id?, s.time, r.sequence))))
-        .collect();
+    // One that stood in for another, and was then deleted in a newer version of the event.
+    let older = |r: &Raw| Some((r.id?, r.instead?.time)).filter(|(id, _)| last.get(&(*id, None)).is_some_and(|s| *s > r.sequence));
+    let mut deleted: HashMap<(u64, DateTime), bool> = raws.iter().filter_map(older).map(|key| (key, false)).collect();
     if !deleted.is_empty() {
-        raws.retain(|r| {
-            let (Some(id), Some(instead)) = (r.id, r.instead) else { return true };
-            let newer = last.get(&(id, None)).filter(|s| **s > r.sequence);
-            newer.is_none_or(|s| !deleted.contains(&(id, instead.time, *s)))
-        });
+        for raw in raws.iter().filter(|r| r.instead.is_none()) {
+            for date in &raw.except {
+                if let Some(gone) = raw.id.and_then(|id| deleted.get_mut(&(id, date.time))) {
+                    *gone = true;
+                }
+            }
+        }
+        raws.retain(|r| older(r).is_none_or(|key| deleted.get(&key) != Some(&true)));
     }
     raws
 }
 
 /// From what is written to what can be reckoned with.
-fn settle(found: &mut Found, raws: Vec<Raw>, zones: &[Option<TimeZone>], here: &TimeZone, budget: &mut Budget) {
-    let zone = |s: &Stamp| match s {
-        Stamp { utc: true, .. } => TimeZone::UTC,
-        Stamp { zone: Some(n), .. } => zones.get(*n as usize).cloned().flatten().unwrap_or_else(|| here.clone()),
+fn settle(found: &mut Found, raws: Vec<Raw>, zones: &[Known], here: &TimeZone, budget: &mut Budget) {
+    let known = |s: &Stamp| zones.get(s.zone? as usize);
+    let zone = |s: &Stamp| match known(s) {
+        _ if s.utc => TimeZone::UTC,
+        Some(Known::Zone(zone)) => zone.clone(),
         _ => here.clone(),
     };
     let moment = |s: &Stamp| zone(s).to_timestamp(s.time).ok().map(|t| t.as_second());
     let raws = newest(raws);
     // Which of the repeating events lost one to an event that stands in for it.
-    let mut replaced: HashMap<u64, Vec<Stamp>> = HashMap::new();
+    let mut replaced: HashMap<u64, (Vec<i64>, Vec<(Date, bool)>)> = HashMap::new();
     for raw in &raws {
         if let (Some(id), Some(instead)) = (raw.id, raw.instead) {
-            replaced.entry(id).or_default().push(instead);
+            let (times, days) = replaced.entry(id).or_default();
+            times.extend(moment(&instead).filter(|_| !instead.dated));
+            days.push((instead.time.date(), instead.dated));
         }
     }
+    let replaced: HashMap<u64, Arc<Replaced>> =
+        replaced.into_iter().map(|(id, (times, days))| (id, Arc::new(Replaced::new(times, days)))).collect();
+    found.shared = replaced.values().map(|r| r.size()).sum();
+    budget.take(found.shared);
     found.events.reserve_exact(raws.len());
     for raw in raws {
+        // Nothing that was read is thrown away, but from now on no rule is counted any more.
+        if budget.late() {
+            budget.fuel.0 = 0;
+        }
         let (Some(start), false) = (raw.start, raw.cancelled) else { continue };
         let own = zone(&start);
         let Some(begins) = moment(&start) else {
@@ -556,16 +589,13 @@ fn settle(found: &mut Found, raws: Vec<Raw>, zones: &[Option<TimeZone>], here: &
             })
         };
         let rule = raw.rule.as_ref().filter(|_| repeats).map(|r| Rule::parse(r, start.time, start.dated, until));
-        found.broken += (rule == Some(None) || raw.odd) as usize;
+        let mut odd = rule == Some(None) || raw.odd || matches!(known(&start), Some(Known::Strange));
         let rule = rule.flatten().map(|mut rule| {
-            // One that can't be counted to its end must not leave the others without anything.
-            let mut fuel = Fuel(budget.fuel.0.min(1_000_000));
-            let before = fuel.0;
-            rule.count_once(start.time, &mut fuel);
-            budget.fuel.burn((before - fuel.0) as usize);
-            budget.memory = budget.memory.saturating_sub(rule.size());
+            odd |= !budget.fuel.part(ONCE, |fuel| rule.count_once(start.time, fuel));
+            budget.take(rule.size());
             Box::new(rule)
         });
+        found.broken += odd as usize;
         // Times of another zone are turned into those of the event.
         let local = |s: &Stamp| match s.dated || start.dated {
             true if start.dated => Some(s.time.date().to_datetime(Time::midnight())),
@@ -575,8 +605,7 @@ fn settle(found: &mut Found, raws: Vec<Raw>, zones: &[Option<TimeZone>], here: &
         let mut also: Vec<DateTime> = raw.also.iter().filter(|_| repeats).filter_map(local).filter(|t| *t != start.time).collect();
         also.sort();
         also.dedup();
-        let lost = raw.id.filter(|_| repeats).and_then(|id| replaced.get(&id));
-        let mut except: Vec<DateTime> = raw.except.iter().chain(lost.into_iter().flatten()).filter_map(local).collect();
+        let mut except: Vec<DateTime> = raw.except.iter().filter_map(local).collect();
         except.sort();
         except.dedup();
         let id = raw.id.unwrap_or_else(|| hash(&format!("{} {}", raw.title, start.time)));
@@ -592,7 +621,10 @@ fn settle(found: &mut Found, raws: Vec<Raw>, zones: &[Option<TimeZone>], here: &
             rule: None,
             also: Box::default(),
             except: Box::default(),
+            replaced: None,
         };
+        let replaced = raw.id.filter(|_| repeats).and_then(|id| replaced.get(&id)).cloned();
+        let main = Event { rule, also: also.into(), except: except.into(), replaced, ..one(start.time, start.dated, length) };
         // Something longer or shorter than the others is an event of its own.
         for (from, end) in raw.periods.iter().filter(|_| repeats && !start.dated) {
             let (Some(time), Some(begins)) = (local(from), moment(from)) else { continue };
@@ -600,17 +632,18 @@ fn settle(found: &mut Found, raws: Vec<Raw>, zones: &[Option<TimeZone>], here: &
                 End::After(length) => *length,
                 End::At(end) => Length { days: 0, seconds: (moment(end).unwrap_or(begins) - begins).max(0) },
             };
-            if time == start.time || except.binary_search(&time).is_ok() {
+            if time == start.time || main.lost(time) {
                 continue;
             }
             if !budget.left() {
-                found.whole = false;
+                found.full = true;
                 break;
             }
             let period = one(time, false, length);
-            (budget.events, budget.memory) = (budget.events - 1, budget.memory.saturating_sub(period.size()));
+            budget.events -= 1;
+            budget.take(period.size());
             found.events.push(period);
         }
-        found.events.push(Event { rule, also: also.into(), except: except.into(), ..one(start.time, start.dated, length) });
+        found.events.push(main);
     }
 }

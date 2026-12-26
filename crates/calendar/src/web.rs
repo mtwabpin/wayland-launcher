@@ -32,8 +32,10 @@ pub fn file(folder: &Path, id: &str) -> PathBuf {
 }
 
 pub fn forget(folder: &Path, id: &str) {
-    let _ = std::fs::remove_file(file(folder, id));
-    let _ = std::fs::remove_file(folder.join(format!("{id}.json")));
+    // “.new” is one that was being written when the launcher ended.
+    for end in ["ics", "json", "ics.new", "json.new"] {
+        let _ = std::fs::remove_file(folder.join(format!("{id}.{end}")));
+    }
 }
 
 impl Copy {
@@ -56,7 +58,7 @@ pub fn fetch(http: &Http, folder: &Path, id: &str, host: &str, address: &Secret,
     copy.problem = String::new();
     match ask(http, host, address, &copy) {
         Ok(None) => (copy.fresh, copy.next) = (now, now + HOUR),
-        Ok(Some((text, etag, modified))) => match sources::write(folder, &format!("{id}.ics"), text.as_bytes()) {
+        Ok(Some((text, etag, modified))) => match sources::write(folder, &format!("{id}.ics"), without(&text, address).as_bytes()) {
             Ok(()) => copy = Copy { etag, modified, fresh: now, next: now + HOUR, problem: String::new() },
             Err(why) => (copy.next, copy.problem) = (now + HOUR, why),
         },
@@ -69,6 +71,35 @@ pub fn fetch(http: &Http, folder: &Path, id: &str, host: &str, address: &Secret,
     let known = serde_json::to_vec(&copy).unwrap_or_default();
     sources::told(sources::write(folder, &format!("{id}.json"), &known));
     copy
+}
+
+/// A calendar can say where it comes from, and that is its address with the key. Such lines aren't kept.
+fn without(text: &str, address: &Secret) -> String {
+    let whole = address.reveal();
+    // Without the host, which may be written in another way.
+    let key = whole.split_once("://").and_then(|(_, rest)| rest.find('/').map(|at| &rest[at..])).unwrap_or_default();
+    let path = key.split('?').next().unwrap_or_default();
+    let keys: Vec<&str> = [key, path].into_iter().filter(|k| k.len() >= 10).collect();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        // One line with all that is folded into it.
+        let folded = |at: &usize| !rest[at + 1..].starts_with([' ', '\t']);
+        let end = rest.match_indices('\n').map(|(at, _)| at).find(folded).map_or(rest.len(), |at| at + 1);
+        let (line, after) = rest.split_at(end);
+        let joined;
+        let whole = if line.trim_end().contains('\n') {
+            joined = line.replace("\r\n", "\n").replace("\n ", "").replace("\n\t", "");
+            &joined
+        } else {
+            line
+        };
+        if !keys.iter().any(|k| whole.contains(k)) {
+            out.push_str(line);
+        }
+        rest = after;
+    }
+    out
 }
 
 type New = (String, String, String);

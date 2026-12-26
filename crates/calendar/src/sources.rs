@@ -86,7 +86,18 @@ pub fn given(text: &str) -> Result<Given, String> {
         return Err("write a whole path, such as ~/Calendars, or an address that begins with https:// or webcal://".into());
     };
     let url = Url::parse(&format!("https://{rest}")).map_err(|e| format!("this address can't be used: {e}"))?;
-    match url.domain() {
+    // What could never be asked isn't kept.
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("an address with a name or password in it can't be used. Most services have a secret or public address for this".into());
+    }
+    if url.port().is_some() {
+        return Err("an address with a port can't be used".into());
+    }
+    let name = url.domain().map(|d| d.trim_end_matches('.'));
+    match name {
+        Some(name) if !name.contains('.') || name.ends_with(".localhost") => {
+            Err("this is no name of a website. Computers in your own network can't be reached".into())
+        }
         Some(_) if url.as_str().len() <= 4000 => Ok(Given::Web(url)),
         Some(_) => Err("this address is too long".into()),
         None => Err("this address has a number in place of a name. Computers in your own network can't be reached".into()),
@@ -108,12 +119,16 @@ pub struct Sources {
     /// Ours: sources.json, and what came from the web.
     pub folder: PathBuf,
     pub secrets: Arc<dyn Secrets>,
+    /// Held by whoever changes a list, from reading it to writing it: two at once would lose one.
+    pub edit: Mutex<()>,
     state: Mutex<State>,
 }
 
 #[derive(Default)]
 struct State {
     settings: Vec<(Source, Option<Secret>)>,
+    /// All that is in the settings, as the user wrote it, with the id of each file or folder. None: something else.
+    texts: Vec<(String, Option<String>)>,
     /// Those of the settings that can't be used, and why.
     problems: Vec<String>,
     /// Addresses that the keyring gave us, so that it isn't asked each hour.
@@ -125,14 +140,24 @@ struct State {
 
 impl Sources {
     pub fn new(folder: PathBuf, secrets: Arc<dyn Secrets>) -> Sources {
-        Sources { folder, secrets, state: Mutex::default() }
+        Sources { folder, secrets, edit: Mutex::default(), state: Mutex::default() }
     }
 
     /// Reads nothing but the text in the settings. True when it is another one than before.
     pub fn configure(&self, all: &[String]) -> bool {
         let (mut settings, mut problems) = (Vec::<(Source, Option<Secret>)>::new(), vec![]);
-        for (n, text) in all.iter().take(MOST).enumerate() {
-            let (new, address) = match given(text) {
+        let mut texts = vec![];
+        if all.len() > MOST {
+            problems.push(format!("there are {} calendars in the settings, and only the first {MOST} are used", all.len()));
+        }
+        for (n, text) in all.iter().enumerate() {
+            let given = given(text);
+            let id = if let Ok(Given::Disk(path)) = &given { Some(Source::disk(path.clone()).id) } else { None };
+            texts.push((text.clone(), id));
+            if n >= MOST {
+                continue;
+            }
+            let (new, address) = match given {
                 Ok(Given::Disk(path)) => (Source::disk(path), None),
                 Ok(Given::Web(url)) => {
                     let place = Place::Web(url.domain().unwrap_or_default().into());
@@ -151,7 +176,7 @@ impl Sources {
         let mut state = lock(&self.state);
         let ids = |all: &[(Source, Option<Secret>)]| all.iter().map(|s| s.0.id.clone()).collect::<Vec<_>>();
         let changed = ids(&settings) != ids(&state.settings);
-        (state.settings, state.problems) = (settings, problems);
+        (state.settings, state.problems, state.texts) = (settings, problems, texts);
         changed
     }
 
@@ -159,20 +184,19 @@ impl Sources {
     pub fn list(&self, add: Option<&Path>, remove: Option<&Source>) -> Result<Vec<String>, String> {
         let state = lock(&self.state);
         // Whoever has written an address into config.toml has its key there. It must not get into one more file.
-        if state.settings.iter().any(|s| s.1.is_some()) || !state.problems.is_empty() {
+        if state.texts.iter().any(|t| t.1.is_none()) {
             let file = paths::short(&paths::config().join(launcher_core::settings::FILE));
             return Err(format!(
                 "your list of calendars has more than files and folders in it. Change “sources” under [calendar] in {file}"
             ));
         }
-        if add.is_some() && state.settings.len() >= MOST {
+        if add.is_some() && state.texts.len() >= MOST {
             return Err(format!("there are {MOST} calendars already"));
         }
-        let old = state.settings.iter().map(|s| &s.0).filter(|s| remove.is_none_or(|r| r.id != s.id));
-        let old = old.filter_map(|s| if let Place::Disk(path) = &s.place { Some(path.as_path()) } else { None });
+        let old = state.texts.iter().filter(|t| remove.is_none_or(|r| t.1.as_ref() != Some(&r.id))).map(|t| Ok(t.0.clone()));
         // With "~/", because the home folder may have another name on the next computer.
         let text = |path: &Path| path.to_str().map(|_| paths::short(path)).ok_or("the name of this file isn't UTF-8 text".to_string());
-        old.chain(add).map(text).collect()
+        old.chain(add.map(text)).collect()
     }
 
     pub fn file(&self) -> PathBuf {
@@ -267,6 +291,7 @@ impl Sources {
     /// Remember a calendar on the web, with its address in the keyring. Without a keyring it goes into our file, but only with `in_file`, when the
     /// user has read that and wants it. None: nothing is kept, and they have to be asked.
     pub fn add(&self, url: &Url, in_file: bool) -> Result<Option<Source>, String> {
+        let _one = lock(&self.edit);
         let mut saved = self.ours()?;
         let (all, _) = self.all();
         if all.len() >= MOST {
@@ -301,6 +326,7 @@ impl Sources {
 
     /// Forget one that `add` has brought.
     pub fn remove(&self, source: &Source) -> Result<(), String> {
+        let _one = lock(&self.edit);
         let mut saved = self.ours()?;
         if !source.open
             && let Err(why) = self.secrets.remove(OWNER, &source.id)
@@ -324,7 +350,9 @@ impl Sources {
         }
         for file in files.flatten() {
             let name = file.file_name();
-            let id = name.to_str().and_then(|n| n.strip_suffix(".ics").or(n.strip_suffix(".json")));
+            // “.new” is one that was being written when the launcher ended.
+            let id =
+                name.to_str().map(|n| n.strip_suffix(".new").unwrap_or(n)).and_then(|n| n.strip_suffix(".ics").or(n.strip_suffix(".json")));
             if id.is_some_and(|id| id != "sources" && !all.iter().any(|s| s.id == id)) {
                 let _ = std::fs::remove_file(file.path());
             }

@@ -2,6 +2,7 @@
 //!
 //! Nothing is read before somebody asks for it, and only a short list of what comes next stays in memory when the window is closed.
 #![deny(clippy::print_stderr)] // Use `launcher_core::complain`.
+mod budget;
 mod commands;
 mod details;
 mod event;
@@ -71,6 +72,8 @@ struct State {
     links: Vec<String>,
     /// An address that waits for the user, because there is no keyring, and the number of the question. Gone when the window closes.
     pending: Option<(i64, url::Url)>,
+    /// What the last answer to “what is due” had to leave out, for the user.
+    missing: Vec<String>,
 }
 
 /// Which calendars from the web are asked for.
@@ -108,6 +111,11 @@ impl Agenda {
 fn thread(work: impl FnOnce() + Send + 'static) -> bool {
     let started = std::thread::Builder::new().name("calendar".into()).spawn(work);
     started.map_err(|e| complain(format!("there is no room for another thread: {e}"))).is_ok()
+}
+
+/// None after a crash: then only this one part is missing. The log of the launcher has the details.
+fn safely<T>(work: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
 }
 
 /// The window is hidden then, and the log with it.
@@ -271,22 +279,18 @@ impl Inner {
 
     /// The events between these two times, in milliseconds since 1970.
     fn events(&self, from: i64, to: i64) -> Vec<Due> {
-        let shelf = self.shelf();
         let mut out = vec![];
-        shelf.between(from, to, |calendar, _, event, when| {
-            if out.len() < DUES {
-                out.push(due(calendar, event, when));
-            }
-        });
+        let missing = self.shelf().between(from, to, |calendar, file, event, when| out.push(due(calendar, file, event, when)));
+        lock(&self.state).missing = missing;
         out
     }
 }
 
 /// The same event is in many lists, so each says which one it is and when.
-fn due(calendar: &shelf::Calendar, event: &event::Event, when: event::When) -> Due {
-    let id = format!("{:016x}", event.id);
+fn due(calendar: &shelf::Calendar, file: &shelf::File, event: &event::Event, when: event::When) -> Due {
+    let [calendar_id, id, mark] = [calendar.id, event.id, shelf::mark(file, event)].map(|n| format!("{n:016x}"));
     Due {
-        id: format!("{id}@{}", when.from),
+        id: format!("{calendar_id}-{id}-{mark}@{}", when.from),
         title: if event.title.is_empty() { "Event without a title".into() } else { event.title.to_string() },
         kind: DueKind::Event,
         from: when.from * 1000,
@@ -295,7 +299,7 @@ fn due(calendar: &shelf::Calendar, event: &event::Event, when: event::When) -> D
         note: event.place.to_string(),
         source: calendar.name.to_string(),
         provider: String::new(),
-        action: Some(Action::Activate(json!({ "event": id, "at": when.from }))),
+        action: Some(Action::Activate(json!({ "calendar": calendar_id, "event": id, "mark": mark, "at": when.from }))),
     }
 }
 

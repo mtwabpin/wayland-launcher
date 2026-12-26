@@ -7,6 +7,8 @@ use std::path::Path;
 
 /// More than this is no note.
 const NOTES: usize = 20_000;
+/// Bytes of the lines that may have links in them.
+const TEXTS: usize = 200_000;
 const LINKS: usize = 8;
 
 #[derive(Debug, Default, PartialEq)]
@@ -45,6 +47,7 @@ pub fn read(path: &Path, begins: u64, id: u64) -> Option<Details> {
             "UID" => named = Some(hash(p.value)),
             "DESCRIPTION" => notes = plain(&p.text()),
             // First here, first in the list.
+            _ if texts.len() > TEXTS => {}
             "CONFERENCE" | "X-GOOGLE-CONFERENCE" | "X-MICROSOFT-SKYPETEAMSMEETINGURL" | "URL" | "LOCATION" => {
                 texts.push_str(&p.text());
                 texts.push('\n');
