@@ -457,10 +457,10 @@ isn't finished there and is off at first.
 | Feature | State | Here | To do | Drop |
 |---|---|---|---|---|
 | Description, reminder at the time, sorting, order by hand, filter by tag (`ui/todo/`) | partly | A reminder at the time, tags | Description, order by hand. Small, `plugins/todo` | later |
-| Checklists, bullets, numbers and links in a note (`ui/notes/`) | missing | Plain text, `plugins/notes/main.lua` | Checklists. Medium, `plugins/notes`, `ui` for ticking | (10) |
+| Checklists, bullets, numbers and links in a note (`ui/notes/`) | partly | Lines with `- [ ]` can be ticked off, on the page and with `notes list`. The rest is plain text, `plugins/notes/main.lua` | Bullets, numbers and links. Medium, `ui` | later |
 | "Add to Notes" from another app | there | [examples/add-to-notes](examples/add-to-notes), a script to copy: the text that is selected in any program, with a key of the compositor, and text files from “Open with” of a file manager. It hands the text over in quotes, `note "…"`, with a backslash before each `"` and `\` in it, so nothing in the text counts as a command | | |
 | Pictures, preview with summary, saved articles, search (`ui/feeds/`) | partly | Summary, saved articles, search | Pictures. Medium, `plugins/feeds` | later |
-| Feeds with a name and password in the address | missing | Refused, `check` in `crates/http` | With `secrets.get`, never shown. Small, `plugins/feeds` | (10) |
+| Feeds with a name and password in the address | missing | Refused with the reason, and nothing of it is kept, `plugins/feeds` | It needs a key for each website, typed on a page of the launcher. Medium, `crates/plugins` | later |
 
 ### Plugins
 | Feature | State | Here | To do | Drop |
