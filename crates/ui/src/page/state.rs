@@ -672,6 +672,14 @@ impl State {
     /// Keys that mean something to what has the focus. They come before those the page asked for.
     fn used(&mut self, stop: Stop, key: &str) -> Option<Did> {
         if key == "enter" {
+            // These have keys of their own. Whoever presses Enter means the button of the form, so that is where it goes first.
+            if let Field(c, f) = stop
+                && matches!(self.field(c, f)?.input, Input::Switch(_) | Input::Choice { .. } | Input::Slider { .. } | Input::Date(_))
+                && self.places.iter().any(|p| p.stop == Submit(c))
+            {
+                self.focus = Some(Submit(c));
+                return Some(Did::Nothing);
+            }
             return Some(self.activate(stop));
         }
         Some(match stop {
@@ -1106,6 +1114,25 @@ mod tests {
         s.replace(page(vec![form(vec![("name", text("")), ("key", text(""))])]));
         s.replace(version(false));
         assert_eq!((s.text(key), sent(&mut s)), (String::new(), Value::Null));
+    }
+
+    /// "Restore this backup?": Enter must not switch off the first part of it.
+    #[test]
+    fn enter_on_a_switch_goes_to_the_button() {
+        let choice = Input::Choice { value: "a".into(), options: vec!["a".into(), "b".into()] };
+        for input in [Input::Switch(true), choice, Input::Date("2026-12-24".into())] {
+            let mut s = State::new(page(vec![form(vec![("one", input.clone()), ("two", Input::Switch(false))])]));
+            assert_eq!(s.focus, Some(Field(0, 0)));
+            assert_eq!((press(&mut s, "enter"), s.focus), (Did::Nothing, Some(Submit(0))));
+            assert_eq!(s.field(0, 0).unwrap().input, input, "nothing has changed");
+            assert!(matches!(press(&mut s, "enter"), Did::Send(PageEvent::Submit { .. })));
+            // Without a button it does what it can.
+            let mut all = page(vec![form(vec![("one", Input::Switch(true))])]);
+            let Body::Form { submit, .. } = &mut all.cards[0].body else { unreachable!() };
+            submit.clear();
+            let off = Did::Send(PageEvent::Change { card: "form".into(), field: "one".into(), value: json!(false) });
+            assert_eq!(press(&mut State::new(all), "enter"), off);
+        }
     }
 
     #[test]
