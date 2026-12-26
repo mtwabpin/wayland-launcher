@@ -239,6 +239,7 @@ single number or a yes or no can also be an **atomic** (`AtomicU64`, `AtomicBool
 | `wallpaper-end` | the wallpaper process ends | `ensure` in the same file |
 | `colours`, only until they are found | the wallpaper program has the colours of a wallpaper | `colours` in `shader/provider/theme.rs` |
 | `wallpaper-file`, if the theme has the colours of the wallpaper | the file of the shader that is on changes | `watch_file` in the same file |
+| `appearance`, if the theme follows the desktop | the desktop wants light or dark programs | `Appearance::configure` in `desktop/appearance.rs` |
 | short ones | | for each command, each Enter, events on a page, each opening of the window |
 
 GPUI, the graphics driver and the D-Bus library have some more of their own.

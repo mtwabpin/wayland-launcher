@@ -1180,7 +1180,7 @@ mod tests {
         assert_eq!(p.read("theme = 'gruvbox'").config.theme.name, "gruvbox");
         // One that follows the desktop is a theme like any other.
         assert_eq!(p.read("theme = 'nord-auto'").config.theme.bg, Theme::built_in()[2].bg);
-        let light = s.read(&Around { light: true, wallpaper: None }).config.theme;
+        let light = s.read(&Around { light: true, known: true, wallpaper: None }).config.theme;
         assert_eq!((light.name.as_str(), light.bg, light.light), ("nord-auto", Theme::built_in()[3].bg, true));
         // Unless the user has written one with that name.
         p.write("user/themes/nord-auto.toml", "base = 'rose-pine'");

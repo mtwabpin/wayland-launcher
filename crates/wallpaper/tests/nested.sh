@@ -6,7 +6,7 @@ here=$(dirname "$(readlink -f "$0")") root=$(readlink -f "$here/../../..")
 bin=${BIN:-${CARGO_TARGET_DIR:-$root/target}/debug} wall=$bin/launcher-wallpaper
 if [[ -z ${INSIDE:-} ]]; then
   [[ -x $wall && -x $bin/examples/testwin ]] || { echo "build it first, see above"; exit 1; }
-  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes logout dark heavy change once play follow colours search pointer provider values kept again page})
+  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes logout dark heavy change once play follow colours search desktop pointer provider values kept again page})
   tmp=$(mktemp -d) bad=0
   export BIN=$bin INSIDE=1 root here
   printf '%s\n' "${sections[@]}" | xargs -P "${AT_ONCE:-3}" -I{} bash -c '"$root/tools/nested" -t 60 -c "$here/nested.toml" -- "$here/nested.sh" {} > "'"$tmp"'/{}" 2>&1; echo $? > "'"$tmp"'/{}.code"'
@@ -399,6 +399,13 @@ half() { printf 'void mainImage(out vec4 c, in vec2 p) { c = p.x > resolution.x 
 half 0,0,1 0,0,.6; b=$(made flag 1); is "is changed, and so is the theme" "$b"; check "which isn't what it was" "$([[ $a != "$b" ]] && echo 1)" "$a, $b"; for _ in {1..60}; do n=$(jq -r .theme.accent "$state" | xargs printf '%06x'); [[ $b == *"$n" ]] && break; sleep 0.05; done; check "in the wallpaper too" "$([[ $b == *"$n" ]] && echo 1)" "$n"
 half nothing 0,0,1; sleep 1.5; is "a mistake in it changes nothing" "$b"; rm "$shaders/flag.frag"; sleep 0.4; half 1,.5,0 1,.4,0; is "gone and there again" "$(made flag 1)"; pid=$(get .pid); sleep 1; still "and nothing goes on after that"
 "$wall" quit; exec 3>&-; wait $who ;;
+desktop)
+echo "== a theme that follows the desktop, and another start of the launcher"
+printf 'void mainImage(out vec4 c, in vec2 p) { c = bg; }\n' > "$shaders/paper.frag"; mean() { picture d; magick "$HOME/d.png" -format '%[fx:mean]' info:; }; becomes() { local m; for _ in {1..60}; do m=$(mean); awk "BEGIN{exit !($m $2)}" && break; sleep 0.1; done; check "$1" "$m $2" "mean $m"; }
+launcher; sleep 0.5; say "wallpaper paper" > /dev/null; echo "desktop light" >&3; say "theme nord-auto" > /dev/null; becomes "a light desktop" "> 0.8"; sleep 1; pid=$(get .pid); exec 3>&-; wait $who; rm "$HOME/in"
+launcher; low=1; for _ in {1..12}; do m=$(mean); low=$(awk "BEGIN{print ($m < $low) ? $m : $low}"); sleep 0.1; done; check "it stays light until the desktop has said something" "$low > 0.8" "never below $low"; yes "with the same wallpaper" ".pid==$pid" .pid
+echo "desktop light" >&3; low=1; for _ in {1..8}; do m=$(mean); low=$(awk "BEGIN{print ($m < $low) ? $m : $low}"); sleep 0.1; done; check "and after that" "$low > 0.8" "never below $low"; echo "desktop dark" >&3; becomes "dark when it wants that" "< 0.3"; exec 3>&-; wait $who; rm "$HOME/in"
+launcher; sleep 0.5; say "theme gruvbox-light" > /dev/null; becomes "one that follows nothing waits for nobody" "> 0.8"; "$wall" quit; exec 3>&-; wait $who ;;
 pointer)
 echo "== the pointer over the wallpaper"
 start; "$wall" power --idle 0 --max-fps 60; "$wall" set koi; sleep 1; yes "nothing for a shader without a use for it" '.screens[0].pointer|not' '.screens[0].pointer'

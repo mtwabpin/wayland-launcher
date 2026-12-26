@@ -103,14 +103,14 @@ impl Shared {
         }
     }
 
-    /// Tells the wallpaper which theme there is, as soon as it is clear which colours that has: those of a wallpaper may have to be found. Until then it
-    /// keeps those from before, or it would change twice in a moment.
+    /// Tells the wallpaper which theme there is, as soon as it is clear which colours that has: the desktop may not have said yet whether it wants
+    /// light ones, and those of a wallpaper may have to be found. Until then it keeps those from before, or it would change twice in a moment.
     pub(super) fn tell_theme(&self) {
         let Some(engine) = self.engine() else { return };
         // In this order: when they are found, the settings have them before anybody else gets the lock.
         let unknown = lock(&self.search).unknown;
         let theme = engine.config().theme.clone();
-        let unclear = theme.follows.wallpaper && unknown;
+        let unclear = theme.follows.guess || theme.follows.wallpaper && unknown;
         self.owed.store(unclear, Relaxed);
         if !unclear {
             self.say(&Wallpaper::Theme { theme });

@@ -56,7 +56,11 @@ impl Provider for Appearance {
         let buses = self.buses.clone();
         let listen = move || {
             // A computer without the portal is no mistake: the theme is dark there.
-            let _ = buses.on_session(async |bus| listen(&bus.proxy(PORTAL).await?, &engine, stop).await);
+            let _ = buses.on_session(async |bus| listen(&bus.proxy(PORTAL).await?, &engine, stop.clone()).await);
+            // Without a message bus nobody will ever say anything.
+            if let Some(engine) = engine.upgrade().filter(|_| !stop.is_closed()) {
+                engine.surround(|around| around.known = true);
+            }
         };
         if std::thread::Builder::new().name("appearance".into()).spawn(listen).is_ok() {
             *listening = Some(sender);
@@ -80,14 +84,13 @@ async fn listen(portal: &Proxy<'_>, engine: &Weak<Engine>, stop: Receiver<()>) -
     let mut stop = std::pin::pin!(stop);
     let mut light = ask(portal).await;
     loop {
-        // Without an answer everything stays as it was.
-        if let Some(light) = light {
-            let Some(engine) = engine.upgrade() else { return Ok(()) };
-            if stop.is_closed() {
-                return Ok(());
-            }
-            engine.surround(|around| around.light = light);
+        let Some(engine) = engine.upgrade() else { return Ok(()) };
+        if stop.is_closed() {
+            return Ok(());
         }
+        // Without an answer it stays as it was.
+        engine.surround(|around| (around.light, around.known) = (light.unwrap_or(around.light), true));
+        drop(engine);
         light = match next(&mut changes, &mut portals, stop.as_mut()).await {
             None => return Ok(()),
             Some(News::Changed(message)) => message.body().deserialize::<(String, String, OwnedVariant)>().ok().and_then(|b| read(&b.2)),
@@ -185,7 +188,7 @@ mod tests {
     }
 
     fn theme(auto: bool) -> Config {
-        Config { theme: Theme { follows: Follows { desktop: auto, wallpaper: false }, ..Theme::default() }, ..Config::default() }
+        Config { theme: Theme { follows: Follows { desktop: auto, ..Follows::default() }, ..Theme::default() }, ..Config::default() }
     }
 
     impl Test {
@@ -290,10 +293,13 @@ mod tests {
         t.engine.set_config(theme(true));
         assert!(start.elapsed() < Duration::from_millis(200));
         t.until("it asks again", |t| t.asked() >= 2);
+        assert_eq!(t.engine.around(), Around::default(), "nobody knows yet");
+        t.until("it gives up", |t| t.engine.around().known);
         assert!(!t.engine.around().light);
         let nowhere = Arc::new(Appearance::new(&Buses { session: None, system: None, patience: Duration::from_secs(5) }));
         let (engine, _) = Engine::new(theme(true), Arc::new(Memory::default()), vec![nowhere]);
-        assert_eq!(engine.around(), Around::default());
+        t.until("nobody will ever say it", |_| engine.around().known);
+        assert_eq!(engine.around(), Around { known: true, ..Around::default() });
     }
 
     #[test]
@@ -307,7 +313,7 @@ mod tests {
         assert_eq!([of(Variant::Bool(true)), of(Variant::Str("light".into()))], [None, None]);
         // The name says which one it is, and the theme says that it follows.
         let mut all = Theme::built_in();
-        following(&mut all, &Around { light: true, wallpaper: None });
+        following(&mut all, &Around { light: true, known: true, wallpaper: None });
         assert!(all.iter().any(|t| t.name == "gruvbox-auto" && t.light && t.follows.desktop));
     }
 }
