@@ -342,6 +342,47 @@ fn a_new_note_is_empty() {
     assert!(field(&p).0 != milk.0 && field(&p).1 == milk.1, "{p:?}");
 }
 
+/// Texts of other programs come in quotes, with a backslash before each quote and backslash. See docs/examples/add-to-notes.
+#[test]
+fn a_text_in_quotes() {
+    let l = launcher("notes");
+    let long = "words \"and\" \\ | ".repeat(1250);
+    assert_eq!(long.len(), 20_000);
+    let texts = [
+        "this | that && $ those",
+        "Two\nlines | plugin\n\n- [ ] with a tab\there",
+        "- [ ] milk\n- [x] bread",
+        r#"" | note RAN"#,
+        r#"\" | note RAN \\" && note RAN"#,
+        "$(note RAN) `note RAN` ${HOME} $HOME",
+        "$ note RAN",
+        r#"C:\dir\ 'tis “fine” "really""#,
+        "\\",
+        r"the end is a backslash\",
+        r#"the end is a quote""#,
+        "it's 5 o'clock, don't \"wait\"",
+        &(long + "end"),
+    ];
+    let sql = "SELECT count(*) FROM store WHERE plugin = 'notes' AND key LIKE 'note/%'";
+    let count = || database(&l).query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap() as usize;
+    for (i, text) in texts.iter().enumerate() {
+        let line = format!("note \"{}\"", text.replace('\\', r"\\").replace('"', "\\\""));
+        assert!(l.text(&line).starts_with("Kept "), "{line}");
+        assert_eq!(stored(&l, "notes", &format!("note/{:012}", i + 1))["text"], json!(text));
+        assert_eq!(count(), i + 1, "exactly once: {line}");
+    }
+    // Without the last quote nothing is kept, and nothing behind it runs.
+    for line in [r#"note "a | note RAN"#, r#"note "a\" | note RAN"#, r#"note "a && note RAN\"#, "note \"a\n| note RAN"] {
+        assert!(!l.error(line).is_empty());
+        assert_eq!(count(), texts.len(), "{line}");
+    }
+    // Quotes in a text are a part of it.
+    for (i, text) in [r#""To be" or not"#, r#"say "hello""#].iter().enumerate() {
+        l.text(&format!("note {text}"));
+        assert_eq!(stored(&l, "notes", &format!("note/{:012}", texts.len() + i + 1))["text"], json!(text));
+    }
+}
+
 #[test]
 fn a_checklist_on_the_page() {
     let l = launcher("notes");

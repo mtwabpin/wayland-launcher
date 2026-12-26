@@ -324,8 +324,10 @@ local function listed(words)
   return left < LINES
 end
 
-command("note", function(_, call)
+command("note", function(args, call)
   local text = call.rest ~= "" and call.rest or call.input or ""
+  -- All of it in quotes is one text, whatever is in it: “note "this | that"”. Other programs hand over theirs like this.
+  if #args == 1 and text:find("^[\"']") then text = args[1] end
   if not text:match("%S") then return show() end
   store.add("note", { text = text, changed = math.floor(time.now()), pin = false })
   return "Kept " .. short(text) .. ". “notes” shows all of them"

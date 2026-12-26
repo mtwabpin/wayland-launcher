@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Add to Notes
+Comment=Keep a text file as a note in the launcher
+Exec=add-to-notes %F
+Icon=accessories-text-editor
+MimeType=text/plain;text/markdown;
+NoDisplay=true
