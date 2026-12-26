@@ -3,11 +3,16 @@
 has over a hundred plugins for it. They run here too, as they are: the file isn't changed, and there is no `plugin.toml`. How to write one is
 in Kolahal's guide. This page says what is different here.
 
-    plugin add ~/kolahal-scripts/scripts/habits    use one. It asks for what its header says
+    plugin get                                     what there is, and what runs here only in part
+    plugin get habits                              use one. It asks for what its header says
+    plugin update habits                           get a newer one. First you see every line that changes
     habits                                         what it writes to the log
     gui habits                                     its page, or its widget as a page
     plugin info habits                             what it may do, and what won't work here
 
+- **Where they come from:** the launcher has a list of all 103, made from one commit of kolahal-scripts, with a checksum for each file. Only
+  `plugin get` and `plugin update` with a name ask GitHub, and a file that isn't exactly the one in the list isn't used. A newer list comes with a newer
+  launcher. `plugin update habits back` returns to the version before. A folder of your own works too: `plugin add ~/code/habits`.
 - **The header** (`-- @uses internet`, `// @every 1h`) becomes a normal manifest, which you read and agree to like that of any other plugin. When a
   new version wants more, you are asked again. What the header doesn't say is refused, with a line that names what is missing.
 - **Names:** the folder has the name of the plugin. A name that can't be a command here, or that a plugin of this launcher has, begins with `k-`:
