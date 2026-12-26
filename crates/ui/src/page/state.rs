@@ -1,7 +1,7 @@
 //! What a page looks like for the user right now: the plugin's page with what was typed and chosen on it, where the focus is, and what a key
 //! does. No drawing here.
-use super::fit;
 use super::sight::Side;
+use super::{fit, same};
 use jiff::{ToSpan, civil::Date};
 use launcher_core::Tone;
 use launcher_core::page::{Body, Card, ChartKind, Field as FormField, Input, Page, PageEvent};
@@ -60,6 +60,30 @@ pub enum Did {
     Pick(usize, usize),
 }
 
+/// What a page is that takes the place of the one before it.
+#[derive(Debug, PartialEq)]
+pub enum Came {
+    /// The same one with news. The user is reading it, so it stays where it is.
+    Same,
+    /// The next one, from its beginning.
+    Next,
+    /// One that the user has been on before, scrolled as far as this.
+    Back(f32),
+}
+
+/// What the user pressed on a page that is gone, to give it the focus when that page comes back.
+struct Left {
+    stop: Stop,
+    names: Vec<String>,
+    /// Its place on the page.
+    at: usize,
+    /// What the rows of its list said.
+    rows: Vec<u64>,
+    scrolled: f32,
+}
+/// So many pages lead back.
+const LEFT: usize = 8;
+
 /// A text field by what it's called, so that it survives a new version of the page. None: the search of the card.
 pub type Name = (String, Option<String>);
 
@@ -82,6 +106,11 @@ pub struct State {
     pub across: HashMap<String, usize>,
     /// When the user first saw it in this window.
     seen: Option<Instant>,
+    /// What was pressed last, and what was pressed on the pages before this one, the newest last.
+    pressed: Option<Left>,
+    left: Vec<Left>,
+    /// The user has gone to another tab, and the page for it is on its way.
+    tab_chosen: bool,
 }
 
 /// As it is written, so that 0.1 doesn't become 0.10000000149.
@@ -139,8 +168,11 @@ impl State {
             secrets: HashMap::new(),
             across: HashMap::new(),
             seen: None,
+            pressed: None,
+            left: vec![],
+            tab_chosen: false,
         };
-        state.replace(page);
+        state.replace(page, false);
         state.reopened();
         state
     }
@@ -193,8 +225,8 @@ impl State {
 
     // ---------- changes from the plugin ----------
 
-    /// A new version of the page. What the user typed, chose and focused stays.
-    pub fn replace(&mut self, mut page: Page) {
+    /// A new version of the page. What the user typed, chose and focused stays. `answer`: to what the user did last, and nothing was done since.
+    pub fn replace(&mut self, mut page: Page, answer: bool) -> Came {
         // The launcher's question is short, and nothing of it may be missing.
         if page.by != PERMISSIONS {
             fit::page(&mut page);
@@ -202,8 +234,64 @@ impl State {
         page.cards.iter_mut().for_each(|c| self.keep(c));
         page.tab = page.tab.min(page.tabs.len().saturating_sub(1));
         let before = self.whereabouts();
+        let ours = page.by == PERMISSIONS;
+        let tab = answer && std::mem::take(&mut self.tab_chosen);
+        // A question that says something else is a new one, and Enter must not find an old focus on "Allow".
+        let turned = if ours { same::asks_else(&self.page, &page) } else { answer && (tab || same::turned(&self.page, &page)) };
         self.page = page;
-        self.settle(before);
+        if !turned {
+            self.settle(before);
+            return Came::Same;
+        }
+        self.lay_out();
+        let same = before.as_ref().and_then(|(stop, names, _)| self.find_stop(*stop, names));
+        let back = || (0..self.left.len()).rev().find_map(|i| Some((i, self.stop_again(&self.left[i])?)));
+        if ours {
+            (self.focus, self.fresh, self.seen) = (None, false, None);
+        } else if let Some((i, stop)) = (same.is_none() && !tab).then(back).flatten() {
+            let scrolled = self.left[i].scrolled;
+            self.left.truncate(i);
+            (self.focus, self.fresh) = (Some(stop), false);
+            return Came::Back(scrolled);
+        } else {
+            if same.is_none() && !tab {
+                self.left.extend(self.pressed.take());
+                self.left.drain(..self.left.len().saturating_sub(LEFT));
+            }
+            (self.focus, self.fresh) = (same, true);
+        }
+        Came::Next
+    }
+
+    /// The user has pressed something, and another page may come of it. `scrolled`: how far this one is.
+    pub fn leaving(&mut self, scrolled: f32) {
+        self.pressed = self.whereabouts().map(|(stop, names, at)| {
+            let list = match stop {
+                Row(c, _) | RowButton(c, ..) => self.page.cards.get(c).map(|c| &c.body),
+                _ => None,
+            };
+            let rows = if let Some(Body::List { rows, .. }) = list { rows.iter().map(same::said).collect() } else { vec![] };
+            Left { stop, names, at, rows, scrolled }
+        });
+    }
+
+    /// What was pressed, on this page. A row that says something else now is the one that wasn't there before, or it stands in the same place.
+    fn stop_again(&self, left: &Left) -> Option<Stop> {
+        if let Some(stop) = self.find_stop(left.stop, &left.names) {
+            return Some(stop);
+        }
+        let (Row(..) | RowButton(..)) = left.stop else { return None };
+        let c = self.page.cards.iter().position(|c| Some(&c.id) == left.names.first())?;
+        let Body::List { rows, .. } = &self.page.cards[c].body else { return None };
+        let new: Vec<usize> = self.shown[c].iter().copied().filter(|r| !left.rows.contains(&same::said(&rows[*r]))).collect();
+        // Another list that only has the same place on its page.
+        if (self.shown[c].len() - new.len()) * 2 < left.rows.len().saturating_sub(1) {
+            return None;
+        }
+        match new[..] {
+            [r] => Some(Row(c, r)),
+            _ => self.near(left.at, &left.names),
+        }
     }
 
     pub fn card(&mut self, mut card: Card) {
@@ -525,7 +613,7 @@ impl State {
         if to >= self.page.tabs.len() || to == self.page.tab {
             return Did::Nothing;
         }
-        self.page.tab = to;
+        (self.page.tab, self.tab_chosen) = (to, true);
         Did::Send(PageEvent::Tab(to))
     }
 
@@ -1087,7 +1175,7 @@ mod tests {
         s.set(1, 1, true.into());
         s.focus = Some(Row(0, 1));
 
-        s.replace(version("", false, &["new", "a", "b", "c"]));
+        s.replace(version("", false, &["new", "a", "b", "c"]), false);
         assert_eq!((s.text(Field(1, 0)).as_str(), s.focus), ("Ada", Some(Row(0, 2))), "still on b");
         assert_eq!(value(&s.field(1, 1).unwrap().input), json!(true));
         s.card(list(&["new", "a", "c"], true));
@@ -1095,20 +1183,20 @@ mod tests {
         s.card(card("unknown", 0, Body::Grid(vec![])));
         assert_eq!(s.page.cards.len(), 2);
 
-        s.replace(version("Bob", false, &["c"]));
+        s.replace(version("Bob", false, &["c"]), false);
         assert_eq!(s.text(Field(1, 0)), "Bob", "another value than before");
         s.typed(Field(1, 0), "Eve");
         s.activate(Submit(1));
-        s.replace(version("Bob", false, &["c"]));
+        s.replace(version("Bob", false, &["c"]), false);
         assert_eq!(s.text(Field(1, 0)), "Bob", "after it was sent, the plugin decides");
 
         s.focus = Some(Search(0));
-        s.replace(version("", false, &["one", "two", "three"]));
+        s.replace(version("", false, &["one", "two", "three"]), false);
         s.typed(Search(0), "ROW  t");
         assert_eq!(s.shown[0], [1, 2]);
         assert_eq!(press(&mut s, "enter"), Did::Send(PageEvent::Row { card: "list".into(), row: "two".into(), button: None }));
         assert_eq!((press(&mut s, "down"), s.focus), (Did::Nothing, Some(Row(0, 1))));
-        s.replace(page(vec![card("other", 0, Body::Grid(vec![]))]));
+        s.replace(page(vec![card("other", 0, Body::Grid(vec![]))]), false);
         assert_eq!(s.focus, None);
     }
 
@@ -1136,7 +1224,7 @@ mod tests {
         );
         assert_eq!((press(&mut s, "down enter"), s.focus), (Did::Nothing, Some(Submit(0))), "in a text field too");
         assert!(matches!(press(&mut s, "enter"), Did::Send(PageEvent::Submit { .. })));
-        s.replace(s.page.clone());
+        s.replace(s.page.clone(), false);
         assert_eq!(s.focus, Some(Submit(0)));
         s.reopened();
         assert_eq!((s.focus, press(&mut s, "down")), (None, Did::Nothing));
@@ -1203,7 +1291,7 @@ mod tests {
         assert!(!s.typed(key, "hunter2"), "the plugin doesn't hear of it");
         assert_eq!(s.text(key), "hunter2", "the field keeps it");
         assert!(!format!("{:?} {:?}", s.page, s.change(0, 1)).contains("hunter2"));
-        s.replace(version(true));
+        s.replace(version(true), false);
         assert_eq!(s.text(key), "hunter2", "a new version of the page takes nothing away");
         assert_eq!((sent(&mut s), s.text(key)), (json!("hunter2"), String::new()));
         assert_eq!((sent(&mut s), s.secrets.len()), (Value::Null, 0), "nothing new was typed");
@@ -1215,8 +1303,8 @@ mod tests {
         assert_eq!(sent(&mut s), Value::Null);
         // Another kind of field with its name must not show it.
         s.typed(key, "hunter4");
-        s.replace(page(vec![form(vec![("name", text("")), ("key", text(""))])]));
-        s.replace(version(false));
+        s.replace(page(vec![form(vec![("name", text("")), ("key", text(""))])]), false);
+        s.replace(version(false), false);
         assert_eq!((s.text(key), sent(&mut s)), (String::new(), Value::Null));
     }
 
@@ -1385,5 +1473,57 @@ mod tests {
         assert_eq!([s.tab_goes(&ALL), s.tab_goes(&below)], [Some("to the search"), Some("to the form")]);
         assert_eq!((s.key(false, true, "tab", &below), s.focus), (Did::Nothing, Some(Row(1, 0))));
         assert_eq!(s.tab_goes(&ALL), None);
+    }
+
+    #[test]
+    fn another_page_in_the_same_place() {
+        let shelf = |rows: &[&str]| Page { title: "Shelf".into(), buttons: vec![button("new")], ..page(vec![list(rows, false)]) };
+        let rename = |row: &str| Page { title: format!("Rename {row}"), ..page(vec![form(vec![("name", text(row))])]) };
+        let mut s = open(shelf(&["a", "b", "c"]));
+        press(&mut s, "down right");
+        assert_eq!(s.focus, Some(RowButton(0, 1, 0)));
+        s.leaving(120.);
+        assert_eq!((s.replace(rename("b"), true), s.fresh, s.focus), (Came::Next, true, None));
+        s.choose(&ALL);
+        s.leaving(0.);
+        // Renamed: the row is another one by its id and its title.
+        assert_eq!((s.replace(shelf(&["a", "new", "c"]), true), s.focus), (Came::Back(120.), Some(Row(0, 1))));
+        assert!(s.left.is_empty());
+
+        // The same button, if it is still there.
+        press(&mut s, "right right");
+        s.leaving(0.);
+        s.replace(rename("new"), true);
+        s.leaving(0.);
+        assert_eq!((s.replace(shelf(&["z", "a", "new", "c"]), true), s.focus), (Came::Back(0.), Some(RowButton(0, 2, 1))));
+        // The next part, with the button that was pressed for it.
+        s.focus = Some(Button(0));
+        s.leaving(300.);
+        assert_eq!((s.replace(shelf(&["u", "v", "w"]), true), s.focus, s.fresh), (Came::Next, Some(Button(0)), true));
+        s.choose(&|s| if let Button(_) = s { Side::Below } else { Side::Here });
+        assert_eq!(s.focus, Some(Row(0, 0)), "it isn't in sight there");
+        // News, however much of it is new, when it isn't the answer to anything.
+        assert_eq!((s.replace(shelf(&["1", "2", "3"]), false), s.focus), (Came::Same, Some(Row(0, 0))));
+        // Another tab always is another page, whatever is on it, and then the same page is the same one again.
+        s.page.tabs = vec!["x".into(), "y".into()];
+        s.tab(1);
+        s.leaving(0.);
+        let tab = Page { tabs: s.page.tabs.clone(), tab: 1, ..shelf(&["1", "2", "3"]) };
+        assert_eq!([s.replace(tab.clone(), true), s.replace(tab, true)], [Came::Next, Came::Same]);
+    }
+
+    #[test]
+    fn a_question_that_changes_is_a_new_one() {
+        let ask = |what: &str| Page { by: PERMISSIONS.into(), title: what.into(), ..page(vec![form(vec![("net", Input::Switch(true))])]) };
+        let mut s = open(ask("Weather"));
+        s.seen();
+        s.seen = s.seen.map(|t| t - GUARD);
+        press(&mut s, "tab enter");
+        assert_eq!(s.focus, Some(Submit(0)));
+        s.replace(ask("Weather"), true);
+        assert_eq!(s.focus, Some(Submit(0)));
+        assert_eq!(s.replace(ask("Something else"), false), Came::Next, "whatever the reason is that it comes");
+        s.choose(&ALL);
+        assert_eq!((s.focus, s.guarded()), (None, true));
     }
 }

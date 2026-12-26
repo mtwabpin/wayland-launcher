@@ -6,6 +6,7 @@ mod form;
 mod graphic;
 mod grid;
 mod picture;
+mod same;
 mod shader;
 mod sight;
 mod state;
@@ -21,7 +22,7 @@ use launcher_core::{Activation, Event};
 use picture::Pictures;
 use shader::Shaders;
 use sight::{Room, Side, Spot};
-use state::{Did, Name, State, Stop};
+use state::{Came, Did, Name, State, Stop};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 /// Text is reported to the plugin when nothing was typed for this long.
@@ -47,6 +48,10 @@ pub struct Open {
     reveal: bool,
     /// What has the focus comes into sight only with the next picture. Until that is on the screen, nobody can mean it.
     unseen: bool,
+    /// What the user did last (`Page::press`), and how far the page was scrolled then, or since then by us. With what they have done after it.
+    press: u64,
+    at: Pixels,
+    touched: bool,
     /// The slider or chart that follows the pointer.
     drag: Option<Stop>,
     /// It isn't the answer to what the user did last: the prompt keeps the keyboard until the user takes the page with a key or a click.
@@ -161,6 +166,27 @@ impl Open {
         }
         moves
     }
+
+    /// The user has done something since the last press.
+    fn touched(&self) -> bool {
+        self.touched || (self.cards.scroll.offset().y - self.at).abs() > px(1.)
+    }
+
+    /// A new version of the page. `asked`: the user has opened it again.
+    fn renew(&mut self, page: Page, asked: bool) {
+        let answer = asked || page.press != 0 && page.press == self.press && !self.touched();
+        let to = match self.state.replace(page, answer) {
+            Came::Same if asked => px(0.),
+            Came::Same => return,
+            Came::Next => px(0.),
+            Came::Back(scrolled) => px(scrolled),
+        };
+        self.reveal = self.state.focus.is_some() && !self.state.fresh;
+        self.cards.to(to);
+        self.lists.clear();
+        (self.at, self.unseen) = (-to, true);
+        self.state.fresh |= asked;
+    }
 }
 
 impl Panel {
@@ -176,7 +202,7 @@ impl Panel {
                 let asleep = self.page.as_ref().is_some_and(|o| o.asleep && o.is(&page.provider, page.id));
                 let again = window.is_some() && asleep && self.engine.takes(page.press);
                 match self.page_of(&page.provider, page.id) {
-                    Some(open) => open.state.replace(page),
+                    Some(open) => open.renew(page, again),
                     None => self.page_new(page, window.is_some(), cx),
                 }
                 if again && let Some(window) = window.as_deref_mut() {
@@ -215,6 +241,7 @@ impl Panel {
     fn page_new(&mut self, page: Page, window: bool, cx: &mut Context<Self>) {
         let takes = window && self.engine.takes(page.press); // Without a window, `page_focus` decides.
         let mut open = Open {
+            press: page.press,
             state: State::new(page),
             focus: cx.focus_handle(),
             cards: Room::default(),
@@ -227,6 +254,8 @@ impl Panel {
             shaders: Shaders::default(),
             reveal: false,
             unseen: true,
+            at: px(0.),
+            touched: false,
             drag: None,
             asleep: !takes,
             aside: false,
@@ -315,9 +344,12 @@ impl Panel {
             }
         }
         if std::mem::take(&mut open.reveal) {
-            let seen = open.in_sight();
+            let (seen, touched) = (open.in_sight(), open.touched());
             if open.show() {
                 (again, open.unseen) = (true, open.unseen || !seen);
+                if !touched {
+                    open.at = open.cards.scroll.offset().y;
+                }
             }
         }
         if again || open.unseen {
@@ -367,6 +399,7 @@ impl Panel {
     /// True when the key was used. All others go to the text field with the focus.
     pub fn page_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(open) = &mut self.page else { return false };
+        open.touched = true;
         if open.state.takes_all() && named(key).as_deref() != Some("escape") {
             // None of them does anything else, also those without a name.
             named(key).into_iter().for_each(|name| self.page_tell(PageEvent::Key(name)));
@@ -396,7 +429,7 @@ impl Panel {
     /// Something on the page was clicked.
     fn page_click(&mut self, stop: Stop, act: impl FnOnce(&mut State) -> Did, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = self.page.as_mut().filter(|o| !o.state.guarded()) {
-            (open.state.focus, open.state.fresh) = (Some(stop), false);
+            (open.state.focus, open.state.fresh, open.touched) = (Some(stop), false, true);
             let did = act(&mut open.state);
             self.page_did(did, window, cx);
         }
@@ -443,6 +476,11 @@ impl Panel {
         // What comes of these may be another page.
         let pressed = !matches!(event, PageEvent::Change { .. } | PageEvent::Select { .. } | PageEvent::Closed);
         let press = if pressed { self.engine.press() } else { 0 };
+        if pressed {
+            let at = open.cards.scroll.offset().y;
+            open.state.leaving(f32::from(-at));
+            (open.press, open.at, open.touched) = (press, at, false);
+        }
         self.engine.page_event_with(&open.state.page, event, Activation { press, ..Activation::default() });
     }
 
@@ -511,7 +549,7 @@ impl Panel {
         let Some(stop) = open.state.find(name) else { return };
         if open.state.text(stop) != text {
             // Somebody types, perhaps into a field that has been scrolled away.
-            open.reveal = true;
+            (open.reveal, open.touched) = (true, true);
         }
         if open.state.typed(stop, text) {
             let own = name.clone();

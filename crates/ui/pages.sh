@@ -6,7 +6,7 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
-parts=(question late todo held form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters search tabs sight)
+parts=(question late todo held form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters search tabs sight next)
 limit=70 # Seconds for one part.
 
 question() {
@@ -173,6 +173,14 @@ sight() {
   # The buttons below the page are always there: they move nothing.
   start sight-bar; page events; shot sight-bar; wtype -M shift -k Tab -m shift; sleep 0.3; shot sight-bar-focus
   say "a button below the page doesn't scroll it" bar sight-bar sight-bar-focus
+}
+next() {
+  # The next part of a page begins at its beginning. News leaves it where it is.
+  start next; page events; shot next; wheel 999; wtype -M shift -k Tab -m shift; sleep 0.2; shot next-end; wtype -k Return; sleep 0.6; shot next-part
+  say "a button for the next part" told 'Button("next")'; say "shows it from its beginning" bar next next-part
+  wtype -k Return; sleep 0.3; say "and nothing out of sight is pressed there" not told 'Row|previous'
+  wheel 300; shot next-wheel; wtype g; sleep 0.5; shot next-news
+  say "news doesn't scroll it to the beginning" not bar next next-news
 }
 search() {
   local l
