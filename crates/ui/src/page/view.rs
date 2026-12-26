@@ -17,6 +17,8 @@ pub(super) const LINE: f32 = 30.;
 const VISIBLE: usize = 9;
 /// The buttons below the page get so much room, which is three rows. More of them scroll.
 const BAR: f32 = 172.;
+/// So much of a long title is left beside many tabs.
+const TITLE: f32 = 140.;
 /// Below this width the two columns are one.
 const NARROW: f32 = 640.;
 
@@ -70,6 +72,9 @@ impl Panel {
             let bar = div().id("bar").max_h(px(BAR)).overflow_y_scroll().track_scroll(scroll).child(all);
             div().relative().flex_none().border_t_1().border_color(look.line).child(bar).child(more(scroll.clone(), &look))
         });
+        // A question that says it all in its title.
+        let body = (!open.state.page.cards.is_empty()).then_some(body);
+        let row = row.map(|r| if body.is_none() { r.border_t_0() } else { r });
         let foot = match open.asleep {
             true => hints(&[("Tab", "use this page"), ("Esc", "close it")], &look),
             false => foot(open, !self.page_left_once, &look),
@@ -87,8 +92,8 @@ impl Panel {
             .flex_col()
             .min_h_0()
             .when(self.page_fills(), |d| d.flex_1())
-            .child(self.page_head(open, &look, cx))
-            .child(body)
+            .child(self.page_head(open, &look, window, cx))
+            .children(body)
             .children(row)
             .children(next)
             .child(foot)
@@ -104,8 +109,15 @@ impl Panel {
         Some(line.on_click(cx.listener(|this, _, window, cx| this.page_wake(window, cx))).into_any_element())
     }
 
-    fn page_head(&self, open: &Open, look: &Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn page_head(&self, open: &Open, look: &Look, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let page = &open.state.page;
+        // If there isn't room for everything, the title gives way first, but not a short one, and not all of a long one.
+        let start: String = page.title.chars().take(40).map(|c| if c == '\n' { ' ' } else { c }).collect();
+        let mut run = window.text_style().to_run(start.len());
+        run.font.weight = FontWeight::SEMIBOLD;
+        let least = window.text_system().shape_line(start.into(), px(20.), &[run], None).width().ceil().min(px(TITLE));
+        let mut title = div().min_w(least).truncate().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(page.title.clone());
+        title.style().flex_shrink = Some(1000.);
         let (hover, ours) = (look.hover, page.by == PERMISSIONS);
         let tabs = page.tabs.iter().enumerate().map(|(i, t)| {
             let on = i == page.tab;
@@ -160,9 +172,9 @@ impl Panel {
             .border_b_1()
             .border_color(if ours { look.accent } else { look.line })
             .child(back)
-            .child(div().min_w_0().truncate().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(page.title.clone()))
+            .child(title)
             .child(by)
-            .child(div().id("tabs").flex().flex_1().min_w_0().gap(px(4.)).overflow_x_scroll().track_scroll(&open.tabs.0).children(tabs))
+            .child(div().id("tabs").flex().flex_auto().min_w_0().gap(px(4.)).overflow_x_scroll().track_scroll(&open.tabs.0).children(tabs))
     }
 
     /// `width` is what the card has, for things that have to fit.

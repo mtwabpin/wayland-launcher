@@ -299,6 +299,12 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
             }
         }
         "events" => events(false),
+        // A title that needs all the room there is, and three tabs.
+        "title" => Page {
+            tabs: words(&["Events", "Births", "Deaths"]),
+            title: format!("On this day {}", "and every other one ".repeat(6)),
+            ..events(false)
+        },
         "shelf" | "stuck" => shelf(name, "Tools"),
         // Every answer to its button is one more page, which has that button too.
         "loop" => Page { buttons: vec![button("again", "Back", Tone::Normal)], back: Some("again".into()), ..around(0) },
