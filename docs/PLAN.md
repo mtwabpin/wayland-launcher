@@ -132,6 +132,8 @@ is open**, so it can update one card instead of redrawing everything. Text is sh
 - **Entry point:** `void mainImage(out vec4 color, in vec2 p)`, the convention Shadertoy uses, so many examples need little change.
 - **Header comments** set name, author, licence, frame rate and parameters. Parameters get sliders and choices.
 - **Inputs:** time, date, size, scale, pointer, theme colors, battery, one photo, and values from plugins (rain today, open todos).
+  A setting can follow one of these values, in the file (`@follow battery / 20`) or chosen by the user. `@once 6` plays for six seconds and then
+  stands still.
 - **Wallpaper:** its own process, one background surface per monitor, a different shader per monitor if wanted.
 - **Images:** `shader export aurora --size 3840x2160 --at 12s -o aurora.png` renders any shader, or a shader applied to a photo, to a file.
   The image can be the wallpaper too, on any desktop.
@@ -249,6 +251,7 @@ your home folder was closed to them. Since `drop-8` only you can, and it closes 
 | Animated wallpapers drain the battery | Still picture by default on battery |
 | `exec` weakens the sandbox | Named programs only, clear warning, off by default |
 | Text is hard to read over a picture | The panel gets its own contrast treatment, not just a theme color |
+| A theme that nobody can read | Each color of a theme file or a wallpaper is measured where it is loaded, and made lighter or darker if it has to be, just as far as needed |
 
 ## 11. Decisions for the owner
 Decided on 2026-12-24: our code is GPL-3.0-or-later. That also allows porting code or tests from Kolahal's app, which is GPL-3.0.
