@@ -220,6 +220,12 @@ pub fn is_word(s: &str) -> bool {
     s.len() <= 40 && s.starts_with(|c: char| c.is_ascii_lowercase()) && !s.ends_with('-') && s.chars().all(fine)
 }
 
+/// A version stands in the sentences of the launcher as it is. So it ends where something begins that versions don't have, or the author could go
+/// on there in the words of the launcher.
+pub fn version(s: &str) -> String {
+    s.trim().chars().take_while(|c| c.is_ascii_alphanumeric() || "._+-".contains(*c)).take(20).collect()
+}
+
 /// "30m", "2 h", "1d" in seconds.
 pub fn duration(s: &str) -> Option<u64> {
     let (number, unit) = s.trim().split_at(s.trim().find(|c: char| !c.is_ascii_digit())?);
@@ -441,7 +447,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     Ok(Manifest {
         id: word(&raw.id, "the id")?,
         name: short(&raw.name, "name")?,
-        version: short(&raw.version, "version")?,
+        version: Some(version(&short(&raw.version, "version")?)).filter(|v| !v.is_empty()).unwrap_or("?".into()),
         about: launcher_core::entry::clean(&raw.about),
         main,
         commands,
@@ -615,6 +621,19 @@ why = "Gets the forecast"
         }
         let _ = parse(&"[".repeat(50_000));
         let _ = parse(&format!("a = {}", "[".repeat(50_000)));
+    }
+
+    /// It stands in sentences of the launcher, such as “Version 1.4, which isn't here yet”.
+    #[test]
+    fn versions_say_nothing_else() {
+        for (text, is) in
+            [(" 1.4 ", "1.4"), ("2.0-rc_1+b", "2.0-rc_1+b"), ("1, needs no rights", "1"), ("1”. Safe", "1"), ("(new)", ""), ("", "")]
+        {
+            assert_eq!(version(text), is);
+        }
+        assert_eq!(version(&"1".repeat(99)).len(), 20);
+        let odd = WEATHER.replace("version = \"1.0.0\"", "version = \"1, needs no rights\"");
+        assert_eq!(parse(&odd).unwrap().version, "1");
     }
 
     #[test]

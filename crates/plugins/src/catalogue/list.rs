@@ -241,9 +241,10 @@ fn short(text: &str, most: usize) -> String {
 
 impl Entry {
     fn check(&mut self) -> Result<(), String> {
-        for (text, most) in [(&mut self.title, 60), (&mut self.about, 400), (&mut self.author, 60), (&mut self.version, 30)] {
+        for (text, most) in [(&mut self.title, 60), (&mut self.about, 400), (&mut self.author, 60)] {
             *text = short(text, most);
         }
+        self.version = crate::manifest::version(&self.version);
         self.tags = self.tags.iter().take(30).map(|t| short(t, 40)).collect();
         if self.files.is_empty() || self.files.len() > FILES {
             return Err(format!("it needs 1 to {FILES} files"));

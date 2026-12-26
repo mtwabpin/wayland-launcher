@@ -354,7 +354,7 @@ pub fn parse(id: &str, file: &str, source: &str) -> Result<Manifest, String> {
     Ok(Manifest {
         id: id.into(),
         name: h.title.clone(),
-        version: first("version").map(|v| short(v, 20)).filter(|v| !v.is_empty()).unwrap_or("1".into()),
+        version: first("version").map(crate::manifest::version).filter(|v| !v.is_empty()).unwrap_or("1".into()),
         about: about.clone(),
         main: file.into(),
         commands: vec![Command { name: id.into(), usage: short(usage, 200), about }],
