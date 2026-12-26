@@ -3,6 +3,7 @@ mod base;
 mod feed;
 mod io;
 mod js;
+mod kolahal;
 mod lua;
 mod names;
 mod sandbox;
@@ -135,9 +136,12 @@ fn run(prepare: impl Fn(&Engine)) -> Result<(), String> {
     // The language stops at `mem`. The system limit is the backstop: a growing string needs its old and new copy at once, and the
     // program itself needs some room.
     sandbox::enter(&host, (2 * mem + 64) * MIB)?;
-    let engine = Engine::new(lang, (mem * MIB) as usize)?;
+    let mem = (mem * MIB) as usize;
+    let engine = Engine::new(lang, mem)?;
     prepare(&engine);
     io::send(wire::READY, &[])?;
+    // Takes the place of the engine, for a shared plugin of Kolahal.
+    let mut kolahal: Option<kolahal::Engine> = None;
 
     loop {
         let (kind, body) = io::recv();
@@ -145,12 +149,20 @@ fn run(prepare: impl Fn(&Engine)) -> Result<(), String> {
             wire::START => {
                 let Ok(start) = serde_json::from_slice::<Start>(&body) else { io::exit(NO_HOST) };
                 start_clock(start.ms);
-                engine.load(&start).map(|_| Value::Null)
+                if start.kolahal.is_null() {
+                    engine.load(&start).map(|_| Value::Null)
+                } else {
+                    kolahal = Some(kolahal::Engine::new(lang == "js", mem, start));
+                    Ok(Value::Null)
+                }
             }
             wire::EVENT => {
                 let Ok(event) = serde_json::from_slice::<Event>(&body) else { io::exit(NO_HOST) };
                 start_clock(event.ms);
-                engine.call(&event)
+                match &kolahal {
+                    Some(k) => k.call(&event),
+                    None => engine.call(&event),
+                }
             }
             _ => io::exit(NO_HOST),
         };

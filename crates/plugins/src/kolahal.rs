@@ -3,9 +3,8 @@
 //! manifest, so the user reads it and agrees to it like to any other, and the same checks refuse what it doesn't say. The plugin's file
 //! stays as it is. How such a plugin runs is in `worker/kolahal.rs`.
 use crate::files::Held;
-use crate::manifest::{
-    Command, Files, Internet, Manifest, Permissions, Plain, Setting, Timer, When, duration, is_host_rule, is_word, time_of_day,
-};
+use crate::manifest::{Command, Files, Internet, Key, Manifest, Permissions, Plain, Setting, Timer, When};
+use crate::manifest::{covers, duration, is_host_rule, is_word, time_of_day};
 use launcher_core::CommandInfo;
 use launcher_core::entry::clean;
 use serde::Serialize;
@@ -18,6 +17,11 @@ const LINES: usize = 200;
 const OPTIONS: usize = 40;
 const TIMES: usize = 12;
 const MODULES: usize = 20;
+const SECRETS: usize = 10;
+const HOSTS: usize = 50;
+const CHOICES: usize = 30;
+/// What it can't use. A longer list would hide what the user has to read.
+const MISSING: usize = 12;
 /// As in Kolahal: no more often.
 const OFTEN: u64 = 15 * 60;
 
@@ -28,13 +32,13 @@ const USES: &[(&str, &str)] = &[
     ("files", ""),
     ("schedule", ""),
     ("tty", ""),
-    ("commands", "other commands"),
-    ("todos", "your todos"),
-    ("notes", "your notes"),
-    ("reminders", "your reminders"),
-    ("calendar", "your calendar"),
-    ("feeds", "your feeds"),
-    ("add", "your lists, to add to them"),
+    ("commands", ""),
+    ("todos", ""),
+    ("notes", ""),
+    ("reminders", ""),
+    ("calendar", ""),
+    ("feeds", ""),
+    ("add", ""),
     ("notifications", "the notifications of other apps"),
     ("apps", "the list of your apps"),
     ("usage", "how long you use your apps"),
@@ -53,6 +57,8 @@ pub struct Header {
     /// The names of `@uses` that Kolahal knows, also those that aren't here.
     pub uses: Vec<String>,
     pub hosts: Vec<String>,
+    /// The names of its keys.
+    pub secrets: Vec<String>,
     /// `@notify`: it wants to show notifications.
     pub notify: bool,
     /// The kind of card of its widget, which is a page here.
@@ -96,11 +102,12 @@ impl Header {
         if self.missing.is_empty() { format!("{start}.") } else { format!("{start}. It can't use: {}.", self.missing.join(", ")) }
     }
     /// The settings as the layer gets them, with what the user agreed to: `allowed("clipboard")` asks for it.
-    pub fn start(&self, id: &str, may: impl Fn(&'static str) -> bool) -> Value {
+    /// `name`: its title, unless that belongs to another plugin.
+    pub fn start(&self, id: &str, name: &str, may: impl Fn(&'static str) -> bool) -> Value {
         let here = |u: &&String| USES.iter().any(|(name, missing)| name == u && missing.is_empty());
         let allowed: Vec<&String> = self.uses.iter().filter(here).filter(|u| permission(u).is_none_or(&may)).collect();
         let mut v = serde_json::to_value(self).unwrap_or_default();
-        v["id"] = id.into();
+        (v["id"], v["title"]) = (id.into(), name.into());
         v["allowed"] = json!(allowed);
         v["notify"] = (self.notify && may("notify")).into();
         v
@@ -118,6 +125,8 @@ fn permission(uses: &str) -> Option<&'static str> {
         "internet" => "internet",
         "clipboard" => "copy",
         "files" => "files",
+        "commands" => "commands",
+        "todos" | "notes" | "reminders" | "calendar" | "feeds" | "add" => "lists",
         _ => return None,
     })
 }
@@ -227,7 +236,7 @@ pub fn parse(id: &str, file: &str, source: &str) -> Result<Manifest, String> {
 
     // Its hosts. Without `@connects` it may reach every website, as in Kolahal, and the user reads that.
     let internet = h.uses.iter().any(|u| u == "internet");
-    for host in all("connects").flat_map(words).map(|w| w.to_ascii_lowercase()).filter(|_| internet) {
+    for host in all("connects").flat_map(words).map(|w| w.to_ascii_lowercase()).filter(|_| internet).take(HOSTS) {
         let host = host.trim_end_matches('.');
         if is_host_rule(host) {
             push(&mut h.hosts, host);
@@ -279,15 +288,23 @@ pub fn parse(id: &str, file: &str, source: &str) -> Result<Manifest, String> {
         h.options.push(option);
     }
 
-    let secrets = all("secret").filter(|s| !s.is_empty()).count();
-    if secrets > 0 {
-        push(&mut h.missing, "a key that you set");
+    let mut secrets: Vec<Key> = vec![];
+    for line in all("secret").filter(|l| !l.is_empty()) {
+        match secret(line, &h.hosts) {
+            Some(key) if secrets.len() < SECRETS && !secrets.iter().any(|s| s.name == key.name) => {
+                h.secrets.push(key.name.clone());
+                secrets.push(key);
+            }
+            _ => push(&mut h.missing, &format!("the key “{}”", short(line.split_whitespace().next().unwrap_or_default(), 40))),
+        }
     }
 
+    h.missing.truncate(MISSING);
     // The header has no reasons, and the launcher doesn't invent one.
     let why = || "The author gives no reason".to_string();
     let service = first("service").map(|s| short(s, 100)).filter(|s| !s.is_empty());
     let uses = |name: &str| h.uses.iter().any(|u| u == name);
+    let lists: Vec<&str> = h.uses.iter().map(String::as_str).filter(|u| permission(u) == Some("lists")).collect();
     let permissions = Permissions {
         internet: (!h.hosts.is_empty())
             .then(|| Internet { hosts: h.hosts.clone(), why: service.as_ref().map_or_else(why, |s| format!("It gets its data from {s}")) }),
@@ -295,6 +312,9 @@ pub fn parse(id: &str, file: &str, source: &str) -> Result<Manifest, String> {
         open: internet.then(|| Plain { why: "It has links to what it shows".into() }),
         notify: h.notify.then(|| Plain { why: why() }),
         copy: uses("clipboard").then(|| Plain { why: why() }),
+        commands: uses("commands").then(|| Plain { why: why() }),
+        lists: (!lists.is_empty()).then(|| Plain { why: format!("{}. It names: {}", why(), lists.join(", ")) }),
+        secrets,
         files: uses("files").then(|| Files { write: true, why: "It keeps its files in a folder that you choose".into() }),
         ..Permissions::default()
     };
@@ -331,6 +351,19 @@ fn minutes(text: &str) -> Option<u32> {
     time_of_day(text).or_else(|| time_of_day(&format!("0{text}")))
 }
 
+/// `API_KEY api.example.org Where you get it`. Only one website gets a key here, and only one that the plugin may ask.
+fn secret(line: &str, hosts: &[String]) -> Option<Key> {
+    let (name, rest) = line.split_once(char::is_whitespace)?;
+    let (host, about) = rest.trim_start().split_once(char::is_whitespace).unwrap_or((rest.trim_start(), ""));
+    let host = host.to_ascii_lowercase();
+    let fine = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let one = !host.starts_with('*') && is_host_rule(&host) && covers(hosts, &host);
+    let known = one || host == "*" && hosts.contains(&host);
+    let about = short(about, 200);
+    let about = if about.is_empty() { "The author doesn't say where you get it".into() } else { about };
+    (known && name.len() <= 40 && name.chars().all(fine)).then(|| Key { name: name.into(), about, host })
+}
+
 /// `goal 8 [number 0..20 glasses] What you aim for`: the option, and what the user reads about it.
 fn option(line: &str) -> Option<(Choice, String)> {
     let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
@@ -344,8 +377,11 @@ fn option(line: &str) -> Option<(Choice, String)> {
         None => rest.split_once(char::is_whitespace).unwrap_or((rest, "")),
     };
     let quoted = line[name.len()..].trim_start().starts_with('"');
-    let choices: Vec<String> =
-        if quoted || !raw.contains('|') { vec![] } else { raw.split('|').filter(|c| !c.is_empty()).map(clean).collect() };
+    let choices: Vec<String> = if quoted || !raw.contains('|') {
+        vec![]
+    } else {
+        raw.split('|').map(|c| short(c, 60)).filter(|c| !c.is_empty()).take(CHOICES).collect()
+    };
     let mut option = Choice {
         name: name.into(),
         default: choices.first().cloned().unwrap_or_else(|| clean(raw).chars().take(500).collect()),
@@ -437,8 +473,28 @@ local text = "-- @uses files"
         assert_eq!((h.options[2].min, h.options[2].max, h.options[2].decimals), (Some(0.0), Some(20.5), 1));
         assert_eq!(h.missing, ["how long you use your apps", "the event “unlock”"]);
         assert_eq!((h.module("parse", "tides.lua"), h.module("other", "tides.lua")), (Some("modules/parse.lua".into()), None));
-        let start = h.start("tides", |p| p != "copy");
+        let start = h.start("tides", "Tides", |p| p != "copy");
         assert_eq!((&start["allowed"], &start["id"]), (&json!(["internet"]), &json!("tides")));
+    }
+
+    #[test]
+    fn keys_and_lists() {
+        let m = parse(
+            "a",
+            "a.js",
+            "// @uses internet, todos, add, commands\n// @connects api.example.org\n// @secret KEY api.example.org From your account\n\
+             // @secret KEY api.example.org twice\n// @secret OTHER evil.example.net x\n// @secret ANY * x\n// @secret bad! api.example.org x\n// @secret",
+        );
+        let m = m.unwrap();
+        let keys: Vec<_> = m.permissions.secrets.iter().map(|k| (k.name.as_str(), k.host.as_str(), k.about.as_str())).collect();
+        assert_eq!(keys, [("KEY", "api.example.org", "From your account")]);
+        assert_eq!(m.kolahal.unwrap().missing, ["the key “KEY”", "the key “OTHER”", "the key “ANY”", "the key “bad!”"]);
+        assert_eq!(m.permissions.lists.unwrap().why, "The author gives no reason. It names: todos, add");
+        assert!(m.permissions.commands.is_some());
+        // The user says which website gets it.
+        let m = parse("a", "a.lua", "-- @uses internet\n-- @secret PASSWORD *").unwrap();
+        assert_eq!((m.permissions.secrets[0].host.as_str(), m.permissions.secrets.len()), ("*", 1));
+        assert!(m.permissions.secrets[0].about.starts_with("The author"));
     }
 
     #[test]
@@ -466,6 +522,41 @@ local text = "-- @uses files"
         assert!(prepare("other", &mut files).unwrap_err().contains("other.lua"));
         files.insert("plugin.toml".into(), "id = 'mine'".into());
         assert!(prepare("2048", &mut files).unwrap_err().contains("plugin.toml"));
+    }
+
+    /// All of it can end up on the page where the user agrees.
+    #[test]
+    fn hidden_characters_and_long_texts() {
+        let odd = "\u{202e}\u{200b}\x1b[31m\u{e0041}";
+        let long = "x".repeat(3000);
+        let mut text = String::new();
+        for name in
+            ["title", "desc", "service", "usage", "version", "widget", "page", "secret KEY api.example.org", "on", "modules", "connects"]
+        {
+            text += &format!("-- @{name} {odd}{long}{odd}\n");
+        }
+        text += &format!(
+            "-- @connects api.example.org\n-- @uses internet, {odd}files\n-- @option a{odd}b 1 no name\n-- @option mode {odd}one{odd}|{long}|{odd} {odd}Which{long}\n"
+        );
+        text += &format!("-- @option size \"{odd}{long}\" [number 0..9 {odd}cm] {long}\n");
+        (0..190).for_each(|i| text += &format!("-- @on {odd}event{i} more{i}\n"));
+        let m = parse("a", "a.lua", &text).unwrap();
+        let h = m.kolahal.clone().unwrap();
+        let mut all = vec![m.name, m.about, m.version, m.main, h.origin(), h.title.clone(), m.permissions.internet.unwrap().why];
+        all.extend(m.commands.into_iter().flat_map(|c| [c.name, c.usage, c.about]));
+        all.extend([h.widget.clone(), h.page.clone()].into_iter().flatten().chain(h.hosts.clone()).chain(h.modules.clone()));
+        assert_eq!(m.settings.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["mode", "size"]);
+        for s in m.settings {
+            // What is left of the marks for a terminal are ordinary letters.
+            assert!(s.choices.is_empty() || s.choices[0] == "[31mone[31m" && s.choices.len() == 3, "{:?}", s.choices);
+            all.extend([s.name, s.label, s.about, s.default.as_str().unwrap().into()].into_iter().chain(s.choices));
+        }
+        assert_eq!(m.permissions.secrets.len(), 1);
+        all.extend(m.permissions.secrets.into_iter().flat_map(|k| [k.name, k.about, k.host]).chain(h.secrets.clone()));
+        for t in &all {
+            assert!(clean(t) == **t && !t.contains('\n') && t.chars().count() <= 600, "{t:?}");
+        }
+        assert!(h.missing.len() <= MISSING && h.uses == ["internet"]);
     }
 
     #[test]

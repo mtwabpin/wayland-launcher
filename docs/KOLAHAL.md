@@ -1,0 +1,59 @@
+# Plugins of Kolahal
+[Kolahal](https://github.com/mtwabpin/kolahal) is a launcher for Android phones, and [kolahal-scripts](https://github.com/mtwabpin/kolahal-scripts)
+has over a hundred plugins for it. They run here too, as they are: the file isn't changed, and there is no `plugin.toml`. How to write one is
+in Kolahal's guide. This page says what is different here.
+
+    plugin add ~/kolahal-scripts/scripts/habits    use one. It asks for what its header says
+    habits                                         what it writes to the log
+    gui habits                                     its page, or its widget as a page
+    plugin info habits                             what it may do, and what won't work here
+
+- **The header** (`-- @uses internet`, `// @every 1h`) becomes a normal manifest, which you read and agree to like that of any other plugin. When a
+  new version wants more, you are asked again. What the header doesn't say is refused, with a line that names what is missing.
+- **Names:** the folder has the name of the plugin. A name that can't be a command here, or that a plugin of this launcher has, begins with `k-`:
+  `k-2048`, `k-weather`.
+- **A plugin has the rights of any plugin here, no more.** Without `@connects` it may ask every website, but no computer in your own network,
+  so a program on this computer can't be asked either.
+- **A run** is the whole file from top to bottom, as in Kolahal. A tap, a form, a timer and a widget that shows itself again are new runs with an
+  `event`. A tap that shows no new page writes its first line above the page.
+- **Widgets** are pages: `gui habits` opens the widget when a plugin has no page. There is no place where several of them stay.
+- **Cards** are made of the ones that this launcher has: a sky card is its times and a line, a versus card is a table. A deck shows its other side
+  after Enter. A picture comes from the websites of `@connects`. A card with a web page (`web`) or a shader only shows its words.
+- **Keys** (`@secret`) are typed on a page of the launcher (`plugin secret gemini`) and stay in your keyring. The plugin gets a text that stands
+  for the key, and the launcher puts the key into the request, only for the website that the header names.
+- **Your lists** (`@uses todos`, `notes`, `reminders`, `calendar`, `feeds`, `add`) are one permission here: who may read one may read all.
+- **`tty.screen`** gets a grid of 80 × 25 characters and every key but Escape.
+- **Limits** are those of every plugin: 5 seconds of processor time for a run, 64 MB, 50 requests, 20,000 lines.
+
+## Which of them run
+All 103 were tried on 25 December 2026, at commit `42e0448`, one after the other, with invented answers of their websites and without a window:
+
+- **68 run**, which means that they did their main job.
+- **12 run without a part**, mostly numbers that only a phone has, or a page that is a web page.
+- **23 don't.** Five are web pages: `2048`, `mines`, `sudoku`, `breathe`, `math`. Seven need how long you use your apps, or how often a phone is
+  unlocked: `app-time`, `data-month`, `screen-time`, `screen-time-months`, `unused-apps`, `unlock-chart`, `unlock-times`. Ten need something else that
+  plugins can't have here: `notifiers`, `left-on`, `night-dnd`, `night-work`, `quick-toggles`, `charge-reminder`, `wallhaven`, `github-backup`,
+  `webdav-backup`, `ollama`. And `reddit-broken` says itself that it doesn't work.
+
+[KOLAHAL-TRIED.txt](KOLAHAL-TRIED.txt) has a line for each. Whether the real websites still answer as they did when the plugins were written wasn't
+tried.
+
+## What isn't here
+A plugin that uses one of these still loads, and `plugin info` names what is missing. The plugin gets what it would get on a phone that doesn't
+let it, and goes on. A line under what it shows says so:
+
+| | |
+| --- | --- |
+| `usage.*`, `notifications.recent`, `apps.list` | Nothing. The launcher doesn't tell plugins what you do on this computer |
+| `device.unlocks`, `device.unlockLimit`, `device.work` | 0 and nothing. A computer has no such thing |
+| `clipboard.get` | Nothing, as on a phone while another app is open |
+| `shader.play`, `shader.redraw`, `shader.picture` | Nothing, without a line |
+
+These stop the run with a line that says why:
+
+| | |
+| --- | --- |
+| `device.dnd`, `device.setDnd`, `device.setWork`, `device.vpn`, `termux.*`, `wallpaper.*`, `backup.*` | Plugins may not see or change it |
+| `http.request` with `save` or `file`, `http.base64`, `files.delete`, `files.zip`, `db.export` | There are no files that last for one run |
+| `http.request` with the methods of WebDAV, such as `PROPFIND` | The launcher doesn't send them |
+| `@on` with anything but `boot`, `@share`, `@web`, `@shaders` | Named in `plugin info`. Nothing runs by itself |
