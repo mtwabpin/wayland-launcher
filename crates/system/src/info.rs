@@ -25,8 +25,7 @@ pub fn show(world: &Arc<World>, app: &Details, out: &Output) {
     facts.extend(from(world, &app.file, &known, packed.origin.as_deref()).map(|f| fact("From", &f)));
     facts.push(fact("Starts", &app.command.join(" ")));
     if app.program.is_none() {
-        let program = app.command.first().map(|p| cut(p, 100)).unwrap_or_default();
-        facts.push(Line::toned(&format!("The program {program} isn't installed"), Tone::Warn));
+        facts.push(Line::toned(&format!("{} isn’t installed", named(&app.command)), Tone::Warn));
     }
     facts.push(fact("Desktop file", &world.short(&app.file)));
     facts.extend(runs(look, &known));
@@ -44,6 +43,14 @@ pub fn show(world: &Arc<World>, app: &Details, out: &Output) {
         out.append(at, vec![fact(label, &format!("{}  ·  {more}{}", world.short(&trace.folder), size(trace.bytes)))]);
     }
     look.end();
+}
+
+/// The program for a sentence of ours. The desktop file says what it is called, and that could be words that go on with the sentence. The line before
+/// shows all of it.
+fn named(command: &[String]) -> String {
+    let program = command.first().map(String::as_str).unwrap_or_default();
+    let plain = !program.is_empty() && program.chars().all(|c| c.is_alphanumeric() || c.is_ascii_graphic());
+    if plain { format!("The program “{}”", cut(program, 60)) } else { "Its program".into() }
 }
 
 struct Known<'a> {
@@ -73,7 +80,7 @@ fn alone<'a>(args: &[String], names: impl Iterator<Item = &'a String>) -> bool {
 impl<'a> Known<'a> {
     fn new(look: &Look, app: &'a Details) -> Known<'a> {
         let world = look.world;
-        let flatpak = flatpak::id(&app.command);
+        let flatpak = flatpak::app(look, app);
         let id = app.id.strip_suffix(".desktop").unwrap_or(&app.id);
         // "org.mozilla.firefox" is called "firefox" in most places.
         let last = (id.matches('.').count() >= 2).then(|| id.rsplit('.').next().unwrap_or_default());
@@ -140,11 +147,13 @@ fn runs(look: &Look, known: &Known) -> Option<Line> {
     let sum = look.at(&look.world.at("proc"), move |pulse| processes::running(&world, &signs, pulse))??;
     if sum.processes == 0 {
         // A page in a browser that was open already has no process of its own.
-        return (!known.shared).then(|| fact("Running", "no"));
+        let answer = if sum.unknown > 0 { "nobody can tell, because a program of yours hides what it is" } else { "no" };
+        return (!known.shared).then(|| fact("Running", answer));
     }
     let what = count(sum.processes, "process", "processes");
     let (memory, processor) = (size(sum.memory), time(sum.processor));
-    Some(fact("Running", &format!("for {}, {what} with {memory} of memory and {processor} of processor time", time(sum.age))))
+    let how = if sum.by_name { ", found by its name" } else { "" };
+    Some(fact("Running", &format!("for {}, {what} with {memory} of memory and {processor} of processor time{how}", time(sum.age))))
 }
 
 /// The size of a package. What only this app needs comes a moment later, because everything that is installed has to be looked at for it.

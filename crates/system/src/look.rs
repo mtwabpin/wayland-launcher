@@ -49,6 +49,10 @@ impl Pulse {
         self.beats.fetch_add(1, Relaxed);
         !self.left() && !self.enough.load(Relaxed)
     }
+    /// Changes as long as it goes on.
+    pub fn beats(&self) -> u64 {
+        self.beats.load(Relaxed)
+    }
     pub fn left(&self) -> bool {
         self.left.load(Relaxed)
     }
@@ -115,7 +119,7 @@ impl Looks {
                 Err(RecvTimeoutError::Disconnected) => return Err(No::Silent),
                 Err(RecvTimeoutError::Timeout) => watch(&pulse),
             }
-            let beats = pulse.beats.load(Relaxed);
+            let beats = pulse.beats();
             if beats != heard {
                 (heard, since) = (beats, Instant::now());
             }
@@ -200,6 +204,12 @@ impl Look<'_> {
             })?;
         }
         Some(way.end())
+    }
+
+    /// Where a program really is that is called like this in PATH.
+    pub fn program(&self, name: &'static str) -> Option<PathBuf> {
+        let place = self.known(ask::place(self.world, name, self.out), || name.into()).flatten()?;
+        self.real(&place)
     }
 
     /// Asks a program, see `ask.rs`.

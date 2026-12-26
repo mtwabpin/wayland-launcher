@@ -3,6 +3,7 @@ use crate::look::Pulse;
 use crate::world::{World, read};
 use std::collections::HashMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -35,12 +36,28 @@ pub struct Running {
     pub processor: Duration,
     /// Since the first of them started.
     pub age: Duration,
+    /// One of them hides which file it runs, so only its name says that it is the app.
+    pub by_name: bool,
+    /// Processes that say nothing at all about themselves.
+    pub unknown: usize,
+}
+
+/// Whether a process is the app.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fits {
+    Yes,
+    No,
+    ByName,
+    Unknown,
 }
 
 struct Process {
     folder: PathBuf,
     unit: String,
-    program: PathBuf,
+    /// An error when it keeps that to itself, as password managers do. Everything below it says about itself.
+    program: Result<PathBuf, ErrorKind>,
+    /// At most 15 bytes of its name.
+    called: String,
     args: Vec<String>,
     ticks: u64,
     started: u64,
@@ -66,12 +83,18 @@ pub fn running(world: &World, signs: &Signs, pulse: &Pulse) -> Option<Running> {
     let of_app = units.into_iter().flat_map(|(unit, mut all)| {
         all.sort_by_key(|p| p.started);
         // Desktops give each app that they start a unit. What was first in it is the app, and all the others belong to it.
-        let whole = named(&unit, &signs.ids) || (unit.starts_with("app-") && all.first().is_some_and(|p| signs.fit(p)));
-        all.into_iter().filter(move |p| whole || signs.fit(p)).collect::<Vec<_>>()
+        let mine = |p: &Process| matches!(signs.fit(p), Fits::Yes | Fits::ByName);
+        let whole = named(&unit, &signs.ids) || (unit.starts_with("app-") && all.first().is_some_and(mine));
+        all.into_iter().map(move |p| (if whole { Fits::Yes } else { signs.fit(&p) }, p)).filter(|p| p.0 != Fits::No).collect::<Vec<_>>()
     });
     let up: f64 = world.read("proc/uptime").split(' ').next()?.parse().ok()?;
     let mut sum = Running::default();
-    for p in of_app {
+    for (fits, p) in of_app {
+        if fits == Fits::Unknown {
+            sum.unknown += 1;
+            continue;
+        }
+        sum.by_name |= fits == Fits::ByName;
         sum.processes += 1;
         if !pulse.beat() {
             return None;
@@ -84,29 +107,51 @@ pub fn running(world: &World, signs: &Signs, pulse: &Pulse) -> Option<Running> {
 }
 
 impl Signs {
-    fn fit(&self, p: &Process) -> bool {
-        let name = p.program.file_name().unwrap_or_default().to_string_lossy();
+    fn fit(&self, p: &Process) -> Fits {
+        let says = p.args.first().map(String::as_str).unwrap_or_default();
+        match &p.program {
+            Ok(program) if self.runs(program, &p.args) => Fits::Yes,
+            Ok(_) => Fits::No,
+            Err(_) if self.runs(Path::new(says), &p.args) || self.called(&p.called) => Fits::ByName,
+            // One that ends at this moment has no program either.
+            Err(ErrorKind::PermissionDenied) if says.is_empty() => Fits::Unknown,
+            // It hides its file, but it is called differently. Every session has some of these.
+            Err(_) => Fits::No,
+        }
+    }
+
+    /// The kernel keeps the first 15 bytes of a name.
+    fn called(&self, name: &str) -> bool {
+        let short = |n: &str| String::from_utf8_lossy(&n.as_bytes()[..n.len().min(15)]).into_owned();
+        let is = |n: &String| !HOSTS.contains(&n.as_str()) && [short(n), short(&format!(".{n}-wrapped"))].iter().any(|n| n == name);
+        self.name.as_ref().is_some_and(is)
+    }
+
+    fn runs(&self, program: &Path, args: &[String]) -> bool {
+        let name = program.file_name().unwrap_or_default().to_string_lossy();
         let own = |path: &Path| self.programs.iter().any(|q| q == path) || self.packages.iter().any(|q| path.starts_with(q));
         // "python3.13"
         let host = HOSTS.contains(&name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')) || HOSTS.contains(&&*name);
         // Nix hides the real program as ".app-wrapped" beside a small one that starts it.
         let bare = name.strip_prefix('.').and_then(|n| n.strip_suffix("-wrapped")).unwrap_or(&name);
-        (!host && (own(&p.program) || self.name.as_deref() == Some(bare)))
-            || (host && p.args.iter().skip(1).find(|a| !a.starts_with('-')).is_some_and(|a| own(Path::new(a))))
+        (!host && (own(program) || self.name.as_deref() == Some(bare)))
+            || (host && args.iter().skip(1).find(|a| !a.starts_with('-')).is_some_and(|a| own(Path::new(a))))
     }
 }
 
 fn look(folder: &Path) -> Option<Process> {
     let stat = read(&folder.join("stat"));
     // The name comes in brackets and may have any signs in it, brackets too.
-    let after: Vec<&str> = stat.rsplit_once(") ")?.1.split_whitespace().collect();
+    let (before, after) = stat.rsplit_once(") ")?;
+    let after: Vec<&str> = after.split_whitespace().collect();
     if after.first() == Some(&"Z") {
         return None; // It has ended.
     }
     let number = |at: usize| after.get(at).and_then(|n| n.parse::<u64>().ok());
     Some(Process {
         unit: read(&folder.join("cgroup")).lines().find_map(|l| l.strip_prefix("0::")).map(unit).unwrap_or_default(),
-        program: program(fs::read_link(folder.join("exe")).unwrap_or_default()),
+        program: fs::read_link(folder.join("exe")).map(program).map_err(|e| e.kind()),
+        called: before.split_once('(').map(|b| b.1.to_string()).unwrap_or_default(),
         args: read(&folder.join("cmdline")).split('\0').take(20).map(String::from).collect(),
         ticks: number(11)?.saturating_add(number(12)?),
         started: number(19)?,
@@ -219,12 +264,42 @@ mod tests {
         fake.process(18, "session.slice", "/usr/bin/editor", &["editor", "/nix/store/aaa-web-1/app.asar"], 6000);
         fake.process(19, "session.slice", "/usr/bin/python3.13", &["python3", "/usr/bin/other", "/usr/bin/web"], 6000);
         let all = running(&t.world(), &web, &Pulse::default()).unwrap();
-        let want = Running { processes: 6, memory: 6 * 102_400, processor: Duration::from_secs(12), age: Duration::from_millis(70_500) };
+        let (processor, age) = (Duration::from_secs(12), Duration::from_millis(70_500));
+        let want = Running { processes: 6, memory: 6 * 102_400, processor, age, by_name: false, unknown: 0 };
         assert_eq!(all, want);
         // One that has ended and one that ends right now.
         t.file("proc/11/stat", "11 (x) Z 1 1 1 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 1 0 0");
         t.file("proc/12/stat", "12 (x");
         assert_eq!(found(&t, &web), 4);
+    }
+
+    #[test]
+    fn what_a_hidden_process_says_about_itself() {
+        let signs = Signs {
+            programs: vec!["/opt/keys/password-keeper".into()],
+            packages: vec!["/nix/store/aaa-keys-1".into()],
+            name: Some("password-keeper".into()),
+            ..Signs::default()
+        };
+        let fit = |error: ErrorKind, called: &str, args: &[&str]| {
+            let args = args.iter().map(|a| a.to_string()).collect();
+            let (program, called) = (Err(error), called.to_string());
+            signs.fit(&Process { folder: PathBuf::new(), unit: String::new(), program, called, args, ticks: 0, started: 0 })
+        };
+        let hides = ErrorKind::PermissionDenied;
+        for (called, args) in [
+            ("password-keepe", &["/opt/keys/password-keeper"][..]),
+            ("x", &["password-keeper", "--quiet"]),
+            ("password-keeper", &["something else"]),
+            (".password-keepe", &[""]),
+            ("electron", &["/nix/store/bbb-electron-9/bin/electron", "--flag", "/nix/store/aaa-keys-1/app.asar"]),
+        ] {
+            assert_eq!(fit(hides, called, args), Fits::ByName, "{called} {args:?}");
+        }
+        assert_eq!(fit(hides, "ssh-agent", &["ssh-agent"]), Fits::No);
+        assert_eq!(fit(hides, "electron", &["electron", "/nix/store/ccc-chat-1/app.asar"]), Fits::No);
+        assert_eq!(fit(hides, "", &[""]), Fits::Unknown);
+        assert_eq!(fit(ErrorKind::NotFound, "", &[""]), Fits::No, "it ends");
     }
 
     #[test]

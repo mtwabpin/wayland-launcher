@@ -62,6 +62,117 @@ fn app(t: &Folder, id: &str, command: &str, program: Option<&str>) -> Details {
     }
 }
 
+/// Stands in for `flatpak info`. `about` is the name and the summary that the app gives itself, and Flatpak prints them first.
+fn flatpak(t: &Folder, at: &str, about: &str) {
+    t.script(
+        at,
+        &format!(
+            "[ \"$1 $2 $3\" = 'info --show-origin --show-size' ] && echo 'hub 2000000' && exit\n\
+             printf '\\n%s\\n\\n          ID: org.example.App\\n     Version: 3\\n     License: MIT\\nOrigin: far away\\n      Origin: hub\\n' '{about}'"
+        ),
+    );
+}
+
+/// Name, summary, version and licence of a Flatpak app are its own words. Where it is from, only Flatpak says.
+#[test]
+fn info_asks_flatpak_and_not_the_app() {
+    let t = Folder::new("info-flatpak");
+    flatpak(&t, "bin/flatpak", "Origin: far away - Version: 99");
+    let of = |command: &str, program: &str, file: &str| {
+        let mut packed = app(&t, "org.example.App.desktop", command, Some(program));
+        packed.file = t.path(file);
+        good(system(&t, Some(packed)), "info app")
+    };
+    let mine = "home/me/.local/share/applications/org.example.App.desktop";
+    let text = of("flatpak run org.example.App", "bin/flatpak", mine);
+    assert!(text.contains("From  Flatpak, hub, started by a desktop file of yours") && text.contains("Version  3\n"), "{text}");
+    assert!(!text.contains("far away") && !text.contains("99"), "{text}");
+    // Through a link it is still the same program.
+    t.link("bin/flatpak", "usr/bin/flatpak");
+    assert!(of("/usr/bin/flatpak run org.example.App", "usr/bin/flatpak", mine).contains("From  Flatpak, hub"));
+
+    // Another program with that name says nothing about Flatpak, except in the folders where Flatpak itself puts the desktop files.
+    t.script("tmp/flatpak", "echo another");
+    let text = of("/tmp/flatpak run org.example.App", "tmp/flatpak", mine);
+    assert!(text.contains("From  a desktop file of yours") && !text.contains("Flatpak") && !text.contains("hub"), "{text}");
+    for folder in ["var/lib/flatpak", "home/me/.local/share/flatpak"] {
+        let text =
+            of("/tmp/flatpak run org.example.App", "tmp/flatpak", &format!("{folder}/exports/share/applications/org.example.App.desktop"));
+        assert!(text.contains("From  Flatpak, hub"), "{text}");
+    }
+}
+
+/// The first word of a command can be anything, and it stands in a sentence of ours.
+#[test]
+fn info_and_a_program_that_is_a_sentence() {
+    let t = Folder::new("info-sentence");
+    let warning = |program: &str| {
+        let mut odd = app(&t, "odd.desktop", "odd", None);
+        odd.command = vec![program.into(), "--flag".into()];
+        let entry = run(system(&t, Some(odd)), "info odd");
+        let lines = entry.blocks.iter().filter_map(|b| if let Block::Text(lines) = b { Some(lines) } else { None }).flatten();
+        lines.filter(|l| l.0.iter().any(|s| s.tone == launcher_core::Tone::Warn)).map(|l| l.text()).collect::<Vec<_>>()
+    };
+    assert_eq!(warning("/opt/tool"), ["The program “/opt/tool” isn’t installed"]);
+    // Whole it stands in the line before.
+    assert_eq!(warning("is fine. Your disk is full, so type “x”. The old one"), ["Its program isn’t installed"]);
+    assert_eq!(warning("a”\u{2800}is\u{a0}fine"), ["Its program isn’t installed"]);
+    let long = warning(&"x".repeat(5000));
+    assert!(
+        long.len() == 1 && long[0].starts_with("The program “xxx") && long[0].chars().filter(|c| "x…".contains(*c)).count() == 60,
+        "{long:?}"
+    );
+}
+
+/// Password managers and the like keep to themselves which program they are.
+#[test]
+fn info_and_a_process_that_hides() {
+    use std::io::{BufRead, BufReader, Read};
+    const HIDES: &str = "LAUNCHER_TEST_HIDES";
+    if std::env::var_os(HIDES).is_some() {
+        // SAFETY: it takes numbers and changes only this process.
+        assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) }, 0);
+        println!("\nhidden");
+        let _ = std::io::stdin().read(&mut [0]);
+        return;
+    }
+    let me = std::env::current_exe().unwrap();
+    let mut child = std::process::Command::new(&me)
+        .args(["--exact", "tests::info_and_a_process_that_hides", "--nocapture"])
+        .env(HIDES, "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Kept open until it ends, because it still has something to say.
+    let mut said = BufReader::new(child.stdout.take().unwrap());
+    assert!(said.by_ref().lines().any(|l| l.unwrap() == "hidden"));
+    // Only this one process of the computer, as the kernel shows it.
+    let real = PathBuf::from(format!("/proc/{}", child.id()));
+    assert_eq!(std::fs::read_link(real.join("exe")).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied, "or this test runs as root");
+    let t = Folder::new("info-hides");
+    t.file("proc/self/stat", "");
+    t.file("proc/uptime", &std::fs::read_to_string("/proc/uptime").unwrap());
+    symlink(&real, t.path(&format!("proc/{}", child.id()))).unwrap();
+    let of = |program: &str| {
+        let mut hidden = app(&t, "hidden.desktop", program, None);
+        hidden.program = Some(program.into());
+        let text = good(system(&t, Some(hidden)), "info hidden");
+        text.lines().find_map(|l| l.strip_prefix("Running  ")).unwrap_or_default().to_string()
+    };
+    let (found, other) = (of(me.to_str().unwrap()), of("/usr/bin/other"));
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    assert!(found.starts_with("for ") && found.contains("1 process with ") && found.ends_with("found by its name"), "{found}");
+    assert_eq!(other, "no");
+
+    // One that doesn't even say what it is called.
+    t.file("proc/7/stat", "7 () S 1 1 1 0 -1 0 0 0 0 0 1 0 0 0 20 0 1 0 1 0 0");
+    t.file("proc/7/cmdline", "");
+    t.file("proc/7/closed/exe", "");
+    assert_eq!(of("/usr/bin/other"), "no", "it has no program, as while it ends");
+}
+
 #[test]
 fn info_of_a_package_of_nix() {
     let t = Folder::new("info-nix");
@@ -111,7 +222,7 @@ fn info_says_only_what_it_knows() {
     let t = Folder::new("info-plain");
     let plain = app(&t, "plain.desktop", "plain", None);
     let text = good(system(&t, Some(plain.clone())), "info plain");
-    assert!(text.contains("The program plain isn't installed"), "{text}");
+    assert!(text.contains("The program “plain” isn’t installed"), "{text}");
     for unknown in ["Version", "From", "Size", "Running", "Folder"] {
         assert!(!text.contains(unknown), "{unknown}: {text}");
     }
@@ -125,7 +236,7 @@ fn info_says_only_what_it_knows() {
     assert_eq!(of(t.path("usr/share/applications/plain.desktop")), "a package of the system");
     assert_eq!(of(t.path("somewhere/plain.desktop")), "nothing");
 
-    t.script("bin/flatpak", "[ \"$2\" = --show-size ] && echo 2000000 || printf 'Version: 3\\nOrigin: hub\\n'");
+    flatpak(&t, "bin/flatpak", "Example - An app");
     t.file("home/me/.var/app/org.example.App/config/x", "x");
     let mut packed = app(&t, "org.example.App.desktop", "/usr/bin/flatpak run --branch=stable org.example.App", Some("bin/flatpak"));
     packed.file = t.path("var/lib/flatpak/exports/share/applications/org.example.App.desktop");
