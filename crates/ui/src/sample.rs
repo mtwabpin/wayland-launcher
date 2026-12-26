@@ -104,13 +104,16 @@ impl Provider for Sample {
         println!("closed");
         self.2.store(true, Ordering::Relaxed);
     }
-    fn page_event(&self, page: u64, event: PageEvent, _: &Activation) {
+    fn page_event(&self, page: u64, event: PageEvent, activation: &Activation) {
         if page == pages::id("once") && self.2.load(Ordering::Relaxed) {
             return println!("nobody knows this page any more: {event:?}");
         }
         println!("page {event:?}");
         if let (Some(card), Some(engine)) = (pages::answer(&event), self.1.get().and_then(Weak::upgrade)) {
             engine.card("sample", page, card);
+        }
+        if let (Some(next), Some(engine)) = (pages::next(page, &event), self.1.get().and_then(Weak::upgrade)) {
+            engine.page("sample", Page { press: activation.press, ..next });
         }
         if let (PageEvent::Button(button), Some(engine)) = (event, self.1.get().and_then(Weak::upgrade))
             && button == "clear"

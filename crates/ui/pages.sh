@@ -6,7 +6,7 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
-parts=(question late todo held form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters search tabs)
+parts=(question late todo held form secret screen charts pictures load shaders themes wallpaper outside unknown status codes strangers letters search tabs sight)
 limit=70 # Seconds for one part.
 
 question() {
@@ -146,6 +146,33 @@ tabs() {
   click 921 191; sleep 0.4; shot tabs-second; say "a click on the second one" told 'Tab(1)'
   wtype -k Down -k Down -k space; sleep 0.3; shot tabs-switch; say "space switches a row" told 'Check { card: "commands", row: "bluetooth", on: true }'
   wtype -k Down -k space; sleep 0.2; say "one that is a tick too is a switch" told 'Check { card: "commands", row: "both", on: false }'
+}
+sight() {
+  # A page opens at its beginning, and Enter and space press only what can be seen, whatever has moved it away.
+  local i row='Row { card: "born", row: "r0", button: None }'
+  start sight; page events; shot sight; wtype -k Return -k space -k Return; sleep 0.3
+  say "nothing far below is pressed when a page opens" not told
+  wheel -999; shot sight-top; say "it opens at its beginning" bar sight sight-top
+  wtype -k Tab; sleep 0.2; shot sight-tab; say "Tab leads to the search far below" not bar sight sight-tab
+  wtype -k Down -k Return; sleep 0.2; say "what has the focus is pressed when it can be seen" times 1 "$row"
+  wheel -999; wtype -k Return; sleep 0.2; shot sight-shown; say "Enter doesn't press what was scrolled away" times 1 "$row"
+  say "but shows it" not bar sight sight-shown
+  wtype -k Return; sleep 0.2; say "and then presses it" times 2 "$row"
+  wheel -999; wtype -k space; sleep 0.2; wheel -999; wtype -k Return; sleep 0.2; say "nor does a space" times 2 "$row"
+  for i in 1 2 3; do wtype -k Prior; done; sleep 0.2; wtype -k Return; sleep 0.2; say "nor after Page Up" times 2 "$row"
+  wtype g; sleep 0.5; shot sight-news; wtype -k Return; sleep 0.2; say "nor when a card above it has grown" times 2 "$row"
+  wtype -k Return; sleep 0.2; say "but the second time" times 3 "$row"
+  wlr-randr --output HEADLESS-1 --custom-mode 1920x620; sleep 0.8; shot sight-small; wtype -k Return; sleep 0.3; wtype -k Return; sleep 0.3
+  say "in a window that got smaller it can be brought into view too" test "$(grep -cF "$row" "$log")" -gt 3
+  wlr-randr --output HEADLESS-1 --custom-mode 1920x1080; sleep 0.8
+  wtype -k Up; wtype x; sleep 0.3; wheel -999; shot sight-away; wtype y; sleep 0.4; shot sight-typed; say "typing shows the field" not bar sight-away sight-typed
+
+  start sight-asks; page asks; sleep 0.5; shot sight-asks; wtype -k Tab; wtype -k Tab; sleep 0.2; wheel -999
+  wtype -k Return; sleep 0.2; say "Allow isn't pressed while nobody can see it" not told Submit
+  wtype -k Return; sleep 0.2; shot sight-allow; say "but when it is there" told Submit
+  # The buttons below the page are always there: they move nothing.
+  start sight-bar; page events; shot sight-bar; wtype -M shift -k Tab -m shift; sleep 0.3; shot sight-bar-focus
+  say "a button below the page doesn't scroll it" bar sight-bar sight-bar-focus
 }
 search() {
   local l

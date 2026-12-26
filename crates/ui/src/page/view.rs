@@ -1,5 +1,6 @@
 //! How a page looks. Forms are in form.rs, pictures and charts in graphic.rs, and grids in grid.rs.
 use super::Open;
+use super::sight::Spot;
 use super::state::{Did, LONG, PERMISSIONS, State, Stop};
 use crate::home::text;
 use crate::look::{Look, icon, mono, px, zoom};
@@ -9,11 +10,13 @@ use launcher_core::Tone;
 use launcher_core::page::{Body, Button};
 use std::ops::Range;
 
-const ROW: f32 = 46.;
+pub(super) const ROW: f32 = 46.;
 /// Of a table.
-const LINE: f32 = 30.;
+pub(super) const LINE: f32 = 30.;
 /// How many rows of a long list or table are visible at once.
 const VISIBLE: usize = 9;
+/// The buttons below the page get so much room, which is three rows. More of them scroll.
+const BAR: f32 = 172.;
 /// Below this width the two columns are one.
 const NARROW: f32 = 640.;
 
@@ -46,24 +49,36 @@ impl Panel {
             div().flex_1().min_w_0().flex().flex_col().gap(px(18.)).children(all)
         };
         let columns: Vec<_> = if two { vec![column(Some(0), cx), column(Some(1), cx)] } else { vec![column(None, cx)] };
-        let content = div().flex().gap(px(18.)).children(columns);
-        let body =
-            div().id("page").min_h_0().overflow_y_scroll().track_scroll(&open.scroll).px(px(18.)).pt(px(12.)).pb(px(18.)).child(content);
-        let body = div().relative().flex().flex_col().min_h_0().child(body).child(more(open.scroll.clone(), &look));
+        let scroll = &open.cards.scroll;
+        let content = div().relative().px(px(18.)).pt(px(12.)).pb(px(18.)).child(open.cards.start());
+        let content = content.child(div().flex().gap(px(18.)).children(columns));
+        let body = div().id("page").min_h_0().overflow_y_scroll().track_scroll(scroll).child(content);
+        let body = div().relative().flex().flex_col().min_h_0().child(body).child(more(scroll.clone(), &look));
         let body = match (super::grid::alone(&open.state), open.state.page.cards.first()) {
-            (Some(lines), Some(card)) => self.page_screen(lines, &card.id, &look, cx),
+            (Some(lines), Some(card)) => {
+                open.cards.forget();
+                self.page_screen(lines, &card.id, &look, cx)
+            }
             _ => body,
         };
         let buttons = &open.state.page.buttons;
         let row = (!buttons.is_empty()).then(|| {
+            let scroll = &open.bar.scroll;
             let one = |(i, b): (usize, &Button)| self.page_button(open, Stop::Button(i), &b.label, b.tone, false, &look, cx);
             let all: Vec<_> = buttons.iter().enumerate().map(one).collect();
-            div().flex_none().flex().flex_wrap().gap(px(8.)).px(px(18.)).py(px(12.)).border_t_1().border_color(look.line).children(all)
+            let all = div().relative().flex().flex_wrap().gap(px(8.)).px(px(18.)).py(px(12.)).child(open.bar.start()).children(all);
+            let bar = div().id("bar").max_h(px(BAR)).overflow_y_scroll().track_scroll(scroll).child(all);
+            div().relative().flex_none().border_t_1().border_color(look.line).child(bar).child(more(scroll.clone(), &look))
         });
-        let foot = if open.asleep { hints(&[("Tab", "use this page"), ("Esc", "close it")], &look) } else { foot(&open.state, &look) };
+        let foot = match open.asleep {
+            true => hints(&[("Tab", "use this page"), ("Esc", "close it")], &look),
+            false => foot(open, &look),
+        };
         // Over everything: the click that takes the page does nothing else, whatever lies there.
         let take = div().id("take").absolute().inset_0().block_mouse_except_scroll().cursor_pointer();
         let take = take.on_click(cx.listener(|this, _, window, cx| this.page_wake(window, cx)));
+        let me = cx.weak_entity();
+        let drawn = move |_: Bounds<Pixels>, window: &mut Window, cx: &mut App| drop(me.update(cx, |this, cx| this.page_drawn(window, cx)));
         let next = self.behind.as_ref().map(|b| line(&b.state, "", "comes when you close this page", &look));
         div()
             .relative()
@@ -78,6 +93,7 @@ impl Panel {
             .children(next)
             .child(foot)
             .children(open.asleep.then_some(take))
+            .child(canvas(drawn, |_, _, _, _| {}).absolute().size_0()) // The last one, when all the others have their places.
             .into_any_element()
     }
 
@@ -221,6 +237,7 @@ impl Panel {
             .relative()
             .flex()
             .flex_none()
+            .max_w_full()
             .items_center()
             .h(px(if small { 32. } else { 44. }))
             .px(px(if small { 10. } else { 16. }))
@@ -233,7 +250,8 @@ impl Panel {
                 true => b.bg(look.accent).border_color(look.accent).text_color(look.bg),
                 false => b.border_color(look.fg.opacity(0.28)).text_color(look.tone(tone)).hover(move |b| b.bg(hover)),
             })
-            .child(label.to_string())
+            .child(div().min_w_0().truncate().child(label.to_string()))
+            .child(open.room(stop).mark(Spot::Of(stop)))
             .children(ring(open, stop, radius, look))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation(); // The row below it is something else.
@@ -246,7 +264,13 @@ impl Panel {
         let (Body::List { search, empty, .. }, shown) = (&open.state.page.cards[c].body, open.state.shown[c].len()) else { return div() };
         let nothing = if open.state.text(Stop::Search(c)).trim().is_empty() { empty.clone() } else { "Nothing found.".into() };
         div()
-            .when(*search, |d| d.child(div().mb(px(8.)).child(self.page_text(open, Stop::Search(c), look))))
+            .when(*search, |d| {
+                let stop = Stop::Search(c);
+                // With the first rows below it, or nobody sees what is found.
+                let rows = open.cards.mark(Spot::With(stop));
+                let rows = div().absolute().top_0().left_0().w_full().h(px(52. + ROW * shown.min(3) as f32)).child(rows);
+                d.child(div().relative().mb(px(8.)).child(self.page_text(open, stop, look)).child(rows))
+            })
             .when(shown == 0, |d| d.child(div().text_color(look.dim).child(nothing)))
             .when(shown > 0, |d| {
                 let row = move |this: &mut Self, range: Range<usize>, _: &mut Window, cx: &mut Context<Self>| {
@@ -283,7 +307,7 @@ impl Panel {
             .px(px(10.))
             .rounded(px(10.))
             .cursor_pointer()
-            .map(|r| if chosen { r.bg(soft(&look)).child(reveal(open)) } else { r.hover(move |r| r.bg(hover)) })
+            .map(|r| if chosen { r.bg(soft(&look)) } else { r.hover(move |r| r.bg(hover)) })
             .children(check.map(|on| tick(on, &look)))
             .children(row.on.map(|on| super::form::switch(on, &look)))
             .child(div().flex_1().min_w_0().flex().items_baseline().gap(px(10.)).child(title).child(subtitle))
@@ -318,7 +342,8 @@ impl Panel {
         let heads = head.iter().enumerate().map(|(n, h)| {
             let arrow = sorted.filter(|s| s.0 == n).map(|s| if s.1 { " ↓" } else { " ↑" }).unwrap_or_default();
             let stop = Stop::Head(c, n);
-            let head = div().relative().child(div().truncate().child(format!("{h}{arrow}"))).children(ring(open, stop, 4., look));
+            let head = div().relative().child(div().truncate().child(format!("{h}{arrow}"))).child(open.cards.mark(Spot::Of(stop)));
+            let head = head.children(ring(open, stop, 4., look));
             grow(head, wide[n]).id(name(stop)).when(*sort, |d| {
                 d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.page_click(stop, |s| s.activate(stop), window, cx)))
             })
@@ -334,7 +359,7 @@ impl Panel {
                 let cells = wide.iter().enumerate().map(|(n, w)| grow(div().truncate().child(row.get(n).cloned().unwrap_or_default()), *w));
                 let stop = Stop::Line(c, i);
                 let line = div().h(px(LINE)).w_full().relative().flex().items_center().gap(px(16.)).border_t_1().border_color(look.hover);
-                let line = line.children(cells).when(open.state.focus == Some(stop), |l| l.bg(soft(&look)).child(reveal(open)));
+                let line = line.children(cells).when(open.state.focus == Some(stop), |l| l.bg(soft(&look)));
                 let click = cx.listener(move |this, _: &ClickEvent, window, cx| this.page_click(stop, |_| Did::Nothing, window, cx));
                 Some(line.id(name(stop)).on_click(click).into_any_element())
             };
@@ -359,29 +384,8 @@ pub fn soft(look: &Look) -> Hsla {
 
 /// Around what has the focus.
 pub fn ring(open: &Open, stop: Stop, radius: f32, look: &Look) -> Option<impl IntoElement + use<>> {
-    let ring = || div().absolute().inset(px(-4.)).rounded(px(radius + 3.)).border_2().border_color(look.accent).child(reveal(open));
+    let ring = || div().absolute().inset(px(-4.)).rounded(px(radius + 3.)).border_2().border_color(look.accent);
     (open.state.focus == Some(stop)).then(ring)
-}
-
-/// Lies over what has the focus, and scrolls the page until all of it can be seen.
-pub fn reveal(open: &Open) -> impl IntoElement + use<> {
-    let (scroll, wanted) = (open.scroll.clone(), open.reveal.clone());
-    let look = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
-        let view = scroll.bounds();
-        if !wanted.get() || view.size.height == px(0.) {
-            return;
-        }
-        wanted.set(false);
-        let (above, below) = (view.top() + px(12.) - bounds.top(), bounds.bottom() + px(12.) - view.bottom());
-        let by = match (above > px(0.), below > px(0.)) {
-            (true, _) => above,
-            (_, true) => -below.min(-above),
-            _ => return,
-        };
-        scroll.set_offset(point(px(0.), (scroll.offset().y + by).min(px(0.))));
-        window.on_next_frame(|window, _| window.refresh());
-    };
-    canvas(look, |_, _, _, _| {}).absolute().inset_0()
 }
 
 fn tick(on: bool, look: &Look) -> Div {
@@ -399,8 +403,9 @@ fn long(open: &Open, c: usize, list: UniformList, rows: usize, height: f32, look
             let scroll = handle.0.borrow().base_handle.clone();
             div().relative().child(list.track_scroll(handle).h(px(VISIBLE as f32 * height))).child(more(scroll, look))
         }
-        None => div().child(list.h(px(rows as f32 * height))),
+        None => div().relative().child(list.h(px(rows as f32 * height))),
     }
+    .child(open.cards.mark(Spot::Rows(c)))
 }
 
 /// Over something that scrolls: a bar at its side, and a soft edge where it goes on.
@@ -452,7 +457,8 @@ fn line(state: &State, key: &str, what: &str, look: &Look) -> Div {
     line.text_size(px(14.)).child(title).child(by).child(key).child(what)
 }
 
-fn foot(state: &State, look: &Look) -> Div {
+fn foot(open: &Open, look: &Look) -> Div {
+    let state = &open.state;
     let page = &state.page;
     // While something is typed, a letter is a letter.
     let typing = state.focus.is_some_and(|s| state.typing(s).is_some());
@@ -462,13 +468,16 @@ fn foot(state: &State, look: &Look) -> Div {
     all.extend(state.hint());
     all.extend(named.iter().map(|(k, t)| (k.as_str(), *t)));
     let all_keys = state.takes_all();
-    if state.groups() > 1 && !all_keys {
+    if let Some(goes) = state.tab_goes(&|s| open.side(s)) {
+        all.push(("Tab", goes));
+    } else if state.groups() > 1 && !all_keys {
         all.push(("Tab", "next"));
     }
     if page.tabs.len() > 1 && !all_keys {
         all.push(("Ctrl Tab", "next tab"));
     }
-    hints(&all, look).flex_wrap()
+    // Far too many of them mustn't take the room from the page. Those that every page has come first.
+    hints(&all, look).flex_wrap().max_h(px(84.)).overflow_hidden()
 }
 
 /// "ctrl-r" as people write it.

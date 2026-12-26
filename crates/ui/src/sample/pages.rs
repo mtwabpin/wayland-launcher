@@ -298,8 +298,131 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
                 ..page("Snake", 1, vec![card("board", "", 0, Body::Grid(lines))])
             }
         }
+        "events" => events(false),
+        "shelf" | "stuck" => shelf(name, "Tools"),
+        // Every answer to its button is one more page, which has that button too.
+        "loop" => Page { buttons: vec![button("again", "Back", Tone::Normal)], back: Some("again".into()), ..around(0) },
+        // "Allow" is far below the first words.
+        "asks" => {
+            let lines = (1..=40).map(|i| Line::plain(&format!("Reason number {i} why it wants this."))).collect();
+            let fields = vec![field("net", "Internet", "Only api.weather.example", "", Input::Switch(true))];
+            let form = Body::Form { fields, submit: "Allow".into() };
+            Page {
+                by: "Permissions".into(),
+                buttons: vec![button("later", "Not now", Tone::Normal)],
+                ..page("Weather", 1, vec![card("about", "", 0, Body::Text(lines)), card("permissions", "", 0, form)])
+            }
+        }
+        // Far more buttons than anybody needs, below the page and in it.
+        "many" => {
+            let all =
+                |of: &str, n: usize| (1..=n).map(|i| button(&format!("{of}{i}"), &format!("{of} number {i}"), Tone::Normal)).collect();
+            let rows = (1..=30).map(|i| row(&format!("r{i}"), &format!("Row {i}"), "", "")).collect();
+            Page {
+                buttons: all("Button", 40),
+                ..page(
+                    "Many buttons",
+                    1,
+                    vec![
+                        card("about", "", 0, Body::Text(vec![Line::plain("These belong to this line.")])),
+                        card("inside", "", 0, Body::Buttons(all("Choice", 20))),
+                        card("rows", "Rows", 0, Body::List { rows, search: false, empty: String::new() }),
+                    ],
+                )
+            }
+        }
         _ => return None,
     })
+}
+
+/// Cards first, and a list with a search far below them. The next part has other rows, and the same around them.
+fn events(older: bool) -> Page {
+    let lines = |n: usize| Body::Text((1..=n).map(|i| Line::plain(&format!("Line {i} of what happened on this day."))).collect());
+    let mut cards: Vec<Card> = (1..=6).map(|i| card(&format!("e{i}"), &format!("Event {i}"), 0, lines(4))).collect();
+    let year = |i: usize| if older { 1860 - i * 4 } else { 1980 - i * 4 };
+    let rows = (0..12).map(|i| row(&format!("r{i}"), &format!("Somebody from {}", year(i)), "", "")).collect();
+    cards.push(card("born", "Born", 0, Body::List { rows, search: true, empty: String::new() }));
+    let to = if older { button("previous", "‹ 1980 to 1936", Tone::Normal) } else { button("next", "1860 to 1816 ›", Tone::Normal) };
+    Page {
+        id: id("events"),
+        by: "Lua plugin: sample".into(),
+        title: "On this day".into(),
+        columns: 1,
+        cards,
+        buttons: vec![to],
+        keys: vec![("g".into(), "More".into())],
+        ..Page::default()
+    }
+}
+
+/// A list whose rows can be renamed and deleted, with its buttons where they belong. Nothing leads back from "stuck", though it says so.
+fn shelf(name: &str, first: &str) -> Page {
+    let of = |id: &str, title: &str| Row { buttons: vec![button("rename", "Rename", Tone::Normal)], ..row(id, title, "", "") };
+    // As with many plugins, what a row is called is in its id.
+    let rows = vec![of("Books", "Books"), of(first, first), of("Toys", "Toys")];
+    let mut buttons = vec![button("delete", "Delete Tools", Tone::Error), button("home", "All shelves", Tone::Normal)];
+    if name == "stuck" {
+        buttons.remove(0);
+    }
+    Page {
+        id: id(name),
+        by: "Lua plugin: sample".into(),
+        title: "Shelf · 3 things".into(),
+        columns: 1,
+        cards: vec![
+            card("about", "", 0, Body::Text(vec![Line::plain("What stands on the shelf in the cellar.")])),
+            card("inside", "", 0, Body::Buttons(vec![button("add", "Add a thing", Tone::Accent), button("sort", "Sort", Tone::Normal)])),
+            card("rows", "", 0, Body::List { rows, search: false, empty: String::new() }),
+        ],
+        buttons,
+        back: Some("home".into()),
+        ..Page::default()
+    }
+}
+
+/// The page number `n` of a plugin that goes round in circles.
+fn around(n: usize) -> Page {
+    let text = Body::Text(vec![Line::plain(&format!("Round number {n}"))]);
+    Page {
+        id: id("loop"),
+        by: "Lua plugin: sample".into(),
+        title: format!("Round {n}"),
+        cards: vec![card("n", "", 0, text)],
+        ..Page::default()
+    }
+}
+
+/// What a plugin shows after something was pressed on one of the pages above.
+pub fn next(page: u64, event: &PageEvent) -> Option<Page> {
+    let cancel = || (vec![button("cancel", "Cancel", Tone::Normal)], Some("cancel".to_string()));
+    let base = shelf("shelf", "Tools");
+    match event {
+        PageEvent::Button(b) if page == id("events") => Some(events(b == "next")),
+        PageEvent::Button(b) if page == id("loop") => {
+            let n = b.len(); // It grows by one each time.
+            Some(Page { buttons: vec![button(&"x".repeat(n + 1), "Back", Tone::Normal)], back: Some("x".repeat(n + 1)), ..around(n) })
+        }
+        _ if page != id("shelf") => None,
+        PageEvent::Row { button: Some(_), row, .. } => {
+            let fields = vec![field("name", "Name", "", "", text(row, "", 1))];
+            let form = card("form", "", 0, Body::Form { fields, submit: "Save".into() });
+            let (buttons, back) = cancel();
+            Some(Page { title: format!("Rename {row}"), cards: vec![form], buttons, back, ..base })
+        }
+        PageEvent::Submit { values, .. } => Some(shelf("shelf", values["name"].as_str().unwrap_or_default())),
+        PageEvent::Button(b) if b == "delete" => {
+            let (mut buttons, back) = cancel();
+            buttons.insert(0, button("yes", "Delete", Tone::Error));
+            Some(Page { title: "Delete Tools?".into(), cards: vec![], buttons, back, ..base })
+        }
+        PageEvent::Button(b) if b == "home" => {
+            let text = Body::Text(vec![Line::plain("There is one shelf.")]);
+            let cards = vec![card("home", "", 0, text), card("to", "", 0, Body::Buttons(vec![button("shelf", "The shelf", Tone::Normal)]))];
+            Some(Page { title: "All shelves".into(), cards, buttons: vec![], back: None, ..base })
+        }
+        PageEvent::Button(_) => Some(base),
+        _ => None,
+    }
 }
 
 /// Characters that all change with each step, 80 by 25.
@@ -316,6 +439,11 @@ pub fn rain(step: usize) -> Vec<Line> {
 
 /// What a plugin would do: a new version of the page, or of one card.
 pub fn answer(event: &PageEvent) -> Option<Card> {
+    // News: the first event of "events" gets much longer.
+    if *event == PageEvent::Key("g".into()) {
+        let lines = (1..=30).map(|i| Line::plain(&format!("Line {i} of what is new."))).collect();
+        return Some(card("e1", "Event 1", 0, Body::Text(lines)));
+    }
     let PageEvent::Submit { card: id, values } = event else { return None };
     (id == "add").then(|| {
         let help = format!("Added {}.", values["new"]);

@@ -1,7 +1,8 @@
 //! The fields of a form.
 use super::graphic::short;
+use super::sight::Spot;
 use super::state::{Did, State, Stop};
-use super::view::{name, reveal, ring, soft};
+use super::view::{name, ring, soft};
 use super::{Field, Open};
 use crate::look::{Look, mono, px};
 use crate::panel::Panel;
@@ -18,6 +19,7 @@ impl Panel {
         let Some(field) = open.state.field(c, f) else { return div().into_any_element() };
         let (stop, look) = (Stop::Field(c, f), *look);
         let hover = look.hover;
+        let (mark, whole) = (open.cards.mark(Spot::Of(stop)), open.cards.mark(Spot::With(stop)));
         let small = |t: &str, colour: Hsla| (!t.is_empty()).then(|| div().text_size(px(13.)).text_color(colour).child(t.to_string()));
         let about = || [small(&field.help, look.dim), small(&field.warn, look.tone(Tone::Warn))].into_iter().flatten();
         let click = |act: Act, cx: &mut Context<Self>| clicked((c, f), act, cx);
@@ -30,8 +32,8 @@ impl Panel {
         let control = match &field.input {
             Input::Switch(on) => {
                 let label = div().flex_1().min_w_0().child(field.label.clone()).children(about());
-                let row = div().id(name(stop)).flex().gap(px(12.)).py(px(4.)).cursor_pointer();
-                let row = row.child(switch(*on, &look).children(ring(open, stop, 12., &look))).child(label);
+                let row = div().id(name(stop)).relative().flex().gap(px(12.)).py(px(4.)).cursor_pointer().child(whole);
+                let row = row.child(switch(*on, &look).child(mark).children(ring(open, stop, 12., &look))).child(label);
                 return row.on_click(click(|s, c, f| s.activate(Stop::Field(c, f)), cx)).into_any_element();
             }
             Input::Text { .. } | Input::Secret { .. } => self.page_text(open, stop, &look),
@@ -98,14 +100,13 @@ impl Panel {
                 let track = track.child(self.page_pointer(stop, move |s, x| s.slide(c, f, x), cx));
                 let head = div().flex().justify_between().child(field.label.clone());
                 let head = head.child(div().font_family(mono()).text_color(look.dim).child(short(value)));
-                let track = div().relative().mt(px(5.)).child(track).children(ring(open, stop, 8., &look));
-                return div().text_size(px(14.)).child(head).child(track).children(about()).into_any_element();
+                let track = div().relative().mt(px(5.)).child(track).child(mark).children(ring(open, stop, 8., &look));
+                return div().relative().child(whole).text_size(px(14.)).child(head).child(track).children(about()).into_any_element();
             }
         };
         let label = (!field.label.is_empty()).then(|| div().mb(px(4.)).text_size(px(14.)).child(field.label.clone()));
-        // Before the control, which would ask to be seen without its label and help.
-        let whole = (open.state.focus == Some(stop)).then(|| reveal(open));
-        div().relative().children(whole).children(label).child(control).children(about()).into_any_element()
+        let control = div().relative().child(control).child(mark);
+        div().relative().child(whole).children(label).child(control).children(about()).into_any_element()
     }
 
     pub(super) fn page_text(&self, open: &Open, stop: Stop, look: &Look) -> AnyElement {
@@ -121,7 +122,8 @@ impl Panel {
         });
         // Several lines bring some space of their own.
         let side = if open.state.typing(stop) == Some(true) { 2. } else { 12. };
-        boxed(open, stop, look).px(px(side)).min_h(px(44.)).items_center().w_full().children(text).into_any_element()
+        let mark = matches!(stop, Stop::Search(_)).then(|| open.cards.mark(Spot::Of(stop)));
+        boxed(open, stop, look).children(mark).px(px(side)).min_h(px(44.)).items_center().w_full().children(text).into_any_element()
     }
 }
 
@@ -190,5 +192,5 @@ impl InputHandler for Silent {
 fn boxed(open: &Open, stop: Stop, look: &Look) -> Div {
     let on = open.state.focus == Some(stop);
     let frame = div().relative().flex().rounded(px(10.)).border_1().border_color(if on { look.accent } else { look.fg.opacity(0.28) });
-    frame.bg(look.bg.opacity(0.6)).children(on.then(|| reveal(open)))
+    frame.bg(look.bg.opacity(0.6))
 }
