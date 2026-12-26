@@ -368,7 +368,8 @@ mod tests {
             "backup", "codes", "ask x", "notifs", "mute", "unmute", "usage", "speak hi", "lock", "suspend", "logout", "reboot", "poweroff",
             "profile fast", "open kitty", "open https://example.org/?all", "web x", "clear", "history", "history clear", "clipboard",
             "wifi off", "vpn x", "bluetooth off", "close Mail", "mic mute", "input x", "find x", "wallpaper x", "shader x", "remind me",
-            "timer 5", "stopwatch Your password is needed", "battery x", "volume;ls", "calc \\", "18 * 2", "\u{200b}volume 3",
+            "storage", "storage ~", "info firefox", "data", "installs", "fetch", "timer 5", "stopwatch Your password is needed",
+            "battery x", "volume;ls", "calc \\", "18 * 2", "\u{200b}volume 3",
         ] {
             assert!(harmless(bad).is_err(), "{bad}");
         }
