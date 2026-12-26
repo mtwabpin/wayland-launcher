@@ -231,6 +231,9 @@ control, Nix. All start at once, whatever milestone they belong to. The interfac
 | `drop-10` | Depth: todos, notes, feeds, themes, shaders that follow a value, app details, disk space, data use |
 | `drop-11` | Sensitive things, each off until the user switches it on: notifications, screen time, 2FA codes, speech, an assistant |
 
+**Update to `drop-8` if others have an account on your computer:** up to `drop-7.1` they could read what your plugins had stored (`plugins.sqlite`), unless
+your home folder was closed to them. Since `drop-8` only you can, and it closes a file that is there already.
+
 ## 9. Testing
 - Core parsers: unit tests, plus random input for the prompt, pipes and manifests.
 - Plugin API: one set of cases run in both languages.
