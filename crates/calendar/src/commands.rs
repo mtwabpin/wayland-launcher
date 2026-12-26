@@ -133,7 +133,7 @@ impl Inner {
         let calendars = self.calendars();
         let mut out = vec![];
         for day in &days {
-            let mut heading = Line::plain(&show::heading(day.date, today));
+            let mut heading = Line::plain(&day.title(today));
             heading.0.iter_mut().for_each(|s| s.bold = true);
             out.push(Block::Text(vec![heading]));
             let item = |row: &show::Row| {
@@ -166,7 +166,23 @@ impl Inner {
         let (zone, last) = (now.time_zone(), first.last_of_month());
         let all = engine.due(show::starts(first, zone), show::starts(last.tomorrow().unwrap_or(last), zone));
         let busy = show::busy(&all, zone, first, last);
-        vec![Block::Output(show::month(first, now.date(), &busy, show::week_start(&show::locale())))]
+        let mut out = vec![Block::Output(show::month(first, now.date(), &busy, show::week_start(&show::locale())))];
+        // A day without a dot may have something after all.
+        let problems = self.problems();
+        if !problems.is_empty() {
+            out.push(Block::Text(few(&problems, "")));
+        }
+        out
+    }
+
+    /// Which calendars aren't there, or not in full.
+    fn problems(&self) -> Vec<String> {
+        let mut problems = self.sources.all().1;
+        if let Some(shelf) = lock(&self.shelf).as_ref() {
+            problems.extend(shelf.calendars.iter().flat_map(|c| c.problems.iter().cloned()));
+        }
+        problems.extend(lock(&self.state).missing.iter().cloned());
+        problems
     }
 
     /// How many calendars there are, if somebody has just looked.
@@ -178,16 +194,12 @@ impl Inner {
     pub fn notes(&self) -> Vec<Line> {
         let dim = |text: &str| Line::toned(text, Tone::Dim);
         let warn = |text: &str| Line::toned(&launcher_core::sentence(text), Tone::Warn);
-        let (sources, mut problems) = self.sources.all();
+        let (sources, problems) = (self.sources.all().0, self.problems());
         if sources.is_empty() && problems.is_empty() {
             return vec![dim("There is no calendar yet. “agenda add” takes an .ics file, a folder with them, or an https address")];
         }
         let now = now_ms();
-        let mut out = vec![];
-        if let Some(shelf) = lock(&self.shelf).as_ref() {
-            problems.extend(shelf.calendars.iter().flat_map(|c| c.problems.iter().cloned()));
-        }
-        out.extend(problems.iter().map(|p| warn(p)));
+        let mut out = few(&problems, "");
         let closed = self.sources.closed();
         for source in &sources {
             let Some(host) = source.host() else { continue };
@@ -230,7 +242,7 @@ impl Inner {
             let mut line = Line::plain(&format!("{}  {name}", n + 1));
             line.0.extend(dim(&about.join(" · ")).0);
             lines.push(line);
-            lines.extend(own.iter().flat_map(|c| &c.problems).map(|p| Line::toned(&format!("    {p}"), Tone::Warn)));
+            lines.extend(few(&own.iter().flat_map(|c| c.problems.clone()).collect::<Vec<_>>(), "    "));
         }
         if sources.is_empty() {
             lines.push(Line::plain("There is no calendar yet"));
@@ -325,14 +337,21 @@ impl Inner {
         if self.sources.all().0.iter().any(|s| s.id == source.id) {
             return Err("this calendar is there already".into());
         }
-        let list = self.sources.list(Some(&path), None)?;
+        // Before the long part, whether it can be added at all.
+        self.sources.list(Some(&path), None)?;
         let found = Shelf::load(std::slice::from_ref(&source), &self.sources.folder, &TimeZone::system(), None);
         // A folder that is still empty is fine: whoever fills it may come later. A name with a mistake isn't.
         if found.calendars.iter().all(|c| c.events() == 0) && !path.is_dir() {
             let why = found.calendars.iter().flat_map(|c| &c.problems).next().cloned();
             return Err(why.unwrap_or_else(|| "there are no events in it".into()));
         }
-        engine.set_setting("calendar.sources", list, By::Command(out))?;
+        let one = lock(&self.sources.edit);
+        // Another one may have come while this one was being read.
+        if self.sources.all().0.iter().any(|s| s.id == source.id) {
+            return Err("this calendar is there already".into());
+        }
+        engine.set_setting("calendar.sources", self.sources.list(Some(&path), None)?, By::Command(out))?;
+        drop(one);
         self.changed();
         out.block(Block::Text(self.added(&source)));
         Ok(())
@@ -386,6 +405,7 @@ impl Inner {
             }
         };
         if source.settings {
+            let _one = lock(&self.sources.edit);
             engine.set_setting("calendar.sources", self.sources.list(None, Some(source))?, By::Command(out))?;
         } else if source.open {
             self.sources.remove(source)?;
@@ -403,4 +423,15 @@ impl Inner {
         out.text(&format!("{} isn't in the agenda any more. {what}", source.shown()));
         Ok(())
     }
+}
+
+/// Problems as lines, but not hundreds of them.
+fn few(problems: &[String], before: &str) -> Vec<Line> {
+    const MOST: usize = 10;
+    let warn = |text: &str| Line::toned(&format!("{before}{}", launcher_core::sentence(text)), Tone::Warn);
+    let mut out: Vec<Line> = problems.iter().take(MOST).map(|p| warn(p)).collect();
+    if problems.len() > MOST {
+        out.push(warn(&format!("and {} more like that", problems.len() - MOST)));
+    }
+    out
 }

@@ -17,8 +17,8 @@ const PATIENCE: Duration = Duration::from_secs(30);
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Copy {
-    etag: String,
-    modified: String,
+    pub etag: String,
+    pub modified: String,
     /// When the server last said that this is the newest. 0: there is no copy.
     pub fresh: i64,
     /// Don't ask before this time.
@@ -32,8 +32,10 @@ pub fn file(folder: &Path, id: &str) -> PathBuf {
 }
 
 pub fn forget(folder: &Path, id: &str) {
-    let _ = std::fs::remove_file(file(folder, id));
-    let _ = std::fs::remove_file(folder.join(format!("{id}.json")));
+    // “.new” is one that was being written when the launcher ended.
+    for end in ["ics", "json", "ics.new", "json.new"] {
+        let _ = std::fs::remove_file(folder.join(format!("{id}.{end}")));
+    }
 }
 
 impl Copy {
@@ -56,7 +58,7 @@ pub fn fetch(http: &Http, folder: &Path, id: &str, host: &str, address: &Secret,
     copy.problem = String::new();
     match ask(http, host, address, &copy) {
         Ok(None) => (copy.fresh, copy.next) = (now, now + HOUR),
-        Ok(Some((text, etag, modified))) => match sources::write(folder, &format!("{id}.ics"), text.as_bytes()) {
+        Ok(Some((text, etag, modified))) => match sources::write(folder, &format!("{id}.ics"), without(&text, address).as_bytes()) {
             Ok(()) => copy = Copy { etag, modified, fresh: now, next: now + HOUR, problem: String::new() },
             Err(why) => (copy.next, copy.problem) = (now + HOUR, why),
         },
@@ -69,6 +71,57 @@ pub fn fetch(http: &Http, folder: &Path, id: &str, host: &str, address: &Secret,
     let known = serde_json::to_vec(&copy).unwrap_or_default();
     sources::told(sources::write(folder, &format!("{id}.json"), &known));
     copy
+}
+
+/// A calendar can say where it comes from, and that is its address with the key. Such a line isn't kept. From an event only the address is taken.
+fn without(text: &str, address: &Secret) -> String {
+    // Without the host, which may be written in another way.
+    let key = address.reveal().split_once("://").and_then(|(_, rest)| rest.find('/').map(|at| &rest[at..])).unwrap_or_default();
+    let path = key.split('?').next().unwrap_or_default();
+    // Shorter ones have no key in them, and are in many texts.
+    let long = |k: &str| k.len() >= 10;
+    let mut out = String::with_capacity(text.len());
+    let (mut rest, mut event) = (text, false);
+    while !rest.is_empty() {
+        // One line with all that is folded into it.
+        let ends = |at: &usize| !rest[at + 1..].starts_with([' ', '\t']);
+        let end = rest.match_indices('\n').map(|(at, _)| at).find(ends).map_or(rest.len(), |at| at + 1);
+        let (folded, after) = rest.split_at(end);
+        rest = after;
+        let joined;
+        let line = if folded.trim_end().contains('\n') {
+            joined = folded.replace("\r\n", "\n").replace("\n ", "").replace("\n\t", "");
+            &joined
+        } else {
+            folded
+        };
+        match line.trim().to_ascii_uppercase().as_str() {
+            "BEGIN:VEVENT" => event = true,
+            "END:VEVENT" => event = false,
+            _ if !event && long(path) && line.contains(path) => continue,
+            _ if event && long(key) && line.contains(key) => {
+                out.push_str(&taken_out(line, key));
+                continue;
+            }
+            _ => {}
+        }
+        out.push_str(folded);
+    }
+    out
+}
+
+/// The key goes, but not from the address of something else that only begins like it: a page of the same website.
+fn taken_out(line: &str, key: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find(key) {
+        let after = &rest[at + key.len()..];
+        let more = after.trim_start_matches('.').starts_with(|c: char| c.is_alphanumeric() || "/_-%&=~+".contains(c));
+        out.push_str(&rest[..at]);
+        out.push_str(if more { key } else { "/" });
+        rest = after;
+    }
+    out + rest
 }
 
 type New = (String, String, String);
@@ -116,4 +169,30 @@ fn ask(http: &Http, host: &str, address: &Secret, copy: &Copy) -> Result<Option<
         value.cloned().unwrap_or_default()
     };
     Ok(Some((text.into(), header("etag"), header("last-modified"))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn its_own_address_isnt_kept() {
+        let text = |own: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nSOURCE;VALUE=URI:{own}\r\nX-A:b\r\nBEGIN:VEVENT\r\nUID:1\r\nDESCRIPTION:See {own}. Cake: \
+                 https://club.example/calendar-of-events/cake\r\nEND:VEVENT\r\nEND:VCALENDAR"
+            )
+        };
+        let clean = |own: &str, text: &str| without(text, &Secret::new(own.into()));
+        for own in ["https://club.example/calendar-of-events", "https://club.example/calendar-of-events/?ical=1&key=abc"] {
+            let expected = text("https://club.example/").replace("SOURCE;VALUE=URI:https://club.example/\r\n", "");
+            assert_eq!(clean(own, &text(own)), expected, "{own}");
+            // Folded in the middle of it.
+            let folded = text(own).replace("dar-of-ev", "dar-\r\n of-ev");
+            assert_eq!(clean(own, &folded).replace("\r\n of", "of").replace("\r\n", "\n"), expected.replace("\r\n", "\n"), "{own}");
+        }
+        // Too short for a key, and nothing at all.
+        assert_eq!(clean("https://club.example/a.ics", &text("/a.ics")), text("/a.ics"));
+        assert_eq!(clean("https://club.example", &text("https://club.example")), text("https://club.example"));
+    }
 }

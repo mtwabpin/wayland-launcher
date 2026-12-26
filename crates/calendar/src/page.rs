@@ -1,4 +1,5 @@
 //! The page `agenda` with the next two weeks, and the page of one event.
+use crate::shelf::Wanted;
 use crate::show::{self, Day, Row as Entry};
 use crate::soon::moment;
 use crate::words::Days;
@@ -95,13 +96,15 @@ impl Inner {
             lines.push(Line::toned(&text("source"), Tone::Dim));
             return (due.title, About { lines, links });
         }
-        let id = data["event"].as_str().and_then(|id| u64::from_str_radix(id, 16).ok());
+        let number = |name: &str| data[name].as_str().and_then(|n| u64::from_str_radix(n, 16).ok());
+        let at = data["at"].as_i64().unwrap_or_default();
+        let wanted = number("event").map(|event| Wanted { calendar: number("calendar"), event, at, mark: number("mark") });
         let shelf = self.shelf();
-        let Some((calendar, file, event, when)) = id.and_then(|id| shelf.find(id, data["at"].as_i64().unwrap_or_default())) else {
+        let Some((calendar, file, event, when)) = wanted.and_then(|w| shelf.find(&w)) else {
             return ("Event".into(), About { lines: vec![Line::plain("This event isn't in your calendars any more")], links });
         };
         match when {
-            Some(when) => lines.push(Line::plain(&moment(&crate::due(calendar, event, when), now_ms(), &zone))),
+            Some(when) => lines.push(Line::plain(&moment(&crate::due(calendar, file, event, when), now_ms(), &zone))),
             None => lines.push(Line::toned("It isn't at this time any more", Tone::Warn)),
         }
         if !event.place.is_empty() {
@@ -289,5 +292,5 @@ fn day_card(day: &Day, now: &ZonedDateTime, calendars: usize) -> Card {
         note: if entry.now { format!("Now {}", entry.when) } else { entry.when.clone() },
         ..Row::default()
     };
-    card(&day.date.to_string(), 0, &show::heading(day.date, now.date()), list(day.rows.iter().map(row).collect()))
+    card(&day.date.to_string(), 0, &day.title(now.date()), list(day.rows.iter().map(row).collect()))
 }

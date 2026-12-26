@@ -14,6 +14,15 @@ impl Fuel {
         self.0 = self.0.saturating_sub(amount as u64);
         self.0 > 0
     }
+
+    /// Something that may use up no more than `most` of it.
+    pub fn part<T>(&mut self, most: u64, work: impl FnOnce(&mut Fuel) -> T) -> T {
+        let before = self.0.min(most);
+        let mut own = Fuel(before);
+        let out = work(&mut own);
+        self.0 -= before - own.0.min(before);
+        out
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
@@ -185,9 +194,16 @@ impl Rule {
         size_of::<Rule>() + lists.iter().map(|l| l.len() * 2).sum::<usize>() + self.days.len() * 4
     }
 
-    /// Turn "ten times" into "until that day", so that later nobody has to count from the start again.
-    pub fn count_once(&mut self, start: DateTime, fuel: &mut Fuel) {
-        let Some(count) = self.count else { return };
+    /// What it costs to look at one day: a list can have hundreds of numbers.
+    fn weight(&self) -> usize {
+        let lists = [&self.months, &self.weeks, &self.year_days, &self.month_days];
+        1 + (lists.iter().map(|l| l.len()).sum::<usize>() + self.days.len()) / 16
+    }
+
+    /// Turn "ten times" into "until that day", so that later nobody has to count from the start again. False when that was too much: then it ends
+    /// where the counting did.
+    pub fn count_once(&mut self, start: DateTime, fuel: &mut Fuel) -> bool {
+        let Some(count) = self.count else { return true };
         let (mut left, mut last) = (count - 1, start); // The first event counts too.
         if left > 0 {
             self.walk(start, start, DateTime::MAX, fuel, &mut |t| {
@@ -197,6 +213,7 @@ impl Rule {
         }
         self.count = None;
         self.until = Some(self.until.map_or(last, |u| u.min(last)));
+        left == 0 || fuel.0 > 0
     }
 
     /// The times after `start` and from `from` on, but before `to`, in order, until `each` says false. `start` itself is always one, whatever the
@@ -207,14 +224,14 @@ impl Rule {
         // The number of the period, counted in its own steps. One more in front, because a week can reach over the end of a year.
         let mut n = ((self.unit(from.max(start)) - first) / self.interval - 1).max(0);
         let mut days: Vec<Date> = vec![];
-        let every_day = self.times(None);
+        let (every_day, weight) = (self.times(None), self.weight());
         while let Some(period) = n.checked_mul(self.interval).and_then(|n| n.checked_add(first))
             && self.begins(period).is_some_and(|b| b < to)
         {
             n += 1;
             days.clear();
-            let cost = self.days_of(period, &mut days);
-            if !fuel.burn(cost) {
+            let cost = self.days_of(period, &mut days) * weight;
+            if !fuel.burn(cost + self.places.len()) {
                 return;
             }
             let within;
@@ -230,6 +247,9 @@ impl Rule {
                     }
                 }
                 within = self.times(Some(period));
+                if !fuel.burn(within.len()) {
+                    return;
+                }
                 &within
             };
             let all = days.len() * times.len();

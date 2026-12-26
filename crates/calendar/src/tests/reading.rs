@@ -273,6 +273,67 @@ fn hostile_files() {
     assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
 }
 
+/// Counting it to its end would take hours. It is there until the counting ended, and that is said.
+#[test]
+fn rules_that_cant_be_counted() {
+    let found = read(&event("UID:x\nSUMMARY:x\nDTSTART:20261225T100000Z\nRRULE:FREQ=MINUTELY;COUNT=2000000000"));
+    assert_eq!((found.events.len(), found.broken, found.whole), (1, 1, true));
+    let found = read(&event("UID:x\nSUMMARY:x\nDTSTART:20261225T100000Z\nRRULE:FREQ=DAILY;COUNT=3000"));
+    assert_eq!((found.broken, found.events[0].rule.as_ref().and_then(|r| r.until)), (0, Some(stamp("20350312T100000"))));
+}
+
+/// The zone is looked for once in a line, and not for each date of it.
+#[test]
+fn a_long_line_with_many_dates() {
+    let line = format!("EXDATE;X={};TZID=Europe/Berlin:{}\n", "a".repeat(30_000), "20261226T100000,".repeat(2100));
+    let start = Instant::now();
+    let found = read(&event(&format!("UID:x\nSUMMARY:x\nDTSTART:20261225T100000Z\n{}", line.repeat(500))));
+    assert!(found.whole && found.events.len() == 1);
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+}
+
+/// Moved and deleted times, once for all events with this UID and whatever way they are written in.
+#[test]
+fn times_that_others_stand_in_for() {
+    let inside = [
+        "UID:a\nSUMMARY:Daily\nDTSTART;TZID=Europe/Berlin:20261221T100000\nDURATION:PT1H\nRRULE:FREQ=DAILY;COUNT=6",
+        // In UTC, in the zone of the event, and only the day.
+        "UID:a\nSUMMARY:One\nRECURRENCE-ID:20261222T090000Z\nDTSTART:20270101T090000Z",
+        "UID:a\nSUMMARY:Two\nRECURRENCE-ID;TZID=Europe/Berlin:20261223T100000\nDTSTART:20270102T090000Z",
+        "UID:a\nSUMMARY:Three\nRECURRENCE-ID;VALUE=DATE:20261224\nDTSTART:20270103T090000Z",
+        // Another time of a day is another event.
+        "UID:a\nSUMMARY:Four\nRECURRENCE-ID:20261225T080000Z\nDTSTART:20270104T090000Z",
+        "UID:b\nSUMMARY:Whole\nDTSTART;VALUE=DATE:20261221\nRRULE:FREQ=DAILY;COUNT=3",
+        "UID:b\nSUMMARY:Five\nRECURRENCE-ID:20261222T000000Z\nDTSTART;VALUE=DATE:20270105",
+    ];
+    let events: String = inside.iter().map(|e| format!("BEGIN:VEVENT\n{e}\nEND:VEVENT\n")).collect();
+    let found = read(&calendar(&events));
+    let (from, to) = (seconds("2026-12-01T00:00:00Z"), seconds("2027-02-01T00:00:00Z"));
+    let of = |title: &str| {
+        let mut days = vec![];
+        for event in found.events.iter().filter(|e| &*e.title == title) {
+            assert!(event.between(from, to, &mut Fuel(100_000), &mut |w| {
+                days.push(berlin().to_datetime(jiff::Timestamp::from_second(w.from).unwrap()).day())
+            }));
+        }
+        days
+    };
+    assert_eq!(of("Daily"), [21, 25, 26]);
+    assert_eq!(of("Whole"), [21, 23]);
+    assert_eq!([of("One"), of("Two"), of("Three"), of("Four"), of("Five")], [[1], [2], [3], [4], [5]]);
+}
+
+/// Beyond the limit for one event nothing is counted, also when dates of its own come after those of the rule.
+#[test]
+fn more_times_than_one_event_may_have() {
+    let more: Vec<String> = (0..300).map(|n| format!("20261225T{:02}{:02}30Z", n / 60, n % 60)).collect();
+    let found = read(&event(&format!("UID:x\nSUMMARY:x\nDTSTART:20261224T000000Z\nRRULE:FREQ=MINUTELY\nRDATE:{}", more.join(","))));
+    let mut n = 0;
+    let (from, to) = (seconds("2026-12-24T00:00:00Z"), seconds("2026-12-27T00:00:00Z"));
+    assert!(!found.events[0].between(from, to, &mut Fuel(10_000_000), &mut |_| n += 1));
+    assert_eq!(n, 2000);
+}
+
 #[test]
 fn many_events_have_a_limit() {
     let mut text = String::from("BEGIN:VCALENDAR\n");
@@ -327,7 +388,8 @@ fn how_much_it_costs() {
         let known = start.elapsed();
         let start = Instant::now();
         let mut found = 0;
-        assert!(again.between(1_798_000_000_000, 1_799_209_600_000, |_, _, _, _| found += 1));
+        let missing = again.between(1_798_000_000_000, 1_799_209_600_000, |_, _, _, _| found += 1);
+        assert_eq!(missing.is_empty(), found < DUES, "{missing:?}");
         let events: usize = shelf.calendars.iter().map(|c| c.events()).sum();
         println!(
             "{name}: {events} events, read in {read:?}, again {known:?}, two weeks {:?} with {found}, memory {before} before and {} after",

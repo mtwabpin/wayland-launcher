@@ -40,14 +40,21 @@ pub struct Change {
     pub summer: bool,
 }
 
+impl Change {
+    /// In bytes, about.
+    pub fn size(&self) -> usize {
+        size_of::<Change>() + self.dates.len() * size_of::<DateTime>() + self.rule.as_ref().map_or(0, |r| r.len())
+    }
+}
+
 /// Between these the changes are worked out one by one.
 const FIRST: DateTime = date(1970, 1, 1).at(0, 0, 0, 0);
 const LAST: DateTime = date(2100, 1, 1).at(0, 0, 0, 0);
 /// A zone with more is none.
 const MOST: usize = 2000;
 
-/// The zone that a file describes, in the format of the system's files, so that it works like all others.
-pub fn described(changes: &[Change], fuel: &mut Fuel) -> Option<TimeZone> {
+/// The zone that a file describes, in the format of the system's files, so that it works like all others. With it its size in bytes, about.
+pub fn described(changes: &[Change], fuel: &mut Fuel) -> Option<(TimeZone, usize)> {
     let mut kinds: Vec<(i32, bool)> = vec![];
     let mut all: Vec<(i64, u8)> = vec![];
     let mut kind = |offset: i32, summer: bool| {
@@ -78,8 +85,13 @@ pub fn described(changes: &[Change], fuel: &mut Fuel) -> Option<TimeZone> {
                 Some(if end.utc { end.time.saturating_add(jiff::Span::new().seconds(from)) } else { end.time })
             };
             let mut rule = Rule::parse(rule, start, false, until)?;
-            rule.count_once(start, fuel);
-            rule.walk(start, FIRST, LAST, fuel, &mut add);
+            if rule.count_once(start, fuel) {
+                rule.walk(start, FIRST, LAST, fuel, &mut add);
+            }
+        }
+        // With a part of its changes it would be another zone.
+        if fuel.0 == 0 {
+            return None;
         }
     }
     all.sort();
@@ -87,7 +99,9 @@ pub fn described(changes: &[Change], fuel: &mut Fuel) -> Option<TimeZone> {
     if all.len() >= MOST || kinds.len() > 100 {
         return None;
     }
-    TimeZone::tzif("described in the calendar", &tzif(&kinds, &all)).ok()
+    let zone = TimeZone::tzif("described in the calendar", &tzif(&kinds, &all)).ok()?;
+    // For each change the moment, the clock before and after it, and the kind.
+    Some((zone, all.len() * 40 + 500))
 }
 
 /// RFC 9636: a part of version 1 that is as good as empty, then the real one.

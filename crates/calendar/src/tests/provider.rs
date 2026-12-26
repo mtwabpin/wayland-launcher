@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, channel};
 
+mod attacks;
+
 /// Another part of the launcher, with a todo and a reminder.
 #[derive(Default)]
 struct Other(Mutex<Vec<Due>>, AtomicUsize);
@@ -394,7 +396,8 @@ fn no_secret(t: &Test, in_file: bool) {
 }
 
 fn no_secret_files(t: &Test, in_file: bool) {
-    for file in std::fs::read_dir(t.folder.0.join("state")).unwrap().flatten() {
+    // Without a calendar there isn't even a folder.
+    for file in std::fs::read_dir(t.folder.0.join("state")).into_iter().flatten().flatten() {
         let has = std::fs::read_to_string(file.path()).unwrap().contains("SECRET");
         assert_eq!(has, in_file && file.file_name() == "sources.json", "{:?}", file.path());
         assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600, "{:?}", file.path());
@@ -889,4 +892,122 @@ fn days_of_long_events() {
     );
     let moment = |n: usize| soon::moment(&dues[n], now.timestamp().as_millisecond(), &zone);
     assert_eq!([0, 1, 2, 4].map(moment), ["Now, until Sun 27 Dec 14:00", "Today to Tomorrow", "Today 20:00–00:00", "Now, until 13:00"]);
+}
+
+/// We may stumble over a file or an event in a way that nobody has thought of. Only that one is missing then, and the user reads which.
+#[test]
+fn what_we_stumble_over_takes_nothing_else_away() {
+    let files = Folder::new("crash-files");
+    files.file("dav/a.ics", &calendar(&at("Never seen", 1, 9, "X-CRASH:1")));
+    files.file("dav/b.ics", &calendar(&at("Dentist", 1, 10, "")));
+    let more = files.file("more.ics", &calendar(&[at("Crash", 1, 11, ""), at("Cinema", 1, 20, "")].concat()));
+    let settings = format!("[calendar]\nsources = ['{}', '{}']", files.0.join("dav").display(), more.display());
+    let t = Test::with("crash", Arc::new(NoSecrets), Http::default(), &settings);
+    let text = t.run("agenda tomorrow").text();
+    assert!(text.contains("Dentist") && text.contains("Cinema") && !text.contains("Never seen"), "{text}");
+    assert!(text.contains("dav: the file a.ics can't be read"), "{text}");
+    assert!(text.contains("More has more dates than can be worked out here, so some are missing"), "{text}");
+    // It isn't read again and again.
+    let (first, second) = (t.agenda.0.shelf(), t.agenda.0.shelf());
+    assert!(Arc::ptr_eq(&first.calendars[0].files[0], &second.calendars[0].files[0]));
+    // A month says it too, because a day without a dot may have something.
+    assert!(t.run("cal").text().contains("the file a.ics can't be read"));
+}
+
+/// Whoever has hundreds of events on a day doesn't push the others off the list, and what is left out is counted.
+#[test]
+fn a_full_day_has_something_of_everybody() {
+    let files = Folder::new("full-files");
+    let whole = |n: usize| {
+        let day = ZonedDateTime::now().date().tomorrow().unwrap().strftime("%Y%m%d").to_string();
+        format!("BEGIN:VEVENT\nUID:{n}\nSUMMARY:Number {n}\nDTSTART;VALUE=DATE:{day}\nEND:VEVENT\n")
+    };
+    // Both with the same name, so that it isn't the name that counts.
+    let many = files.file("x/a.ics", &calendar(&(0..300).map(whole).collect::<String>()));
+    let few = files.file("y/a.ics", &calendar(&[at("Dentist", 1, 10, ""), at("Cinema", 1, 20, "")].concat()));
+    let settings = format!("[calendar]\nsources = ['{}', '{}']", many.display(), few.display());
+    let t = Test::with("full", Arc::new(NoSecrets), Http::default(), &settings);
+    *lock(&t.other.0) = vec![Due {
+        id: "tea".into(),
+        title: "Tea".into(),
+        kind: DueKind::Reminder,
+        from: now_ms() + 86_400_000,
+        to: None,
+        whole_day: false,
+        note: String::new(),
+        source: String::new(),
+        provider: String::new(),
+        action: None,
+    }];
+    let entry = t.run("agenda tomorrow");
+    let text = entry.text();
+    assert!(text.contains("Dentist") && text.contains("Cinema") && text.contains("Tea"), "{text}");
+    assert!(lines(&entry)[0].ends_with(" · 103 more"), "{}", lines(&entry)[0]);
+    let Block::List(rows) = &entry.blocks[1] else { panic!("{entry:?}") };
+    assert_eq!(rows.len(), 200);
+    assert!(t.show().cards[0].title.ends_with(" · 103 more"));
+}
+
+/// Enter opens what was chosen, also when a calendar has two that say they are the same. A row from an old log only knows the event.
+#[test]
+fn two_events_that_say_they_are_the_same() {
+    let files = Folder::new("twins-files");
+    let one = |title: &str| calendar(&at("m", 1, 10, "").replace("SUMMARY:m", &format!("SUMMARY:{title}")));
+    files.file("dav/a.ics", &one("Not this one"));
+    files.file("dav/b.ics", &one("Planning"));
+    let settings = format!("[calendar]\nsources = ['{}']", files.0.join("dav").display());
+    let t = Test::with("twins", Arc::new(NoSecrets), Http::default(), &settings);
+    let entry = t.run("agenda tomorrow");
+    let Block::List(rows) = &entry.blocks[1] else { panic!("{entry:?}") };
+    let row = rows.iter().find(|r| r.title.ends_with("Planning")).unwrap();
+    assert_ne!(rows[0].id, rows[1].id);
+    t.engine.activate(row, 0, Activation::default());
+    assert_eq!(t.page().title, "Planning");
+    let Action::Activate(mut data) = row.action.clone() else { panic!("{row:?}") };
+    data.as_object_mut().unwrap().retain(|name, _| ["event", "at"].contains(&name.as_str()));
+    t.engine.activate(&Item { action: Action::Activate(data.clone()), ..row.clone() }, 0, Activation::default());
+    assert_eq!(t.page().title, "Not this one");
+    // Not that of another calendar instead.
+    data["calendar"] = json!("0000000000000001");
+    t.engine.activate(&Item { action: Action::Activate(data), ..row.clone() }, 0, Activation::default());
+    assert_eq!(t.page().title, "Event");
+}
+
+/// The search finds what comes next in each calendar, also beside one with thousands of events.
+#[test]
+fn the_search_has_something_of_each_calendar() {
+    let files = Folder::new("each-files");
+    let many: String = (0..900).map(|n| at(&format!("Standup {n}"), 1, n % 24, "")).collect();
+    let all = [files.file("a.ics", &calendar(&many)), files.file("b.ics", &calendar(&at("Yoga", 9, 10, "")))];
+    let settings = format!("[calendar]\nsources = ['{}', '{}']", all[0].display(), all[1].display());
+    let t = Test::with("each", Arc::new(NoSecrets), Http::default(), &settings);
+    t.agenda.0.look_soon();
+    while lock(&t.agenda.0.state).soon.is_none() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(t.found("yoga").len(), 1);
+}
+
+/// What had no time is read by the next question, and what is known already takes none.
+#[test]
+fn what_was_too_late_comes_later() {
+    let files = Folder::new("late-files");
+    let many: String = (0..5000).map(|n| at(&format!("Number {n}"), 1, n % 24, "")).collect();
+    let all = [files.file("a.ics", &calendar(&many)), files.file("b.ics", &calendar(&at("Dentist", 1, 10, "")))].map(Source::disk);
+    let load = |reading, old| Shelf::within(Duration::from_secs(9), reading, &all, &files.0, &berlin(), old);
+    let events = |shelf: &Shelf| shelf.calendars.iter().map(|c| c.events()).collect::<Vec<_>>();
+    let nothing = load(Duration::ZERO, None);
+    assert_eq!(events(&nothing), [0, 0]);
+    for (calendar, name) in nothing.calendars.iter().zip(["a", "b"]) {
+        let said = format!("{name} isn't there in full: reading it takes too long. Ask again, and more of it may be there");
+        assert_eq!(calendar.problems, [said]);
+    }
+    // Cut in the middle of the first one: it is read again, although it hasn't changed.
+    let some = load(Duration::from_millis(4), Some(&nothing));
+    assert!(events(&some)[0] < 5000, "{:?}", events(&some));
+    let whole = load(Duration::from_secs(9), Some(&some));
+    assert_eq!((events(&whole), whole.calendars[0].problems.len()), (vec![5000, 1], 0));
+    // Now nobody needs any time.
+    let known = load(Duration::ZERO, Some(&whole));
+    assert_eq!((events(&known), known.calendars[0].problems.len()), (vec![5000, 1], 0));
 }
