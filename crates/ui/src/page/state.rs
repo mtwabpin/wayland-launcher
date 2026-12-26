@@ -14,6 +14,11 @@ use std::time::{Duration, Instant};
 /// Set by the launcher for its own question whether a plugin may do something. Nobody should say yes to that by typing on.
 pub const PERMISSIONS: &str = "Permissions";
 const GUARD: Duration = Duration::from_millis(500);
+/// So many ticks without anything make a pause of half a second. One more than that has, because the first may have begun before the pause.
+pub const TICK: Duration = Duration::from_millis(50);
+const TICKS: u8 = 11;
+/// "Not now" on the launcher's question.
+const LATER: &str = "later";
 /// What goes away so soon after it was pressed went because of that.
 const OWN: Duration = Duration::from_secs(2);
 /// Longer lists and tables scroll by themselves inside the page.
@@ -126,10 +131,14 @@ pub struct State {
     secrets: HashMap<(String, String), Secret>,
     /// For each gallery how many pictures are side by side.
     pub across: HashMap<String, usize>,
-    /// When the user first saw it in this window.
-    seen: Option<Instant>,
+    /// On the launcher's question: ticks since anything happened, and whether there was a pause since it came. Not times, because a clock goes on while
+    /// the window stands still, and nobody sees anything new then.
+    ticks: u8,
+    read: bool,
     /// When news has taken away what the user was about to press.
     taken: Option<Instant>,
+    /// The button that destroys something and that Enter has only led to, and when it was pressed there last.
+    led: Option<(Stop, Instant)>,
     /// What was pressed last, and what was pressed on the pages before this one, the newest last.
     pressed: Option<Left>,
     left: Vec<Left>,
@@ -191,8 +200,10 @@ impl State {
             sent: HashMap::new(),
             secrets: HashMap::new(),
             across: HashMap::new(),
-            seen: None,
+            ticks: 0,
+            read: false,
             taken: None,
+            led: None,
             pressed: None,
             left: vec![],
             tab_chosen: false,
@@ -204,25 +215,40 @@ impl State {
 
     /// The window shows this page from now on.
     pub fn reopened(&mut self) {
-        self.seen = None;
+        (self.ticks, self.read) = (0, false);
         self.focus = self.focus.filter(|_| self.page.by != PERMISSIONS);
         self.fresh = self.focus.is_none();
     }
 
-    /// It is on the screen now.
-    pub fn seen(&mut self) {
-        self.seen.get_or_insert_with(Instant::now);
-    }
-
     /// The launcher's question came up only just now: a key or click was meant for what was there before.
     pub fn guarded(&self) -> bool {
-        self.page.by == PERMISSIONS && self.seen.is_none_or(|s| s.elapsed() < GUARD)
+        self.page.by == PERMISSIONS && !self.read
     }
 
-    /// Somebody types on, so they haven't read the question yet: its time begins again.
-    pub fn still_typing(&mut self) {
-        if self.guarded() {
-            self.seen = self.seen.map(|_| Instant::now());
+    /// A key, a click or something that moves. On the launcher's question this has not been read yet, so the pause begins again. True if there was one
+    /// before it.
+    pub fn stir(&mut self) -> bool {
+        let still = self.rested();
+        self.ticks = 0;
+        still
+    }
+    /// Nothing has happened for so long that a button of the launcher's question can agree to something.
+    pub fn rested(&self) -> bool {
+        self.page.by != PERMISSIONS || self.ticks >= TICKS
+    }
+    /// The question is on the screen, and nothing has happened for one more tick.
+    pub fn tick(&mut self) {
+        self.ticks = (self.ticks + 1).min(TICKS);
+        self.read |= self.ticks == TICKS;
+    }
+    /// Whether a key or click on this counts. `still`: whether there was a pause before it. A no always counts, and a switch as soon as the question can
+    /// have been seen. All others agree to something.
+    pub fn counts(&self, stop: Stop, still: bool) -> bool {
+        match stop {
+            _ if self.page.by != PERMISSIONS => true,
+            Button(b) if self.page.buttons.get(b).is_some_and(|b| b.id == LATER) => true,
+            Submit(_) | Button(_) | CardButton(..) | RowButton(..) | Row(..) => still,
+            _ => !self.guarded(),
         }
     }
 
@@ -232,6 +258,35 @@ impl State {
         let types = key != "enter" && self.focus.is_some_and(|s| self.typing(s).is_some());
         let moves = matches!(key, "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown");
         !types && !moves && self.taken.is_some_and(|t| t.elapsed() < GUARD)
+    }
+
+    /// Enter goes to this instead of pressing it. If it destroys something, the next one waits: whoever presses Enter twice hasn't read what the second
+    /// one would do.
+    fn lead(&mut self, to: Stop) -> Did {
+        self.focus = Some(to);
+        self.led = self.destroys(to).then(|| (to, Instant::now()));
+        Did::Nothing
+    }
+    /// Whether this key comes too soon for the button that Enter has led to. Then its time begins again.
+    fn only_led(&mut self, key: &str) -> bool {
+        let there = |&(stop, at): &(Stop, Instant)| self.focus == Some(stop) && at.elapsed() < GUARD;
+        let soon = matches!(key, "enter" | "space") && self.led.as_ref().is_some_and(there);
+        if soon {
+            self.led = self.led.map(|(stop, _)| (stop, Instant::now()));
+        }
+        soon
+    }
+    fn destroys(&self, stop: Stop) -> bool {
+        let one = match stop {
+            Button(b) => self.page.buttons.get(b),
+            CardButton(c, b) => self.card_buttons(c).get(b),
+            RowButton(c, r, b) => match self.page.cards.get(c).map(|c| &c.body) {
+                Some(Body::List { rows, .. }) => rows.get(r).and_then(|r| r.buttons.get(b)),
+                _ => None,
+            },
+            _ => None,
+        };
+        one.is_some_and(|b| b.tone == Tone::Error)
     }
 
     /// Every key is for the page. Only somebody who has clicked on a field for typing types there.
@@ -299,14 +354,16 @@ impl State {
         };
         self.page = page;
         if !turned {
+            let led = self.led.filter(|led| self.focus == Some(led.0));
             self.settle(before, own);
+            self.led = led.and_then(|(_, at)| Some((self.focus?, at))); // The same button may have another place now.
             return Came::Same;
         }
         self.lay_out();
         let same = before.as_ref().and_then(|had| self.find_stop(had));
         let back = || (0..self.left.len()).rev().find_map(|i| Some((i, self.stop_again(&self.left[i])?)));
         if ours {
-            (self.focus, self.fresh, self.seen) = (None, false, None);
+            (self.focus, self.fresh, self.ticks, self.read) = (None, false, 0, false);
         } else if let Some((i, stop)) = (same.is_none() && !tab).then(back).flatten() {
             let scrolled = self.left[i].scrolled;
             self.left.truncate(i);
@@ -957,8 +1014,9 @@ impl State {
         if (control, shift, key) == (false, false, "escape") {
             return Did::Close;
         }
-        if self.guarded() {
-            self.still_typing();
+        let still = self.stir();
+        let waits = matches!(key, "enter" | "space") && self.focus.is_some_and(|s| !self.counts(s, still));
+        if self.guarded() || waits || self.only_led(key) {
             return Did::Nothing;
         }
         let tabs = self.page.tabs.len();
@@ -1016,8 +1074,7 @@ impl State {
         };
         for thing in [Some(stop), does].into_iter().flatten() {
             if side(thing) != Side::Here {
-                self.focus = Some(thing);
-                return Did::Nothing;
+                return self.lead(thing);
             }
         }
         self.activate(stop)
@@ -1037,8 +1094,7 @@ impl State {
                 && matches!(self.field(c, f)?.input, Input::Switch(_) | Input::Choice { .. } | Input::Slider { .. } | Input::Date(_))
                 && self.places.iter().any(|p| p.stop == Submit(c))
             {
-                self.focus = Some(Submit(c));
-                return Some(Did::Nothing);
+                return Some(self.lead(Submit(c)));
             }
             return Some(self.press(stop, side));
         }
@@ -1426,10 +1482,9 @@ mod tests {
             );
             assert_eq!((s.focus, press(&mut s, "escape")), (None, Did::Close));
             // First nobody has seen it, and then only just.
-            s.seen();
+            wait(&mut s, TICKS - 1);
         }
-        s.seen = s.seen.map(|t| t - GUARD);
-        s.seen();
+        wait(&mut s, TICKS);
         assert_eq!([press(&mut s, "enter"), press(&mut s, "space")], [Did::Pass, Did::Pass]);
         assert!(!s.types(), "a space that is held down does nothing here");
         assert_eq!(
@@ -1437,6 +1492,7 @@ mod tests {
             Did::Send(PageEvent::Change { card: "form".into(), field: "internet".into(), value: json!(false) })
         );
         assert_eq!((press(&mut s, "down enter"), s.focus), (Did::Nothing, Some(Submit(0))), "in a text field too");
+        wait(&mut s, TICKS);
         assert!(matches!(press(&mut s, "enter"), Did::Send(PageEvent::Submit { .. })));
         s.replace(s.page.clone(), false);
         assert_eq!(s.focus, Some(Submit(0)));
@@ -1951,36 +2007,107 @@ mod tests {
         assert_eq!([s.replace(tab.clone(), true), s.replace(tab, true)], [Came::Next, Came::Same]);
     }
 
+    /// The launcher's question with a switch, read already.
+    fn question() -> State {
+        let form = form(vec![("net", Input::Switch(true)), ("copy", Input::Switch(true))]);
+        let mut s = open(Page { by: PERMISSIONS.into(), buttons: vec![button(LATER)], ..page(vec![form]) });
+        wait(&mut s, TICKS);
+        s
+    }
+    fn wait(s: &mut State, ticks: u8) {
+        (0..ticks).for_each(|_| s.tick());
+    }
+
     #[test]
     fn who_types_on_has_not_read_the_question() {
         let mut s = open(Page { by: PERMISSIONS.into(), ..page(vec![form(vec![("net", Input::Switch(true))])]) });
-        s.still_typing();
-        assert!(s.seen.is_none(), "its time begins on the screen");
-        s.seen();
-        let later = |s: &mut State, by| s.seen = s.seen.map(|t| t - by);
+        assert!(!s.stir());
         for name in ["down", "enter", "a", "space", "tab"] {
-            later(&mut s, GUARD * 3 / 4); // Together far more than the time that is needed.
+            wait(&mut s, TICKS - 1); // Together far more than the time that is needed.
             assert!(s.guarded());
             press(&mut s, name);
         }
-        later(&mut s, GUARD * 3 / 4);
-        s.still_typing(); // A key that is held down.
-        later(&mut s, GUARD * 3 / 4);
+        wait(&mut s, TICKS - 1);
+        s.stir(); // A key that is held down, or a click.
+        wait(&mut s, TICKS - 1);
         assert!(s.guarded());
         assert_eq!(s.key(false, false, "escape", &ALL), Did::Close, "a no counts at once");
-        later(&mut s, GUARD);
-        s.still_typing();
+        wait(&mut s, 1);
+        s.stir();
         assert!(!s.guarded(), "it has been read");
         press(&mut s, "tab enter");
         assert_eq!(s.focus, Some(Submit(0)));
+    }
+
+    /// Whatever was pressed before: only after a pause a button agrees to something.
+    #[test]
+    fn a_yes_takes_a_pause() {
+        let agrees = |did: Did| matches!(did, Did::Send(PageEvent::Submit { .. }));
+        for before in ["tab enter", "tab tab", "tab enter enter", "enter tab tab", "tab enter a"] {
+            let mut s = question();
+            assert!(!agrees(press(&mut s, before)), "{before}");
+            s.focus = Some(Submit(0));
+            for name in ["enter", "space", "enter"] {
+                wait(&mut s, TICKS - 1);
+                assert_eq!((press(&mut s, name), s.focus), (Did::Nothing, Some(Submit(0))), "{before}, {name}");
+            }
+            s.replace(s.page.clone(), true);
+            wait(&mut s, TICKS);
+            assert!(agrees(press(&mut s, "enter")), "{before}");
+        }
+        // The same with clicks, which ask before they press.
+        let mut s = question();
+        let click = |s: &mut State, stop| {
+            let still = s.stir();
+            s.counts(stop, still)
+        };
+        assert!(click(&mut s, Submit(0)));
+        for _ in 0..5 {
+            wait(&mut s, TICKS / 3);
+            assert!(!click(&mut s, Submit(0)));
+            assert!(click(&mut s, Field(0, 1)), "a switch agrees to nothing");
+        }
+        wait(&mut s, TICKS);
+        assert!(click(&mut s, Submit(0)));
+        // A new question. "Not now" counts at once, and nothing else.
+        wait(&mut s, TICKS);
+        s.replace(Page { by: PERMISSIONS.into(), buttons: vec![button(LATER), button("all")], ..page(vec![]) }, false);
+        assert_eq!([Button(0), Button(1), Field(0, 0)].map(|stop| click(&mut s, stop)), [true, false, false]);
+        wait(&mut s, TICKS);
+        assert_eq!([Button(1), Button(1), Button(0)].map(|stop| click(&mut s, stop)), [true, false, true]);
+        // "Not now" with the keyboard doesn't wait either.
+        let mut s = question();
+        press(&mut s, "tab");
+        s.focus = Some(Button(0));
+        assert_eq!(press(&mut s, "enter"), Did::Send(PageEvent::Button(LATER.into())));
+        // The page of a plugin has no such time.
+        let mut s = open(page(vec![form(vec![("net", Input::Switch(true))])]));
+        press(&mut s, "tab enter");
+        assert!(s.rested() && agrees(press(&mut s, "enter")));
+    }
+
+    #[test]
+    fn enter_twice_on_what_destroys_something() {
+        for (tone, soon) in [(Tone::Normal, true), (Tone::Error, false)] {
+            let last = launcher_core::page::Button { tone, ..button("clear") };
+            let mut s = open(page(vec![list(&["a"], false), card("last", 0, Body::Buttons(vec![last]))]));
+            let later = |s: &mut State, by| s.led = s.led.map(|(stop, t)| (stop, t - by));
+            s.focus = Some(CardButton(1, 0));
+            assert_eq!(s.key(false, false, "enter", &|_| Side::Below), Did::Nothing, "it only comes into sight");
+            for _ in 0..3 {
+                later(&mut s, GUARD * 3 / 4);
+                assert_eq!(matches!(press(&mut s, "enter"), Did::Send(_)), soon);
+            }
+            later(&mut s, GUARD);
+            assert!(matches!(press(&mut s, "enter"), Did::Send(_)));
+        }
     }
 
     #[test]
     fn a_question_that_changes_is_a_new_one() {
         let ask = |what: &str| Page { by: PERMISSIONS.into(), title: what.into(), ..page(vec![form(vec![("net", Input::Switch(true))])]) };
         let mut s = open(ask("Weather"));
-        s.seen();
-        s.seen = s.seen.map(|t| t - GUARD);
+        wait(&mut s, TICKS);
         press(&mut s, "tab enter");
         assert_eq!(s.focus, Some(Submit(0)));
         s.replace(ask("Weather"), true);

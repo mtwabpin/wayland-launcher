@@ -33,10 +33,11 @@ const NARROW: f32 = 640.;
 impl Panel {
     /// Everything inside the panel while a page is open.
     pub fn page_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.page_rests(cx);
         let (look, wide) = (Look::of(cx), f32::from(self.room().width) / zoom() - 38.);
         let Some(open) = &mut self.page else { return div().into_any_element() };
-        open.state.seen();
-        if open.tabs.1.replace(open.state.page.tab) != Some(open.state.page.tab) {
+        // One that was clicked is in sight already, and stays below the mouse.
+        if !open.mouse && open.tabs.1.replace(open.state.page.tab) != Some(open.state.page.tab) {
             open.tabs.0.scroll_to_item(open.state.page.tab);
         }
         let two = open.state.page.columns == 2 && wide >= NARROW;
@@ -98,7 +99,7 @@ impl Panel {
         div()
             .relative()
             .track_focus(&open.focus)
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.page.iter_mut().for_each(|open| open.down = None)))
+            .capture_any_mouse_down(cx.listener(|this, _, window, cx| this.page_pressed(window, cx)))
             .flex()
             .flex_col()
             .min_h_0()
@@ -275,6 +276,7 @@ impl Panel {
             .cursor_pointer()
             .font_weight(FontWeight::MEDIUM)
             .when(small, |b| b.text_size(px(13.)))
+            .when(!open.state.counts(stop, open.state.rested()), |b| b.opacity(0.5)) // It can't be pressed yet.
             .map(|b| match main {
                 true => b.bg(look.accent).border_color(look.accent).text_color(look.bg),
                 false => b.border_color(look.fg.opacity(0.28)).text_color(look.tone(tone)).hover(move |b| b.bg(hover)),
@@ -427,7 +429,7 @@ pub fn clicks(thing: Stateful<Div>, stop: Stop, act: impl Fn(&mut State) -> Did 
     thing.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, _| this.page_down(stop))).on_click(cx.listener(
         move |this, _, window, cx| {
             cx.stop_propagation(); // The row below a button is something else.
-            if this.page_same(stop) {
+            if this.page_same(stop, window) {
                 this.page_click(stop, &act, window, cx);
             }
         },

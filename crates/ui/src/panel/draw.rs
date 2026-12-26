@@ -350,7 +350,10 @@ impl Render for Panel {
             (_, false) => content.child(self.bar(&input, &look)).child(self.list(&results, cx)).children(late).child(self.foot(&look)),
         };
         div()
-            .capture_key_down(cx.listener(Self::told))
+            .capture_key_down(cx.listener(|this, event, window, cx| {
+                this.told(event, window, cx);
+                this.page_rests(cx);
+            }))
             .size_full()
             .flex()
             .flex_col()

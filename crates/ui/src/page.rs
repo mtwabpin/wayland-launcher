@@ -22,7 +22,7 @@ use launcher_core::page::{Input, Page, PageEvent};
 use launcher_core::{Activation, Event};
 use picture::Pictures;
 use shader::Shaders;
-use sight::{Room, Side, Spot};
+use sight::{Around, Room, Side, Spot, Whole};
 use state::{Came, Did, Had, Name, State, Stop};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -59,6 +59,15 @@ pub struct Open {
     drag: Option<Stop>,
     /// What the button of the mouse went down on, for the click that ends when it comes up.
     down: Option<Had>,
+    /// The user did something with the mouse last. What they click is in sight, and it must stay below the mouse for the next click. So nothing scrolls
+    /// to what has the focus until a key comes.
+    mouse: bool,
+    /// Of the launcher's question: where everything is.
+    layout: Option<Whole>,
+    /// There was a pause before the button of the mouse went down.
+    still: bool,
+    /// Counts this pause, while a question waits for one.
+    waits: Option<Task<()>>,
     /// It isn't the answer to what the user did last: the prompt keeps the keyboard until the user takes the page with a key or a click.
     asleep: bool,
     /// The user has run something else since, so it no longer takes the room of the log.
@@ -191,6 +200,19 @@ impl Open {
         moves
     }
 
+    /// On the launcher's question: something has come to another place since the last time, whatever the reason is. Something else may be below the mouse
+    /// now, so the pause begins again, and a button of the mouse that is still down is for nothing.
+    fn has_moved(&mut self, around: Option<Around>) -> bool {
+        let Some(around) = around else { return false };
+        let new = Whole::new(&self.cards, &self.bar, around);
+        let moved = !self.layout.as_ref().is_some_and(|old| old.same(&new));
+        if moved {
+            (self.layout, self.down) = (Some(new), None);
+            self.state.stir();
+        }
+        moved
+    }
+
     fn not_seen_yet(&mut self) {
         (self.unseen, self.news) = (true, self.news + 1);
     }
@@ -289,6 +311,10 @@ impl Panel {
             touched: false,
             drag: None,
             down: None,
+            mouse: false,
+            layout: None,
+            still: false,
+            waits: None,
             asleep: !takes,
             aside: false,
         };
@@ -314,6 +340,7 @@ impl Panel {
             open.state.forget_secrets();
             open.texts.clear();
             open.tabs.1 = None; // The next window may be narrower.
+            (open.layout, open.waits) = (None, None);
         }
     }
 
@@ -345,7 +372,7 @@ impl Panel {
     /// The user takes the page.
     pub fn page_wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.page else { return };
-        (open.asleep, open.drag) = (false, None);
+        (open.asleep, open.drag, open.layout) = (false, None, None);
         open.not_seen_yet();
         self.engine.typed(); // What was started before must not take this page away again.
         open.state.reopened();
@@ -358,6 +385,36 @@ impl Panel {
         Some((state.page.provider.clone(), state.page.id, state.whereabouts()))
     }
 
+    /// Where the window is, for a question of the launcher.
+    fn around(&self, window: &Window) -> Option<Around> {
+        self.page.as_ref().filter(|open| open.asks())?;
+        Some(Around { scale: window.scale_factor(), window: window.viewport_size(), screens: self.screens() })
+    }
+
+    /// Counts how long nothing has happened on the launcher's question, until its buttons can be pressed. This is a timer on the thread of the window, so
+    /// that it stands still together with it. There is none for other pages, nor when the pause is over.
+    pub fn page_rests(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.page.as_mut().filter(|o| !o.asleep && o.waits.is_none() && !o.state.rested()) else { return };
+        open.waits = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(state::TICK).await;
+                if !this.update(cx, |this, cx| this.page_ticks(cx)).unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
+    }
+    /// True as long as more of them are needed.
+    fn page_ticks(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(open) = &mut self.page else { return false };
+        open.state.tick();
+        if open.state.rested() {
+            open.waits = None;
+            cx.notify();
+        }
+        !open.state.rested()
+    }
+
     /// Scroll to what has the focus.
     fn page_reveal(&mut self) {
         self.page.iter_mut().for_each(|open| open.reveal = true);
@@ -366,8 +423,10 @@ impl Panel {
     /// The page has been laid out, and only now it is known what can be seen. This runs before the window is painted, so that a letter that is on its
     /// way already finds the field that gets the focus.
     fn page_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let around = self.around(window);
         let Some(open) = self.page.as_mut().filter(|o| !o.asleep) else { return };
-        let mut again = false;
+        let moved = open.has_moved(around);
+        let mut again = moved; // Its buttons look different while they wait.
         if open.state.fresh {
             let sides: HashMap<Stop, Side> = open.state.stops().map(|s| (s, open.side(s))).collect();
             again = open.state.choose(&|s| sides[&s]);
@@ -378,7 +437,7 @@ impl Panel {
                 None => open.focus.focus(window, cx),
             }
         }
-        if std::mem::take(&mut open.reveal) {
+        if std::mem::take(&mut open.reveal) && !open.mouse {
             let (seen, touched) = (open.in_sight(), open.touched());
             let known = open.state.focus.is_none_or(|s| open.place(s).is_some());
             if open.show() {
@@ -397,6 +456,9 @@ impl Panel {
             window.on_next_frame(move |_, cx| {
                 let _ = me.update(cx, |this, cx| {
                     this.page.iter_mut().for_each(|open| open.unseen &= open.news != news);
+                    if moved {
+                        this.page.iter_mut().for_each(|open| _ = open.state.stir()); // Only now it is on the screen.
+                    }
                     if again {
                         cx.notify();
                     }
@@ -440,7 +502,7 @@ impl Panel {
     /// True when the key was used. All others go to the text field with the focus.
     pub fn page_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(open) = &mut self.page else { return false };
-        open.touched = true;
+        (open.touched, open.mouse) = (true, false);
         if open.state.takes_all() && named(key).as_deref() != Some("escape") {
             self.page_left_once = false;
             // None of them does anything else, also those without a name.
@@ -469,22 +531,35 @@ impl Panel {
         self.page_did(did, window, cx)
     }
 
-    /// The button of the mouse goes down on something. A button hears of it before the row that it is in. On a question that came up only just now it
-    /// was meant for what was there before, also if it stays down for long.
+    /// The button of the mouse goes down somewhere on the page.
+    fn page_pressed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let around = self.around(window);
+        let Some(open) = &mut self.page else { return };
+        open.has_moved(around); // The window can be somewhere else without a new picture.
+        (open.down, open.mouse, open.still) = (None, true, open.state.stir());
+        if open.asks() {
+            cx.notify();
+        }
+    }
+    /// It goes down on this. A button hears of it before the row that it is in. What has come there only just now isn't meant, also if the button stays
+    /// down for long.
     fn page_down(&mut self, stop: Stop) {
-        if let Some(open) = self.page.as_mut().filter(|o| !o.state.guarded()) {
+        if let Some(open) = self.page.as_mut().filter(|o| o.state.counts(stop, o.still)) {
             open.down = open.down.take().or_else(|| open.state.had_at(stop));
         }
     }
     /// It comes up, on the same thing. Since then a list may have moved, and something else lies there.
-    fn page_same(&self, stop: Stop) -> bool {
-        self.page.as_ref().is_some_and(|open| open.down.as_ref().and_then(|had| open.state.again(had)) == Some(stop))
+    fn page_same(&mut self, stop: Stop, window: &Window) -> bool {
+        let around = self.around(window);
+        let Some(open) = &mut self.page else { return false };
+        open.has_moved(around);
+        open.down.as_ref().and_then(|had| open.state.again(had)) == Some(stop)
     }
 
     /// Something on the page was clicked.
     fn page_click(&mut self, stop: Stop, act: impl FnOnce(&mut State) -> Did, window: &mut Window, cx: &mut Context<Self>) {
         self.page_left_once = false;
-        if let Some(open) = self.page.as_mut().filter(|o| !o.state.guarded()) {
+        if let Some(open) = self.page.as_mut().filter(|o| o.state.counts(stop, o.still)) {
             (open.state.focus, open.state.fresh, open.touched) = (Some(stop), false, true);
             let did = act(&mut open.state);
             self.page_did(did, window, cx);
@@ -620,9 +695,10 @@ impl Panel {
         let Some(open) = &mut self.page else { return };
         let Some(stop) = open.state.find(name) else { return };
         if open.state.text(stop) != text {
+            open.state.stir();
             // Somebody types, perhaps into a field that has been scrolled away.
             self.page_left_once = false;
-            (open.reveal, open.touched) = (true, true);
+            (open.reveal, open.touched, open.mouse) = (true, true, false);
         }
         if open.state.typed(stop, text) {
             let own = name.clone();
@@ -689,7 +765,9 @@ impl Panel {
         let Some(stop) = open.state.find(name) else { return false };
         match answer {
             Ok(Some(path)) => {
+                let mouse = open.mouse;
                 self.page_typed(name, &path, cx);
+                self.page.iter_mut().for_each(|open| open.mouse = mouse); // Nobody has typed this.
                 self.page_text_done(name);
             }
             Ok(None) => {}
