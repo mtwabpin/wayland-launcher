@@ -8,10 +8,10 @@ out=drops/${1:?name of the drop}
 [[ ! -e $out ]] || { echo "drop: $out is there already" >&2; exit 1; }
 commit=$(git rev-parse HEAD)
 tools/build --fresh
-# With the feature `testing` it could be told to take its plugins from somewhere else. Our drops keep the checks of a debug build, so `compile_error!`
-# doesn't notice.
+# With the feature `testing` it could be told to take its plugins from somewhere else, or to end in the middle of an update. Our drops keep the checks
+# of a debug build, so `compile_error!` doesn't notice.
 for p in drops/build/*; do
-  ! grep -aq MADE_UP_LIST "$p" || { echo "drop: $p was built with the feature \"testing\", which is only for tests" >&2; exit 1; }
+  ! grep -aqE "MADE_UP_LIST|ENDS_AT" "$p" || { echo "drop: $p was built with the feature \"testing\", which is only for tests" >&2; exit 1; }
 done
 new=$(mktemp -d drops/new.XXXXXX); chmod 755 "$new"; mkdir -p "$new/bin" "$new/share/launcher" "$new/share/licenses/launcher/fonts"
 for p in launcher launcher-ui launcher-worker launcher-wallpaper; do
