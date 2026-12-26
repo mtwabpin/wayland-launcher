@@ -4,7 +4,7 @@ use super::Own;
 use super::change::{exists, origin, shown_as};
 use crate::config::ALWAYS_ON;
 use crate::page::{Body, Button, Card, Field, Input, Page, PageEvent, Row};
-use crate::settings::keys::{Group, KEYS, Key, Kind};
+use crate::settings::keys::{Group, Key, Kind};
 use crate::settings::{self, Loaded, SEARCHES, keys};
 use crate::{CommandInfo, Engine, Line, Tone, lock, paths};
 use serde_json::Value;
@@ -154,7 +154,7 @@ impl Open {
         if self.find.trim().is_empty() {
             match TABS[self.tab] {
                 (_, Some(group)) => {
-                    cards.extend(self.settings(&KEYS.iter().filter(|k| k.group == group).collect::<Vec<_>>(), loaded));
+                    cards.extend(self.settings(&keys::all().filter(|k| k.group == group).collect::<Vec<_>>(), loaded));
                     if group == Group::Search {
                         cards.extend(self.searches(loaded));
                     }
@@ -183,19 +183,25 @@ impl Open {
         let group = |key: &Key| TABS.iter().find(|t| t.1 == Some(key.group)).map_or("", |t| t.0);
         // “changed” finds those that are changed here.
         let words = |k: &Key| format!("{} {} {} {} {}", group(k), k.name, k.label, k.about, origin(loaded, k.name));
-        let keys: Vec<&Key> = KEYS.iter().filter(|k| has(&words(k))).collect();
+        let keys: Vec<&Key> = keys::all().filter(|k| has(&words(k))).collect();
         let mut cards = self.settings(&keys, loaded);
         if keys.iter().any(|k| k.name == "commands_off") {
             cards.push(off(loaded, commands));
         }
         if has("searches web address") {
             cards.extend(self.searches(loaded));
+        } else if has("changed here") {
+            cards.extend(changed_searches(loaded));
         }
         if has("aliases short names lines") {
             cards.extend(self.aliases(loaded));
         }
         if cards.is_empty() {
-            cards.push(card("none", "", Body::Text(vec![Line::toned("No setting has this in its name or its description.", Tone::Dim)])));
+            let none = match text.trim() {
+                "changed" | "changed here" => "Nothing is changed here.",
+                _ => "No setting has this in its name or its description.",
+            };
+            cards.push(card("none", "", Body::Text(vec![Line::toned(none, Tone::Dim)])));
         }
         cards
     }
@@ -264,12 +270,7 @@ impl Open {
             self.field("address", "Address", "With %s where the words go", text("", "https://example.org/?q=%s")),
         ];
         let mut cards = vec![card(SEARCHES, "Searches in the browser", list), form("new search", fields, "Add")];
-        let names = loaded.in_file.keys().chain(loaded.chosen.keys()).filter(|n| n.starts_with("searches."));
-        let names: std::collections::BTreeSet<&String> = names.collect();
-        // The other settings of the group have a card like this too.
-        cards.extend(
-            changed(names.into_iter().map(|n| (n.clone(), n.as_str())), loaded).map(|c| Card { id: "changed searches".into(), ..c }),
-        );
+        cards.extend(changed_searches(loaded));
         cards
     }
 
@@ -320,6 +321,12 @@ fn changed<'a>(names: impl Iterator<Item = (String, &'a str)>, loaded: &Loaded) 
     };
     let rows: Vec<Row> = names.filter_map(row).collect();
     (!rows.is_empty()).then(|| card("changed", "Changed here", Body::List { rows, search: false, empty: String::new() }))
+}
+
+/// The other settings of the group have a card like this too, so it has a name of its own.
+fn changed_searches(loaded: &Loaded) -> Option<Card> {
+    let names = loaded.chosen.keys().filter(|n| n.starts_with("searches."));
+    changed(names.map(|n| (n.clone(), n.as_str())), loaded).map(|c| Card { id: "changed searches".into(), ..c })
 }
 
 /// Every command with a switch.

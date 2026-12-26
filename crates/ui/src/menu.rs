@@ -1,5 +1,5 @@
 //! What else can be done with a result: the right arrow key at the end of the line, or the right mouse button, lists it.
-use crate::look::Look;
+use crate::look::{Look, px};
 use crate::panel::{Panel, ROW};
 use gpui_kit::{prelude::*, *};
 use launcher_core::{Action, Item, Kind};

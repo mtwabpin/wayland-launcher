@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// The only page the window believes. See `page` for what plugins get.
-const BY: &str = "Permissions";
+pub const BY: &str = "Permissions";
 const FORM: &str = "permissions";
 const FOLDER: &str = "folder";
 
@@ -60,15 +60,19 @@ fn show_with(host: &Host, p: &Plugin, line: Option<String>, press: u64, private:
 /// One switch for each permission that this manifest asks for. `choice`: what the user has decided about the plugin until now.
 pub fn fields(m: &Manifest, choice: &Choice) -> Vec<Field> {
     let new = choice.agreed.as_ref().map(|old| m.permissions.more_than(old));
+    let left_off = choice.left_off();
     let mut fields = vec![];
     for w in m.permissions.wants() {
         let is_new = new.as_ref().is_some_and(|n| n.contains(&w.id));
-        // Programs have to be switched on by hand. What the user switched off before stays off.
-        let on = if new.is_none() || is_new { w.id != "exec" } else { choice.allowed.contains(w.id) };
+        // Programs have to be switched on by hand. What the user switched off before stays off, also when the plugin
+        // wants more of it now, or asks again after a version that didn't.
+        let off = left_off.contains(w.id);
+        let on = !off && !(w.id == "exec" && (!choice.asked(w.id) || is_new));
         fields.push(Field {
             id: w.id.into(),
             label: if is_new { format!("{} (new)", w.title) } else { w.title.into() },
-            help: clean(&w.text()),
+            // Said in words too, or nobody would know later why something doesn't work.
+            help: if off { format!("You switched this off. {}", clean(&w.text())) } else { clean(&w.text()) },
             warn: w.warning.unwrap_or_default(),
             input: Input::Switch(on),
         });
@@ -96,7 +100,7 @@ fn page(host: &Host, p: &Plugin, id: u64, press: u64, problem: Option<&str>) {
         (None, false) => "This plugin runs in a sandbox. It gets only what you switch on here.",
     }));
     text.extend(p.leftover().map(|t| Line::toned(&t, Tone::Warn)));
-    text.extend(manage::words(m));
+    text.extend(manage::words(host, p, m));
     let from = if p.shipped { "comes with the launcher".into() } else { format!("from {}", p.folder.display()) };
     text.push(Line::toned(&format!("{} {}, {from}", p.id, m.version), Tone::Dim));
     let card = |id: &str, body| Card { id: id.into(), title: String::new(), column: 0, body };
@@ -125,13 +129,16 @@ pub fn event(host: &Host, id: u64, question: &Question, event: PageEvent, activa
             // `decide` makes sure that this is still the plugin when the answer counts.
             if shown(&p).as_ref() != Some(&question.shown) {
                 crate::page::close(host, id);
+                // Perhaps another session has agreed to one with the same id, and the list says already what became of this one.
+                let gone = host.plugins().into_iter().find(|o| o.folder == question.shown.folder && o.manifest.is_none());
+                let why = gone.map(|o| crate::plugins::sentence(o.error.clone()));
                 return show_with(
                     host,
                     &p,
                     question.line.clone(),
                     activation.press,
                     question.private,
-                    Some("The plugin changed while you were reading. Please look again."),
+                    Some(why.as_deref().unwrap_or("The plugin changed while you were reading. Please look again.")),
                 );
             }
             match agree(host, &p, &values) {
@@ -182,8 +189,7 @@ fn folders(host: &Host, m: &Manifest, values: &BTreeMap<String, Value>) -> Resul
 fn agreed(host: &Host, m: &Manifest, values: &BTreeMap<String, Value>, folders: &[PathBuf], old: &Choice) -> Choice {
     let mut c = old.clone();
     let new = m.permissions.new_since(c.agreed.as_ref());
-    c.allowed = m.permissions.wants().iter().map(|w| w.id).filter(|id| on(values, id)).map(String::from).collect();
-    (c.on, c.paused, c.failures, c.agreed) = (true, false, 0, Some(m.permissions.clone()));
+    c.decide(&m.permissions, m.permissions.wants().iter().map(|w| w.id).filter(|id| on(values, id)).map(String::from).collect());
     // The folders after the first were given with a command; they stay as long as files are allowed and it can do no more with them.
     let fits = |f: &&PathBuf| host.user.fit(&files::existing(f), m.permissions.writes()).is_ok();
     let more = c.folders.iter().skip(1).filter(|f| !new.contains(&"files") && !folders.contains(f)).filter(fits).cloned();

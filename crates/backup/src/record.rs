@@ -19,8 +19,8 @@ pub struct Record {
     pub told: bool,
     /// The files, as they were written.
     pub made: Vec<Made>,
-    /// How everything was before the last time that something was restored.
-    pub before: Option<Made>,
+    /// What was being written: files of ours that a launcher which was killed has left in the folder for backups.
+    pub parts: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -66,7 +66,41 @@ impl Record {
 }
 
 /// Whoever makes or restores a backup is alone, also among several launchers. Until it is dropped.
-pub struct Turn(#[allow(dead_code)] File);
+pub struct Turn {
+    place: PathBuf,
+    _lock: File,
+}
+
+/// While this file is there, something has to be looked after later: what a launcher has left that was killed, or the copy for `backup undo`.
+const CARE: &str = "care";
+
+/// Reads nothing.
+pub fn needs_care(place: &Path) -> bool {
+    place.join(CARE).symlink_metadata().is_ok()
+}
+/// Before something is written that has to go again.
+pub fn care(place: &Path) -> std::io::Result<()> {
+    OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(place.join(CARE)).map(drop)
+}
+/// What `undo` has written into that file.
+pub fn noted(place: &Path) -> String {
+    fs::read_to_string(place.join(CARE)).unwrap_or_default()
+}
+pub fn note(place: &Path, text: &str) -> std::io::Result<()> {
+    fs::write(place.join(CARE), text)
+}
+/// The file goes when there is nothing any more.
+pub fn no_care(place: &Path) {
+    let ours = |name: &std::ffi::OsStr| name == crate::undo::FOLDER || name.to_string_lossy().starts_with("work-");
+    if fs::read_dir(place).is_ok_and(|all| !all.flatten().any(|e| ours(&e.file_name()))) {
+        let _ = fs::remove_file(place.join(CARE));
+    }
+}
+impl Drop for Turn {
+    fn drop(&mut self) {
+        no_care(&self.place);
+    }
+}
 
 impl Turn {
     pub fn take(place: &Path, patience: Duration, stop: &dyn Fn() -> bool) -> Result<Turn, String> {
@@ -84,6 +118,8 @@ impl Turn {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        Ok(Turn(file))
+        let turn = Turn { place: place.into(), _lock: file };
+        care(place).map_err(|e| format!("{}: {e}", paths::short(place)))?;
+        Ok(turn)
     }
 }

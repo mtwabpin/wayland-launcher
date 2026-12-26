@@ -4,6 +4,7 @@
 //! There is no library for this, because the simplest form of the format ("ustar") is a header of 512 bytes before each file, and what a
 //! library does besides, such as links, owners and rights, is just what must not happen here.
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -17,11 +18,12 @@ pub struct Limits {
     /// All of it together, unpacked.
     pub bytes: u64,
     pub files: usize,
+    pub folders: usize,
     /// Folders in folders.
     pub depth: usize,
 }
 /// The log has 100 MB at most, and a plugin some more.
-pub const LIMITS: Limits = Limits { bytes: 1 << 30, files: 20_000, depth: 16 };
+pub const LIMITS: Limits = Limits { bytes: 1 << 30, files: 20_000, folders: 4_000, depth: 16 };
 /// Behind the end `tar` writes zeros, up to a round number.
 const PADDING: u64 = 1 << 20;
 
@@ -189,11 +191,24 @@ fn next(from: &mut impl Read, limits: &Limits) -> Result<Option<Head>, String> {
     Ok(Some(Head { name, folder, size: if folder { 0 } else { size } }))
 }
 
-/// Unpack all of it into an empty folder that only we can reach, or fail. Then the caller deletes what is there.
-pub fn unpack(from: File, into: &Path, limits: Limits, stop: Stop) -> Result<(), String> {
+/// Unpack what somebody `wants` of it into an empty folder that only we can reach, or fail. Then the caller deletes what is there. Returns the
+/// folders of what nobody wants, by the first two names.
+pub fn unpack(from: File, into: &Path, limits: Limits, wants: &dyn Fn(&Path) -> bool, stop: Stop) -> Result<BTreeSet<PathBuf>, String> {
     let mut from = GzDecoder::new(BufReader::new(from));
-    let (mut bytes, mut count) = (0u64, 0);
-    let folder = |path: &Path| DirBuilder::new().recursive(true).mode(0o700).create(path).map_err(|e| e.to_string());
+    let (mut bytes, mut count, mut other) = (0u64, 0, BTreeSet::new());
+    // A name of a few letters can have many folders in it, and each takes far longer to make and to delete than to read.
+    let mut folders = HashSet::from([into.to_path_buf()]);
+    let mut folder = |path: &Path| {
+        let new: Vec<&Path> = path.ancestors().take_while(|p| !folders.contains(*p)).collect();
+        if folders.len() + new.len() > limits.folders + 1 {
+            return Err(format!("it holds more than {} folders, which no backup does", limits.folders));
+        }
+        for path in new.into_iter().rev() {
+            DirBuilder::new().mode(0o700).create(path).map_err(|e| e.to_string())?;
+            folders.insert(path.into());
+        }
+        Ok(())
+    };
     while let Some(head) = next(&mut from, &limits)? {
         go_on(stop)?;
         (bytes, count) = (bytes.saturating_add(head.size), count + 1);
@@ -203,16 +218,24 @@ pub fn unpack(from: File, into: &Path, limits: Limits, stop: Stop) -> Result<(),
         if count > limits.files {
             return Err(format!("it holds more than {} files, which no backup does", limits.files));
         }
-        let to = into.join(&head.name);
+        // Those for the files are made with them, and an empty one says nothing.
         if head.folder {
-            folder(&to)?;
             continue;
         }
-        folder(to.parent().unwrap_or(into))?;
-        // A name that comes twice fails here. Links can't be there, because only this function writes into the folder.
-        let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&to);
-        let mut file = file.map_err(|e| format!("“{}”: {e}", head.name.display()))?;
-        copy(&mut from, &mut file, head.size, stop)?;
+        if wants(&head.name) {
+            let to = into.join(&head.name);
+            folder(to.parent().unwrap_or(into))?;
+            // A name that comes twice fails here. Links can't be there, because only this function writes into the folder.
+            let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&to);
+            let mut file = file.map_err(|e| format!("“{}”: {e}", head.name.display()))?;
+            copy(&mut from, &mut file, head.size, stop)?;
+        } else {
+            let place: PathBuf = head.name.parent().unwrap_or(Path::new("")).components().take(2).collect();
+            if other.len() < 100 {
+                other.insert(place);
+            }
+            copy(&mut from, &mut io::sink(), head.size, stop)?;
+        }
         from.read_exact(&mut [0; BLOCK][..rest(head.size)]).map_err(broken)?;
     }
     // Read on to the end, where the checksum of the whole file is.
@@ -220,7 +243,7 @@ pub fn unpack(from: File, into: &Path, limits: Limits, stop: Stop) -> Result<(),
     loop {
         let n = from.read(&mut buffer).map_err(broken)?;
         if n == 0 {
-            return Ok(());
+            return Ok(other);
         }
         left = left.checked_sub(n as u64).filter(|_| buffer[..n].iter().all(|b| *b == 0)).ok_or("there is something behind its end")?;
     }
@@ -233,6 +256,7 @@ mod tests {
     use std::fs;
 
     const GO: Stop = &|| false;
+    const ALL: &dyn Fn(&Path) -> bool = &|_| true;
 
     fn gz(data: &[u8]) -> Vec<u8> {
         let mut out = GzEncoder::new(vec![], Compression::fast());
@@ -252,7 +276,7 @@ mod tests {
         let _ = fs::remove_dir_all(&into);
         fs::create_dir(&into).unwrap();
         fs::write(t.path("x.tar.gz"), gz(tar)).unwrap();
-        unpack(File::open(t.path("x.tar.gz")).unwrap(), &into, limits, GO).map(|()| into)
+        unpack(File::open(t.path("x.tar.gz")).unwrap(), &into, limits, ALL, GO).map(|_| into)
     }
 
     #[test]
@@ -274,7 +298,7 @@ mod tests {
         assert_eq!((files.len(), left.len(), files[0].to_str()), (4, 1, Some("top/about.json")));
         pack(&t.path("from"), &files, File::create(t.path("a.tar.gz")).unwrap(), 1_800_000_000, GO).unwrap();
         fs::create_dir(t.path("to")).unwrap();
-        unpack(File::open(t.path("a.tar.gz")).unwrap(), &t.path("to"), LIMITS, GO).unwrap();
+        unpack(File::open(t.path("a.tar.gz")).unwrap(), &t.path("to"), LIMITS, ALL, GO).unwrap();
         for (name, text) in &all {
             assert_eq!(&fs::read_to_string(t.path("to").join(name)).unwrap(), text);
         }
@@ -284,7 +308,7 @@ mod tests {
         for at in [0, 5, whole.len() / 2, whole.len() - 1] {
             fs::write(t.path("cut"), &whole[..at]).unwrap();
             fs::create_dir(t.path("cut to")).unwrap();
-            unpack(File::open(t.path("cut")).unwrap(), &t.path("cut to"), LIMITS, GO).unwrap_err();
+            unpack(File::open(t.path("cut")).unwrap(), &t.path("cut to"), LIMITS, ALL, GO).unwrap_err();
             fs::remove_dir_all(t.path("cut to")).unwrap();
         }
         let mut wrong = whole.clone();
@@ -292,7 +316,7 @@ mod tests {
         wrong[whole.len() - 6] ^= 1;
         fs::write(t.path("wrong"), &wrong).unwrap();
         fs::create_dir(t.path("wrong to")).unwrap();
-        assert!(unpack(File::open(t.path("wrong")).unwrap(), &t.path("wrong to"), LIMITS, GO).unwrap_err().contains("damaged"));
+        assert!(unpack(File::open(t.path("wrong")).unwrap(), &t.path("wrong to"), LIMITS, ALL, GO).unwrap_err().contains("damaged"));
         assert!(pack(&t.path("from"), &files, io::sink(), 0, &|| true).unwrap_err().contains("stopped"));
     }
 
@@ -308,7 +332,7 @@ mod tests {
         assert_eq!(String::from_utf8(list.stdout).unwrap(), "top/about.json\ntop/core/themes/mine.toml\n");
         assert!(tar(&["--format=ustar", "-C", "from", "-czf", "b.tar.gz", "."]).unwrap().status.success());
         fs::create_dir(t.path("to")).unwrap();
-        unpack(File::open(t.path("b.tar.gz")).unwrap(), &t.path("to"), LIMITS, GO).unwrap();
+        unpack(File::open(t.path("b.tar.gz")).unwrap(), &t.path("to"), LIMITS, ALL, GO).unwrap();
         assert_eq!(fs::read_to_string(t.path("to/top/core/themes/mine.toml")).unwrap(), "light = true");
     }
 
@@ -351,12 +375,31 @@ mod tests {
     #[test]
     fn a_small_file_does_not_become_a_large_one() {
         let t = Folder::new("archive-bomb");
-        let small = Limits { bytes: 1 << 20, files: 50, depth: 4 };
+        let small = Limits { bytes: 1 << 20, files: 50, folders: 50, depth: 4 };
         let bomb = [odd("a", &vec![0; 2 << 20], |_| {}), vec![0; 1024]].concat();
         assert!(open(&t, &bomb, small).unwrap_err().contains("MB"));
         assert_eq!(fs::read_dir(t.path("into")).unwrap().count(), 0, "nothing of it was written");
         let many: Vec<u8> = (0..60).flat_map(|i| odd(&i.to_string(), b"", |_| {})).collect();
         assert!(open(&t, &many, small).unwrap_err().contains("files"));
         assert!(open(&t, &[odd("a/b/c/d/e", b"", |_| {}), vec![0; 1024]].concat(), small).is_err());
+    }
+
+    /// Folders cost more than anything else: a file of 44 KB took two minutes.
+    #[test]
+    fn a_few_names_do_not_become_many_folders() {
+        let t = Folder::new("archive-folders");
+        let few = Limits { folders: 20, ..LIMITS };
+        let deep = |n: usize| (0..n).flat_map(|i| odd(&format!("{i}/a/b/c/x"), b"", |_| {})).chain([0; 2 * BLOCK]).collect::<Vec<_>>();
+        assert!(open(&t, &deep(5), few).is_ok(), "20 of them");
+        assert!(open(&t, &deep(6), few).unwrap_err().contains("more than 20 folders"));
+        let inside = |at: &Path| fs::read_dir(at).unwrap().count();
+        assert_eq!(inside(&t.path("into")), 5);
+        // Folders without anything in them aren't made, and neither is what nobody asked for.
+        let empty: Vec<u8> = (0..60).flat_map(|i| odd(&format!("{i}/"), b"", |h| h[156] = b'5')).chain([0; 2 * BLOCK]).collect();
+        assert_eq!(inside(&open(&t, &empty, few).unwrap()), 0);
+        fs::write(t.path("x.tar.gz"), gz(&deep(6))).unwrap();
+        let wants = |p: &Path| p.starts_with("3");
+        let other = unpack(File::open(t.path("x.tar.gz")).unwrap(), &t.path("into"), few, &wants, GO).unwrap();
+        assert_eq!((inside(&t.path("into")), other.len(), other.contains(Path::new("5/a"))), (1, 5, true));
     }
 }

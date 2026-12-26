@@ -2,6 +2,7 @@
 use crate::memory::{self, Memory};
 use crate::{Apps, Inner};
 use launcher_core::entry::clean;
+use launcher_core::saved::undo::{self, Keep};
 use launcher_core::{Found, lock, saved};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,6 +13,8 @@ const LARGEST: u64 = 4 << 20;
 /// Of each kind. Nobody has as many apps.
 const MANY: usize = 10_000;
 const LONGEST: usize = 300;
+/// For `backup undo`: everything as it was, and as it is after the change.
+const CHANGED: &str = "changed.json";
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -57,13 +60,14 @@ impl Kept {
     }
 
     fn text(&self) -> String {
-        let names: Vec<String> = self.names.iter().take(20).map(|(id, name)| format!("{id} is “{name}”")).collect();
-        let more = self.names.len().saturating_sub(names.len());
-        let mut text = format!("{} that you use, {} pinned, {} hidden", self.used.len(), self.pinned.len(), self.hidden.len());
-        if !names.is_empty() {
-            text += &format!(", {} with a name of yours: {}", self.names.len(), names.join(", "));
-        }
-        if more > 0 { format!("{text} and {more} more") } else { text }
+        let [used, pinned, hidden, names] = [self.used.len(), self.pinned.len(), self.hidden.len(), self.names.len()];
+        format!("{used} that you use, {pinned} pinned, {hidden} hidden, {names} with a name of yours")
+    }
+    /// Which ones they are, but for those that are only used.
+    fn lines(&self) -> Vec<String> {
+        let names = self.names.iter().map(|(id, name)| format!("{id} is called “{name}”"));
+        let hidden = self.hidden.iter().map(|id| format!("{id} is hidden"));
+        names.chain(hidden).chain(self.pinned.iter().map(|id| format!("{id} is pinned"))).collect()
     }
 }
 
@@ -80,29 +84,47 @@ impl Apps {
         if Memory::read(&self.0.state).is_ok_and(|here| kept.same(&Kept::of(&here))) {
             return Err(saved::SAME.into());
         }
-        let text = kept.text();
-        Ok(vec![Found { id: "apps".into(), title: "Apps: what you use, pinned, hid or renamed".into(), text, warn: String::new() }])
+        let (lines, more) = saved::listing(kept.lines(), 20, "\n", FILE);
+        let text = [kept.text(), lines].join("\n").trim_end().to_string();
+        Ok(vec![Found { id: "apps".into(), title: "Apps: what you use, pinned, hid or renamed".into(), text, more, ..Found::default() }])
     }
 
-    pub(crate) fn restore_from(&self, folder: &Path) -> Result<String, String> {
+    pub(crate) fn restore_from(&self, folder: &Path, keep: &Keep) -> Result<String, String> {
         let kept = Kept::read(folder)?;
         let text = format!("Apps: {}", kept.text());
-        self.0.replace(|m| {
+        self.0.replace(keep, |m| {
             m.set_counts(&kept.used, memory::now());
-            (m.pinned, m.hidden, m.names) = (kept.pinned.clone(), kept.hidden.clone(), kept.names.clone());
+            (m.pinned, m.hidden, m.names) = (kept.pinned, kept.hidden, kept.names);
         })?;
         Ok(text)
+    }
+
+    /// The way back from `restore_from`, or from this.
+    pub(crate) fn undo_from(&self, from: &Path, keep: &Keep) -> Result<Option<String>, String> {
+        let Some([old, _]) = undo::json::<[Memory; 2]>(from, CHANGED)? else { return Ok(None) };
+        // After a crash it may be the old one still. Then nothing is written, for which there may be no room.
+        if Memory::read(&self.0.state).is_ok_and(|now| now == old) {
+            return Ok(None);
+        }
+        self.0.replace(keep, |m| *m = old)?;
+        Ok(Some("Apps: what you use, pinned, hid or renamed is as before".into()))
     }
 }
 
 impl Inner {
     /// Unlike `change`, nothing is different after an error.
-    fn replace(&self, with: impl Fn(&mut Memory)) -> Result<(), String> {
+    fn replace(&self, keep: &Keep, with: impl FnOnce(&mut Memory)) -> Result<(), String> {
+        let _no_loading = lock(&self.found);
         {
             let _one_at_a_time = lock(&self.saving);
-            let new = Memory::update(&self.state, with).map_err(|e| format!("{}: {e}", self.state.display()))?;
-            *lock(&self.memory) = new;
+            let new = Memory::update_if(&self.state, |m| {
+                let old = m.clone();
+                with(m);
+                keep.json(CHANGED, &[&old, &*m]).and_then(|()| keep.ready()).map_err(std::io::Error::other)
+            });
+            *lock(&self.memory) = new.map_err(|e| format!("{}: {e}", self.state.display()))?;
         }
-        self.change(|_| {}) // So that it is shown.
+        self.show();
+        Ok(())
     }
 }

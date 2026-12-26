@@ -6,7 +6,7 @@ here=$(dirname "$(readlink -f "$0")") root=$(readlink -f "$here/../../..")
 bin=${BIN:-${CARGO_TARGET_DIR:-$root/target}/debug} wall=$bin/launcher-wallpaper
 if [[ -z ${INSIDE:-} ]]; then
   [[ -x $wall && -x $bin/examples/testwin ]] || { echo "build it first, see above"; exit 1; }
-  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes logout dark heavy change pointer provider again page})
+  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes logout dark heavy change pointer provider values again page})
   tmp=$(mktemp -d) bad=0
   export BIN=$bin INSIDE=1 root here
   printf '%s\n' "${sections[@]}" | xargs -P "${AT_ONCE:-3}" -I{} bash -c '"$root/tools/nested" -t 60 -c "$here/nested.toml" -- "$here/nested.sh" {} > "'"$tmp"'/{}" 2>&1; echo $? > "'"$tmp"'/{}.code"'
@@ -271,6 +271,24 @@ yes "the launcher crashed, the wallpaper stays" ".pid==$pid" .pid
 exec 3>&-; wait $who; cp "$wall" "$HOME/launcher-wallpaper"; "$wall" quit; sleep 0.3; "$HOME/launcher-wallpaper" run --seconds 40 2>> "$HOME/log" & sleep 1; yes "another version runs" ".program==\"$HOME/launcher-wallpaper\"" .program
 "$bin/examples/provider" < "$HOME/in" > "$HOME/said" 2>&1 & who=$!; exec 3> "$HOME/in"; until_is "and is replaced" ".program==\"$wall\" and .screens[0].shader==\"koi\"" '[.program,.screens[0].shader]'
 say "wallpaper off" > /dev/null; sleep 0.5; check "off ends it" "$("$wall" status 2>&1 | grep -c 'No wallpaper is running')" "$("$wall" status 2>&1)"; exec 3>&-; wait $who ;;
+values)
+echo "== numbers of plugins"
+printf '// @param wet 0.0..1.0 = 0.2 Wet @follow weather.rain\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(vec3(wet), 1); }\n' > "$shaders/wet.frag"
+printf '// @name There\n// @param wet 0.0..1.0 = 0.2 Wet @follow weather.rain\nuniform float wet;\nhalf4 main(float2 p) { return half4(wet, wet, wet, 1); }\n' > "$shaders/there.agsl"; launcher; sleep 1
+grey() { local m; sleep 1.2; picture g; m=$(magick "$HOME/g.png" -format '%[fx:mean]' info:); check "$1" "$m > $2 - 0.02 && $m < $2 + 0.02" "mean $m"; }
+echo "give weather.rain 0.9" >&3; say "wallpaper wet" > /dev/null; until_is "a wallpaper that starts later" '.screens[0].shader=="wet"' '.screens[0].shader'; grey "gets it" 0.9
+echo "give weather.rain 0.4" >&3; grey "it changes" 0.4; echo "give weather.snow 1" >&3; grey "another one doesn't" 0.4
+echo "give weather.rain" >&3; grey "taken back: its own setting again" 0.2; pid=$(get .pid); still "and it stops"
+say "wallpaper there" > /dev/null; grey "one made for Kolahal" 0.2; echo "give weather.rain 0.7" >&3; grey "follows it too" 0.7
+# Far more numbers than pictures it may draw. flood SECONDS LAST
+flood() { (end=$((SECONDS + $1)) i=0; while ((SECONDS < end)); do "$wall" values weather.rain=0.$((100 + i++ % 800)); done; "$wall" values weather.rain="$2"; echo "$i" > "$HOME/sent") & flood=$!; }
+sent() { wait $flood; check "so many came meanwhile" "$(< "$HOME/sent") > $1" "$(< "$HOME/sent") numbers"; }
+printf '// @fps 60\n// @param wet 0.0..1.0 = 0.2 Wet @follow weather.rain\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(vec3(wet), 1); if (p.x < 1.0) c.b = fract(time); }\n' > "$shaders/moves.frag"
+"$wall" power --idle 0 --max-fps 10; "$wall" set wet; sleep 2; flood 5 0.9; sleep 1.5; sample 2; check "a flood of them: no more pictures than the limit" "$n >= 5 && $n <= 21" "$n frames in 2 s at 10, GPU $gpu ms/s"; sent 100; grey "the last one counts" 0.9
+"$wall" pause --why test; sleep 1; flood 3 0.3; sleep 0.5; sample 1.5; check "none while it is paused" "$n == 0 && $gpu < 1" "$n frames in 1.5 s, GPU $gpu ms/s"; sent 60; "$wall" resume --why test; grey "and what counts when it goes on is the last" 0.3
+"$wall" power --idle 0 --max-fps 30; "$wall" set moves; sleep 2; sample 2; alone=$n; flood 4 0.6; sleep 1; sample 2; check "one that moves draws none for them" "$n >= 50 && $n <= 62" "$n frames in 2 s at 30, $alone without numbers, GPU $gpu ms/s"; sent 80; grey "and shows them" 0.6
+sleep 1; "$wall" values weather.rain=0.1; sleep 0.3; picture g; m=$(magick "$HOME/g.png" -format '%[fx:mean]' info:); check "one alone is still a soft change" "$m > 0.13 && $m < 0.58" "mean $m on the way from 0.6 to 0.1"; grey "to the end" 0.1
+"$wall" quit; exec 3>&-; wait $who ;;
 again)
 echo "== the wallpaper crashes under the launcher"
 mkdir -p "$(dirname "$state")"; echo '{"all":{"shader":"koi"}, "mon' > "$state"; launcher; sleep 1; l=$(say log); check "a damaged file: the log says why there is none" "$(grep -c "can't be read.*wallpaper-damaged-.*choose one" <<< "$l")" "$l"

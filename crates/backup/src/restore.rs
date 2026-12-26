@@ -1,29 +1,23 @@
 //! Bringing one back. The file may come from anybody: it is unpacked into a folder of its own first, with limits, and each part of the launcher
-//! says what it finds there. Nothing is replaced before the user has agreed and a copy of everything as it is now lies on the disk.
+//! says what it finds there. Nothing is replaced before the user has agreed, and each part first writes down how it is now (`undo.rs`).
 use crate::archive::{LIMITS, unpack};
-use crate::make::{self, ABOUT, About, FORMAT, Goal, Work, label, plain};
-use crate::record::{Made, Record, Turn};
+use crate::make::{ABOUT, About, FORMAT, Work, label, plain};
+use crate::undo;
 use launcher_core::entry::clean;
 use launcher_core::{Engine, Found, NAME, paths};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
-
-/// The copy that is made before something is replaced. There is only one.
-pub const BEFORE: &str = "before-restore.tar.gz";
 
 /// A backup that was unpacked and looked into. Its files go when this goes.
 pub struct Opened {
     pub path: PathBuf,
     pub about: About,
-    /// The copy from before the last time, unchanged. So whatever is in it was here.
-    pub undo: bool,
     pub pieces: Vec<Piece>,
     /// Parts that can't come back, and why.
     pub useless: Vec<String>,
-    root: PathBuf,
+    pub root: PathBuf,
     _work: Work,
 }
 
@@ -37,6 +31,8 @@ pub struct Piece {
     pub title: String,
     pub text: String,
     pub warn: String,
+    /// What has no room in `text`.
+    pub more: Vec<String>,
 }
 
 impl Piece {
@@ -58,9 +54,16 @@ pub fn open(engine: &Engine, place: &Path, path: &Path, stop: &dyn Fn() -> bool)
     if meta.len() > LIMITS.bytes {
         return Err(format!("{shown} is larger than any backup"));
     }
-    let undo = Record::read(place).before.is_some_and(|m| m.path() == path && make::ours(&m));
     let work = Work::new(place)?;
-    unpack(file, &work.path, LIMITS, stop).map_err(|e| format!("{shown} can't be used: {e}"))?;
+    // Only what a part of the launcher will look at.
+    let has = |part: Option<&std::ffi::OsStr>| part.and_then(|p| p.to_str()).is_some_and(|p| plain(p) && engine.has(p));
+    let wants = |name: &Path| {
+        let names: Vec<_> = name.iter().collect();
+        (names.len() <= 2 && names.last().is_some_and(|n| *n == ABOUT))
+            || (names.len() > 1 && has(names.first().copied()))
+            || (names.len() > 2 && has(names.get(1).copied()))
+    };
+    let other = unpack(file, &work.path, LIMITS, &wants, stop).map_err(|e| format!("{shown} can't be used: {e}"))?;
     let root = root(&work.path).ok_or_else(|| format!("{shown} isn't a backup of {NAME}: there is no {ABOUT} in it"))?;
     let about = about(&root.join(ABOUT)).map_err(|e| format!("{shown}: {e}"))?;
 
@@ -69,27 +72,42 @@ pub fn open(engine: &Engine, place: &Path, path: &Path, stop: &dyn Fn() -> bool)
     parts.sort_by_key(|e| (e.file_name() != "core", e.file_name()));
     for entry in parts {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let found = if plain(&name) { engine.look(&name, &entry.path()) } else { Err("this isn't a part of it".into()) };
-        match found {
+        match engine.look(&name, &entry.path()) {
             Ok(all) if all.is_empty() => {
-                pieces.push(Piece { title: label(&name), part: name, id: None, text: String::new(), warn: String::new() })
+                pieces.push(Piece { title: label(&name), part: name, id: None, text: String::new(), warn: String::new(), more: vec![] })
             }
             Ok(all) => pieces.extend(all.into_iter().map(|f| piece(&name, f))),
             Err(why) => useless.push(format!("{}: {}", clean(&label(&name)), clean(&why))),
         }
     }
+    let top = root.strip_prefix(&work.path).unwrap_or(Path::new(""));
+    let mut names: Vec<String> =
+        other.iter().filter_map(|p| Some(p.strip_prefix(top).ok()?.iter().next()?.to_string_lossy().into_owned())).collect();
+    names.dedup();
+    useless.extend(names.iter().map(|name| {
+        let why = if plain(name) { "nobody here knows this part" } else { "this isn't a part of it" };
+        format!("{}: {why}", clean(&label(name)))
+    }));
     if pieces.is_empty() {
         let why = useless.first().map(|w| format!(": {w}")).unwrap_or_default();
         return Err(format!("there is nothing in {shown} that can come back{why}"));
     }
-    Ok(Opened { path: path.into(), about, undo, pieces, useless, root, _work: work })
+    Ok(Opened { path: path.into(), about, pieces, useless, root, _work: work })
+}
+
+impl Opened {
+    /// The launcher ends, and nobody waits until thousands of files are deleted. The next start does that: `record::care` is there.
+    pub fn leave(self) {
+        std::mem::forget(self);
+    }
 }
 
 /// The words come from us, but perhaps with names out of the file in them.
 fn piece(part: &str, found: Found) -> Piece {
-    let Found { id, title, text, warn } = found;
+    let Found { id, title, text, warn, more } = found;
     let text = text.lines().map(clean).collect::<Vec<_>>().join("\n");
-    Piece { part: part.into(), id: Some(id), title: clean(&title), text, warn: clean(&warn) }
+    let more = more.iter().map(|line| clean(line)).collect();
+    Piece { part: part.into(), id: Some(id), title: clean(&title), text, warn: clean(&warn), more }
 }
 
 /// The folder with `about.json`: at the top, or in the only folder there.
@@ -113,47 +131,18 @@ fn about(file: &Path) -> Result<About, String> {
     }
 }
 
-/// What came of it, for the log.
-#[derive(Debug, Default, PartialEq)]
-pub struct Done {
-    pub good: Vec<String>,
-    pub bad: Vec<String>,
-}
-
-/// `wanted`: names of switches (`Piece::field`). First a copy of everything. Without a whole one nothing is replaced.
-pub fn restore(engine: &Engine, place: &Path, opened: &Opened, wanted: &BTreeSet<String>) -> Result<Done, String> {
-    let _turn = Turn::take(place, Duration::from_secs(60), &|| false)?;
-    let chosen: Vec<&Piece> = opened.pieces.iter().filter(|p| wanted.contains(&p.field())).collect();
-    if chosen.is_empty() {
+/// `wanted`: names of switches (`Piece::field`). Only while holding `Turn`, and after `undo::settle`.
+pub fn restore(engine: &Engine, place: &Path, opened: &Opened, wanted: &BTreeSet<String>) -> Result<undo::Done, String> {
+    let mut parts = BTreeMap::<String, Vec<String>>::new();
+    for piece in opened.pieces.iter().filter(|p| wanted.contains(&p.field())) {
+        parts.entry(piece.part.clone()).or_default().extend(piece.id.clone());
+    }
+    if parts.is_empty() {
         return Err("nothing was chosen".into());
     }
-    let mut parts = BTreeMap::<&str, Vec<String>>::new();
-    for piece in chosen {
-        parts.entry(&piece.part).or_default().extend(piece.id.clone());
-    }
-    let nothing = |why: String| format!("nothing was replaced, because a copy of how it is now couldn't be made: {why}");
-    let fresh = place.join("before-restore.new");
-    let before = make::make(engine, place, &Goal::Fixed(&fresh), true, &|| false).map_err(nothing)?;
-    // The other parts stay as they are, so they need no copy.
-    if let Some((id, why)) = before.missing.iter().find(|(id, _)| parts.contains_key(id.as_str())) {
-        let _ = fs::remove_file(&fresh);
-        return Err(nothing(format!("{}: {why}", label(id))));
-    }
-    // Only now the older copy goes.
-    fs::rename(&fresh, place.join(BEFORE)).map_err(|e| nothing(e.to_string()))?;
-    let made = Made { name: BEFORE.into(), ..before.made };
-    Record { before: Some(made), ..Record::read(place) }.write(place).map_err(nothing)?;
-    let mut done = Done::default();
-    for (id, result) in engine.restore(|id| Some((opened.root.join(id), parts.get(id)?.clone()))) {
-        match result {
-            Ok(text) => done.good.push(text.unwrap_or_else(|| label(&id))),
-            Err(why) => done.bad.push(format!("{} stays as it was: {why}", label(&id))),
-        }
-    }
-    Ok(done)
-}
-
-/// The copy from before the last time, if there is one.
-pub fn before(record: &Record) -> Option<&Made> {
-    record.before.as_ref().filter(|m| m.path().is_file())
+    let what = format!("backup restore {}", paths::short(&opened.path));
+    undo::change(engine, place, &what, parts.keys(), |keeps| {
+        let all = engine.restore(|id| Some((opened.root.join(id), parts.get(id)?.clone(), keeps.get(id)?.clone())));
+        all.into_iter().map(|(id, done)| (id.clone(), done.map(|text| text.or_else(|| Some(label(&id)))))).collect()
+    })
 }

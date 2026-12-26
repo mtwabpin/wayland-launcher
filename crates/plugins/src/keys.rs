@@ -1,9 +1,11 @@
 //! Keys for services on the web, `[[secret]]` in plugin.toml. Only the user types one, on a page of the launcher, and it is kept in the keyring.
 //! The plugin gets a text that stands for it. The launcher puts the key in its place when a request goes to the one host that the user agreed to,
-//! and takes it out of the answer again. That helps against an accident, and against a plugin that is tricked. It doesn't help against a host
-//! that gives the key away on purpose.
+//! and takes it out of all answers of that host again, in the forms that `forms` knows. More isn't promised, to the user neither: a website that
+//! repeats what it was sent in another form, such as backwards, or cut off, gives the key to the plugin. So a key goes to the website that it is for,
+//! and nowhere else.
 use crate::api::allowed;
 use crate::db::Choice;
+use crate::forms::{Forms, base64};
 use crate::host::{Handler, Host, Plugin};
 use crate::manifest::{Key, is_host_rule};
 use crate::run::{Run, Stop};
@@ -11,17 +13,20 @@ use crate::values::Args;
 use crate::{manage, page, time};
 use launcher_core::entry::clean;
 use launcher_core::page::{Body, Button, Card, Field, Input, Page};
-use launcher_core::{Activation, Event, Line, Output, PageEvent, Secret, Source, Tone};
+use launcher_core::{Activation, Block, Event, Line, Output, PageEvent, Secret, Source, Tone};
 use launcher_http as http;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use url::Url;
 use url::form_urlencoded::byte_serialize;
 
-/// Letters of a key. A shorter one would be found in answers where it only happens to stand.
-const LETTERS: std::ops::RangeInclusive<usize> = 4..=4000;
+/// Letters of a key. A shorter one would be found in answers where it only happens to stand. The longest ones of real services are tokens with a
+/// signature: a few hundred letters, and 2048 at most where a service names a limit.
+const LETTERS: std::ops::RangeInclusive<usize> = 4..=2048;
+/// With fewer than this the same is true, only less often. And whoever may send guesses to a website that repeats them, sees which one disappears.
+const SHORT: usize = 8;
 
 /// Whose secrets these are in the keyring. An id is one word, and nobody but a plugin has an owner with a colon.
 fn owner(plugin: &str) -> String {
@@ -108,88 +113,6 @@ pub fn call(run: &mut Run, a: &Args) -> Result<Value, String> {
     Ok(stand.into())
 }
 
-/// The keys in one request: each form in which one can come back, and what the plugin gets in its place. The longest first.
-#[derive(Default)]
-pub struct Used(Vec<(Secret, String)>);
-
-impl Used {
-    fn add(&mut self, form: String, stand: &str) {
-        if form.len() >= *LETTERS.start() && !self.0.iter().any(|(f, _)| f.reveal() == form) {
-            self.0.push((Secret::new(form), stand.into()));
-        }
-    }
-    fn add_key(&mut self, key: &str, stand: &str) {
-        let json = |text: &str| text[1..text.len() - 1].to_string();
-        let quoted = json(&Value::from(key).to_string());
-        let ascii: String =
-            quoted.encode_utf16().map(|c| if c < 128 { char::from(c as u8).to_string() } else { format!("\\u{c:04x}") }).collect();
-        let form: String = byte_serialize(key.as_bytes()).collect();
-        let html = key.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-        for form in [
-            key.into(),
-            quoted.replace('/', "\\/"),
-            ascii.replace('/', "\\/"),
-            quoted,
-            ascii,
-            form.replace('+', "%20"),
-            form.replace('+', "%20").replace("%7E", "~"),
-            lower(&form),
-            lower(&form.replace('+', "%20")),
-            form,
-            html.replace('"', "&quot;"),
-            html,
-            base64(key.as_bytes(), false),
-            base64(key.as_bytes(), true),
-        ] {
-            self.add(form, stand);
-        }
-        self.0.sort_by_key(|(f, _)| std::cmp::Reverse(f.reveal().len()));
-    }
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-    /// The text without the keys.
-    pub fn hide(&self, mut text: String) -> String {
-        for (form, stand) in &self.0 {
-            // A short key a million times must not become a long text a million times.
-            let stand = if text.matches(form.reveal()).nth(1000).is_some() { "…" } else { stand };
-            if text.contains(form.reveal()) {
-                text = text.replace(form.reveal(), stand);
-            }
-        }
-        text
-    }
-}
-
-/// "%2F" as "%2f", the other way to write it.
-fn lower(form: &str) -> String {
-    let mut after = 3; // Signs since the last %.
-    let one = |c: char| {
-        after = if c == '%' { 0 } else { after + 1 };
-        if after <= 2 { c.to_ascii_lowercase() } else { c }
-    };
-    form.chars().map(one).collect()
-}
-
-fn base64(data: &[u8], web: bool) -> String {
-    let mut signs = *b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    if web {
-        (signs[62], signs[63]) = (b'-', b'_');
-    }
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for part in data.chunks(3) {
-        let n = part.iter().fold(0u32, |n, b| n << 8 | *b as u32) << (8 * (3 - part.len()));
-        for i in 0..4 {
-            match i <= part.len() {
-                true => out.push(signs[(n >> (18 - 6 * i) & 63) as usize] as char),
-                false if !web => out.push('='),
-                false => {}
-            }
-        }
-    }
-    out
-}
-
 /// The same request in every run, for the answers that are kept.
 pub fn neutral(run: &Run, mut text: String) -> String {
     run.keys.iter().for_each(|k| text = text.replace(&k.stand, &k.neutral()));
@@ -205,16 +128,30 @@ pub fn again(run: &Run, mut text: String) -> String {
     text
 }
 
-/// Put the keys into a request, in the last moment. `auth`: a name and a password for the site, both can be a key. What comes back is needed for
-/// the answer. A request with a key in it goes to the site of that key and nowhere else, also after a redirect: `rules` changes.
+/// What a request took along. The search in its answer needs it.
+#[derive(Default)]
+pub struct Sent {
+    /// The sites of its keys.
+    sites: Vec<String>,
+    /// The text in `auth` that went out, and how it looks without the keys.
+    basic: Option<(String, String)>,
+}
+
+/// Put the keys into a request, in the last moment. `auth`: a name and a password for the site, both can be a key. A request with a key in it goes to
+/// the site of that key and nowhere else, also after a redirect: `rules` changes.
 pub fn fill(
     run: &mut Run,
     r: &mut http::Request,
     auth: Option<(String, String)>,
     rules: &mut Vec<String>,
-) -> Result<Result<Used, String>, Stop> {
-    let mut used = Used::default();
-    let basic = |user: &str, password: &str| base64(format!("{user}:{password}").as_bytes(), false);
+) -> Result<Result<Sent, String>, Stop> {
+    if let Some((bad, _)) = r.headers.iter().find(|(n, v)| shapes(n, v))
+        && has_key(run, Url::parse(&r.url).ok().as_ref().and_then(Url::host_str).unwrap_or_default())
+    {
+        let why = "it can change how the key looks in the answer, and then nobody finds it there";
+        return Ok(Err(format!("not allowed: a request to the website of a key can't have this header, {}: {why}", clean(bad))));
+    }
+    let mut sent = Sent::default();
     let mine: Vec<usize> = (0..run.keys.len())
         .filter(|i| {
             let stand = run.keys[*i].stand.as_str();
@@ -246,19 +183,24 @@ pub fn fill(
             return Ok(Err(format!("not allowed: the key “{name}” is only for {site}")));
         }
         let query = url.query().unwrap_or_default().to_string();
+        let (times, whole) = (query.matches(&stand).count(), url.query_pairs().filter(|(_, v)| *v == stand).count());
         url.set_query(None);
         url.set_fragment(None);
         let elsewhere = url.as_str().contains(&stand)
-            || r.headers.iter().any(|(n, _)| n.contains(&stand))
-            || r.body.as_ref().is_some_and(|b| b.windows(stand.len()).any(|w| w == stand.as_bytes()));
+            || r.headers.iter().any(|(n, v)| n.contains(&stand) || v.contains(&stand) && !alone(v, &stand))
+            || r.body.as_ref().is_some_and(|b| b.windows(stand.len()).any(|w| w == stand.as_bytes()))
+            || times > 1
+            || times != whole
+            || [&user, &password].iter().any(|t| t.contains(&stand) && **t != stand);
         if elsewhere {
             return Ok(Err(format!(
-                "not allowed: the key “{name}” can be in the value of a header, in query, or in auth, and nowhere else"
+                "not allowed: the key “{name}” can be the whole value of a header, alone or behind one of the words {}, the whole value of one \
+                 parameter in query, or the whole user or password in auth, and nowhere else",
+                SCHEMES.join(", ")
             )));
         }
-        // With a part of an answer the key could come back in parts, which nobody recognizes.
-        if r.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("range")) {
-            return Ok(Err(format!("not allowed: a request with the key “{name}” can't ask for a part of the answer")));
+        if password == stand && user.chars().count() > USER {
+            return Ok(Err(format!("not allowed: the user in front of the key “{name}” has more than {USER} letters")));
         }
         if let Err(e) = read(run, i)? {
             return Ok(Err(e));
@@ -269,7 +211,6 @@ pub fn fill(
         if !key.chars().all(shown) && r.headers.iter().any(|(_, v)| v.contains(&stand)) {
             return Ok(Err(format!("the key “{name}” has letters that a header can't have. With auth and query it works")));
         }
-        used.add_key(key, &stand);
         if !query.is_empty() {
             url.set_query(Some(&query.replace(&stand, &byte_serialize(key.as_bytes()).collect::<String>())));
         }
@@ -278,18 +219,143 @@ pub fn fill(
             *value = value.replace(&stand, key);
         }
         (user, password) = (user.replace(&stand, key), password.replace(&stand, key));
-        *rules = vec![site];
+        *rules = vec![site.clone()];
+        sent.sites.push(site);
     }
     if let Some((u, p)) = auth {
-        let sent = basic(&user, &password);
-        if !used.is_empty() {
-            used.add(sent.clone(), &basic(&u, &p));
-            used.0.sort_by_key(|(f, _)| std::cmp::Reverse(f.reveal().len()));
-        }
+        let basic = |user: &str, password: &str| base64(format!("{user}:{password}").as_bytes());
+        let text = basic(&user, &password);
         r.headers.retain(|(n, _)| !n.eq_ignore_ascii_case("authorization"));
-        r.headers.push(("Authorization".into(), format!("Basic {sent}")));
+        r.headers.push(("Authorization".into(), format!("Basic {text}")));
+        sent.basic = Some((text, basic(&u, &p))).filter(|_| !sent.sites.is_empty()); // The second one is as the plugin would write it.
     }
-    Ok(Ok(used))
+    Ok(Ok(sent))
+}
+
+/// Words that services want before a key. It is a fixed list, because what the plugin writes there moves the key: a website that repeats only the
+/// start of a long value would cut the key off where the plugin wants, and so give it away letter by letter. For the same reason a user before a key
+/// has a limit. “Basic” isn't among them: the website takes what stands behind it apart, and repeats that. `auth` is for it.
+const SCHEMES: [&str; 11] =
+    ["Bearer", "Token", "Bot", "ApiKey", "Api-Key", "Key", "OAuth", "Client-ID", "DeepL-Auth-Key", "GenieKey", "SSWS"];
+const USER: usize = 100;
+
+/// Is the value of this header the key, alone or behind one of these words?
+fn alone(value: &str, stand: &str) -> bool {
+    let word = |before: &str| before.strip_suffix(' ').is_some_and(|w| SCHEMES.iter().any(|s| s.eq_ignore_ascii_case(w)));
+    value.strip_suffix(stand).is_some_and(|before| before.is_empty() || word(before))
+}
+
+/// Headers with which the plugin could choose the form of the answer: only a part of it, other letters for the same text, or packed.
+fn shapes(name: &str, value: &str) -> bool {
+    let (name, value) = (name.to_ascii_lowercase(), value.to_ascii_lowercase());
+    let has = |part: &str| name.contains(part);
+    let other = |set: &str| !set.trim_start_matches([' ', '=', '"', '\'']).starts_with("utf-8");
+    (has("accept-") && name != "accept-language")
+        || (has("range") && name != "content-range")
+        || has("charset")
+        || has("encod")
+        || value.split("charset").skip(1).any(other)
+        || ["utf-16", "utf-32", "utf-7", "utf16", "utf32", "utf7"].iter().any(|u| value.contains(u))
+}
+
+/// Keys that were typed or used since the launcher started, by plugin, each with its name and site. Also one that the user has changed or taken away
+/// since then: its website may still have it. Only in memory.
+#[derive(Default)]
+pub struct Known(Mutex<BTreeMap<String, Vec<(String, Secret)>>>);
+
+impl Known {
+    fn add(&self, plugin: &str, entry: String, key: Secret) {
+        let mut all = self.0.lock().unwrap();
+        let mine = all.entry(plugin.into()).or_default();
+        if !mine.iter().any(|(e, k)| *e == entry && *k == key) {
+            mine.push((entry, key));
+        }
+    }
+    fn of(&self, plugin: &str) -> Vec<(String, Secret)> {
+        self.0.lock().unwrap().get(plugin).cloned().unwrap_or_default()
+    }
+}
+
+/// Is this the website of a key that the plugin has, or had?
+fn has_key(run: &Run, host: &str) -> bool {
+    let same = |site: &str| site.trim_end_matches('.') == host.trim_end_matches('.');
+    run.plugin.choice().keys.values().any(|site| same(site))
+        || run.host.known.of(&run.plugin.id).iter().any(|(e, _)| e.rsplit_once('@').is_some_and(|(_, site)| same(site)))
+}
+
+/// Keys from before the launcher started. Only when the keyring is open: nobody is asked for this, and no request fails because of it.
+fn learn(run: &mut Run) -> Result<(), Stop> {
+    if std::mem::replace(&mut run.used.looked, true) {
+        return Ok(());
+    }
+    let (host, id) = (run.host.clone(), run.plugin.id.clone());
+    run.slowly(move || {
+        let owner = owner(&id);
+        if host.secrets.locked(&owner) == Ok(false) {
+            let all = host.secrets.all(&owner).unwrap_or_default();
+            all.into_iter().for_each(|(entry, key)| host.known.add(&id, entry, key));
+        }
+    })
+}
+
+/// What goes out of an answer: every key of the plugin whose website was asked for it, also when this request had none. The website can have kept a
+/// key from an earlier one.
+#[derive(Default)]
+pub struct Search {
+    forms: Forms,
+    /// It comes from the website of a key, or went through it.
+    here: bool,
+    /// The keyring is locked, so nobody knows a key that the website may have from an earlier day. Such an answer isn't kept.
+    pub blind: bool,
+}
+
+impl Search {
+    /// `seen`: every host on the way, or a redirect from another host would be a way around this.
+    pub fn new(run: &mut Run, sent: &Sent, seen: &[String]) -> Result<Search, Stop> {
+        // Not in the answers of other websites, though that looks safer: a plugin with a server of its own could load lists of words from there,
+        // millions of them, and see which one is missing. That is how passwords are found out.
+        let asked = |site: &str| seen.iter().chain(&sent.sites).any(|host| host == site.trim_end_matches('.'));
+        let set = run.plugin.choice().keys.into_iter().filter(|(_, site)| asked(site));
+        let set: Vec<String> = set.map(|(name, site)| entry(&name, &site)).collect();
+        let blind = |run: &Run| {
+            let known = run.host.known.of(&run.plugin.id);
+            set.iter().any(|e| !known.iter().any(|(k, _)| k == e))
+        };
+        if blind(run) {
+            learn(run)?;
+        }
+        let mut search = Search { here: !set.is_empty(), blind: blind(run), ..Search::default() };
+        for (entry, key) in run.host.known.of(&run.plugin.id) {
+            let Some((name, site)) = entry.rsplit_once('@').filter(|(_, site)| asked(site)) else { continue };
+            let stand = run.keys.iter().find(|k| k.name == name && k.site == site).map_or("…", |k| &k.stand);
+            search.forms.add_key(key.reveal(), stand);
+            search.here = true;
+        }
+        if let Some((text, shown)) = &sent.basic {
+            search.forms.add_base64(text, shown);
+        }
+        Ok(search)
+    }
+
+    /// From the website of a key only text in which a key can be found.
+    pub fn readable(&self, answer: http::Answer<Vec<u8>>) -> Result<http::Answer, String> {
+        let http::Answer { status, headers, body } = answer;
+        let body = match String::from_utf8(body) {
+            Ok(body) if !self.here || !body.contains('\0') => body,
+            Err(e) if !self.here => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+            _ => {
+                let why = "The website of a key has to send that, or nobody could take the key out of it";
+                return Err(format!("not allowed: the answer isn't text in UTF-8. {why}"));
+            }
+        };
+        Ok(http::Answer { status, headers, body })
+    }
+
+    /// A text without them. When the time of the run is over before all of it was looked at, the run ends, and the plugin gets nothing.
+    pub fn hide(&self, run: &Run, text: String) -> Result<String, Stop> {
+        let late = "there was no time left to look for your keys in the answer of the website, so the plugin doesn't get it. It has to ask for less";
+        self.forms.hide(text, &|| run.goes_on()).ok_or_else(|| run.stopped().unwrap_or(Stop::Error(late.into())))
+    }
 }
 
 /// Get it from the keyring.
@@ -298,8 +364,9 @@ fn read(run: &mut Run, i: usize) -> Result<Result<(), String>, Stop> {
     if k.key.is_some() {
         return Ok(Ok(()));
     }
-    let (host, id, user, press) = (run.host.clone(), run.plugin.id.clone(), run.user, run.activation.press);
+    let (host, id, user, press) = (run.host.clone(), run.plugin.id.clone(), run.user.is_some(), run.activation.press);
     let (name, entry) = (k.name.clone(), entry(&k.name, &k.site));
+    let place = entry.clone();
     let (got, press) = run.slowly(move || {
         let (keyring, owner) = (&host.secrets, owner(&id));
         // A question that comes out of nowhere would be a good way to learn the password of the keyring.
@@ -312,6 +379,7 @@ fn read(run: &mut Run, i: usize) -> Result<Result<(), String>, Stop> {
     run.activation.press = press;
     match got {
         Ok(Some(key)) => {
+            run.host.known.add(&run.plugin.id, place, key.clone());
             run.keys[i].key = Some(key);
             Ok(Ok(()))
         }
@@ -326,6 +394,7 @@ fn read(run: &mut Run, i: usize) -> Result<Result<(), String>, Stop> {
 // ---------- for the user ----------
 
 const FORM: &str = "keys";
+const TOO_SHORT: &str = "the plugin could find it out by trying, and answers lose whatever only looks like it";
 /// Before the name of a key, in the ids of the fields for its site and of its button.
 const SITE: &str = "site ";
 const REMOVE: &str = "remove ";
@@ -395,7 +464,7 @@ fn draw(host: &Host, p: &Plugin, id: u64, press: u64, problem: Option<String>) {
         fields.push(Field {
             id: k.name.clone(),
             label: k.name.clone(),
-            help: format!("{}. Goes only to {to}", k.about),
+            help: format!("Goes only to {to}. The plugin says: {}", k.about),
             warn: String::new(),
             input,
         });
@@ -403,9 +472,17 @@ fn draw(host: &Host, p: &Plugin, id: u64, press: u64, problem: Option<String>) {
             buttons.push(Button { id: format!("{REMOVE}{}", k.name), label: format!("Remove {}", k.name), tone: Tone::Error });
         }
     }
-    let about =
-        "The keys stay in your keyring. The plugin never sees them: the launcher puts them into its requests to the websites named here.";
-    let text = problem.iter().map(|t| Line::toned(t, Tone::Error)).chain([Line::plain(about)]).collect();
+    let about = [
+        "The keys stay in your keyring. The launcher puts them into the plugin's requests to the websites named here, and the plugin doesn't get them \
+         from it."
+            .to_string(),
+        "Use a key or token made for this plugin, not a password that you use elsewhere.".into(),
+        "If its website sends a key back, its usual forms are taken out of the answer. A website that writes it in another way, or \
+         shows only a part of it, could give it away."
+            .into(),
+        format!("A key with fewer than {SHORT} letters is too short for that: {TOO_SHORT}."),
+    ];
+    let text = problem.iter().map(|t| Line::toned(t, Tone::Error)).chain(about.iter().map(|t| Line::plain(t))).collect();
     let card = |id: &str, body| Card { id: id.into(), title: String::new(), column: 0, body };
     if let Some(engine) = host.engine().upgrade() {
         let page = Page {
@@ -425,6 +502,7 @@ fn draw(host: &Host, p: &Plugin, id: u64, press: u64, problem: Option<String>) {
 fn answer(host: &Arc<Host>, id: &str, shown: &(String, Vec<Key>), page: u64, event: PageEvent, activation: &Activation) {
     let now = host.fresh(id).ok().flatten().filter(|p| p.ready().is_ok() && (&p.stamp, wanted(p)) == (&shown.0, shown.1.as_slice()));
     let Some(p) = now else { return page::close(host, page) }; // Another plugin, or another website: nobody has agreed to that here.
+    let mut short = vec![];
     let (done, press) = match event {
         PageEvent::Button(b) if b.starts_with(REMOVE) => {
             removed(host, id, activation.press, || remove(host, &p, &b[REMOVE.len()..]).map(|()| None))
@@ -435,6 +513,7 @@ fn answer(host: &Arc<Host>, id: &str, shown: &(String, Vec<Key>), page: u64, eve
             Ok(new) if new.is_empty() => (Ok(Some(vec![])), activation.press),
             Ok(new) => {
                 let names: Vec<String> = new.iter().map(|(name, ..)| name.clone()).collect();
+                short = new.iter().filter(|(.., key)| key.reveal().chars().count() < SHORT).map(|(name, ..)| format!("“{name}”")).collect();
                 let (done, press) =
                     unlocked(host, id, activation.press, || new.iter().try_for_each(|(name, site, key)| set(host, &p, name, site, key)));
                 (done.map(|()| Some(names.clone())), sweep(host, id, &names, press))
@@ -452,6 +531,13 @@ fn answer(host: &Arc<Host>, id: &str, shown: &(String, Vec<Key>), page: u64, eve
                 let source = Source::Plugin { id: p.id.clone(), why: "you typed a key".into() };
                 let out = engine.entry(p.name(), source);
                 out.text(&format!("In your keyring now: {}. “plugin secret {}” changes that", names.join(", "), p.id));
+                if !short.is_empty() {
+                    let text = format!(
+                        "{}: a key with fewer than {SHORT} letters is too short to be kept from the plugin: {TOO_SHORT}",
+                        short.join(", ")
+                    );
+                    out.block(Block::Text(vec![Line::toned(&text, Tone::Warn)]));
+                }
                 engine.finish(&out, Ok(()));
             }
         }
@@ -502,6 +588,7 @@ fn set(host: &Arc<Host>, p: &Arc<Plugin>, name: &str, site: &str, key: &Secret) 
         }
     });
     kept.and_then(|()| if agreed { Ok(()) } else { p.ready().map(drop).and(Err("the plugin was switched off".into())) })?;
+    host.known.add(&p.id, entry, key.clone());
     host.db.empty_cache(&p.id);
     Ok(())
 }
@@ -587,30 +674,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_form_of_a_key() {
-        let mut used = Used::default();
-        used.add_key("a/B+c~é\"&<ü", "KEY");
-        for text in [
-            "a/B+c~é\"&<ü", "a%2FB%2Bc%7E%C3%A9%22%26%3C%C3%BC", "a%2fB%2bc%7e%c3%a9%22%26%3c%c3%bc", "a%2FB%2Bc~%C3%A9%22%26%3C%C3%BC",
-            "a\\/B+c~é\\\"&<ü", "a/B+c~\\u00e9\\\"&<\\u00fc", "a/B+c~é&quot;&amp;&lt;ü", "YS9CK2N+w6kiJjzDvA==", "YS9CK2N-w6kiJjzDvA",
+    fn headers_that_shape_the_answer() {
+        for (name, value) in [
+            ("Accept-Charset", "utf-8"),
+            ("accept-encoding", "identity"),
+            ("Range", "bytes=0-3"),
+            ("If-Range", "x"),
+            ("X-Accept-Charset", "x"),
+            ("X-Goog-Encode-Response-If-Executable", "base64"),
+            ("Accept", "text/plain; charset=utf-16"),
+            ("Accept", "text/plain;charset = \"ibm037\""),
+            ("Content-Type", "application/json; charset=UTF-16LE"),
+            ("X-Output", "UTF-7"),
         ] {
-            assert_eq!(used.hide(format!("x{text}y{text}")), "xKEYyKEY", "{text}");
+            assert!(shapes(name, value), "{name}: {value}");
         }
-        assert_eq!(used.hide("a/B+c".into()), "a/B+c");
-        // One key in another one: the longer goes first.
-        let mut used = Used::default();
-        used.add_key("abcd", "SHORT");
-        used.add_key("abcdef", "LONG");
-        assert_eq!(used.hide("abcdef abcd".into()), "LONG SHORT");
-        // It can't blow up an answer.
-        let mut used = Used::default();
-        used.add_key("aaaa", &"x".repeat(60));
-        assert!(used.hide("a".repeat(1 << 20)).len() < 1 << 20);
-        for n in 0..20 {
-            let data: Vec<u8> = (0..n).map(|i: u8| i.wrapping_mul(37)).collect();
-            assert_eq!(base64(&data, false).len(), data.len().div_ceil(3) * 4);
+        for (name, value) in [
+            ("Accept", "application/vnd.github+json"),
+            ("Accept", "text/html;q=0.5, */*"),
+            ("Accept-Language", "de, en;q=0.5"),
+            ("X-Api-Key", "x"),
+            ("Content-Type", "application/json; charset=utf-8"),
+            ("Content-Type", "text/plain; charset=\"UTF-8\""),
+            ("If-None-Match", "x"),
+        ] {
+            assert!(!shapes(name, value), "{name}: {value}");
         }
-        assert_eq!(["", "f", "fo", "foo", "foob"].map(|t| base64(t.as_bytes(), false)), ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg=="]);
     }
 
     #[test]

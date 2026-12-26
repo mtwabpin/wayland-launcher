@@ -7,6 +7,8 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::OpenOptions;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -40,6 +42,10 @@ pub struct Choice {
     pub agreed: Option<Permissions>,
     /// The permissions that are switched on, by name.
     pub allowed: BTreeSet<String>,
+    /// Those that the user was asked for and left off, by name, also if the plugin doesn't ask for them any more. They allow nothing: they are only
+    /// off when it asks again. A choice from before this was kept has none, so use `left_off`.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub off: BTreeSet<String>,
     /// Folders the user chose for the files permission.
     pub folders: Vec<PathBuf>,
     /// The keys that the user typed for it, by name, and the site that each goes to. The keys themselves are in the keyring.
@@ -98,10 +104,44 @@ fn now() -> i64 {
     std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64
 }
 
+/// The same rights as the file of the log.
+fn only_mine(path: &Path) -> std::io::Result<()> {
+    OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(path)?;
+    for end in ["", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(end);
+        match std::fs::metadata(&name) {
+            Ok(m) if m.permissions().mode() & 0o077 != 0 => std::fs::set_permissions(&name, std::fs::Permissions::from_mode(0o600))?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl Choice {
     /// The user agreed and didn't switch it off.
     pub fn active(&self) -> bool {
         self.on && self.agreed.is_some()
+    }
+    /// Was the user asked for this permission when they agreed?
+    pub fn asked(&self, id: &str) -> bool {
+        self.agreed.iter().any(|a| a.wants().iter().any(|w| w.id == id))
+    }
+    /// Every permission that the user was asked for and left off, now or in an earlier version.
+    pub fn left_off(&self) -> BTreeSet<String> {
+        let now = self.agreed.iter().flat_map(|a| a.wants()).map(|w| w.id.to_string());
+        self.off.iter().cloned().chain(now).filter(|id| !self.allowed.contains(id)).collect()
+    }
+    /// The user has decided about everything that the plugin `wants`.
+    pub fn decide(&mut self, wants: &Permissions, allowed: BTreeSet<String>) {
+        self.off = self.left_off();
+        (self.agreed, self.allowed) = (Some(wants.clone()), allowed);
+        self.off = self.left_off();
+        (self.on, self.paused, self.failures) = (true, false, 0);
+    }
+    /// Nobody has agreed to anything any more, and the plugin has to ask again.
+    pub fn ended(self) -> Choice {
+        Choice { off: self.left_off(), on: self.on, place: self.place, ..Choice::default() }
     }
 }
 
@@ -111,8 +151,9 @@ impl Db {
         let db = match path {
             Some(p) => {
                 if let Some(folder) = p.parent() {
-                    std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+                    crate::files::private_folder(folder)?;
                 }
+                only_mine(p).map_err(|e| format!("{}: {e}", p.display()))?;
                 Connection::open(p)
             }
             None => Connection::open_in_memory(),
@@ -192,6 +233,36 @@ impl Db {
         let done = work(&Step(&step))?;
         step.commit().map_err(text)?;
         Ok(done)
+    }
+
+    /// Everything that was saved until now is on the disk itself, and a power cut can't take it back. Without this it is for some seconds only in the
+    /// memory of the computer, see `synchronous`. For the few things that something outside the database goes by.
+    pub fn sync(&self) -> Result<(), String> {
+        let path = self.lock().path().map(PathBuf::from).filter(|p| !p.as_os_str().is_empty());
+        let Some(path) = path else { return Ok(()) }; // Only in memory.
+        let mut log = path.clone().into_os_string();
+        log.push("-wal");
+        // It is the file that counts and not who has it open. SQLite puts no locks on this one, so closing it takes none away.
+        let sync = |p: &Path| std::fs::File::open(p).and_then(|f| f.sync_all());
+        match sync(Path::new(&log)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("the plugin database: {e}")),
+            _ => sync(path.parent().unwrap_or(&path)).map_err(|e| format!("the plugin database: {e}")),
+        }
+    }
+
+    /// All of this or, after an error, nothing. After it everything is on the disk: usually a power cut can take back what was just written.
+    pub fn step_on_disk<T>(&self, work: impl FnOnce(&Step) -> Result<T, String>) -> Result<T, String> {
+        let mut db = self.lock();
+        db.execute_batch("PRAGMA synchronous = FULL").map_err(text)?;
+        let done = (|| {
+            let step = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(text)?;
+            let done = work(&Step(&step))?;
+            launcher_core::saved::undo::step("commit", Path::new("plugins.sqlite")).map_err(|e| e.to_string())?;
+            step.commit().map_err(text)?;
+            Ok(done)
+        })();
+        let _ = db.execute_batch("PRAGMA synchronous = NORMAL");
+        done
     }
 
     // ---------- the user's decisions ----------
@@ -610,6 +681,34 @@ impl Db {
 mod tests {
     use super::*;
 
+    /// The launcher of drop 8 wrote choices without `off`, and has to read those that have it.
+    #[test]
+    fn a_choice_of_an_older_launcher() {
+        #[derive(Default, PartialEq, Debug, Deserialize)]
+        #[serde(default)]
+        struct Older {
+            on: bool,
+            agreed: Option<Permissions>,
+            allowed: BTreeSet<String>,
+            folders: Vec<PathBuf>,
+            keys: BTreeMap<String, String>,
+            failures: u32,
+            paused: bool,
+            place: Option<PathBuf>,
+            folder: String,
+        }
+        let set = |ids: &[&str]| ids.iter().map(|i| i.to_string()).collect::<BTreeSet<_>>();
+        let old = r#"{"on":true,"agreed":{"internet":{"hosts":["example.org"],"why":"x"},"copy":{"why":"y"}},"allowed":["copy"],"folders":[],"failures":0,"paused":false,"place":"","folder":"1-2"}"#;
+        let mut c: Choice = serde_json::from_str(old).unwrap();
+        assert_eq!((&c.off, c.left_off(), c.active()), (&set(&[]), set(&["internet"]), true));
+        assert_eq!(serde_json::to_string(&c).unwrap(), old, "as long as nobody decides anything, nothing changes");
+        c.decide(&Permissions { copy: c.agreed.clone().unwrap().copy, ..Permissions::default() }, set(&["copy"]));
+        assert_eq!((&c.off, c.left_off()), (&set(&["internet"]), set(&["internet"])));
+        let new = serde_json::to_string(&c).unwrap();
+        let read: Older = serde_json::from_str(&new).unwrap();
+        assert!(new.contains(r#""off":["internet"]"#) && read.on && read.allowed == c.allowed && read.agreed == c.agreed, "{new}");
+    }
+
     #[test]
     fn plugins_are_apart_and_limited() {
         let whole = Db::open(None).unwrap();
@@ -857,6 +956,28 @@ mod tests {
         assert!(!turn(2, false, 1000) && !turn(2, true, 2999) && turn(1, false, 1000));
         assert!(db.step(true, |db| db.our_turn("b", 2, false, 1000, 2000)).unwrap());
         assert!(turn(2, false, 3000) && turn(2, false, 999));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_user_can_read_it() {
+        let dir = std::env::temp_dir().join(format!("only-mine-{}", std::process::id()));
+        let file = dir.join("launcher/plugins.sqlite");
+        let mode = |end: &str| {
+            let name = format!("{}{end}", file.display());
+            std::fs::metadata(name).unwrap().permissions().mode() & 0o777
+        };
+        let db = Db::open(Some(&file)).unwrap();
+        db.tell("a", 1);
+        assert_eq!((mode(""), mode("-wal"), mode("-shm")), (0o600, 0o600, 0o600));
+        assert_eq!(std::fs::metadata(dir.join("launcher")).unwrap().permissions().mode() & 0o077, 0);
+        // As an older launcher left it, or still has it open.
+        for end in ["", "-wal", "-shm"] {
+            std::fs::set_permissions(format!("{}{end}", file.display()), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let other = Db::open(Some(&file)).unwrap();
+        assert_eq!((mode(""), mode("-wal"), mode("-shm")), (0o600, 0o600, 0o600));
+        drop((db, other));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -13,6 +13,7 @@ testing = []
 
 [dependencies]
 launcher-wire.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true
 mlua = { version = "=0.12.3", features = ["lua54", "vendored"] }
@@ -31,3 +32,5 @@ launcher-plugins = { workspace = true, features = ["testing"] }
 launcher-core.workspace = true
 async-channel.workspace = true
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
+# For the window's own rules of the focus in tests/focus.rs.
+jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-zoneinfo"] }

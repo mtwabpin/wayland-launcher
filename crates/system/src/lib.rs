@@ -1,6 +1,6 @@
 //! What the computer can say about itself without root: details of an app, room on the disks, data that went over the network.
-//! It only looks, and only when somebody asks: nothing is read or started before.
-#![deny(clippy::print_stderr)] // It could end up on the disk. No names there.
+//! It only looks, and only when somebody asks.
+#![deny(clippy::print_stderr)] // Use `launcher_core::complain`.
 mod ask;
 mod device;
 mod disks;
@@ -22,20 +22,43 @@ mod world;
 use launcher_apps::Details;
 use launcher_core::{Call, CommandInfo, Output, Provider};
 use serde_json::Value;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use world::World;
 
 /// Finds the app that `open` would start. May wait, and gives a sentence for the user when there is none.
 pub type AppOf = Box<dyn Fn(&str) -> Result<Details, String> + Send + Sync>;
 
+/// So long an answer about the computer stays as it is.
+const KEEP: Duration = Duration::from_secs(2);
+
 pub struct System {
     app_of: AppOf,
-    /// Made for each command, so that nothing is kept.
-    world: Box<dyn Fn() -> World + Send + Sync>,
+    world: World,
+    battery: Known,
+    network: Known,
+}
+
+/// The last answer to one question, the same for all plugins. One that asks in a loop doesn't make the launcher read the files each time.
+#[derive(Default)]
+struct Known(Mutex<Option<(Instant, Value)>>);
+
+impl Known {
+    /// Whoever asks while somebody else looks waits for that answer.
+    fn or(&self, look: impl FnOnce() -> Value) -> Value {
+        let mut known = launcher_core::lock(&self.0);
+        if let Some((_, answer)) = known.as_ref().filter(|(at, _)| at.elapsed() < KEEP) {
+            return answer.clone();
+        }
+        let answer = look();
+        *known = Some((Instant::now(), answer.clone()));
+        answer
+    }
 }
 
 impl System {
     pub fn new(app_of: AppOf) -> System {
-        System { app_of, world: Box::new(World::current) }
+        System { app_of, world: World::current(), battery: Known::default(), network: Known::default() }
     }
 }
 
@@ -56,24 +79,23 @@ impl Provider for System {
         .into()
     }
 
-    /// For plugins. Who asks for them has looked whether they may know it.
+    /// For plugins, see `device` in plugins/api.rs.
     fn answer(&self, what: &str, _data: &Value) -> Option<Result<Value, String>> {
-        let look = match what {
-            "device.battery" => device::battery,
-            "device.network" => device::network,
-            _ => return None,
-        };
-        Some(Ok(look(&(self.world)())))
+        match what {
+            "device.battery" => Some(Ok(self.battery.or(|| device::battery(&self.world)))),
+            "device.network" => Some(Ok(self.network.or(|| device::network(&self.world)))),
+            _ => None,
+        }
     }
 
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
-        let text = call.args.join(" ");
+        let (world, text) = (&self.world, call.args.join(" "));
         match call.name.as_str() {
-            "info" => info::show(&(self.world)(), &(self.app_of)(&text)?, out),
-            "storage" => storage::show(&(self.world)(), &text, out)?,
-            "data" => network::show(&(self.world)(), &text, out)?,
-            "installs" => installs::show(&(self.world)(), &text, out)?,
-            "fetch" => fetch::show(&(self.world)(), out),
+            "info" => info::show(world, &(self.app_of)(&text)?, out),
+            "storage" => storage::show(world, &text, out)?,
+            "data" => network::show(world, &text, out)?,
+            "installs" => installs::show(world, &text, out)?,
+            "fetch" => fetch::show(world, out),
             other => return Err(format!("“{other}” isn't a command here")),
         }
         Ok(())

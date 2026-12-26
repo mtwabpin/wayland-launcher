@@ -2,13 +2,14 @@
 use super::*;
 use crate::testing::Folder;
 use launcher_core::{Action, Block, Engine, Entry, Event, Item, Kind, State, config::Config, store::Memory};
+use serde_json::json;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 
 fn system(t: &Folder, app: Option<Details>) -> System {
-    let root = t.path("");
-    System { app_of: Box::new(move |_| app.clone().ok_or("no app fits".into())), world: Box::new(move || World::of(root.clone())) }
+    System { world: t.world(), ..System::new(Box::new(move |_| app.clone().ok_or("no app fits".into()))) }
 }
 
 fn run(system: System, line: &str) -> Entry {
@@ -253,13 +254,29 @@ fn installs_compares_the_versions_of_the_system() {
 }
 
 #[test]
-fn plugins_hear_only_what_they_may() {
-    let t = Folder::new("answer");
-    t.file("sys/class/power_supply/BAT0/type", "Battery\n");
-    t.file("sys/class/power_supply/BAT0/capacity", "50\n");
-    let system = system(&t, None);
-    let ask = |what: &str| system.answer(what, &Value::Null).map(|a| a.unwrap().to_string());
-    assert_eq!(ask("device.battery").as_deref(), Some(r#"{"charging":false,"level":50}"#));
-    assert_eq!(ask("device.network").as_deref(), Some(r#"{"metered":null,"online":false}"#));
-    assert_eq!(ask("reminders"), None);
+fn a_loop_does_not_read_the_files_each_time() {
+    let t = testing::Folder::new("loop");
+    let battery = |level: &str| {
+        t.file("sys/class/power_supply/BAT0/type", "Battery\n");
+        t.file("sys/class/power_supply/BAT0/capacity", level);
+    };
+    battery("80");
+    let system = System { world: t.world(), ..System::new(Box::new(|_| Err("nobody".into()))) };
+    let ask = |what: &str| system.answer(what, &Value::Null).unwrap().unwrap();
+    let reads = || system.world.reads.load(Relaxed);
+    let start = Instant::now();
+    let (level, way) = (json!({ "level": 80, "charging": false }), json!({ "online": false, "metered": null }));
+    assert_eq!((ask("device.battery"), ask("device.network")), (level.clone(), way.clone()));
+    let once = reads();
+    assert!(once > 0);
+    battery("79");
+    for _ in 0..5000 {
+        assert!(ask("device.network") == way && (ask("device.battery") == level || start.elapsed() >= KEEP));
+    }
+    // On a very busy computer this may have taken longer than an answer stays.
+    let times = 1 + (start.elapsed().as_millis() / KEEP.as_millis()) as usize;
+    assert!(reads() <= once * times, "{} reads, {once} for one look, {times} looks", reads());
+    std::thread::sleep(KEEP);
+    assert_eq!(ask("device.battery")["level"], 79, "it isn't kept for ever");
+    assert!(system.answer("device.name", &Value::Null).is_none());
 }

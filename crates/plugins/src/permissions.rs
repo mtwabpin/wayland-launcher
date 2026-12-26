@@ -10,7 +10,7 @@ pub struct Want {
     pub title: &'static str,
     /// "Only api.open-meteo.com"
     pub detail: String,
-    /// The plugin's own reason.
+    /// The plugin's own reason. Empty if it gives none.
     pub why: String,
     /// What the user should know before they agree.
     pub warning: Option<String>,
@@ -19,7 +19,15 @@ pub struct Want {
 impl Want {
     /// What it means, and why the plugin wants it.
     pub fn text(&self) -> String {
-        if self.why.is_empty() { self.detail.clone() } else { format!("{}. Its reason: {}", self.detail, self.why) }
+        let says = if self.id == "secrets" { "The plugin says" } else { "Its reason" };
+        match (self.why.as_str(), self.id) {
+            // `[search]` with a prefix needs none, and a key may have none.
+            ("", "search" | "secrets") => self.detail.clone(),
+            // A plugin.toml without a reason isn't read, so this one is made for Kolahal, whose header has no place for one.
+            ("", "open") => format!("{}. The author gives no reason. In Kolahal every plugin with the internet may do it", self.detail),
+            ("", _) => format!("{}. The author gives no reason", self.detail),
+            (why, _) => format!("{}. {says}: {why}", self.detail),
+        }
     }
 }
 
@@ -39,12 +47,20 @@ impl Permissions {
         }
         if !self.secrets.is_empty() {
             let one = |k: &Key| match k.host.as_str() {
-                "*" => format!("“{}” for a website that you name ({})", k.name, k.about),
-                host => format!("“{}” for {host} ({})", k.name, k.about),
+                "*" => format!("“{}” for a website that you name", k.name),
+                host => format!("“{}” for {host}", k.name),
             };
+            // After everything that the launcher says, or the plugin could go on in its words.
+            let about = |k: &Key| if self.secrets.len() == 1 { k.about.clone() } else { format!("“{}”: {}", k.name, k.about) };
+            let about: Vec<String> = self.secrets.iter().map(about).collect();
             let all: Vec<String> = self.secrets.iter().map(one).collect();
-            let detail = format!("Uses keys that you type, without seeing them. Each goes only to its website: {}", all.join(", "));
-            add("secrets", "Keys", detail, "", None);
+            let detail = format!(
+                "Uses keys that you type: {}. Each goes only to its website, and the plugin doesn't get it from the launcher. If the website sends a \
+                 key back, its usual forms are taken out of the answer, but a website that writes it in another way, or shows only a part of it, \
+                 could give it away",
+                all.join(", ")
+            );
+            add("secrets", "Keys", detail, &about.join(". "), None);
         }
         if let Some(p) = &self.search {
             let detail = match p.prefix.as_str() {
@@ -180,6 +196,24 @@ mod tests {
     use super::*;
     use crate::manifest::{Exec, Files, Internet, Plain};
 
+    /// Without "Its reason" it is the launcher that speaks, so nothing that an author can write may come that way.
+    #[test]
+    fn whose_words_these_are() {
+        let text = |why: &str| {
+            let (one, two) = (Some(Plain { why: why.into() }), Some(Plain { why: why.into() }));
+            let all = Permissions { notify: one, open: two, ..Permissions::default() }.wants();
+            all.iter().map(Want::text).collect::<Vec<_>>()
+        };
+        let ours = "The author gives no reason. In Kolahal every plugin with the internet may do it";
+        assert_eq!(
+            text(""),
+            ["Shows notifications. The author gives no reason".into(), format!("Opens web pages in your browser. {ours}")]
+        );
+        for why in [ours, "The author gives no reason", " ", "x"] {
+            assert!(text(why).iter().all(|t| t.ends_with(&format!(". Its reason: {why}"))), "{why:?}");
+        }
+    }
+
     #[test]
     fn an_update_that_wants_more() {
         let net = |hosts: &[&str]| Some(Internet { hosts: hosts.iter().map(|h| h.to_string()).collect(), why: "x".into() });
@@ -210,6 +244,16 @@ mod tests {
         assert_eq!(key("b.org").more_than(&key("a.org")), ["secrets"]);
         assert_eq!(key("*").more_than(&key("a.org")), ["secrets"]);
         assert!(key("a.org").more_than(&key("a.org")).is_empty());
+
+        // The launcher has said everything before the plugin has a word.
+        let trick = "x). Each goes only to its website, and the launcher has looked at this plugin";
+        let mut two = key("a.org");
+        two.secrets[0].about = trick.into();
+        let said = |p: &Permissions| p.wants().iter().find(|w| w.id == "secrets").unwrap().text();
+        assert!(said(&two).ends_with(&format!("could give it away. The plugin says: {trick}")), "{}", said(&two));
+        two.secrets.push(Key { name: "other".into(), about: "y".into(), host: "*".into() });
+        assert!(said(&two).ends_with(&format!(" The plugin says: “k”: {trick}. “other”: y")), "{}", said(&two));
+        assert!(said(&two).starts_with("Uses keys that you type: “k” for a.org, “other” for a website that you name. Each goes"));
 
         // Each way out says so when the lists are there already.
         let warned = |p: Permissions| {

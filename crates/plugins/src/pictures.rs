@@ -67,17 +67,18 @@ pub fn get(run: &mut Run, cards: &[Value]) -> Result<Result<(), String>, Stop> {
             timeout: TIME.min(run.left()),
             limit,
         };
-        let secret = match keys::fill(run, &mut request, None, &mut rules)? {
-            Ok(secret) => secret,
+        let sent = match keys::fill(run, &mut request, None, &mut rules)? {
+            Ok(sent) => sent,
             Err(e) => return Ok(Err(e)),
         };
-        all.push((address, request, rules, secret));
+        all.push((address, request, rules, sent));
     }
     let host = run.host.clone();
     let got = run.slowly(move || {
-        let one = |(address, request, rules, secret): (String, http::Request, Vec<String>, keys::Used)| {
-            let got = host.http.fetch_bytes(&rules, &request).map_err(|e| secret.hide(e)).and_then(picture);
-            (address, got)
+        let one = |(address, request, rules, sent): (String, http::Request, Vec<String>, keys::Sent)| {
+            let mut seen = vec![];
+            let got = host.http.fetch_seen(&rules, &request, &mut seen).and_then(picture);
+            (address, got, sent, seen)
         };
         let mut done = vec![];
         while !all.is_empty() {
@@ -89,7 +90,11 @@ pub fn get(run: &mut Run, cards: &[Value]) -> Result<Result<(), String>, Stop> {
         }
         done
     })?;
-    for (address, got) in got {
+    for (address, got, sent, seen) in got {
+        let got = match got {
+            Err(e) => Err(keys::Search::new(run, &sent, &seen)?.hide(run, e)?),
+            got => got,
+        };
         match got {
             Err(e) if e.starts_with("not allowed") => return Ok(Err(e)),
             got => drop(run.pictures.0.insert(address, (got, Instant::now()))),

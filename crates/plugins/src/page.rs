@@ -431,7 +431,8 @@ fn page(v: &Value, plugin: &Plugin, web: &Pictures) -> Result<(Page, Option<Dura
 // ---------- an open page ----------
 
 pub enum Message {
-    Event(PageEvent, Activation),
+    /// And when it happened: a page can be busy with something else.
+    Event(PageEvent, Activation, Instant),
     /// The window is shown again, and the page may be old.
     Shown,
 }
@@ -581,11 +582,11 @@ pub fn stay(mut run: Run) {
         let every = page.every;
         if let Some(new) = page.events.take() {
             // It closed the page and opened another one. What the user did on the first is over, but if they closed it, that counts for both.
-            let gone = waiting.drain(..).chain(events.try_iter()).any(|m| matches!(m, Message::Event(PageEvent::Closed, _)));
+            let gone = waiting.drain(..).chain(events.try_iter()).any(|m| matches!(m, Message::Event(PageEvent::Closed, ..)));
             (id, events) = (page.id, new);
             if gone {
                 close(&host, id);
-                waiting.push_back(Message::Event(PageEvent::Closed, Activation::default()));
+                waiting.push_back(Message::Event(PageEvent::Closed, Activation::default(), Instant::now()));
             }
         }
         if waiting.is_empty() {
@@ -602,9 +603,11 @@ pub fn stay(mut run: Run) {
         }
         waiting.extend(events.try_iter());
         run.activation = Activation::default(); // Only what the user does brings one.
+        run.user = None;
         let event = match waiting.pop_front().expect("not empty") {
-            Message::Event(event, activation) => {
+            Message::Event(event, activation, at) => {
                 run.activation = activation;
+                run.user = Some(at).filter(|_| event != PageEvent::Closed);
                 Some(event)
             }
             Message::Shown if every.is_none() => continue,
@@ -617,7 +620,7 @@ pub fn stay(mut run: Run) {
         if let Some(PageEvent::Change { card, field, .. }) = &event
             && waiting
                 .iter()
-                .any(|m| matches!(m, Message::Event(PageEvent::Change { card: c, field: f, .. }, _) if c == card && f == field))
+                .any(|m| matches!(m, Message::Event(PageEvent::Change { card: c, field: f, .. }, ..) if c == card && f == field))
         {
             continue;
         }
@@ -625,7 +628,6 @@ pub fn stay(mut run: Run) {
         if matches!(&event, Some(PageEvent::Change { field, .. }) if field.starts_with(FILE)) {
             continue; // The plugin gets the file when the user sends the form, and never where it is.
         }
-        run.user = event.is_some() && !closed;
         let (name, args) = match event.map_or(Ok(("tick", vec![])), |e| with_files(e).map(arguments)) {
             Ok(all) => all,
             Err(line) => {

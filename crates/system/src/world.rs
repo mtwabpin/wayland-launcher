@@ -11,8 +11,9 @@ pub struct World {
     pub state: PathBuf,
     pub cache: PathBuf,
     pub ask: Ask,
-    /// The address of the system bus.
-    pub bus: Option<String>,
+    /// How many files were read.
+    #[cfg(test)]
+    pub reads: std::sync::atomic::AtomicUsize,
 }
 
 impl World {
@@ -20,35 +21,31 @@ impl World {
         let dir = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
         let home = dir("HOME").unwrap_or_else(|| "/".into());
         let below = |name: &str, usual: &str| dir(name).unwrap_or_else(|| home.join(usual));
-        // Beside a session only: a launcher in a test, with a runtime folder of its own, must not find the bus of the computer.
-        let text = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-        let session = dir("XDG_RUNTIME_DIR").is_some_and(|d| d.join("bus").exists());
-        let usual = || session.then(|| "unix:path=/run/dbus/system_bus_socket".to_string());
         World {
             root: "/".into(),
-            bus: text("DBUS_SYSTEM_BUS_ADDRESS").or_else(usual),
             config: below("XDG_CONFIG_HOME", ".config"),
             data: below("XDG_DATA_HOME", ".local/share"),
             state: below("XDG_STATE_HOME", ".local/state"),
             cache: below("XDG_CACHE_HOME", ".cache"),
-            ask: Ask::new(launcher_apps::child_environment(&home)),
+            ask: Ask::ours(home.clone()),
             home,
+            #[cfg(test)]
+            reads: Default::default(),
         }
     }
 
     #[cfg(test)]
     pub fn of(root: PathBuf) -> World {
         let home = root.join("home/me");
-        let env = vec![("PATH".into(), std::env::join_paths([root.join("bin")]).unwrap())];
         World {
             config: home.join(".config"),
             data: home.join(".local/share"),
             state: home.join(".local/state"),
             cache: home.join(".cache"),
-            ask: Ask::new(env),
-            bus: None,
+            ask: Ask::only_in(root.join("bin")),
             root,
             home,
+            reads: Default::default(),
         }
     }
 
@@ -61,6 +58,8 @@ impl World {
     }
     /// A small file of the kernel or the system, or nothing.
     pub fn read(&self, path: &str) -> String {
+        #[cfg(test)]
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         read(&self.at(path))
     }
     /// For the user to read: "~/.config".

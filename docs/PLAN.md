@@ -225,11 +225,14 @@ control, Nix. All start at once, whatever milestone they belong to. The interfac
 | `drop-4` | Plugins on, the wallpaper gallery with ready-made pictures. `drop-4.1`: what is typed by mistake isn't saved |
 | `drop-5` | Finding files. Desktop control came earlier, with `drop-3` |
 | `drop-6` | Android's `.agsl` shaders, such as Kolahal's, open directly |
-| `drop-7` | What the [review of the architecture](ARCHITECTURE-REVIEW.md) found: faults first, then easier reading |
+| `drop-7` | What the [review of the architecture](ARCHITECTURE-REVIEW.md) found: faults first, then easier reading. `drop-7.1`: what is typed right after the launcher opens no longer lands in the program below |
 | `drop-8` | Daily use: searching the log, backup, agenda, repeating reminders, a settings page, fonts, more web searches |
 | `drop-9` | Kolahal's plugins run here, and a catalogue to get them from |
 | `drop-10` | Depth: todos, notes, feeds, themes, shaders that follow a value, app details, disk space, data use |
 | `drop-11` | Sensitive things, each off until the user switches it on: notifications, screen time, 2FA codes, speech, an assistant |
+
+**Update to `drop-8` if others have an account on your computer:** up to `drop-7.1` they could read what your plugins had stored (`plugins.sqlite`), unless
+your home folder was closed to them. Since `drop-8` only you can, and it closes a file that is there already.
 
 ## 9. Testing
 - Core parsers: unit tests, plus random input for the prompt, pipes and manifests.
@@ -254,17 +257,16 @@ Decided on 2026-12-24: our code is GPL-3.0-or-later. That also allows porting co
 2. **Window.** A centered panel that fits its content, as in the mockup the owner approved on 2026-12-24. Side and full screen stay possible later.
 
 ## 12. What is still open
-As of 2026-12-25. Nothing here stops daily use.
+As of 2026-12-26. Nothing here stops daily use.
 
 **Missing from this plan**
 - Scripts: an executable file in `~/.config/launcher/commands/` as a command.
-- `theme` covers colors. A command for the font is missing.
-- Plugins: the permission `dbus`, updates, the card `web`.
-- Shaders: values from plugins (rain today, open todos). The wallpaper can take them, but the plugins have no call for it yet.
-- Milestone 6: a catalogue with checksums, and the final name.
+- Plugins: the permission `dbus`, the card `web`.
+- Milestone 6: the final name.
 
 **Speed and memory**
-- Opening takes 124 ms (median of 50, nested compositor), and the goal is 100. About 108 of them pass inside GPUI until the window is there.
+- Opening takes 118 ms until the first picture (`drop-9`, median of 156, nested compositor), and the goal is 100. About 112 of them pass inside GPUI
+  until the window is there.
 - One limit for the memory of all plugins together. 14 workers with 192 MB each could take 2.7 GB. That is calculated, not measured. There is none for
   the disk either: 50 plugins with a full database each would take 800 MB.
 - With a plugin in another session that stores without a pause, storing can fail after 2 seconds, with a sentence that says so.
@@ -292,18 +294,29 @@ As of 2026-12-25. Nothing here stops daily use.
 
 **Small things**
 - `clipboard` and Enter copies again what is copied already. The second row would be the better choice.
-- Two sessions of the same user share the file with the reminders. One can ring in both, or get lost when both change it in the same moment.
+- A plugin's page whose first field is far down opens scrolled to it, so its beginning is above. `Page Up` or the wheel shows it.
+- The buttons of all cards of a page from Kolahal stand together at the bottom, where nobody can tell which belongs to which card.
+- Two sessions of the same user share the file with the reminders, and each writes its whole list. So a reminder from one is lost when the other
+  one sets or ends a reminder after it. One can also ring in both.
 - The buttons of a reminder's notification do nothing any more after a day, or when more than 20 of them are open.
 - `undo` in a second launcher reaches over a backup that was restored in the first.
-- `backup undo` leaves themes, shaders and plugins that the backup added. Restoring needs up to 1 GB of disk for a moment. What a plugin had planned
-  comes late when the backup is old.
+- A plugin in a folder of your own that was gone for a moment, for example while it was moved, comes back only with `plugin reload`.
+- `backup undo` knows only the last restore. Several ways back would be better. Restoring needs up to 1 GB of disk for a moment. What a plugin had
+  planned comes late when the backup is old.
+- The window takes 1.3 MB more memory than in `drop-8`, measured one after the other (84.2 MB instead of 82.9), and that one took 2 MB more than
+  `drop-7.1`. The program has grown, what it keeps for itself hasn't (22.4 MB). It opens as fast as in `drop-8`, and hidden it takes no processor time.
+- The agenda leaves out tasks in calendar files, changes to "this and all later" events, a second rule for one event, and calendar servers at home or
+  with a port of their own. Events that somebody declined are shown like all others. When a file describes a time zone under a name that the system
+  knows, the system's rules count.
 - The agenda learns of the todos in a restored backup at their next change, or at 9:00.
 - An alias with a name like `/x` counts more than the search of the log for x.
 - `find` shows folders with the icon of a file, and a single letter takes 0.15 s with 200,000 names.
 - A plugin's timer still runs twice when the same user has a launcher in two sessions and both wake in the same second. A run is only noted at its
   end: noted at its start, one that is cut off by switching the computer off would be skipped.
-- When the window is shown, hidden and shown again at once on a busy processor, a click can get lost. In the test that provokes it, `drop-5` lost 31
-  of 120 and `drop-7` 15 of 120.
+- In an open window that is busy, what is typed right after `launcher show <text>` can be handled before the text: then the text takes its place, or it
+  runs as a line of its own if it ends with Enter. An Enter never runs the text before somebody can have read it.
+- What is typed before the launcher has the keyboard goes to the program below. In a test that types while the command is still running, on a very
+  busy computer, that was 1 to 4 of 40 lines. What was typed after the command had returned was whole in all 120.
 - The test `what_the_log_says_about_the_question` fails about once in a hundred runs on a busy computer: it can take the page of the weather for the
   question. The launcher itself does nothing wrong there.
 - The open window keeps its size when the resolution or the scale of the monitor changes, until it is opened again.

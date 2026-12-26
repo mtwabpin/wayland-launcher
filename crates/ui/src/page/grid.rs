@@ -1,6 +1,6 @@
 //! Characters in a grid: games, clocks, big text. Painted without an element for each line, because a game sends thirty of them a second.
 use super::state::{Did, State};
-use crate::look::{Look, MONO};
+use crate::look::{Look, mono, zoom};
 use crate::panel::Panel;
 use gpui_kit::{prelude::*, *};
 use launcher_core::Line;
@@ -41,7 +41,7 @@ impl Cells {
                 let weight = if span.bold { FontWeight::MEDIUM } else { FontWeight::NORMAL };
                 runs.push(TextRun {
                     len: text.len() - start,
-                    font: Font { weight, ..font(MONO) },
+                    font: Font { weight, ..font(mono()) },
                     color: look.tone(span.tone),
                     background_color: None,
                     underline: None,
@@ -58,7 +58,7 @@ impl Cells {
     /// As large as there is room for. A cell is whole pixels of the screen, so that frames made of characters close and nothing trembles.
     fn fit(&self, room: Size<Pixels>, (least, most): (f32, f32), window: &Window) -> Fit {
         let system = window.text_system();
-        let id = system.resolve_font(&font(MONO));
+        let id = system.resolve_font(&font(mono()));
         let sample = px(100.);
         let part = |v: Pixels| f32::from(v) / 100.;
         // Of a font that has neither: the usual proportions.
@@ -104,7 +104,7 @@ impl Panel {
     /// A grid among other cards: as wide as the card, and no higher than the page.
     pub(super) fn page_grid(&self, lines: &[Line], width: f32, look: &Look, window: &Window) -> Div {
         let cells = Cells::new(lines, look);
-        let fit = cells.fit(size(px(width), self.room().height - px(190.)), SIZES, window);
+        let fit = cells.fit(size(px(width * zoom()), self.room().height - px(190. * zoom())), SIZES, window);
         let (w, h) = (fit.cell.width * cells.columns as f32, fit.cell.height * cells.lines.len() as f32);
         let grid = canvas(|_, _, _| {}, move |bounds, _, window, cx| cells.paint(bounds.origin, fit, window, cx));
         div().flex().justify_center().child(grid.w(w).h(h))
@@ -134,7 +134,7 @@ impl Panel {
                 }
             });
         };
-        div().flex_1().min_h_0().overflow_hidden().p(px(6.)).child(canvas(place, paint).size_full())
+        div().flex_1().min_h_0().overflow_hidden().p(px(6. * zoom())).child(canvas(place, paint).size_full())
     }
 }
 

@@ -3177,6 +3177,7 @@ dependencies = [
  "launcher-shader",
  "launcher-system",
  "launcher-tools",
+ "serde_json",
  "zbus 6.6.0",
 ]
 
@@ -3205,7 +3206,15 @@ dependencies = [
 name = "launcher-calendar"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "jiff",
  "launcher-core",
+ "launcher-http",
+ "launcher-tools",
+ "rustix",
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]
@@ -3292,8 +3301,11 @@ dependencies = [
  "launcher-wire",
  "libc",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
+ "sha2",
+ "similar",
  "toml 1.2.3+spec-1.1.0",
  "url",
 ]
@@ -3340,7 +3352,6 @@ dependencies = [
  "launcher-core",
  "rustix",
  "serde_json",
- "zbus 6.6.0",
 ]
 
 [[package]]
@@ -3411,6 +3422,7 @@ name = "launcher-worker"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "jiff",
  "landlock",
  "launcher-core",
  "launcher-plugins",
@@ -3422,6 +3434,7 @@ dependencies = [
  "rquickjs",
  "rusqlite",
  "seccompiler",
+ "serde",
  "serde_json",
 ]
 

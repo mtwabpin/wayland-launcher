@@ -15,7 +15,7 @@ use nothing but what this page describes: read them in `plugins/`.
 ## plugin.toml
 ```toml
 id = "rain"                   # also the name of its folder. Never change it: the stored data belongs to it
-name = "Rain"
+name = "Rain"                 # not like a part or a command of the launcher, and no word in two alphabets: the id is shown instead
 version = "1.0.0"
 api = 1
 main = "main.lua"             # or main.js
@@ -100,28 +100,52 @@ place, and so does `throw "There is no such city"` in JavaScript, where `e.messa
 | `feed.parse(text)` | RSS and Atom: `{ title, link, items }`, each item with `id`, `title`, `link`, `date` and `text` without HTML. `time.parse` reads the dates |
 | `files.folders()`, `files.list(path)`, `files.read(path)`, `files.write(path, text)` | Paths are inside the first chosen folder, or whole ones inside any of them. Each write looks at all the rules below, so write once with everything and not hundreds of small files |
 | `exec(program, args, { input, folder, timeout })` | Returns `{ ok, code, out, err }` |
-| `copy(text)`, `open(url)`, `notify(title, text)` | |
+| `copy(text)`, `open(url)`, `notify(title, text)` | The first two work only in what the user started, a command or a press on a page: not in a timer, an event or a search. A notification has the plugin's name in front: “Tides (plugin): High water” |
 | `status(text, { tone, run })`, `status()` | The plugin's one line above the log, after its name, until `status()` takes it away, or the plugin or the launcher ends. `run = { "command", "argument" }` is the plugin's own command that Enter on it starts |
 | `give(name, value)`, `give(name)` | A number that a shader can follow, as `<plugin>.<name>`, 20 at most. Without a value it is taken back |
-| `run(line)` | Starts a command of the launcher with an entry of its own: `run("volume 30")`. Only right after the user did something: a command, a result, or something on a page. There are: volume, output, brightness, playing, play, pause, skip, previous, stopwatch, windows, battery, apps, calc, convert, date, time and help. Not two at once, and not one that the user has as an alias |
+| `run(line)` | Starts a command of the launcher with an entry of its own: `run("volume 30")`. Only in the 10 seconds after the user did something: a command, a result, or something on a page. There are: volume, output, brightness, playing, play, pause, skip, previous, stopwatch, windows, battery, apps, calc, convert, date, time and help. Not two at once, and not one that the user has as an alias |
 | `agenda.set(id, { title, day = "2026-12-24", at = "18:30", note })`, `agenda.remove(id)` | A date that `agenda` shows without starting the plugin, 4000 at most. Without `at` it is the whole day. `kind = "todo"` stays in the agenda until it is removed, also when it is overdue. `run` is as in `status`. `agenda.set` also takes a list of dates, each with its `id`. `remove` returns whether there was one |
 | `schedule.at(time, { name, data })`, `schedule.list()`, `schedule.cancel(name)` | One run at this second, as `on("schedule", function(run) end)` with `run.name`, `run.at` and `run.data` (4 KB). It survives a new start, and one that was missed comes then. `at` returns the name; the same name again replaces the run, and without one it gets a number. 50 at most, a year ahead at most, and a minute apart: more at the same time come one after the other |
 | `secrets.get(name)` | A text that stands for the key which the user typed for this plugin, or `nil` while there is none. See Keys |
 | `lists.todos()`, `lists.notes(most)`, `lists.unread(most)` | The user's todos `{ id, text, due, at, done, tags, pin }`, notes `{ id, text, changed, pin }` and unread articles `{ id, feed, title, link, date, text }` |
 | `lists.reminders()`, `lists.events(days)` | Reminders `{ id, text, at, repeats }`, and what is in the calendars `{ id, title, from, to, whole_day, note, source }`. Times are seconds |
-| `lists.add(kind, what)`, `lists.done(id, done)` | Adds a “todo” `{ text, due, at, tags, pin }`, a “note” `{ text, pin }` or a “reminder” `{ text, at, repeats }`, which will show the plugin's name, and returns its id; ticks a todo, and returns whether that changed something. 50 in one run. Todos, notes and articles are those of the plugins `todo`, `notes` and `feeds` that come with the launcher: without them the lists are empty |
+| `lists.add(kind, what)`, `lists.done(id, done)` | Adds a “todo” `{ text, due, at, tags, pin }`, a “note” `{ text, pin }` or a “reminder” `{ text, at, repeats }`, and returns its id; ticks a todo, and returns whether that changed something. A reminder and a todo with a day end in a notification, so they get the plugin's name in front. 50 in one run. Todos, notes and articles are those of the plugins `todo`, `notes` and `feeds` that come with the launcher: without them the lists are empty |
 | `db.query(sql, values)` | The rows of a `SELECT` in the plugin's own SQLite database: `{ { day = "2026-12-24", km = 12.5 } }`. `values` is a list, one for each `?` |
 | `db.exec(sql, values)`, `db.batch(sql, rows)`, `db.size()` | One statement that changes something: `{ changes, id }`. The same statement for each list of values in `rows`: how many rows changed. The size in bytes |
 | `db.transaction(f)` | Returns what `f` returns, and keeps all that it changed. After an error in `f` it keeps nothing of it |
-| `device.battery()`, `device.network()` | `{ level, charging }`, or `nil` without a battery, and `{ online, metered }`. What nobody knows is `nil` |
+| `device.battery()`, `device.network()` | `{ level, charging }`, or `nil` without a battery, and `{ online, metered }`. What nobody knows is `nil`, and for now that is always so for `metered`. The answer can be two seconds old |
 | `require("name")` | `name.lua` or `name.js` beside the main file. JavaScript modules set `exports` |
 
-**Keys.** `secrets.get("api-key")` never returns the key itself but a text that stands for it, another one in each run. Put it into the value of a
-header, into `query` or into `auth`, as you would do with the key: `{ headers = { Authorization = "Bearer " .. key } }`. The launcher puts the key in
-its place when it sends the request to `host`. Such a request goes nowhere else, also not after a redirect, and a key in the path, the body or
-a request to another site is an error. If the site repeats the key in its answer, the launcher takes it out again. This helps against accidents
-and against a plugin that somebody tricks. It can't help against a site that gives the key away on purpose, or sends it back in a form that nobody expects, such as backwards, in capital letters or with line breaks. When `host` changes, the user has to
-agree again and type the key again. A plugin on a timer gets an error while the keyring is locked: nobody is asked for a password out of nowhere.
+**Keys.** `secrets.get("api-key")` never returns the key itself but a text that stands for it, another one in each run. Put it where the key belongs:
+- a header, as its whole value, or behind one space and one of the words `Bearer`, `Token`, `Bot`, `ApiKey`, `Api-Key`, `Key`, `OAuth`, `Client-ID`,
+  `DeepL-Auth-Key`, `GenieKey` or `SSWS`: `{ headers = { Authorization = "Bearer " .. key } }`. Nothing else can stand there;
+- `query`, as the whole value of one parameter: `{ query = { token = key } }`;
+- `auth`, as the whole user or the whole password: `{ auth = { user = "me", password = key } }`. This is what others call `Basic`. A user in front of a
+  key has 100 letters at most.
+
+The launcher puts the key in its place when it sends the request to `host`. Such a request goes nowhere else, also not after a redirect. A key in the path,
+in the body, in a part of a value or in a request to another site is an error: a site that repeats only the start of a long value could otherwise give it
+away letter by letter. A key has 4 to 2048 letters.
+
+What is promised is only this: the plugin doesn't get the key from the launcher, and if the website that the key is for sends it back, the usual forms
+are taken out of the answer. The key is taken out of the answers of that website, nowhere else. There it happens to every answer, also to a request
+without a key, after a redirect to it or from it, and for a key that was typed for this plugin before. The usual forms are the key as it is, in capital or
+small letters, each letter as in JSON, in an address or in HTML, in any mixture, and the whole key in hex or base64, also in several lines. A site that
+sends it back in another form, such as backwards or cut off, could give it to the plugin. So a key goes only to the site that it is for.
+
+This has a price, for every request to that website:
+- It can't have headers that change the form of the answer: `Accept-Charset`, `Accept-Encoding`, `Range`, or `charset` in a value.
+- The answer has to be text in UTF-8. Pictures on pages are fine.
+- Looking for the key is part of the plugin's work. If the time of the run is over before that, the run ends with an error, and the plugin doesn't get the
+  answer. Four megabytes of ordinary text take about a second, with a very long key several.
+
+While the keyring is locked, a plugin on a timer gets an error when it uses a key: nobody is asked for a password out of nowhere. Requests without a key
+work then too. But the launcher knows only the keys that were typed or used since it started, so an older one that the website still has isn't found in
+the answer. Such an answer isn't kept for `cache`. The same is true for a key that the user has taken away, after the next start of the launcher.
+
+A key with fewer than 8 letters is too short for all this: the plugin could find it out by trying, and answers lose whatever only looks like it. The user
+is told so, and also to use a key made for this plugin, not a password that they use elsewhere. When `host` changes, the user has to agree again and type
+the key again.
 
 **Rows** in `out.list` and search results: `title`, `subtitle`, and one of `run = { "command", "argument" }` (its own commands), `copy`, `open` or
 `data`, which goes to `on("activate", f)` (nothing to list in `events`). `copy` and `open` need their permissions. `more` is a list of further
@@ -151,7 +175,7 @@ The plugin keeps running while its page is open, so variables stay. `page.open` 
 `page.close()` closes it. A page opens only from a command, a result or another page. It has `title`, `tabs`, `tab`, `columns` (1 or 2), `cards`,
 `buttons = { { id = "add", label = "Add", tone = "accent" } }`, `keys = { { key = "space", label = "Pause" } }` and `every`, the seconds between ticks. New settings
 reach it when it is opened again. With `screen = true` a page with a `grid` gets every key as `key(name)`: "a", "A", "space", "enter", "up", "ctrl-c".
-Escape stays with the launcher. A grid of 80 × 25 fits well as the only card, and a click on it is `select(index)`, counted row by row.
+A key that is held down comes again and again, but Enter only once, and space too unless `screen = true`. Escape stays with the launcher. A grid of 80 × 25 fits well as the only card, and a click on it is `select(index)`, counted row by row.
 
 A page that comes more than a second after Enter, or after the user typed on, is shown without the keyboard until the user takes it. The window
 shows about 1000 lines and 100,000 letters of text, code and grids together, 2000 letters in a line, 300 in a title or cell, and 40,000 values
@@ -164,7 +188,7 @@ in all charts together, and says how much it left out. Values of fields and opti
 | `list = rows` | `search`, `empty`. A row is text, or has `title` and any of `id`, `subtitle`, `note`, `check = false`, `buttons` |
 | `table = rows` | `head`, `sort` |
 | `chart = "line"`, `"bars"` or `"dots"` | `series = { 1, 2 }` or `{ { name = "Rain", values = { 1, 2 } } }`, `labels`, `unit`, `selected` |
-| `form = fields` | `submit`, the text of the button, or `false` for none: Enter in a field sends the form all the same. A field has `id`, `label`, `help`, `warn` and its value: `text = ""` (`hint`, `lines`), `choice = "a"` (`options = { "a", "b" }`), `switch = true`, `date = "2026-12-24"` or `slider = 5` (`min`, `max`, `step`). `file = true` lets the user choose a file: `submit` brings `{ name, text }` (4 MB, only text) or `nil`, and never where it is |
+| `form = fields` | `submit`, the text of the button, or `false` for none: Enter in a field sends the form all the same. On a switch, choice, slider or date Enter only goes to the button. A field has `id`, `label`, `help`, `warn` and its value: `text = ""` (`hint`, `lines`), `choice = "a"` (`options = { "a", "b" }`), `switch = true`, `date = "2026-12-24"` or `slider = 5` (`min`, `max`, `step`). `file = true` lets the user choose a file: `submit` brings `{ name, text }` (4 MB, only text) or `nil`, and never where it is |
 | `code = ...` | `language` |
 | `grid = ...` | Text in fixed squares, for games and clocks |
 | `image = "a.png"` | A file beside the main one, or `https://…` from one of the plugin's hosts: png, jpg, webp or gif, 4 MB at most. The page opens when they are there; one that can't be had leaves a line with the reason |
@@ -196,7 +220,9 @@ Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `r
 A plugin can't have the id of one that comes with the launcher, or lie in a folder that another plugin may use.
 Nothing runs before the user agreed, and until then a plugin's commands don't exist. An update that wants more, or another word for `search`,
 asks again. The id and the folder can't change: remove the plugin and add it again. If its folder disappears or is exchanged, its permissions
-end. `plugin info <plugin>` shows what is on, `plugin deny` switches it off.
+end. `plugin info <plugin>` shows what is on, `plugin deny` switches it off. What you switched off stays off, also after an update, on the way back
+to an earlier version, after `backup restore` and in another folder: the page says so, and `plugin allow <plugin>` leaves it off until you name it,
+as in `plugin allow <plugin> internet`. (A launcher from before drop 9 that runs beside the new one forgets this for the plugins it decides about.)
 
 **`files`** works only in the folders that the user chose for this plugin, and never through a link that leads out of them. Refused is, for all:
 - the home folder itself and everything above it, also for reading only, because the launcher's own files are in there. The same goes for every

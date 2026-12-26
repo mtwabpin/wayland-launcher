@@ -1,4 +1,5 @@
 //! The window of the launcher. Resident: it waits without a window until it is asked to show one.
+mod dialog;
 mod examples;
 mod home;
 mod icons;
@@ -11,6 +12,8 @@ mod panel;
 mod queue;
 #[cfg(debug_assertions)]
 mod sample;
+mod search;
+mod status;
 mod wanted;
 mod wayland;
 
@@ -20,9 +23,9 @@ use keys::{Found, Keys};
 use launcher_core::{Engine, Event, NAME};
 use panel::Panel;
 use std::io::Write;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
+use wanted::Wanted;
 
 struct Args {
     show: bool,
@@ -34,6 +37,10 @@ struct Args {
     /// For tests: the window's thread hangs after so many seconds.
     #[cfg(debug_assertions)]
     hang: Option<f32>,
+    /// For tests: every window waits so many milliseconds before it is on the screen, and again before it takes the keyboard over, as on a busy computer.
+    /// So does the start with `--show` before the first one, and a window in which F12 is pressed.
+    #[cfg(debug_assertions)]
+    slow: u64,
     /// For tests: the connection to the compositor ends after so many seconds.
     #[cfg(debug_assertions)]
     lose: Option<f32>,
@@ -48,6 +55,8 @@ fn args() -> Result<Args, String> {
         sample: None,
         #[cfg(debug_assertions)]
         hang: None,
+        #[cfg(debug_assertions)]
+        slow: 0,
         #[cfg(debug_assertions)]
         lose: None,
     };
@@ -67,6 +76,8 @@ fn args() -> Result<Args, String> {
             }
             #[cfg(debug_assertions)]
             "--hang" => out.hang = Some(value()?.parse().map_err(|_| "--hang needs a number")?),
+            #[cfg(debug_assertions)]
+            "--slow" => out.slow = value()?.parse().map_err(|_| "--slow needs a number")?,
             #[cfg(debug_assertions)]
             "--lose" => out.lose = Some(value()?.parse().map_err(|_| "--lose needs a number")?),
             #[cfg(debug_assertions)]
@@ -131,9 +142,10 @@ fn main() {
     let (found, finds) = async_channel::unbounded();
     let known = Arc::new(OnceLock::<Arc<Engine>>::new());
     let own = known.clone();
+    let first_text = found.clone();
     let found = move |f: Found| {
         // Said here, because the window may still be busy opening: a page that comes now mustn't take the rest of the word.
-        if let (Found::Key(_), Some(engine)) = (&f, own.get()) {
+        if let (Found::Key(..), Some(engine)) = (&f, own.get()) {
             engine.typed();
         }
         drop(found.try_send(f))
@@ -142,11 +154,12 @@ fn main() {
         None | Some(KeyboardInteractivity::Exclusive) => Keys::start(found),
         _ => None,
     };
-    let wanted = Arc::new(AtomicBool::new(args.show));
+    let wanted = Arc::new(Wanted::new(args.show));
+    let first = wanted.now(); // Later it can have changed: events come from another thread.
     if args.show
         && let Some(keys) = &keys
     {
-        keys.grab();
+        keys.grab(first);
         // Whoever started us types as soon as we listen.
         let (ready, wait) = std::sync::mpsc::sync_channel(1);
         keys.ready(ready);
@@ -155,20 +168,26 @@ fn main() {
     let (engine, reports) = start(&args);
     let _ = known.set(engine.clone());
     let (icons, news) = Icons::new();
-    let events = on_time(reports, engine.clone(), wanted.clone(), keys.clone(), icons.clone());
+    let events = on_time(reports, engine.clone(), wanted.clone(), keys.clone(), first_text, icons.clone());
     let keyboard = args.keyboard.unwrap_or(if keys.is_some() { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::OnDemand });
     let app = gpui_kit::application().with_assets(look::Assets).with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         gpui_kit::init(cx);
         look::fonts(cx);
         look::apply(&engine.config(), cx);
-        let own = keys.clone();
-        let panel = cx.new(|cx| Panel::new(engine, keyboard, own, finds.clone(), wanted, icons, cx));
-        if args.show {
-            panel::show(&panel, None, cx);
-        } else {
-            panel::warm_up(keys, cx);
+        let panel = cx.new(|cx| Panel::new(engine, keyboard, keys, finds.clone(), wanted, icons, cx));
+        #[cfg(debug_assertions)]
+        if args.show && args.slow > 0 {
+            trace("held back before the first window");
+            std::thread::sleep(Duration::from_millis(args.slow));
         }
+        if args.show {
+            panel::show(&panel, first, None, cx);
+        } else {
+            panel::warm_up(&panel, cx);
+        }
+        #[cfg(debug_assertions)]
+        panel.update(cx, |p, _| p.slow = Duration::from_millis(args.slow));
         #[cfg(debug_assertions)]
         if let Some(seconds) = args.hang {
             cx.spawn(async move |cx| {
@@ -213,14 +232,20 @@ fn main() {
             while let Some(first) = events.next().await {
                 // Everything that is waiting, for one frame.
                 let mut next = Some(first);
-                while let Some(event) = next {
+                while let Some((turn, event)) = next {
                     if let Event::Quit = event {
-                        cx.update(|cx| panel::event(&panel, Event::Hide, cx));
+                        cx.update(|cx| panel::event(&panel, turn, Event::Hide, cx));
+                        cx.update(|cx| panel.update(cx, |p, _| p.over()));
                         let engine = cx.update(|cx| panel.read(cx).engine.clone());
                         cx.background_executor().spawn(async move { engine.end() }).await;
                         leave(0)
                     }
-                    cx.update(|cx| panel::event(&panel, event, cx));
+                    // Keys that this window got while it was busy may still wait behind this, although they were typed first. They would be lost with the
+                    // window, or an Enter would be for a new text. One round of GPUI's loop brings them.
+                    if matches!(event, Event::Hide | Event::Show { text: Some(_), .. }) && cx.update(|cx| panel.read(cx).window_there()) {
+                        cx.background_executor().timer(Duration::from_millis(1)).await;
+                    }
+                    cx.update(|cx| panel::event(&panel, turn, event, cx));
                     next = events.now();
                 }
             }
@@ -235,8 +260,9 @@ fn main() {
 fn on_time(
     events: async_channel::Receiver<Event>,
     engine: Arc<Engine>,
-    wanted: Arc<AtomicBool>,
+    wanted: Arc<Wanted>,
     keys: Option<Keys>,
+    finds: async_channel::Sender<Found>,
     icons: Icons,
 ) -> queue::Receiver {
     let (to, out) = queue::new(engine.unseen());
@@ -246,7 +272,15 @@ fn on_time(
                 keys.iter().for_each(|k| k.ready(done.clone()));
                 continue;
             }
-            let (event, change) = wanted::decide(event, &wanted, &engine);
+            let (event, turn, change) = wanted::decide(event, &wanted, &engine);
+            let event = match event {
+                // Among the keys, as long as they come this way. What is typed before it stays before it, and what is typed after it behind it.
+                Event::Show { token, text: Some(text) } if change || keys.as_ref().is_some_and(|k| k.hears(turn)) => {
+                    let _ = finds.try_send(Found::Text(turn, text));
+                    Event::Show { token, text: None }
+                }
+                other => other,
+            };
             if let Event::Quit = event {
                 // Also when the window hangs. If there is no room for this thread, the event still goes on, and a window that works ends.
                 let _ = std::thread::Builder::new().spawn(|| {
@@ -254,18 +288,19 @@ fn on_time(
                     leave(1)
                 });
             }
-            if let Some(show) = change {
-                trace(if show { "show" } else { "hide" });
+            if change {
+                let show = wanted::is_there(turn);
+                trace(&format!("{} {turn}", if show { "show" } else { "hide" }));
                 match &keys {
-                    Some(keys) if show => keys.grab(),
-                    Some(keys) => keys.release(),
+                    Some(keys) if show => keys.grab(turn),
+                    Some(keys) => keys.release(turn),
                     None => {}
                 }
             }
             if let Event::Results { search, items, .. } = &event {
                 icons.prepare(*search, items);
             }
-            if !to.send(event) {
+            if !to.send(turn, event) {
                 return;
             }
         }
@@ -290,8 +325,17 @@ pub fn trace(what: &str) {
     }
 }
 
+/// With LAUNCHER_TRACE=keys, also who hears which key. Not in a program that somebody uses, or it would write down what they type.
+pub fn trace_key(_who: &str, _key: &gpui_kit::Keystroke) {
+    #[cfg(debug_assertions)]
+    if std::env::var(format!("{}_TRACE", NAME.to_uppercase())).is_ok_and(|v| v == "keys") {
+        trace(&format!("{_who} hears {}", _key.key));
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::keys::Found;
     use launcher_core::{Engine, Event, store::Memory};
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
     use std::process::Command;
@@ -310,14 +354,38 @@ mod tests {
         }
         let (engine, _reports) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
         let (send, reports) = async_channel::unbounded();
-        let events = super::on_time(reports, engine, Arc::default(), None, super::Icons::new().0);
+        let events = super::on_time(reports, engine, Arc::default(), None, async_channel::unbounded().0, super::Icons::new().0);
         setrlimit(Resource::Nproc, Rlimit { current: Some(1), ..getrlimit(Resource::Nproc) }).unwrap();
         assert!(std::thread::Builder::new().spawn(|| ()).is_err(), "the test itself doesn't work here");
         send.send_blocking(Event::Quit).unwrap();
         let start = Instant::now();
-        while !matches!(events.now(), Some(Event::Quit)) {
+        while !matches!(events.now(), Some((_, Event::Quit))) {
             assert!(start.elapsed() < Duration::from_secs(5), "the window never hears that it shall end");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn text_for_a_new_window_goes_the_way_of_the_keys() {
+        let (engine, _reports) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
+        let ((send, reports), (found, finds)) = (async_channel::unbounded(), async_channel::unbounded());
+        let events = super::on_time(reports, engine, Arc::default(), None, found, super::Icons::new().0);
+        // The turn, the text that comes with the event, and the one that comes with the keys.
+        let show = |text: &str| {
+            send.send_blocking(Event::Show { token: None, text: Some(text.into()) }).unwrap();
+            let start = Instant::now();
+            loop {
+                if let Some((turn, Event::Show { text, .. })) = events.now() {
+                    let first = finds.try_recv().ok().map(|f| if let Found::Text(turn, text) = f { (turn, text) } else { panic!("a key") });
+                    return (turn, text, first);
+                }
+                assert!(start.elapsed() < Duration::from_secs(5), "nothing comes");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        assert_eq!(show("a"), (1, None, Some((1, "a".into()))));
+        assert_eq!(show("b"), (1, Some("b".into()), None), "without `keys` nothing says that this one hasn't the keyboard yet");
+        send.send_blocking(Event::Hide).unwrap();
+        assert_eq!(show("c"), (3, None, Some((3, "c".into()))));
     }
 }

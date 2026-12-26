@@ -618,9 +618,9 @@ pub(crate) fn blocks(entry: &Entry) -> String {
     text
 }
 
-/// Of all entries, also of those that can't be read.
+/// Of all entries, also of those that can't be read. Numbers below 1 belong to those that came with a backup: nobody gives them to a new one.
 fn last_id(db: &Connection) -> Result<EntryId, Problem> {
-    Ok(db.query_row("SELECT coalesce(max(id), 0) FROM entry", [], |r| r.get(0))?)
+    Ok(db.query_row("SELECT max(coalesce(max(id), 0), 0) FROM entry", [], |r| r.get(0))?)
 }
 
 fn part<T: serde::de::DeserializeOwned>(r: &rusqlite::Row, i: usize) -> Option<T> {

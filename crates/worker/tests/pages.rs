@@ -6,7 +6,7 @@ use launcher_core::{Activation, Event, Page, PageEvent, Provider, Source, State,
 use launcher_plugins::Http;
 use serde_json::json;
 use std::sync::{Arc, atomic::Ordering::SeqCst};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LUA: &str = r#"
 local n = 0
@@ -167,14 +167,16 @@ fn a_page_in_both_languages() {
 
         // Ticks come only while the window is there. Nothing was counted until now.
         assert_eq!(l.text("ticks"), "0nil");
+        let start = Instant::now();
         l.engine.opened();
         std::thread::sleep(Duration::from_millis(400));
         l.engine.closed();
+        let most = start.elapsed().as_millis() as i32 / 50 + 1; // On a busy computer the pause is longer.
         std::thread::sleep(Duration::from_millis(150));
         let count = l.text("ticks");
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(l.text("ticks"), count);
-        assert!((2..=9).contains(&count.trim_end_matches("nil").parse::<i32>().unwrap()), "{count}");
+        assert!((2..=most).contains(&count.trim_end_matches("nil").parse::<i32>().unwrap()), "{count}");
 
         // The same page with other cards, then the user closes it, and the worker ends.
         send(PageEvent::Key(id("p")));

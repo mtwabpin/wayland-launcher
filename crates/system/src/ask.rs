@@ -14,27 +14,33 @@ use std::time::{Duration, Instant};
 /// More than the list of a large NixOS has.
 const MOST: u64 = 64 << 20;
 
-pub struct Ask {
-    /// The environment of the programs. PATH in it says where they are.
-    env: Vec<(OsString, OsString)>,
-}
+type Env = Vec<(OsString, OsString)>;
+
+/// Gives the environment of the programs. PATH in it says where they are.
+pub struct Ask(Box<dyn Fn() -> Env + Send + Sync>);
 
 impl Ask {
-    pub fn new(env: Vec<(OsString, OsString)>) -> Ask {
-        Ask { env }
+    /// With the environment that apps get. It is put together only when somebody asks.
+    pub fn ours(home: PathBuf) -> Ask {
+        Ask(Box::new(move || launcher_apps::child_environment(&home)))
+    }
+    #[cfg(test)]
+    pub fn only_in(folder: PathBuf) -> Ask {
+        Ask(Box::new(move || vec![("PATH".into(), folder.clone().into())]))
     }
 
     /// Where a program is, or None when it isn't installed.
-    fn find(&self, program: &str) -> Option<PathBuf> {
-        let path = &self.env.iter().find(|(name, _)| name == "PATH")?.1;
+    fn find(env: &Env, program: &str) -> Option<PathBuf> {
+        let path = &env.iter().find(|(name, _)| name == "PATH")?.1;
         std::env::split_paths(path).filter(|dir| dir.is_absolute()).map(|dir| dir.join(program)).find(|file| file.is_file())
     }
 
     /// What it writes, if it ends well and in time. The user can stop it.
     pub fn ask(&self, program: &str, args: &[&OsStr], patience: Duration, out: &Output) -> Option<String> {
-        let mut command = Command::new(self.find(program)?);
+        let env = (self.0)();
+        let mut command = Command::new(Ask::find(&env, program)?);
         // In English: we read it, not the user.
-        command.args(args).env_clear().envs(self.env.iter().map(|(n, v)| (n, v))).env("LC_ALL", "C");
+        command.args(args).env_clear().envs(env).env("LC_ALL", "C");
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
         let mut child = command.spawn().ok()?;
         let mut pipe = child.stdout.take()?.take(MOST + 1);

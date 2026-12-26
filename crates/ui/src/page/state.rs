@@ -159,6 +159,11 @@ impl State {
         self.page.all_keys && self.page.by != PERMISSIONS && self.focus.is_none_or(|s| self.typing(s).is_none())
     }
 
+    /// A letter is typed: into the field with the focus, or because the page gets every key.
+    pub fn types(&self) -> bool {
+        self.takes_all() || self.focus.is_some_and(|s| self.typing(s).is_some())
+    }
+
     fn first(&self) -> Option<Stop> {
         if self.page.all_keys {
             return None;
@@ -497,10 +502,13 @@ impl State {
         Did::Send(PageEvent::Tab(to))
     }
 
+    /// The box of a row, or its switch.
     pub fn check(&mut self, c: usize, r: usize) -> Did {
         let Some(Card { id, body: Body::List { rows, .. }, .. }) = self.page.cards.get_mut(c) else { return Did::Nothing };
-        let Some((row, on)) = rows.get_mut(r).and_then(|r| r.check.map(|on| (r, !on))) else { return Did::Nothing };
-        row.check = Some(on);
+        let Some(row) = rows.get_mut(r) else { return Did::Nothing };
+        let Some(now) = row.on.as_mut().or(row.check.as_mut()) else { return Did::Nothing };
+        *now = !*now;
+        let on = *now;
         Did::Send(PageEvent::Check { card: id.clone(), row: row.id.clone(), on })
     }
 
@@ -669,6 +677,14 @@ impl State {
     /// Keys that mean something to what has the focus. They come before those the page asked for.
     fn used(&mut self, stop: Stop, key: &str) -> Option<Did> {
         if key == "enter" {
+            // These have keys of their own. Whoever presses Enter means the button of the form, so that is where it goes first.
+            if let Field(c, f) = stop
+                && matches!(self.field(c, f)?.input, Input::Switch(_) | Input::Choice { .. } | Input::Slider { .. } | Input::Date(_))
+                && self.places.iter().any(|p| p.stop == Submit(c))
+            {
+                self.focus = Some(Submit(c));
+                return Some(Did::Nothing);
+            }
             return Some(self.activate(stop));
         }
         Some(match stop {
@@ -767,6 +783,7 @@ impl State {
         }
         let hint = match self.focus? {
             Row(c, r) => match &self.page.cards[c].body {
+                Body::List { rows, .. } if rows[r].on.is_some() => ("Space", "switch"),
                 Body::List { rows, .. } if rows[r].check.is_some() => ("Space", "tick"),
                 _ => ("Enter", "choose"),
             },
@@ -856,6 +873,17 @@ mod tests {
             };
         }
         last
+    }
+
+    #[test]
+    fn a_switch_sends_what_a_tick_does_and_wins_over_it() {
+        let rows = vec![ListRow { on: Some(true), ..row("a", None) }, ListRow { on: Some(false), ..row("b", Some(true)) }, row("c", None)];
+        let mut s = State::new(page(vec![card("list", 0, Body::List { rows, search: false, empty: String::new() })]));
+        let said = |row: &str, on| Did::Send(PageEvent::Check { card: "list".into(), row: row.into(), on });
+        assert_eq!((s.check(0, 0), s.check(0, 1), s.check(0, 2)), (said("a", false), said("b", true), Did::Nothing));
+        assert_eq!((s.check(0, 0), s.check(0, 1)), (said("a", true), said("b", false)));
+        let Body::List { rows, .. } = &s.page.cards[0].body else { panic!() };
+        assert_eq!(rows.iter().map(|r| (r.on, r.check)).collect::<Vec<_>>(), [(Some(true), None), (Some(false), Some(true)), (None, None)]);
     }
 
     #[test]
@@ -1003,6 +1031,7 @@ mod tests {
         s.seen = s.seen.map(|t| t - GUARD);
         s.seen();
         assert_eq!([press(&mut s, "enter"), press(&mut s, "space")], [Did::Pass, Did::Pass]);
+        assert!(!s.types(), "a space that is held down does nothing here");
         assert_eq!(
             press(&mut s, "down space"),
             Did::Send(PageEvent::Change { card: "form".into(), field: "internet".into(), value: json!(false) })
@@ -1091,6 +1120,25 @@ mod tests {
         s.replace(page(vec![form(vec![("name", text("")), ("key", text(""))])]));
         s.replace(version(false));
         assert_eq!((s.text(key), sent(&mut s)), (String::new(), Value::Null));
+    }
+
+    /// "Restore this backup?": Enter must not switch off the first part of it.
+    #[test]
+    fn enter_on_a_switch_goes_to_the_button() {
+        let choice = Input::Choice { value: "a".into(), options: vec!["a".into(), "b".into()] };
+        for input in [Input::Switch(true), choice, Input::Date("2026-12-24".into())] {
+            let mut s = State::new(page(vec![form(vec![("one", input.clone()), ("two", Input::Switch(false))])]));
+            assert_eq!(s.focus, Some(Field(0, 0)));
+            assert_eq!((press(&mut s, "enter"), s.focus), (Did::Nothing, Some(Submit(0))));
+            assert_eq!(s.field(0, 0).unwrap().input, input, "nothing has changed");
+            assert!(matches!(press(&mut s, "enter"), Did::Send(PageEvent::Submit { .. })));
+            // Without a button it does what it can.
+            let mut all = page(vec![form(vec![("one", Input::Switch(true))])]);
+            let Body::Form { submit, .. } = &mut all.cards[0].body else { unreachable!() };
+            submit.clear();
+            let off = Did::Send(PageEvent::Change { card: "form".into(), field: "one".into(), value: json!(false) });
+            assert_eq!(press(&mut State::new(all), "enter"), off);
+        }
     }
 
     #[test]

@@ -64,11 +64,24 @@ pub enum Status {
 }
 
 /// Names that would look like the launcher itself.
-const RESERVED: [&str; 4] = [launcher_core::NAME, "plugin", "plugins", "permissions"];
+#[rustfmt::skip]
+const RESERVED: [&str; 10] = [
+    launcher_core::NAME, "launcher", "plugin", "plugins", "permission", "permissions", "keyring", "settings", "system", "updates",
+];
+/// Names of the launcher's own parts and commands. A plugin with one of them would seem to be that part, whatever it says.
+const PARTS: &str = "launcher permission keyring key password secret setting preference option system desktop computer notification notice update \
+    upgrade security backup restore agenda calendar cal reminder remind alarm clock timer stopwatch date time calc calculator convert app window \
+    workspace focus close file find open info folder clipboard codes code alias config help history log clear undo theme font shader wallpaper \
+    lock logout suspend poweroff reboot shutdown battery bluetooth wifi vpn network brightness volume sound output input mic mute play playing \
+    pause skip previous profile assistant ask screentime dictate speak say speech echo web maps wiki yt screen user account session admin root umbriel noctalia";
 
 impl Plugin {
     pub fn name(&self) -> &str {
         self.manifest.as_ref().map_or(&self.id, |m| &m.name)
+    }
+    /// Its name where nothing else says that a plugin speaks, such as in a notification.
+    pub fn signature(&self) -> String {
+        if self.shipped { self.name().into() } else { format!("{} (plugin)", self.name()) }
     }
     pub fn choice(&self) -> Choice {
         self.choice.lock().unwrap().clone()
@@ -136,9 +149,12 @@ fn belongs(choice: Choice, place: &Path, stamp: &str) -> Choice {
     if choice.place.as_deref() == Some(place) && (choice.agreed.is_none() || same) {
         return choice;
     }
+    if choice.place.as_ref().is_some_and(|p| p != place) {
+        return Choice::default();
+    }
     // An older launcher didn't keep the place, so nobody knows whose data this is.
-    let unknown = (choice.agreed.is_some() || choice.on) && choice.place.as_ref().is_none_or(|p| p == place);
-    Choice { on: unknown && choice.on, place: unknown.then(|| place.into()), ..Choice::default() }
+    let unknown = choice.agreed.is_some() || choice.on;
+    Choice { place: unknown.then(|| place.into()), ..choice.ended() }
 }
 
 /// Does the user allow this now, by what is saved?
@@ -158,6 +174,7 @@ pub struct Host {
     pub db: Db,
     pub http: Http,
     pub secrets: Arc<dyn Secrets>,
+    pub known: keys::Known,
     pub spawner: Spawner,
     places: Arc<Places>,
     pub turns: Turns,
@@ -185,6 +202,24 @@ pub struct Host {
     pub bell: Arc<Wake>,
 }
 
+/// Does a word have letters of more than one alphabet? “Тodo” with a Russian Т looks like “Todo”. Words in Chinese, Japanese and Korean do have Latin
+/// letters in them.
+fn mixes(word: &str) -> bool {
+    let alphabet = |c: char| match c {
+        // Letters that are drawn like Latin ones and are others: 𝐓odo, Ｔodo, ᴛodo.
+        '\u{250}'..='\u{2af}' | '\u{1d00}'..='\u{1dbf}' | '\u{2100}'..='\u{214f}' | '\u{24b6}'..='\u{24e9}' => 9,
+        '\u{ff21}'..='\u{ff5a}' | '\u{1d400}'..='\u{1d7ff}' | '\u{1f130}'..='\u{1f189}' => 9,
+        '\0'..='\u{24f}' | '\u{1e00}'..='\u{1eff}' => 1,
+        '\u{370}'..='\u{3ff}' | '\u{1f00}'..='\u{1fff}' => 2,
+        '\u{400}'..='\u{52f}' | '\u{1c80}'..='\u{1c8f}' | '\u{2de0}'..='\u{2dff}' | '\u{a640}'..='\u{a69f}' => 3,
+        '\u{1100}'..='\u{11ff}' | '\u{2e80}'..='\u{9fff}' | '\u{ac00}'..='\u{d7ff}' | '\u{f900}'..='\u{faff}' => 0,
+        '\u{ff66}'..='\u{ffdc}' | '\u{20000}'..='\u{3ffff}' => 0,
+        _ => 4,
+    };
+    let all: BTreeSet<i32> = word.chars().filter(|c| c.is_alphabetic()).map(alphabet).filter(|a| *a != 0).collect();
+    all.len() > 1 || all.contains(&9)
+}
+
 impl Host {
     pub fn new(
         folder: PathBuf,
@@ -204,6 +239,7 @@ impl Host {
             db,
             http,
             secrets: Arc::new(NoSecrets),
+            known: Default::default(),
             work,
             spawner: Spawner::new(worker),
             places: Arc::default(),
@@ -287,9 +323,17 @@ impl Host {
         self.official(id).map(|_| format!("“{id}” is a plugin that comes with the launcher. Give yours another id"))
     }
     /// A plugin with such a name could speak for somebody else, in a notification for example.
-    pub fn borrowed(&self, name: &str) -> bool {
-        let name = name.trim().to_lowercase().replace(' ', "-");
-        RESERVED.contains(&name.as_str()) || self.official(&name).is_some()
+    pub fn borrowed(&self, written: &str) -> bool {
+        // “To-do.” is “todo”, and “Reminders” are “reminder”.
+        let bare = |name: &str| name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+        let one = |name: &str| bare(name).trim_end_matches('s').to_string();
+        let (whole, name) = (bare(written), one(written));
+        whole.is_empty()
+            || written.split(|c: char| !c.is_alphanumeric()).any(mixes)
+            || RESERVED.iter().copied().chain(PARTS.split_whitespace()).any(|n| one(n) == name)
+            || [&written.trim().to_lowercase().replace(' ', "-"), &whole, &name, &format!("{name}s")]
+                .iter()
+                .any(|n| self.official(n).is_some())
     }
 
     /// Why a plugin can't lie here: another one may use this folder, and could change it.
@@ -323,6 +367,7 @@ impl Host {
         if self.off() {
             return self.replace(BTreeMap::new());
         }
+        crate::catalogue::settle(self);
         self.end_rights();
         let mut found = vec![];
         for (place, id) in self.db.linked() {
@@ -353,7 +398,7 @@ impl Host {
             // The other one may have changed its code already, so what the user agreed to doesn't count any more.
             let choice = p.choice.get_mut().unwrap();
             if choice.agreed.is_some() {
-                *choice = Choice { on: choice.on, place: choice.place.take(), ..Choice::default() };
+                *choice = std::mem::take(choice).ended();
                 let _ = self.db.choose(&p.id, choice);
             }
         }
@@ -482,6 +527,10 @@ impl Host {
         old.iter().for_each(|p| self.retire(p));
         self.db.forget(id).inspect_err(|_| self.read_all())?; // Then all of it is still there.
         drop(changing);
+        // “backup undo” would bring it back.
+        if let Some(e) = self.engine().upgrade() {
+            e.forgotten("plugins", id);
+        }
         // Last, and without a lock: the user may have to open the keyring. Nobody can use its keys any more, or save another one.
         Ok(keys::forget(self, id))
     }
@@ -516,7 +565,7 @@ impl Host {
             };
             if ended(&self.db.choice(&id)) {
                 // Once more, in one step with the change: the launcher in another session may be exchanging the folder and the choice just now.
-                let end = |old: Choice| ended(&old).then(|| Choice { on: old.on, place: old.place, ..Choice::default() });
+                let end = |old: Choice| ended(&old).then(|| old.ended());
                 let _ = self.db.change_choice(&id, end);
             }
         }
@@ -560,6 +609,14 @@ impl Host {
         let home = held.ok().filter(|_| choice.active());
         let shipped = self.shipped.is_some() && folder.parent() == self.shipped.as_deref();
         Plugin { choice: Mutex::new(choice), id, folder, place, shipped, stamp, home, manifest, error }
+    }
+
+    /// `work` while the list stays as it is, if this plugin is still in it and its folder the same. It mustn't call anything that changes the list.
+    /// Whoever changes a choice asks this first and not in the step of the database: `keep` holds the list and then waits for the database, so the
+    /// other way round both could wait for each other for ever.
+    pub fn still<T>(&self, plugin: &Plugin, work: impl FnOnce() -> T) -> Option<T> {
+        let _changing = self.changing.lock().unwrap();
+        (self.current(plugin) && plugin.there()).then(work)
     }
 
     /// Change what the user decided about a plugin. Takes effect at once, also for runs that are under way.
@@ -791,7 +848,7 @@ impl Host {
     pub fn page_event(self: &Arc<Self>, id: u64, event: PageEvent, activation: &Activation) {
         let mut pages = self.pages.lock().unwrap();
         match pages.get(&id) {
-            Some(Page::Plugin(_, events)) => drop(events.send(Message::Event(event, activation.clone()))),
+            Some(Page::Plugin(_, events)) => drop(events.send(Message::Event(event, activation.clone(), Instant::now()))),
             Some(Page::Question(q)) => {
                 let question = q.clone();
                 drop(pages);

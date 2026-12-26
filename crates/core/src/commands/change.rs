@@ -74,7 +74,7 @@ pub fn secret(line: &str) -> bool {
     let name = rest.split(|c: char| c.is_whitespace() || c == '=').next().unwrap_or_default();
     match word {
         "config" => keys::find(name).is_some_and(Key::guarded) || (!exists(name) && rest.contains("://")),
-        "alias" => rest.contains("://") && keys::KEYS.iter().any(|k| k.guarded() && rest.contains(k.name)),
+        "alias" => rest.contains("://") && keys::all().any(|k| k.guarded() && rest.contains(k.name)),
         _ => false,
     }
 }
@@ -94,6 +94,22 @@ impl Own {
                 None
             } else {
                 let value = settings::check(name, value, &loaded.themes, written)?;
+                let key = keys::find(name);
+                let texts = |value: Value| match value {
+                    Value::Array(all) => all,
+                    one => vec![one],
+                };
+                // What the user wrote into the file by hand may stay there.
+                let known = key.map_or(vec![], |key| texts(key.get(&mut loaded.config.clone())));
+                let new: Vec<Value> = texts(value.clone()).into_iter().filter(|one| !known.contains(one)).collect();
+                if new.iter().filter_map(Value::as_str).any(crate::secrets::names_key) {
+                    return Err("this looks like a key, and settings are kept in a file. So nothing was saved".into());
+                }
+                if key.is_some_and(Key::guarded) && new.iter().filter_map(Value::as_str).any(|text| text.contains("://")) {
+                    return Err("an address can have a key in it, and settings are kept in a file. “agenda add <address>” keeps it in the keyring. \
+                                So nothing was saved"
+                        .into());
+                }
                 if loaded.doubtful.contains(name) {
                     return Err(format!(
                         "“{name}” stays off, because there is a mistake about it in {}. “config” shows it",
@@ -119,6 +135,9 @@ impl Own {
     }
 
     pub fn set_alias(&self, engine: &Engine, name: &str, line: Option<&str>) -> Result<(), String> {
+        if line.is_some_and(|line| engine.has_key(line)) {
+            return Err("this line has a key or a private address in it, and an alias is kept in a file. So nothing was saved".into());
+        }
         let before = self.settings.choose_alias(name, line)?;
         if before.as_deref() != line {
             self.remember(Before { aliases: vec![(name.into(), before)], ..Before::default() });
@@ -223,7 +242,7 @@ impl Own {
             false => format!("There is no {} yet, so nothing is changed there.", paths::short(&file)),
         });
         let row = |name: String| vec![name.clone(), shown(&loaded.config, &name), origin(&loaded, &name).into()];
-        let mut rows: Vec<Vec<String>> = keys::KEYS.iter().map(|k| row(k.name.into())).collect();
+        let mut rows: Vec<Vec<String>> = keys::all().map(|k| row(k.name.into())).collect();
         rows.extend(loaded.config.searches.keys().map(|name| row(format!("{SEARCHES}.{name}"))));
         rows.push(vec!["aliases".into(), loaded.config.aliases.len().to_string(), String::new()]);
         out.block(Block::Table { head: vec!["Setting".into(), "Value".into(), "From".into()], rows });
@@ -402,7 +421,7 @@ impl Own {
         let known = start.is_empty() || exists(rest) || ["reload", "reset", "set", "get"].contains(&rest);
         // “idle” finds “wallpaper.idle”.
         let fits = |name: &str| name != start && (name.starts_with(&start) || name.split('.').skip(1).any(|part| part.starts_with(&start)));
-        let mut names: Vec<(String, &str)> = keys::KEYS.iter().map(|k| (k.name.to_string(), k.label)).collect();
+        let mut names: Vec<(String, &str)> = keys::all().map(|k| (k.name.to_string(), k.label)).collect();
         names.extend(loaded.config.searches.keys().map(|s| (format!("{SEARCHES}.{s}"), "A search")));
         let one = |(name, label): (String, &str)| {
             let score = if known { EXACT - 1 } else { EXACT + 1 };

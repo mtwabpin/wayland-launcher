@@ -30,6 +30,10 @@ const LONGEST: f64 = 7200.0;
 const STALE: Ns = 60_000 * MS;
 /// So long after the pointer has moved, a picture that asks for its age may still change.
 const SETTLE: Ns = 6_000 * MS;
+/// The compositor hasn't asked for another picture for so long: nobody sees this one.
+const UNSEEN: Ns = 200 * MS;
+/// A number so soon after another one belongs to a row of them. That moves by itself and doesn't fade.
+const ROW: Ns = 1_000 * MS;
 
 /// What is on it.
 #[derive(Clone)]
@@ -76,6 +80,10 @@ pub struct View {
     /// It takes pointer input, because the shader has a use for it.
     pub touchable: bool,
     hand: Hand,
+    /// A number that the scene follows has changed, and that isn't drawn yet.
+    news: bool,
+    /// When one of them changed last.
+    heard: Option<Ns>,
 }
 
 /// The pointer over this monitor, in points from its top left.
@@ -105,6 +113,8 @@ struct Work {
     /// Readable when the last batch is finished. None where the driver has no such thing: then it is finished already.
     fence: Option<OwnedFd>,
     moment: Moment,
+    /// As they were when it began. Otherwise its parts wouldn't fit together.
+    values: BTreeMap<String, f32>,
 }
 
 #[derive(Default)]
@@ -173,6 +183,8 @@ impl View {
             stats: Stats { since: now(), ..Stats::default() },
             touchable: false,
             hand: Hand::default(),
+            news: false,
+            heard: None,
         }
     }
 
@@ -226,6 +238,8 @@ impl View {
         // A shader that moves anyway shows the pointer with its next frame. A still one needs a frame for it, though never more a second.
         let settling = scene.compiled.shader.uses_pointer_age && self.hand.at.is_some() && now() - self.hand.moved < SETTLE;
         let touched = self.touchable && rules.moves && !self.governor.stopped() && (self.hand.news || settling);
+        // The same for the numbers it follows, however many come. While nobody sees it they wait, and what they are then counts.
+        let told = self.news && rules.refresh && !self.governor.stopped();
         let fps = if self.ghost.is_some() { FADE_FPS.min(rules.max_fps) } else { self.governor.fps(self.asked(rules.max_fps)) };
         self.pace.cap = (1e9 / fps) as Ns;
         if self.pace.refresh == 0 {
@@ -233,9 +247,9 @@ impl View {
         }
         match self.waiting {
             // It may be hidden. A slider that moves quickly doesn't need more pictures than the monitor shows.
-            Some((_, since)) if self.dirty => Next::At(since + 200 * MS),
+            Some((_, since)) if self.dirty => Next::At(since + UNSEEN),
             None if self.dirty => Next::At(0),
-            None if self.ghost.is_some() || animated || touched => Next::At(self.pace.next()),
+            None if self.ghost.is_some() || animated || touched || told => Next::At(self.pace.next()),
             None if stale => Next::At(self.pace.last().unwrap_or(0) + STALE),
             _ => Next::Nothing,
         }
@@ -268,14 +282,14 @@ impl View {
         }
         self.dirty = false;
         let moment = self.moment();
-        (self.hand.news, self.hand.just_clicked) = (false, false);
+        (self.hand.news, self.hand.just_clicked, self.news) = (false, false, false);
         if careful {
             if self.canvas.as_ref().is_none_or(|c| (c.width, c.height) != self.buffer) {
                 self.canvas.take().into_iter().for_each(|c| c.delete(t.renderer));
                 self.canvas = Some(Canvas::new(t.renderer, self.buffer.0, self.buffer.1)?);
             }
             self.canvas_full = false;
-            self.work = Some(Work { next_row: 0, fence: None, moment });
+            self.work = Some(Work { next_row: 0, fence: None, moment, values: t.values.clone() });
             self.batch(t, global);
             return Ok(false);
         }
@@ -325,7 +339,7 @@ impl View {
         canvas.bind(t.renderer);
         let density = self.buffer.0 as f32 / self.logical.0 as f32;
         let started = now();
-        let timed = t.renderer.timed(|r| draw(r, t.look, t.values, scene, self.buffer, density, work.moment, from..to, self.cost));
+        let timed = t.renderer.timed(|r| draw(r, t.look, &work.values, scene, self.buffer, density, work.moment, from..to, self.cost));
         work.fence = t.egl.fence(&t.renderer.gl);
         if work.fence.is_none() {
             t.renderer.finish(std::time::Duration::from_secs(4));
@@ -379,6 +393,20 @@ impl View {
         self.work = None;
         self.canvas_full = false;
         self.dirty = true;
+    }
+
+    /// A number that the scene follows is about to change. The next picture shows it, and that one comes when it would anyway: never sooner than the
+    /// limit allows. One alone is a soft change. In a row of them only the first is, because each needs a whole picture of its own for that.
+    pub fn number(&mut self, t: &mut Tools, rules: Rules) {
+        let now = now();
+        let alone = self.heard.replace(now).is_none_or(|last| now - last > ROW);
+        let seen = rules.refresh && self.waiting.is_none_or(|(_, since)| now - since < UNSEEN);
+        if alone && seen {
+            let dirty = self.dirty;
+            self.remember(t);
+            self.dirty = dirty;
+        }
+        self.news = true;
     }
 
     /// Puts another scene on, or the same one with other settings. Call `remember` first for a soft change.

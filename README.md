@@ -6,17 +6,22 @@ wallpapers. "Launcher" is a working title.
 **It is early**, but usable:
 - **Search** for apps (most used first), open windows and commands. `pin`, `hide` and `rename` change what an app is called and where it shows
 - **Type** a sum (`18 * 1.21`), a conversion (`5 ft 3 in to cm`), a date (`next friday`), or `$` and a shell command. Answers and output stay in the log
+- **The log:** `/parcel @yesterday` searches it by words, day, kind or plugin, and what you type after `/` is never saved. `log only plugins` shows one
+  kind, `log all` everything again. A line that begins with a space isn't saved, and neither is one in which it recognises a key for 2FA codes
 - **Files:** `find tax` looks for names of files and folders in Documents, Downloads, Pictures, Music, Videos and Desktop. `find` alone says how to
   choose others. The names are only in memory, never on the disk
 - **Commands** for timers and a stopwatch, open windows, media players, themes, aliases. `help` lists them all, and `help louder` finds one by what it does.
   `yt`, `wiki`, `maps` and your own searches open in the browser, and only when you press Enter on them
 - **Reminders** can repeat (`remind every mon and thu 18:00 bins`), and the notification lets you put one off or mark it done. `alarm 7:00` rings each
   minute until you stop it, 10 minutes at most. `reminders` lists what will come, `reminders past` what went off. A sleeping computer isn't woken
-- **Settings:** each can be changed from the prompt (`config glass 0.2`) or on the page `settings`, and `undo` takes it back. The launcher never writes
+- **Calendar:** `agenda` shows what comes next from the calendar files, folders and https addresses that you add with `agenda add`, with your todos and
+  reminders. `cal` shows a month. Calendars are only read, never changed
+- **Settings:** each can be changed from the prompt (`config glass 0.2`, `font size 1.2`) or on the page `settings`, and `undo` takes it back. The launcher never writes
   `config.toml`: your change counts until that file says something else
 - **Backup:** `backup now` puts settings, aliases, log, reminders and plugins with their data into one file, daily or weekly if you like. `backup restore`
-  shows first what is in it and what it replaces, and `backup undo` takes it back. Passwords and keys that the launcher recognises stay out, what
-  you wrote yourself is in it as it is, and plugins ask for their permissions again
+  shows first what is in it and what it replaces, and `backup undo` brings back exactly what was replaced, for 7 days or until the next restore.
+  Recognised passwords and keys stay out. Everything else is in the file as it is, also what plugins have stored, and nothing in it is encrypted.
+  Plugins ask for their permissions again
 - **Control the desktop:** volume and microphone, brightness, Wi-Fi, VPN, Bluetooth, power profile, battery, `lock` and `suspend`. `logout`, `reboot` and
   `poweroff` ask first. A clipboard history, off until you set `clipboard = true`
 - **Live wallpapers:** `wallpaper` opens a page with a gallery, a preview and the settings of each one. Shader files from elsewhere work too: each is
@@ -26,7 +31,12 @@ wallpapers. "Launcher" is a working title.
   has stands still. Effects on the text of a page say that a desktop has none behind them
 - **By keyboard:** `↓` in the empty prompt goes into the log, `→` at the end of the line lists what else can be done with a result
 - **Plugins**, still experimental, for todos, notes, the weather, news and currencies, or your own. Each runs in a sandbox, after you agreed to what
-  it asks for
+  it asks for. They can have a database, dates in your agenda, planned runs and a line above the log. Keys for websites stay in your keyring: the
+  launcher puts them into requests to the one website that you agreed to, and takes their usual forms out of its answers
+- **Plugins of [Kolahal](https://github.com/mtwabpin/kolahal)** run here as they are, most of them: `plugin get` lists the 80 of the 103
+  shared ones that work here, and gets one by name. `plugin get all` shows the others too, with the reason. Each file is checked against a checksum
+  that comes with the launcher, and an update shows what changes before it runs.
+  See [docs/KOLAHAL.md](docs/KOLAHAL.md)
 
 - [docs/PLAN.md](docs/PLAN.md): what it will be, and the milestones
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it is built. [docs/LEARN-RUST.md](docs/LEARN-RUST.md): a path through the code for learning Rust
@@ -120,6 +130,7 @@ Five come with it:
 | `currency` | Money, with the reference rates of central banks | the rates from frankfurter.dev; seeing what you type in the prompt, to answer `20 usd to eur`; the clipboard, only to copy a result |
 
 Type `plugin add todo` in the launcher, read what it wants, switch off what you don't like, and agree. `plugin` lists them all.
+`plugin get habits` does the same with one that was made for Kolahal. Only `plugin get` and `plugin update` with a name ask GitHub.
 To write your own, in Lua or JavaScript, see [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## Licence

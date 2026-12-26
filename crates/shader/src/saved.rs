@@ -2,6 +2,7 @@
 use launcher_core::{config::Power, entry::clean, paths, theme::Theme};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -68,10 +69,22 @@ impl Saved {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        self.write(path, false)
+    }
+    /// The same, and a power cut right after it can't take it back any more, once the folder is on the disk as well.
+    pub fn save_on_disk(&self, path: &Path) -> Result<(), String> {
+        self.write(path, true)?;
+        launcher_core::saved::undo::sync(path.parent().unwrap_or(Path::new("/")))
+    }
+    fn write(&self, path: &Path, on_disk: bool) -> Result<(), String> {
         let part = path.with_extension("part");
         let write = || -> std::io::Result<()> {
             std::fs::create_dir_all(path.parent().unwrap_or(Path::new("/")))?;
-            std::fs::write(&part, serde_json::to_vec_pretty(self)?)?;
+            let mut file = std::fs::File::create(&part)?;
+            file.write_all(&serde_json::to_vec_pretty(self)?)?;
+            if on_disk {
+                file.sync_all()?;
+            }
             std::fs::rename(&part, path)
         };
         write().map_err(|e| format!("Can't save the wallpaper settings in {}: {}", path.display(), crate::why(&e)))

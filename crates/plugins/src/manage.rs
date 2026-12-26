@@ -1,6 +1,6 @@
-//! The command `plugin`: see what is installed, agree to permissions, switch on and off, make a new one.
+//! The command `plugin`: see what is installed, agree to permissions, switch on and off, get another one or make a new one.
 use crate::host::{Host, Plugin, Status};
-use crate::{ask, files, keys, manifest, templates};
+use crate::{ask, catalogue, files, keys, manifest, templates};
 use launcher_core::entry::clean;
 use launcher_core::{Block, Call, CommandInfo, Line, Output, Span, Tone};
 use serde_json::Value;
@@ -12,9 +12,11 @@ pub const COMMAND: &str = "plugin";
 pub fn info() -> CommandInfo {
     CommandInfo {
         name: COMMAND.into(),
-        usage: "[list | info | allow | deny | enable | disable | set | secret | log | new | add | remove | forget | reload] [<plugin>]"
-            .into(),
-        about: "Installed plugins and what they may do".into(),
+        usage:
+            "[list | get | update | info | allow | deny | enable | disable | set | secret | log | new | add | remove | forget | reload] \
+                [<plugin>]"
+                .into(),
+        about: "Plugins: what they may do, and getting more".into(),
     }
 }
 
@@ -23,15 +25,23 @@ pub fn run(host: &Arc<Host>, call: &Call, out: &Output) -> Result<(), String> {
     let (what, rest) = args.split_first().map_or(("list", &[][..]), |(w, r)| (*w, r));
     let find = || {
         let id = rest.first().ok_or_else(|| format!("which plugin? Type “plugin {what} <plugin>”"))?;
-        host.fresh(id)?.ok_or_else(|| format!("there is no plugin “{id}”. “plugin” shows what is installed"))
+        host.fresh(id)?.ok_or_else(|| match catalogue::knows(id) {
+            true => format!("“{id}” isn't installed. Type “plugin get {id}” first"),
+            false => format!("there is no plugin “{id}”. “plugin” shows what is installed"),
+        })
     };
     let more = rest.get(1..).unwrap_or_default();
     match what {
         "list" => list(host, out),
         "info" => match rest.first().and_then(|id| host.offer(id)) {
             Some(p) => show(host, &p, out),
-            None => show(host, &*find()?, out),
+            None => match rest.first().filter(|id| host.plugin(id).is_none()).and_then(|id| catalogue::about(host, id, out)) {
+                Some(done) => done,
+                None => show(host, &*find()?, out),
+            },
         },
+        "get" => catalogue::get(host, rest, call.activation.press, out),
+        "update" => catalogue::update(host, rest, call.activation.press, out),
         "allow" => allow(host, &*find()?, more, out),
         "deny" => deny(host, &*find()?, more, out),
         "enable" | "disable" => {
@@ -116,6 +126,7 @@ fn list(host: &Host, out: &Output) -> Result<(), String> {
     } else if all.is_empty() {
         out.text("No plugins yet. “plugin new hello” makes one to start from.");
     }
+    out.dim("“plugin get” shows more that you can have");
     Ok(())
 }
 
@@ -148,7 +159,7 @@ fn show(host: &Host, p: &Plugin, out: &Output) -> Result<(), String> {
     let Some(m) = &p.manifest else { return Err(format!("{}: {}", p.folder.display(), p.error)) };
     let choice = p.choice();
     let mut l = vec![title(p, m), Line::plain(&m.about)];
-    l.extend(words(m));
+    l.extend(words(host, p, m));
     l.extend(m.timers.iter().map(|t| Line::toned(&format!("Runs {}", t.when), Tone::Dim)));
     let wants = m.permissions.wants();
     if wants.is_empty() {
@@ -173,6 +184,7 @@ fn show(host: &Host, p: &Plugin, out: &Output) -> Result<(), String> {
         ]));
     }
     l.extend(keys::state(host, p));
+    l.extend(catalogue::origin(host, p));
     l.push(Line::toned(&p.folder.display().to_string(), Tone::Dim));
     match p.status() {
         Status::Asks(_) if host.plugin(&p.id).is_none() => {
@@ -190,15 +202,30 @@ fn show(host: &Host, p: &Plugin, out: &Output) -> Result<(), String> {
 }
 
 /// The words that the prompt hands to this plugin.
-pub fn words(m: &manifest::Manifest) -> Vec<Line> {
+pub fn words(host: &Host, p: &Plugin, m: &manifest::Manifest) -> Vec<Line> {
     let command = |c: &manifest::Command| {
         Line(vec![span(format!("{} {}", c.name, c.usage), Tone::Accent), span(format!("  {}", c.about), Tone::Dim)])
     };
-    let mut all: Vec<Line> = m.commands.iter().map(command).collect();
+    let mut all: Vec<Line> = m.commands.iter().map(command).chain(taken(host, p, m)).collect();
     if let Some(k) = &m.kolahal {
         all.push(Line::toned(&k.origin(), Tone::Dim));
     }
     all
+}
+
+/// Those of its words that do something else when the user types them: everything of the launcher comes before the plugins.
+fn taken(host: &Host, p: &Plugin, m: &manifest::Manifest) -> Vec<Line> {
+    let Some(engine) = host.engine().upgrade() else { return vec![] };
+    let line = |c: &manifest::Command| {
+        let whose = match engine.runs(&c.name) {
+            Some(crate::ID) => format!("“{}”", host.by_command(&c.name).filter(|o| o.id != p.id)?.name()),
+            Some(_) => "the launcher".into(),
+            None => return None,
+        };
+        let other = if m.kolahal.is_some() { format!(". “gui {}” opens the plugin", p.id) } else { String::new() };
+        Some(Line::toned(&format!("“{}” is a command of {whose}, which comes first{other}", c.name), Tone::Warn))
+    };
+    m.commands.iter().filter_map(line).collect()
 }
 
 fn hint(p: &Plugin, m: &manifest::Manifest) -> String {
@@ -209,7 +236,7 @@ fn hint(p: &Plugin, m: &manifest::Manifest) -> String {
     text
 }
 
-/// `plugin allow weather`: agree to all it asks for, except programs, which have to be named.
+/// `plugin allow weather`: agree to all it asks for, except programs and what was switched off before, which have to be named.
 /// `plugin allow weather internet`: only this one. `plugin allow notes files ~/notes`: with a folder.
 fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), String> {
     let Some(m) = &p.manifest else { return p.ready().map(drop) };
@@ -218,7 +245,7 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
     // Folders that were given for reading don't count when it wants to write.
     let before = p.choice();
     let nowhere = before.folders.is_empty() || m.permissions.new_since(before.agreed.as_ref()).contains(&"files");
-    let ids: Vec<&str> = match which {
+    let all: Vec<&str> = match which {
         [] => wants.iter().map(|w| w.id).filter(|id| *id != "exec" && !(*id == "files" && nowhere)).collect(),
         ["files", path] => {
             folder = Some(files::check_choice(&host.user, &home(path), &host.taken(), m.permissions.writes())?);
@@ -229,21 +256,25 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
         }
         ids => ids.to_vec(),
     };
-    if let Some(bad) = ids.iter().find(|id| !wants.iter().any(|w| w.id == **id)) {
+    if let Some(bad) = all.iter().find(|id| !wants.iter().any(|w| w.id == **id)) {
         let names: Vec<&str> = wants.iter().map(|w| w.id).collect();
         let names = if names.is_empty() { "nothing".into() } else { names.join(", ") };
         return Err(format!("{} doesn't ask for “{}”. It asks for: {names}", p.name(), clean(bad)));
     }
-    let leftover = p.leftover();
+    let (leftover, mut stay) = (p.leftover(), vec![]);
     host.decide(p, |c| {
+        // Without names it means what the plugin wants, but nobody switches something on again that way without noticing.
+        let off = c.left_off();
+        let (kept, ids): (Vec<&str>, Vec<&str>) = all.iter().copied().partition(|id| which.is_empty() && off.contains(*id));
+        stay = kept;
         // What an update added and the user doesn't name here stays off, also when a smaller part of it was on before.
         let new = m.permissions.new_since(c.agreed.as_ref());
-        c.allowed.retain(|id| !new.contains(&id.as_str()));
+        let before = c.allowed.iter().filter(|id| !new.contains(&id.as_str())).cloned();
+        let allowed = before.chain(ids.iter().map(|id| id.to_string())).collect();
         if new.contains(&"files") {
             c.folders.clear();
         }
-        (c.on, c.paused, c.failures, c.agreed) = (true, false, 0, Some(m.permissions.clone()));
-        c.allowed.extend(ids.iter().map(|id| id.to_string()));
+        c.decide(&m.permissions, allowed);
         if let Some(new) = folder {
             // One that isn't allowed any more has kept it from running.
             c.folders.retain(|f| *f != new && host.user.fit(&files::existing(f), m.permissions.writes()).is_ok());
@@ -253,6 +284,7 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
     refresh(host);
     let now = host.plugin(&p.id).ok_or("the plugin is gone")?;
     let (choice, mut l) = (now.choice(), vec![Line::plain(&may(&now))]);
+    l.extend(now.manifest.iter().flat_map(|m| taken(host, &now, m)));
     l.extend(leftover.map(|t| Line::toned(&t, Tone::Warn)));
     // What exactly, because plugin.toml can have changed since the user read it.
     for w in wants.iter().filter(|w| choice.allowed.contains(w.id)) {
@@ -262,10 +294,9 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
     }
     for w in wants.iter().filter(|w| !choice.allowed.contains(w.id)) {
         let more = if w.id == "files" { " <folder>" } else { "" };
-        l.push(Line::toned(
-            &format!("{} is still off: {}. Type “plugin allow {} {}{more}” to allow it", w.title, w.detail, p.id, w.id),
-            Tone::Warn,
-        ));
+        let how =
+            if stay.contains(&w.id) { " stays off, because you switched it off".into() } else { format!(" is still off: {}", w.detail) };
+        l.push(Line::toned(&format!("{}{how}. Type “plugin allow {} {}{more}” to allow it", w.title, p.id, w.id), Tone::Warn));
         l.extend(w.warning.as_ref().map(|t| Line::toned(t, Tone::Error)));
     }
     out.block(Block::Text(l));
@@ -281,6 +312,10 @@ fn deny(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), Str
         if which.is_empty() || which.contains(&"files") {
             c.folders.clear();
         }
+        // Also what nobody has asked for yet: the user has said no to it.
+        let all = p.manifest.iter().flat_map(|m| m.permissions.wants()).map(|w| w.id).filter(|_| which.is_empty());
+        c.off = c.left_off();
+        c.off.extend(all.chain(which.iter().copied()).map(String::from));
     })?;
     host.reload(); // Another plugin may lie in a folder that is free now.
     refresh(host);
@@ -426,15 +461,19 @@ fn add(host: &Host, args: &[&str], press: u64, out: &Output) -> Result<(), Strin
     host.db.link(&link, &m.id)?;
     host.reload();
     refresh(host);
-    let p = host.plugin(&m.id).ok_or("the plugin can't be read")?;
+    added(host, &*host.plugin(&m.id).ok_or("the plugin can't be read")?, after, press, out)
+}
+
+/// A new plugin is there: what it is, and the question whether it may do what it wants. `after`: the line to run after a yes.
+pub fn added(host: &Host, p: &Plugin, after: Option<&str>, press: u64, out: &Output) -> Result<(), String> {
     let asks = matches!(p.status(), Status::Asks(_));
-    if asks && host.engine().upgrade().is_some_and(|e| e.visible()) {
-        out.block(Block::Text(vec![title(&p, &m)])); // The page says the rest.
-    } else {
-        show(host, &p, out)?;
+    match &p.manifest {
+        // The page says the rest.
+        Some(m) if asks && host.engine().upgrade().is_some_and(|e| e.visible()) => drop(out.block(Block::Text(vec![title(p, m)]))),
+        _ => show(host, p, out)?,
     }
     if asks {
-        ask::show(host, &p, after, press, out);
+        ask::show(host, p, after, press, out);
     }
     Ok(())
 }
@@ -458,6 +497,7 @@ fn forget(host: &Host, args: &[&str], out: &Output) -> Result<(), String> {
         );
     }
     let left = host.forget(id)?;
+    catalogue::forget(host, id)?;
     host.reload();
     refresh(host);
     match left {
@@ -480,13 +520,17 @@ fn remove(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), St
     }
     // First what it stored. As long as that is there, the plugin is too, and the user can try again.
     let left = host.forget(&p.id)?;
+    host.db.sync()?; // Or after a power cut its folder could be gone, and all of this still there.
     let gone = if !p.place.as_os_str().is_empty() {
         host.db.unlink(&p.place)
     } else {
         // Its own folder and nothing else, even if somebody put a link there.
         let link = p.folder.is_symlink();
-        let gone = if link { std::fs::remove_file(&p.folder) } else { std::fs::remove_dir_all(&p.folder) };
-        gone.map_err(|e| format!("{}: {e}", p.folder.display()))
+        let gone = match link {
+            true => std::fs::remove_file(&p.folder).map_err(|e| format!("{}: {e}", p.folder.display())),
+            false => catalogue::remove(host, p),
+        };
+        gone.and_then(|()| catalogue::forget(host, &p.id))
     };
     host.reload();
     refresh(host);
