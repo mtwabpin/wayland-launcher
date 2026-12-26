@@ -48,8 +48,7 @@ impl Places {
 
     /// From xdg-user-dirs. A folder that is switched off there points to the home folder, which is far more than anybody means by "Documents".
     fn own(&self) -> Vec<PathBuf> {
-        let file = self.config.join("user-dirs.dirs");
-        let text = if file.is_file() { fs::read_to_string(file).unwrap_or_default() } else { String::new() };
+        let text = launcher_core::paths::read(&self.config.join("user-dirs.dirs"), 64 << 10).unwrap_or_default();
         let folder = |(key, name): &(&str, &str)| {
             let start = format!("XDG_{key}_DIR=");
             let value =
