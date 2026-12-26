@@ -44,15 +44,22 @@ impl<'a> Shares<'a> {
         Shares { later: among, events: all.events / parts, memory: all.memory / parts, fuel: all.fuel.0 / parts as u64, time, all }
     }
 
+    /// The time of all together is over. Those who are quick needn't care.
+    pub fn late(&self) -> bool {
+        self.all.late()
+    }
+
     /// The turn of the next one.
     pub fn next<T>(&mut self, work: impl FnOnce(&mut Budget) -> T) -> T {
         self.later = self.later.saturating_sub(1);
         let (all, later) = (&mut *self.all, self.later);
+        let end = all.end.checked_sub(self.time * later as u32).unwrap_or(all.end);
         let mut own = Budget {
             events: all.events.saturating_sub(self.events * later),
             memory: all.memory.saturating_sub(self.memory * later),
             fuel: Fuel(all.fuel.0.saturating_sub(self.fuel * later as u64)),
-            end: all.end.checked_sub(self.time * later as u32).unwrap_or(all.end),
+            // Also when those before have taken longer than they should: time can't be given back.
+            end: end.max(Instant::now() + self.time),
         };
         let before = (own.events, own.memory, own.fuel.0);
         let out = work(&mut own);
@@ -60,5 +67,35 @@ impl<'a> Shares<'a> {
         all.memory -= before.1.saturating_sub(own.memory);
         all.fuel.0 -= before.2.saturating_sub(own.fuel.0);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn something_is_left_for_each() {
+        let end = Instant::now() + Duration::from_secs(100);
+        let mut all = Budget { events: 1000, memory: 1000, fuel: Fuel(1000), end };
+        let mut shares = Shares::new(&mut all, 5);
+        let mut given = vec![];
+        for _ in 0..5 {
+            shares.next(|own| {
+                given.push((own.events, own.memory, own.fuel.0));
+                (own.events, own.memory, own.fuel.0) = (0, 0, 0);
+            });
+        }
+        // Whoever takes everything leaves a tenth for each of the others.
+        assert_eq!(given.iter().map(|g| g.0).collect::<Vec<_>>(), [600, 100, 100, 100, 100]);
+        assert!(given.iter().all(|g| g.0 == g.1 && g.0 as u64 == g.2));
+        // The time is over because of the first one, and the second has its part all the same.
+        let mut all = Budget { events: 1, memory: 1, fuel: Fuel(1), end: Instant::now() + Duration::from_millis(400) };
+        let mut shares = Shares::new(&mut all, 2);
+        shares.next(|_| std::thread::sleep(Duration::from_millis(450)));
+        assert!(!shares.next(|own| own.late()));
+        // One alone has all of it.
+        let mut all = Budget { events: 1000, memory: 1000, fuel: Fuel(1000), end };
+        Shares::new(&mut all, 1).next(|own| assert_eq!((own.events, own.end), (1000, end)));
     }
 }

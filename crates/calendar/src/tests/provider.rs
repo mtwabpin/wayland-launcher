@@ -987,3 +987,27 @@ fn the_search_has_something_of_each_calendar() {
     }
     assert_eq!(t.found("yoga").len(), 1);
 }
+
+/// What had no time is read by the next question, and what is known already takes none.
+#[test]
+fn what_was_too_late_comes_later() {
+    let files = Folder::new("late-files");
+    let many: String = (0..5000).map(|n| at(&format!("Number {n}"), 1, n % 24, "")).collect();
+    let all = [files.file("a.ics", &calendar(&many)), files.file("b.ics", &calendar(&at("Dentist", 1, 10, "")))].map(Source::disk);
+    let load = |reading, old| Shelf::within(Duration::from_secs(9), reading, &all, &files.0, &berlin(), old);
+    let events = |shelf: &Shelf| shelf.calendars.iter().map(|c| c.events()).collect::<Vec<_>>();
+    let nothing = load(Duration::ZERO, None);
+    assert_eq!(events(&nothing), [0, 0]);
+    for (calendar, name) in nothing.calendars.iter().zip(["a", "b"]) {
+        let said = format!("{name} isn't there in full: reading it takes too long. Ask again, and more of it may be there");
+        assert_eq!(calendar.problems, [said]);
+    }
+    // Cut in the middle of the first one: it is read again, although it hasn't changed.
+    let some = load(Duration::from_millis(4), Some(&nothing));
+    assert!(events(&some)[0] < 5000, "{:?}", events(&some));
+    let whole = load(Duration::from_secs(9), Some(&some));
+    assert_eq!((events(&whole), whole.calendars[0].problems.len()), (vec![5000, 1], 0));
+    // Now nobody needs any time.
+    let known = load(Duration::ZERO, Some(&whole));
+    assert_eq!((events(&known), known.calendars[0].problems.len()), (vec![5000, 1], 0));
+}

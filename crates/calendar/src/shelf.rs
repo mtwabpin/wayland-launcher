@@ -23,7 +23,11 @@ const SIZE: u64 = 64 << 20;
 const DEPTH: usize = 4;
 /// For reading, and for one question.
 const FUEL: u64 = 30_000_000;
-const PATIENCE: Duration = Duration::from_secs(15);
+/// For finding the files, and for reading them.
+const LOOKING: Duration = Duration::from_secs(5);
+const READING: Duration = Duration::from_secs(10);
+/// Whoever was cut by time had no fair turn when it was shorter than this.
+const FAIR: Duration = Duration::from_secs(1);
 const ASKING: Duration = Duration::from_secs(5);
 /// Of the fuel for one question, for each event.
 const EACH: u64 = 300_000;
@@ -50,6 +54,10 @@ pub struct File {
     whole: bool,
     /// There was no room for all of it.
     full: bool,
+    /// There was no time for all of it.
+    late: bool,
+    /// Because others had taken it, so the next question reads it again.
+    again: bool,
     /// It has something in it that we stumble over, so nothing of it is here.
     strange: bool,
 }
@@ -101,24 +109,31 @@ struct Room {
 impl Shelf {
     /// `folder` is where the copies from the web are.
     pub fn load(sources: &[Source], folder: &Path, zone: &TimeZone, old: Option<&Shelf>) -> Shelf {
-        let mut budget = Budget { events: EVENTS, memory: MEMORY, fuel: Fuel(FUEL), end: Instant::now() + PATIENCE };
+        Shelf::within(LOOKING, READING, sources, folder, zone, old)
+    }
+
+    pub fn within(looking: Duration, reading: Duration, sources: &[Source], folder: &Path, zone: &TimeZone, old: Option<&Shelf>) -> Shelf {
         let ids: Vec<String> = sources.iter().map(|s| s.id.clone()).collect();
         // Whoever has moved to another time zone has other days.
         let old = old.filter(|o| o.zone == *zone);
         // What had no room may have some now, but only when other calendars share it.
         let same = old.is_some_and(|o| o.sources == ids);
-        let old = old.into_iter().flat_map(|o| &o.calendars).flat_map(|c| &c.files).filter(|f| same || !f.full);
+        let old = old.into_iter().flat_map(|o| &o.calendars).flat_map(|c| &c.files).filter(|f| !f.again && (same || !(f.full || f.late)));
         let old: HashMap<&Path, &Arc<File>> = old.map(|f| (f.path.as_path(), f)).collect();
-        let mut found = vec![];
-        let mut files = FILES;
-        for (n, source) in sources.iter().enumerate() {
-            // As with `Shares`: one full folder isn't the end of the others.
-            let later = (sources.len() - n - 1) * (FILES / 2 / sources.len());
-            let most = files.saturating_sub(later);
-            let mut room = Room { files: most, end: budget.end, full: false };
-            found.extend(folders(source, folder, &mut room));
-            files -= most - room.files;
-        }
+        // Here the events are files.
+        let mut budget = Budget { events: FILES, memory: MEMORY, fuel: Fuel(FUEL), end: Instant::now() + looking };
+        let mut shares = Shares::new(&mut budget, sources.len());
+        let one = |source| {
+            shares.next(|budget| {
+                let mut room = Room { files: budget.events, end: budget.end, full: false };
+                let found = folders(source, folder, &mut room);
+                budget.events = room.files;
+                found
+            })
+        };
+        let found: Vec<_> = sources.iter().flat_map(one).collect();
+        // Only from now on: a network that hangs may have taken all the time for looking.
+        let mut budget = Budget { events: EVENTS, memory: MEMORY, fuel: Fuel(FUEL), end: Instant::now() + reading };
         let mut shares = Shares::new(&mut budget, found.len());
         let one = |(source, folder, problems)| shares.next(|budget| Calendar::read(source, folder, problems, &old, zone, budget));
         Shelf { calendars: found.into_iter().map(one).collect(), zone: zone.clone(), sources: ids }
@@ -197,11 +212,18 @@ impl Calendar {
         let mut files: Vec<Arc<File>> = vec![];
         // By their names, if the user can do something with those.
         let mut unread = vec![];
+        let mut skipped = false;
         let several = folder.files.len() > 1;
         let mut shares = Shares::new(budget, folder.files.len());
         for (path, stamp) in folder.files {
             let place = path.clone();
-            let file = shares.next(|budget| match old.get(path.as_path()).filter(|f| f.stamp == stamp) {
+            let known = old.get(path.as_path()).filter(|f| f.stamp == stamp);
+            // Opening thousands of files takes its time too. Those that are here already come at once, so the next time there are more of them.
+            if known.is_none() && shares.late() {
+                skipped = true;
+                continue;
+            }
+            let file = shares.next(|budget| match known {
                 Some(known) => {
                     budget.events = budget.events.saturating_sub(known.events.len());
                     budget.take(known.size);
@@ -228,6 +250,8 @@ impl Calendar {
         }
         if files.iter().any(|f| f.full) {
             problems.push(format!("{name} isn't there in full: there is too much in it"));
+        } else if skipped || files.iter().any(|f| f.late) {
+            problems.push(format!("{name} isn't there in full: reading it takes too long. Ask again, and more of it may be there"));
         } else if files.iter().any(|f| !f.whole) {
             problems.push(format!("{name} isn't there in full: a file ends too early"));
         }
@@ -245,8 +269,14 @@ impl Calendar {
     /// False when there is more than the budget allows.
     fn between(&self, from: i64, to: i64, budget: &mut Budget, each: &mut dyn FnMut(&Calendar, &File, &Event, When)) -> bool {
         let mut whole = true;
+        // How much fuel there was when somebody looked at the clock. Most events need none of it, and thousands of those are quick.
+        let mut looked = budget.fuel.0;
         for (n, (file, event)) in self.all().enumerate() {
-            if budget.events == 0 || budget.fuel.0 == 0 || (n % 16 == 0 && budget.late()) {
+            let look = n % 256 == 255 || looked - budget.fuel.0 > EACH / 10;
+            if look {
+                looked = budget.fuel.0;
+            }
+            if budget.events == 0 || budget.fuel.0 == 0 || (look && budget.late()) {
                 return false;
             }
             let (events, fuel) = (&mut budget.events, &mut budget.fuel);
@@ -272,13 +302,15 @@ pub fn count(n: usize, what: &str) -> String {
 impl File {
     fn read(path: PathBuf, stamp: Stamp, zone: &TimeZone, budget: &mut Budget) -> std::io::Result<File> {
         let input = BufReader::with_capacity(64 << 10, open(&path)?);
+        let start = Instant::now();
         // We may have a mistake that only this file finds. Then the others are there all the same.
         let read = safely(|| ics::read(input, zone, budget));
         let strange = read.is_none();
         let found = read.unwrap_or(Ok(Found { whole: true, ..Found::default() }))?;
-        let Found { name, events, broken, whole, full, shared } = found;
+        let Found { name, events, broken, whole, full, late, shared } = found;
         let size = events.iter().map(Event::size).sum::<usize>() + shared;
-        Ok(File { number: ics::hash(&path.to_string_lossy()), path, stamp, name, events, size, broken, whole, full, strange })
+        let (number, again) = (ics::hash(&path.to_string_lossy()), late && start.elapsed() < FAIR);
+        Ok(File { number, path, stamp, name, events, size, broken, whole, full, late, again, strange })
     }
 }
 

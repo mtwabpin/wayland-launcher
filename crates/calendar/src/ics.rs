@@ -35,10 +35,23 @@ pub struct Found {
     pub broken: usize,
     /// The file ends as it should, and nothing was left out because of the budget.
     pub whole: bool,
-    /// Something was left out because of the budget.
+    /// Something was left out because there is too much in it.
     pub full: bool,
+    /// Something was left out because the time was over.
+    pub late: bool,
     /// Bytes of what several events have together.
     pub shared: usize,
+}
+
+impl Found {
+    /// The budget is used up.
+    fn cut(&mut self, budget: &Budget) {
+        if budget.late() {
+            self.late = true;
+        } else {
+            self.full = true;
+        }
+    }
 }
 
 /// Logical lines: a line that begins with a space goes on with the one before.
@@ -344,14 +357,13 @@ pub fn read(input: impl BufRead, here: &TimeZone, budget: &mut Budget) -> Result
     let (mut zone_name, mut zone, mut change) = (String::new(), (None, vec![]), Change::default());
     // How deep in something unknown we are, such as an alarm of an event.
     let mut unknown = 0;
-    let mut full = false;
     let mut ended = false;
     let mut looked = 0;
     while let Some(line) = lines.next()? {
         looked += 1;
         // Not only at the end of an event: one may have no end.
         if raw.size().max(change.size()) > budget.memory || (looked % 64 == 0 && budget.late()) {
-            full = true;
+            found.cut(budget);
             break;
         }
         let Some(p) = Property::read(&line) else { continue };
@@ -382,7 +394,7 @@ pub fn read(input: impl BufRead, here: &TimeZone, budget: &mut Budget) -> Result
                         let raw = std::mem::take(&mut raw);
                         budget.take(raw.size());
                         if !budget.left() {
-                            full = true;
+                            found.cut(budget);
                             break;
                         }
                         budget.events -= 1;
@@ -436,11 +448,10 @@ pub fn read(input: impl BufRead, here: &TimeZone, budget: &mut Budget) -> Result
             },
         }
     }
-    found.full = full;
     let all = zones.all(budget);
     settle(&mut found, raws, &all, here, budget);
-    found.full |= budget.fuel.0 == 0 || budget.memory == 0;
-    found.whole = ended && !found.full;
+    found.full |= !found.late && (budget.fuel.0 == 0 || budget.memory == 0);
+    found.whole = ended && !found.full && !found.late;
     Ok(found)
 }
 
@@ -560,6 +571,7 @@ fn settle(found: &mut Found, raws: Vec<Raw>, zones: &[Known], here: &TimeZone, b
     for raw in raws {
         // Nothing that was read is thrown away, but from now on no rule is counted any more.
         if budget.late() {
+            found.late = true;
             budget.fuel.0 = 0;
         }
         let (Some(start), false) = (raw.start, raw.cancelled) else { continue };
@@ -637,7 +649,7 @@ fn settle(found: &mut Found, raws: Vec<Raw>, zones: &[Known], here: &TimeZone, b
                 continue;
             }
             if !budget.left() {
-                found.full = true;
+                found.cut(budget);
                 break;
             }
             let period = one(time, false, length);
