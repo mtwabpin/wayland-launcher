@@ -24,6 +24,10 @@ wallpapers. "Launcher" is a working title.
   Plugins ask for their permissions again
 - **Control the desktop:** volume and microphone, brightness, Wi-Fi, VPN, Bluetooth, power profile, battery, `lock` and `suspend`. `logout`, `reboot` and
   `poweroff` ask first. A clipboard history, off until you set `clipboard = true`
+- **What the computer knows:** `info firefox` says where an app comes from, whether it runs and how much room it takes. `storage` shows the free space
+  and the largest folders in your home folder, and Enter looks into one. `data` shows what went over the network, for days and months only if `vnstat`
+  runs. `installs` lists what came, went and changed on NixOS, and `fetch` sums up the computer. They only look, and nothing is deleted. What `info` and
+  `storage` show is never saved
 - **Live wallpapers:** `wallpaper` opens a page with a gallery, a preview and the settings of each one. Shader files from elsewhere work too: each is
   tried in a process of its own first, and its loops have a limit. That is new, so take only ones you trust. A heavy one can still slow down the desktop.
   They go into `~/.local/share/launcher/shaders`, or `wallpaper ~/sky.frag` shows one from anywhere. `.frag` and `.glsl` are GLSL with a `mainImage`,
