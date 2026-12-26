@@ -57,14 +57,14 @@ impl Saved {
 
     /// Nothing saved yet and an unreadable file both give the defaults.
     pub fn load(path: &Path) -> Saved {
-        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+        paths::read(path, paths::OURS).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
     }
 
     /// For the wallpaper process, the only one that writes this file. One that can't be read is put aside, because the next `save` would
     /// replace it and with it everything the user has chosen. Then there is a text that says so.
     pub fn open(path: &Path) -> (Saved, Option<String>) {
-        let why = match std::fs::read(path) {
-            Ok(text) => match serde_json::from_slice(&text) {
+        let why = match paths::read(path, paths::OURS) {
+            Ok(text) => match serde_json::from_str(&text) {
                 Ok(saved) => return (saved, None),
                 Err(e) => clean(&e.to_string()),
             },
