@@ -115,7 +115,7 @@ fn saving() {
     assert!(why == "it was saved" && matches!(&e.state, State::Failed(t) if t.starts_with("Work: main.lua:2:")), "{e:?}");
     std::fs::write(
         away.join("main.lua"),
-        "command('work', function() return 'new' end)\ncommand('more', function() exec('sleep', { 10 }) end)",
+        "command('work', function() return 'new' end)\ncommand('more', function() out.text('off') exec('sleep', { 10 }) end)",
     )
     .unwrap();
     quiet(&l);
@@ -137,6 +137,7 @@ fn saving() {
     // What runs is stopped when it is switched off, and when its plugin.toml changes.
     for (stop, change) in [("plugin disable work", false), ("plugin enable work", true)] {
         let id = l.engine.submit("more").unwrap();
+        l.wait(|e| matches!(e, Event::Entry(e) if e.id == id && e.text().contains("off")).then_some(()));
         std::thread::sleep(Duration::from_millis(100));
         if change {
             save(&(more.clone() + "# changed\n[[setting]]\nname = 'x'\ndefault = 1\n"));
