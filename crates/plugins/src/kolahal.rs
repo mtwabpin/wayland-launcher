@@ -331,20 +331,19 @@ pub fn parse(id: &str, file: &str, source: &str) -> Result<Manifest, String> {
         }
     }
 
-    // The header has no reasons, and the launcher doesn't invent one.
-    let why = || "The author gives no reason".to_string();
+    // The header has no reasons, and the launcher doesn't invent one: the page says that there is none, see `Want::text`.
+    let why = String::new;
     let service = first("service").map(|s| short(s, 100)).filter(|s| !s.is_empty());
     let uses = |name: &str| h.uses.iter().any(|u| u == name);
     let lists: Vec<&str> = h.uses.iter().map(String::as_str).filter(|u| permission(u) == Some("lists")).collect();
     let permissions = Permissions {
         internet: (!h.hosts.is_empty())
             .then(|| Internet { hosts: h.hosts.clone(), why: service.as_ref().map_or_else(why, |s| format!("It gets its data from {s}")) }),
-        // The page calls it the plugin's reason, so nothing is made up for the author.
-        open: internet.then(|| Plain { why: format!("{}. In Kolahal every plugin with the internet may do it", why()) }),
+        open: internet.then(|| Plain { why: why() }),
         notify: h.notify.then(|| Plain { why: why() }),
         copy: uses("clipboard").then(|| Plain { why: why() }),
         commands: uses("commands").then(|| Plain { why: why() }),
-        lists: (!lists.is_empty()).then(|| Plain { why: format!("{}. It names: {}", why(), lists.join(", ")) }),
+        lists: (!lists.is_empty()).then(|| Plain { why: format!("The author gives no reason. It names: {}", lists.join(", ")) }),
         secrets,
         files: uses("files").then(|| Files { write: true, why: why() }),
         ..Permissions::default()

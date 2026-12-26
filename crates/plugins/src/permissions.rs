@@ -10,7 +10,7 @@ pub struct Want {
     pub title: &'static str,
     /// "Only api.open-meteo.com"
     pub detail: String,
-    /// The plugin's own reason.
+    /// The plugin's own reason. Empty if it gives none.
     pub why: String,
     /// What the user should know before they agree.
     pub warning: Option<String>,
@@ -20,7 +20,14 @@ impl Want {
     /// What it means, and why the plugin wants it.
     pub fn text(&self) -> String {
         let says = if self.id == "secrets" { "The plugin says" } else { "Its reason" };
-        if self.why.is_empty() { self.detail.clone() } else { format!("{}. {says}: {}", self.detail, self.why) }
+        match (self.why.as_str(), self.id) {
+            // `[search]` with a prefix needs none, and a key may have none.
+            ("", "search" | "secrets") => self.detail.clone(),
+            // A plugin.toml without a reason isn't read, so this one is made for Kolahal, whose header has no place for one.
+            ("", "open") => format!("{}. The author gives no reason. In Kolahal every plugin with the internet may do it", self.detail),
+            ("", _) => format!("{}. The author gives no reason", self.detail),
+            (why, _) => format!("{}. {says}: {why}", self.detail),
+        }
     }
 }
 
@@ -188,6 +195,24 @@ impl Permissions {
 mod tests {
     use super::*;
     use crate::manifest::{Exec, Files, Internet, Plain};
+
+    /// Without "Its reason" it is the launcher that speaks, so nothing that an author can write may come that way.
+    #[test]
+    fn whose_words_these_are() {
+        let text = |why: &str| {
+            let (one, two) = (Some(Plain { why: why.into() }), Some(Plain { why: why.into() }));
+            let all = Permissions { notify: one, open: two, ..Permissions::default() }.wants();
+            all.iter().map(Want::text).collect::<Vec<_>>()
+        };
+        let ours = "The author gives no reason. In Kolahal every plugin with the internet may do it";
+        assert_eq!(
+            text(""),
+            ["Shows notifications. The author gives no reason".into(), format!("Opens web pages in your browser. {ours}")]
+        );
+        for why in [ours, "The author gives no reason", " ", "x"] {
+            assert!(text(why).iter().all(|t| t.ends_with(&format!(". Its reason: {why}"))), "{why:?}");
+        }
+    }
 
     #[test]
     fn an_update_that_wants_more() {
