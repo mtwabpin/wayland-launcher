@@ -153,7 +153,8 @@ texts() {
   opens() { stops "still opening"; }
   open() { local before; before=$(count settled texts); show "$@"; until_yes 8 eval '(($(count settled texts) > before))' || echo "  FAIL  no window"; sleep 0.3; }
   hold() { local before; before=$(count "held back" texts); wtype -k F12; until_yes 6 eval '(($(count "held back" texts) > before))' || echo "  FAIL  the window isn't busy"; }
-  closes() { "$bin/launcher" hide; until_yes 5 gone; sleep 0.2; }
+  # Twice: between the end of what catches the keys and a slow window that still comes, nothing is there for a moment.
+  closes() { "$bin/launcher" hide; until_yes 5 gone; sleep 0.3; until_yes 5 gone; sleep 0.2; }
   started() { until_yes 8 test -e "$out/started" && rm -f "${out:?}/started"; }
   runs() { wtype -k Return; until_yes 4 grep -q "foreign$1" "$out/foreign"; } # The text is there, and now somebody can have read it.
   none() { ! grep -q "foreign$1" "$out/foreign"; }
