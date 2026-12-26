@@ -90,14 +90,9 @@ pub struct Had {
 struct Was {
     r: usize,
     id: String,
-    /// The title without its numbers, if the plugin has given the row no other name.
-    title: Option<String>,
+    /// What it does and says, if it has no name of its own: `same::no_name`.
+    says: Option<(String, String)>,
     ids: Vec<String>,
-}
-
-/// What a row says, without its numbers, if that is all its name.
-fn only_title(row: &ListRow) -> Option<String> {
-    (row.id == row.title).then(|| same::letters(&row.title))
 }
 
 /// What the user pressed on a page that is gone, to give it the focus when that page comes back.
@@ -466,15 +461,20 @@ impl State {
     }
     fn was(&self, c: usize, r: usize) -> Option<Was> {
         let (rows, row) = (self.list_rows(c), self.list_rows(c).get(r)?);
-        Some(Was { r, id: row.id.clone(), title: only_title(row), ids: rows.iter().map(|r| r.id.clone()).collect() })
+        Some(Was {
+            r,
+            id: row.id.clone(),
+            says: same::no_name(row).map(|(does, says)| (does.into(), says)),
+            ids: rows.iter().map(|r| r.id.clone()).collect(),
+        })
     }
     /// Is this the same row? By its id, but without one from the plugin that is what the row says, such as "Tea 5 s". Then all rows are still there, and
     /// this one, which wasn't there before, says the same but for its numbers. "Order 101" and "Order 102" with ids of their own are two things.
     fn is(&self, c: usize, r: usize, was: &Was) -> bool {
         let rows = self.list_rows(c);
-        let ticked = |row: &ListRow| {
-            was.title.is_some() && only_title(row) == was.title && rows.len() == was.ids.len() && !was.ids.contains(&row.id)
-        };
+        let says =
+            |row: &ListRow| was.says.as_ref().zip(same::no_name(row)).is_some_and(|(was, now)| (was.0.as_str(), &was.1) == (now.0, &now.1));
+        let ticked = |row: &ListRow| rows.len() == was.ids.len() && !was.ids.contains(&row.id) && says(row);
         rows.get(r).is_some_and(|row| row.id == was.id || ticked(row))
     }
     fn list_rows(&self, c: usize) -> &[ListRow] {

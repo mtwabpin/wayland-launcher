@@ -180,6 +180,11 @@ fn name(what: &[&str]) -> String {
     what.hash(&mut all);
     format!("a{:016x}", all.finish())
 }
+/// The id of something in a row: what it does and what the row says, each for itself. The window knows this form, see its page/same.rs: a row that does the
+/// same stays the same one when only the numbers in it change, such as the time that is left.
+fn row_name(row: &str, does: &str) -> String {
+    format!("{}~{}", name(&["row", does]), name(&["says", row]))
+}
 /// What the user reads in a row.
 fn said(row: &Value) -> String {
     json!([row["title"], row["subtitle"], row["note"]]).to_string()
@@ -202,7 +207,7 @@ fn asks(a: &Action) -> &'static str {
 impl View {
     /// One in a row that says this. A number is only for rows that are the same in everything: then it doesn't matter which one it is.
     fn act(&mut self, row: &str, a: Action) -> String {
-        let id = self.free(name(&["row", row, &format!("{a:?}")]));
+        let id = self.free(row_name(row, &format!("{a:?}")));
         self.actions.push((id.clone(), a));
         id
     }
@@ -572,13 +577,19 @@ impl View {
     }
     /// What Enter on this row does, and its buttons. `v` is how the plugin describes it.
     fn does(&mut self, row: &mut Value, v: &Value, place: usize) {
-        let said = said(row);
-        row["id"] = self.tap(&said, &v["tap"], place);
+        let (said, menu) = (said(row), items(&v["menu"]).iter().filter_map(action).take(8).collect::<Vec<_>>());
+        row["id"] = match action(&v["tap"]) {
+            Some(a) => self.act(&said, a),
+            // Only its buttons do something. They say which one it is.
+            None if !menu.is_empty() => self.free(row_name(&said, &format!("only {menu:?}"))),
+            None => format!("-{place}"),
+        }
+        .into();
         let button = |a: Action| {
             let (label, tone) = (a.label.clone(), if a.danger { "error" } else { "normal" });
             json!({ "id": self.act(&said, a), "label": label, "tone": tone })
         };
-        row["buttons"] = items(&v["menu"]).iter().filter_map(action).take(8).map(button).collect();
+        row["buttons"] = menu.into_iter().map(button).collect();
     }
 
     /// A list of rows with what Enter does.

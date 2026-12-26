@@ -42,6 +42,14 @@ fn number_before(title: &str) -> Option<(usize, &str)> {
 fn counted(rows: &[Row]) -> bool {
     rows.iter().enumerate().all(|(i, r)| number_before(&r.title).is_some_and(|(n, _)| n == i + 1))
 }
+/// What a row says without its numbers, if it has no name of its own: then it is called what it says. The layer for Kolahal's plugins makes a name of what
+/// the row does and what it says, see `row_name` there, and only the second part may change.
+pub fn no_name(row: &Row) -> Option<(&str, String)> {
+    let hash = |t: &str| t.len() == 17 && t.starts_with('a') && t[1..].bytes().all(|b| b.is_ascii_hexdigit());
+    let made = |id: &'_ str| id.split_once('~').is_some_and(|(does, says)| hash(does) && says.get(..17).is_some_and(hash));
+    let does = if row.id == row.title { "" } else { row.id.get(..17).filter(|_| made(&row.id))? };
+    Some((does, letters(&row.title)))
+}
 /// A title without its numbers: "Timer 641 s" is the same thing a second later.
 pub fn letters(title: &str) -> String {
     let all: String = bare(title, false).chars().filter(|c| !c.is_numeric()).collect();
