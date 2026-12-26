@@ -19,7 +19,9 @@ const waiting = todos => ordered(todos.filter(t => !t.done));
 const finished = todos => ordered(todos.filter(t => t.done)).sort((a, b) => b.done - a.done);
 
 const hashes = tags => tags.map(t => "#" + t).join(" ");
-const short = text => `“${text.length > 40 ? text.slice(0, 40) + "…" : text}”`;
+// Never in the middle of an emoji: half of one is no text.
+const cut = (text, most) => text.slice(0, most).replace(/[\uD800-\uDBFF]$/, "");
+const short = text => `“${text.length > 40 ? cut(text, 40) + "…" : text}”`;
 const names = todos => todos.length > 2 ? `${todos.length} todos` : todos.map(t => short(t.text)).join(" and ");
 function label({ due, at }, today = when.now().due) {
   if (!due) return "Later";
@@ -39,7 +41,7 @@ const AHEAD = 360 * 86400;
 function tell(anew = false) {
   const todos = waiting(all()), told = store.get("told") ?? {}, now = {}, fresh = [];
   for (const t of todos.filter(t => t.due).slice(0, DATES)) {
-    const date = { title: t.text.slice(0, 200), day: t.due, at: t.at ?? null, note: hashes(t.tags), kind: "todo", run: ["todo"] };
+    const date = { title: cut(t.text, 200), day: t.due, at: t.at ?? null, note: hashes(t.tags), kind: "todo", run: ["todo"] };
     now[t.key] = JSON.stringify(date);
     if (anew || told[t.key] !== now[t.key]) fresh.push({ id: t.key, ...date });
   }
@@ -133,7 +135,7 @@ function show() {
   const cards = [{
     id: "list", search: true, empty: done ? "Nothing is done yet" : "Nothing to do",
     list: list.slice(0, ROWS).map(t => ({
-      id: t.key, title: t.text.slice(0, 300), subtitle: hashes(t.tags), note: day(t), check: done,
+      id: t.key, title: cut(t.text, 300), subtitle: hashes(t.tags), note: day(t), check: done,
       buttons: [{ id: "edit", label: "Edit" }, { id: "delete", label: "Delete", tone: "error" }],
     })),
   }];
