@@ -15,7 +15,9 @@ tide = 'local high = "six"\nlog("high at " .. high)\n'
 # The new one wants to ask a website, and has letters that turn the direction of the text, which the page has to show.
 turned = '-- harmless \u202e)(live\u202c\n'
 net = "-- @uses internet\n-- @connects example.org\n"
-rows = "".join(f"-- {n}: the road from here to there and back, for the atlas of row {n % 97}\n" for n in range(9000))
+# Lines that are far too long, of letters that are wide or look empty: their end has to be there in the picture, and not far to the right.
+wide = "".join(f"-- {sign * 140} the end\n" for sign in "W長\u102a\ufdfd\u3000")
+rows = wide + "".join(f"-- {n}: the road from here to there and back, for the atlas of row {n % 97}\n" for n in range(9000))
 versions = [
     {"planted-tide": head("Planted tide", "1.0") + tide, "planted-atlas": head("Planted atlas", "1.0") + 'log("one map")\n'},
     {"planted-tide": head("Planted tide", "2.0", net) + turned + tide.replace("six", "seven"),

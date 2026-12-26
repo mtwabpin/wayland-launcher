@@ -40,8 +40,7 @@ inside() {
   line "plugin update $atlas"; local from; from=$(date +%s%N); await 5 page_is_there
   echo "        (a long one is there after $((($(date +%s%N) - from) / 1000000)) ms)"; sleep 0.3; shot long
   wtype -M ctrl -k Tab -m ctrl; sleep 0.4; shot long-2; say "Ctrl Tab shows the next part" not same long long-2
-  wtype -M ctrl -M shift -k Tab -m shift -m ctrl; sleep 0.4; wheel 999; shot long-wheel
-  say "the wheel goes to its end" not same long long-wheel
+  wtype -M ctrl -M shift -k Tab -m shift -m ctrl; sleep 0.4; say "the wheel goes to its end" bottom long-wheel
   say "it needs no processor time while nothing changes: $(cpu 2) ms in 2 s" test "$(cpu 2)" -lt 5
   echo "        (the window has $(memory) MB)"
   allow; say "and a long one can be agreed to as well" until_yes 3 has $atlas "many maps"
@@ -65,6 +64,10 @@ top() { magick "$shots/$1.png" -crop 900x60+460+175 +repage rgb:-; } # The title
 same() { cmp -s <(middle "$1") <(middle "$2"); }
 middle() { magick "$shots/$1.png" -crop 900x500+460+260 +repage rgb:-; }
 wheel() { wlrctl pointer move -9999 -9999; wlrctl pointer move 768 400; wlrctl pointer scroll "$1" 0; sleep 0.4; }
+bottom() { # Until the wheel changes nothing any more. Whether the last line is there has to be seen in the picture
+  local i; shot "$1"; for ((i = 0; i < 25; i++)); do mv "$shots/$1.png" "$shots/last.png"; wheel 999; shot "$1"; same last "$1" && break; done
+  ((i > 0 && i < 25))
+}
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
 memory() { awk '/^VmRSS/ { print int($2 / 1024) }' "/proc/$pid/status"; }
 not() { ! "$@"; }
