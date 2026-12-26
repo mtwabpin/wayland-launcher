@@ -18,6 +18,7 @@ pub const OURS: Least = [
     ("info", 4.5, 3.0),
 ];
 /// For those of the user. Less, so that the well-known ones may have the colours that their makers gave them.
+/// 2 on the row that is chosen, because nord's own error only has 2.1 there.
 pub const THEIRS: Least = [
     ("fg", 4.5, 4.5),
     ("dim", 3.0, 2.0),
