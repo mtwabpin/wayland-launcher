@@ -51,6 +51,8 @@ pub struct Panel {
     finds: async_channel::Receiver<Found>,
     /// Keys from before the window was there, with the time they belong to.
     early: Vec<(u32, Keystroke)>,
+    /// Keys that the window before it still heard. They were typed first.
+    earlier: Vec<(u32, Keystroke)>,
     /// A window has been opened, and with it the graphics have been loaded.
     loaded: bool,
     opening: bool,
@@ -172,7 +174,7 @@ pub fn found(panel: &Entity<Panel>, found: Found, cx: &mut App) {
 /// Closes a window from before this time.
 fn hide(panel: &Entity<Panel>, turn: u32, cx: &mut App) {
     let old = panel.update(cx, |p, _| {
-        p.early.retain(|(t, _)| *t >= turn);
+        [&mut p.earlier, &mut p.early].into_iter().for_each(|keys| keys.retain(|(t, _)| *t >= turn));
         p.window.as_ref().filter(|w| w.turn < turn).map(|w| w.handle)
     });
     if let Some(handle) = old {
@@ -350,6 +352,7 @@ impl Panel {
             keys,
             finds,
             early: vec![],
+            earlier: vec![],
             loaded: false,
             opening: false,
             next: None,
@@ -451,7 +454,7 @@ impl Panel {
         }
         self.fill(&text, window, cx);
         self.page_focus(window, cx);
-        for (of, key) in std::mem::take(&mut self.early) {
+        for (of, key) in std::mem::take(&mut self.earlier).into_iter().chain(std::mem::take(&mut self.early)) {
             self.heard(Found::Key(of, key), Some(window), cx);
         }
         self.take_found(window, cx);
@@ -563,7 +566,7 @@ impl Panel {
 
     fn unwanted(&mut self, turn: u32) {
         self.wanted.end(turn);
-        self.early.retain(|(t, _)| *t > turn);
+        [&mut self.earlier, &mut self.early].into_iter().for_each(|keys| keys.retain(|(t, _)| *t > turn));
         if let Some(keys) = &self.keys {
             keys.release(turn);
         }

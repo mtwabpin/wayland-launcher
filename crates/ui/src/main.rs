@@ -239,6 +239,10 @@ fn main() {
                         cx.background_executor().spawn(async move { engine.end() }).await;
                         leave(0)
                     }
+                    // Keys that this window got while it was busy may still wait behind this, and would be lost with it. One round of GPUI's loop brings them.
+                    if matches!(event, Event::Hide) && cx.update(|cx| panel.read(cx).window_there()) {
+                        cx.background_executor().timer(Duration::from_millis(1)).await;
+                    }
                     cx.update(|cx| panel::event(&panel, turn, event, cx));
                     next = events.now();
                 }

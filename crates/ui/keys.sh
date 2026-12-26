@@ -5,7 +5,7 @@
 # of what is typed earlier only the first letters may be missing, which the program below then has.
 # GAPS="0 10 20 40": only counts, in ROUNDS rounds for each number, how often a letter so many milliseconds after a real launcher key (Super+D)
 # goes to the program below. That is the time the compositor needs to start the command.
-# ONLY=replaced, held, texts or unseen: just this part.
+# ONLY=replaced, held, texts, unseen or between: just this part.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
@@ -80,6 +80,7 @@ inside() {
   replaced
   texts
   unseen
+  between
 
   if ! made_for_tests hang; then
     echo "  skipped  a launcher that hangs: only a development build can be told to"
@@ -171,6 +172,24 @@ unseen() {
   LAUNCHER_TRACE=yes "$bin/launcher-ui" --seconds 20 --show 2> "$out/seen" & pid=$!; until_yes 10 grep -q ' settled 1$' "$out/seen" || true
   "$bin/launcher" hide; until_yes 3 gone; sleep 0.5
   say "a start that shows its window loads them only once" not grep -q 'warming up' "$out/seen"
+  "$bin/launcher" quit; until_yes 10 ended $pid || true
+}
+# A window that has the keyboard is busy for a moment, and is hidden and shown again meanwhile. It doesn't know that yet, so what is typed between the two
+# commands still goes to it. It belongs to the next one, before what is typed after them. F12 keeps the window busy here.
+between() {
+  local i whole=0 busy=0 before
+  made_for_tests slow || { echo "  skipped  a busy window that is replaced: only a development build can be slow on purpose"; return 0; }
+  LAUNCHER_TRACE=keys "$bin/launcher-ui" --seconds 90 --slow 1500 2> "$out/between" & local pid=$!; sleep 3; : > "$out/below"
+  for i in 1 2 3 4 5; do
+    before=$(grep -c settled "$out/between" || true); "$bin/launcher" show; until_yes 8 eval '(($(grep -c settled "$out/between") > before))' || true; sleep 0.2
+    before=$(held_back between); wtype -k F12; if until_yes 5 eval '(($(held_back between) > before))'; then busy=$((busy + 1)); fi
+    "$bin/launcher" hide; wtype -d 5 "\$ echo between$i-abcdefg"; "$bin/launcher" show; wtype -d 5 "hijklmnopqrstuvwxyz >>$out/arrived" -k Return
+    if until_yes 8 arrived "between$i"; then whole=$((whole + 1)); fi
+    "$bin/launcher" hide; until_yes 5 gone; sleep 0.3
+  done
+  say "each window was busy when it was hidden: $busy of 5" test $busy = 5
+  say "what is typed between hiding and showing it goes to the next window, and in its order: $whole of 5" test $whole = 5
+  say "and nothing goes to the program below" untouched
   "$bin/launcher" quit; until_yes 10 ended $pid || true
 }
 # Does it know this option? A package doesn't, nor does a version from before the option. It ends at once then, the next command starts one without it,
