@@ -118,6 +118,23 @@ fn todo() {
     assert_eq!(said, "Ticked “Buy a cable”. “todo undo” takes it back");
 }
 
+/// An emoji is two letters for JavaScript, and half of one is no text.
+#[test]
+fn a_todo_is_never_cut_in_an_emoji() {
+    let l = launcher("todo");
+    for (letters, cut) in [(39, 39), (38, 38), (40, 40)] {
+        let text = format!("{}😀 and more", "x".repeat(letters));
+        let short = if letters == 38 { format!("{}😀", "x".repeat(cut)) } else { "x".repeat(cut) };
+        assert_eq!(l.text(&format!("todo {text} tomorrow")), format!("Added “{short}…” for tomorrow. “todo undo” takes it back"));
+    }
+    for letters in [199, 299] {
+        l.text(&format!("todo {}😀 and more tomorrow", "x".repeat(letters)));
+    }
+    let rows = rows(&open(&l, "todo"));
+    assert_eq!(rows.len(), 5);
+    assert!(rows.iter().any(|r| r.title == "x".repeat(299)));
+}
+
 #[test]
 fn todos_by_their_numbers() {
     let l = launcher("todo");

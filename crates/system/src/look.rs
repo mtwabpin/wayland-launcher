@@ -289,7 +289,7 @@ impl Look<'_> {
             return BUSY.into();
         }
         self.end();
-        if self.answered() { why } else { "nobody can tell at the moment, because something doesn’t answer" }.into()
+        if self.answered() { why } else { "nobody can tell at the moment, because something doesn't answer" }.into()
     }
     pub fn busy(&self) -> bool {
         self.busy.get()
@@ -306,7 +306,7 @@ impl Look<'_> {
             return;
         }
         if !silent.is_empty() {
-            self.out.dim(&format!("Didn’t answer in time, so something is missing here: {}", silent.join(", ")));
+            self.out.dim(&format!("Didn't answer in time, so something is missing here: {}", silent.join(", ")));
         }
         if self.busy.get() {
             self.out

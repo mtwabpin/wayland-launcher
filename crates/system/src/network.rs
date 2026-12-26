@@ -68,7 +68,7 @@ pub fn show(world: &Arc<World>, when: &str, out: &Output) -> Result<(), String> 
         }
         kept.left_out().into_iter().for_each(|note| out.dim(&note));
     }
-    out.dim("This is for the whole computer, with all its users and with the home network. Linux doesn’t tell which app it was");
+    out.dim("This is for the whole computer, with all its users and with the home network. Linux doesn't tell which app it was");
     if kept.is_none() && look.answered() {
         out.dim(how);
     }
@@ -191,7 +191,7 @@ impl Kept {
             )
         });
         let unclear = (self.unclear > 0).then(|| {
-            let are = if self.unclear == 1 { "isn’t" } else { "aren’t" };
+            let are = if self.unclear == 1 { "isn't" } else { "aren't" };
             format!("Not counted: {} that {are} here now and may have been a VPN, a bridge or a container", of(self.unclear))
         });
         passed_on.into_iter().chain(unclear).collect()

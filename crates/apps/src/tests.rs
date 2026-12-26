@@ -856,7 +856,7 @@ fn inside_the_namespace() {
         move || first.opened()
     });
     until(&|| lock(&first.0.looking.0).since.is_some());
-    assert!(first.0.refresh(Duration::from_millis(10)).unwrap_err().contains("don’t answer"));
+    assert!(first.0.refresh(Duration::from_millis(10)).unwrap_err().contains("don't answer"));
 
     // Now the folder answers, with an error. The one that has waited for it finds what is new meanwhile, for all the others.
     drop(fuse);

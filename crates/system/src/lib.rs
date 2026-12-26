@@ -74,7 +74,7 @@ impl System {
         let app = self.world.looks.look(Path::new("apps"), self.world.patience.min(APPS), out, &mut |_| {}, move |_| app_of(&text));
         app.unwrap_or_else(|no| match no {
             No::Busy => Err(BUSY.into()),
-            No::Silent | No::Stopped => Err("the folders with the apps don’t answer. One of them may be on another computer".into()),
+            No::Silent | No::Stopped => Err("the folders with the apps don't answer. One of them may be on another computer".into()),
         })
     }
 }

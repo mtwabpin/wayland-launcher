@@ -43,7 +43,7 @@ in Kolahal's guide. This page says what is different here.
   [a limit too](PLUGINS.md#limits).
 
 ## Which of them run
-All 103, as they are at `42e0448` of their repository, were tried on 26 December 2026 in the whole launcher (commit `4a77dbe`), one after the other.
+All 103, as they are at `42e0448` of their repository, were tried on 26 December 2026 in the whole launcher (commit `ccaf861`), one after the other.
 Each had a launcher and an empty home of its own: `plugin get`, read and agree, its main job, then its page or widget. What the main job has to
 show was written down for each before the trial, and corrected where that text was wrong and the plugin right.
 

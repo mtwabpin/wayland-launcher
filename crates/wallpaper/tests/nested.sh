@@ -404,7 +404,8 @@ echo "== a theme that follows the desktop, and another start of the launcher"
 printf 'void mainImage(out vec4 c, in vec2 p) { c = bg; }\n' > "$shaders/paper.frag"; mean() { picture d; magick "$HOME/d.png" -format '%[fx:mean]' info:; }; becomes() { local m; for _ in {1..60}; do m=$(mean); awk "BEGIN{exit !($m $2)}" && break; sleep 0.1; done; check "$1" "$m $2" "mean $m"; }
 launcher; sleep 0.5; say "wallpaper paper" > /dev/null; echo "desktop light" >&3; say "theme nord-auto" > /dev/null; becomes "a light desktop" "> 0.8"; sleep 1; pid=$(get .pid); exec 3>&-; wait $who; rm "$HOME/in"
 launcher; low=1; for _ in {1..12}; do m=$(mean); low=$(awk "BEGIN{print ($m < $low) ? $m : $low}"); sleep 0.1; done; check "it stays light until the desktop has said something" "$low > 0.8" "never below $low"; yes "with the same wallpaper" ".pid==$pid" .pid
-echo "desktop light" >&3; low=1; for _ in {1..8}; do m=$(mean); low=$(awk "BEGIN{print ($m < $low) ? $m : $low}"); sleep 0.1; done; check "and after that" "$low > 0.8" "never below $low"; echo "desktop dark" >&3; becomes "dark when it wants that" "< 0.3"; exec 3>&-; wait $who; rm "$HOME/in"
+echo "desktop light" >&3; low=1; for _ in {1..8}; do m=$(mean); low=$(awk "BEGIN{print ($m < $low) ? $m : $low}"); sleep 0.1; done; check "and after that" "$low > 0.8" "never below $low"; echo "desktop dark" >&3; becomes "dark when it wants that" "< 0.3"
+wrong=0; for _ in {1..12}; do for _ in {1..10}; do echo "desktop light"; echo "desktop dark"; done >&3; sleep 0.6; m=$(mean); awk "BEGIN{exit !($m < 0.3)}" || wrong=$((wrong + 1)); echo "desktop light" >&3; sleep 0.4; done; check "after many changes in a moment the last one counts" "$wrong == 0" "wrong $wrong of 12 times"; exec 3>&-; wait $who; rm "$HOME/in"
 launcher; sleep 0.5; say "theme gruvbox-light" > /dev/null; becomes "one that follows nothing waits for nobody" "> 0.8"; "$wall" quit; exec 3>&-; wait $who ;;
 full)
 echo "== a wallpaper that can't be saved"

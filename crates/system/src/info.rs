@@ -26,7 +26,7 @@ pub fn show(world: &Arc<World>, app: &Details, out: &Output) {
     facts.extend(from(world, &app.file, &known, packed.origin.as_deref()).map(|f| fact("From", &f)));
     facts.push(fact("Starts", &app.command.join(" ")));
     if program == Ok(None) {
-        facts.push(Line::toned(&format!("{} isn’t installed", named(&app.command)), Tone::Warn));
+        facts.push(Line::toned(&format!("{} isn't installed", named(&app.command)), Tone::Warn));
     }
     facts.push(fact("Desktop file", &world.short(&app.file)));
     facts.extend(runs(look, &known));

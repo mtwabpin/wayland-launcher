@@ -66,6 +66,8 @@ struct Shared {
     search: Mutex<theme::Search>,
     /// The wallpaper hasn't got the theme in use yet, see `tell_theme`.
     owed: AtomicBool,
+    /// The theme that it got last. The settings can change again between a look at them and what is said.
+    told: Mutex<Option<Theme>>,
     monitors: Mutex<Vec<Monitor>>,
     /// The window was opened since they were looked up.
     old_monitors: AtomicBool,
@@ -409,7 +411,7 @@ impl Shared {
                             pace.early = (!launcher_core::lock(&self.kept).is_empty()).then(|| Instant::now() + EARLY);
                         }
                         Some(old) if client::running() => {
-                            if old.theme != new.theme || self.owed.load(Relaxed) {
+                            if self.owed.load(Relaxed) || launcher_core::lock(&self.told).as_ref() != Some(&new.theme) {
                                 self.tell_theme();
                             }
                             if old.wallpaper != new.wallpaper {
