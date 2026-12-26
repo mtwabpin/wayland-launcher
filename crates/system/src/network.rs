@@ -36,7 +36,7 @@ pub fn show(world: &Arc<World>, when: &str, out: &Output) -> Result<(), String> 
     if !matches!(when, "" | "today" | "week" | "month") {
         return Err("type “data”, “data today”, “data week” or “data month”".into());
     }
-    let look = Look::new(world, out);
+    let look = Look::kept(world, out);
     let cards = cards(world);
     if cards.is_empty() {
         return Err("this computer has no network card that counts".into());

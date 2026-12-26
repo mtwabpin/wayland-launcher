@@ -35,7 +35,7 @@ pub fn show(world: &Arc<World>, most: &str, out: &Output) -> Result<(), String> 
         "" => USUAL,
         n => n.parse().ok().filter(|n| (1..=1000).contains(n)).ok_or("type how many you want to see: installs 50")?,
     };
-    let look = Look::new(world, out);
+    let look = Look::kept(world, out);
     let all = generations(&look);
     if all.is_empty() {
         look.end();

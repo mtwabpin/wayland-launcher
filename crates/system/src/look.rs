@@ -142,11 +142,18 @@ pub struct Look<'a> {
     pub mounts: Arc<Mounts>,
     pub out: &'a Output,
     silent: RefCell<Vec<String>>,
+    /// What didn't answer is told without its place.
+    kept: bool,
 }
 
 impl Look<'_> {
+    /// For a command that is private, see `System::private`: it names the places that didn't answer.
     pub fn new<'a>(world: &'a Arc<World>, out: &'a Output) -> Look<'a> {
-        Look { world, mounts: Arc::new(Mounts::read(world)), out, silent: RefCell::default() }
+        Look { world, mounts: Arc::new(Mounts::read(world)), out, silent: RefCell::default(), kept: false }
+    }
+    /// For a command that stays in the log on the disk. Where something is mounted can have the name of a person or of a computer in it.
+    pub fn kept<'a>(world: &'a Arc<World>, out: &'a Output) -> Look<'a> {
+        Look { kept: true, ..Look::new(world, out) }
     }
 
     /// At something in the file system: `path` as it is written, without links in it that lead somewhere else, see `real`.
@@ -165,7 +172,7 @@ impl Look<'_> {
         self.known(self.watched(path, &mut |_| {}, work), || self.name(path))
     }
     fn name(&self, path: &Path) -> String {
-        self.world.short(self.mounts.place(path))
+        if self.kept { "a folder".into() } else { self.world.short(self.mounts.place(path)) }
     }
 
     /// The same for a question to which a disk has the answer ready.

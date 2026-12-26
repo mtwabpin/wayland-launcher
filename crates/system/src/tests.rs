@@ -343,7 +343,10 @@ fn inside_the_namespace() {
         text.contains("Starts  web") && text.contains("Desktop file  ~/way/web.desktop") && text.contains("~/.config/web  ·  "),
         "{text}"
     );
-    assert!(matches!(timed("installs").state, State::Failed(_)));
+    let entry = timed("installs");
+    assert!(matches!(entry.state, State::Failed(_)));
+    // This one is kept on the disk, so it doesn't say which folder.
+    assert!(entry.text().contains("something is missing here: a folder") && !entry.text().contains("nas"), "{}", entry.text());
     assert!(timed("fetch").text().contains("Kernel") && timed("storage Videos").state == State::Done);
     // A program in there can't even be looked for.
     t.link("home/me/nas/bin", "bin");

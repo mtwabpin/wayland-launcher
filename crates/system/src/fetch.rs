@@ -8,7 +8,7 @@ use std::time::Duration;
 
 pub fn show(world: &Arc<World>, out: &Output) {
     let mut facts = facts(world);
-    let look = Look::new(world, out);
+    let look = Look::kept(world, out);
     // The one with the home folder.
     if let Some(disk) = look.mounts.home(&look).and_then(|name| look.mounts.disk(name, &look)) {
         let of = disk.size.map(|all| format!(" of {}", size(all))).unwrap_or_default();
