@@ -305,6 +305,8 @@ As of 2026-12-25. Nothing here stops daily use.
 - `find` shows folders with the icon of a file, and a single letter takes 0.15 s with 200,000 names.
 - A plugin's timer still runs twice when the same user has a launcher in two sessions and both wake in the same second. A run is only noted at its
   end: noted at its start, one that is cut off by switching the computer off would be skipped.
+- In an open window that is busy, what is typed right after `launcher show <text>` can be handled before the text: then the text takes its place, or it
+  runs as a line of its own if it ends with Enter. An Enter never runs the text before somebody can have read it.
 - What is typed before the launcher has the keyboard goes to the program below. In a test that types while the command is still running, on a very
   busy computer, that was 1 to 4 of 40 lines. What was typed after the command had returned was whole in all 120.
 - The test `what_the_log_says_about_the_question` fails about once in a hundred runs on a busy computer: it can take the page of the weather for the
