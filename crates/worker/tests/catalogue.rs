@@ -1020,6 +1020,54 @@ fn a_wider_right_that_was_off() {
     assert!(l.text("moon") == "new" && l.text("plugin info moon").contains("Internet  not allowed"));
 }
 
+/// Found by a reviewer: a launcher ends in the middle of an update, and another one, which was there all the time, brings back a backup. What the
+/// user had changed in the old version must not lie where nobody looks.
+#[test]
+fn a_dead_update_and_a_backup() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    if let Some(dir) = std::env::var_os("ENDS_IN") {
+        moon(&lists, &hub, 1, &[("moon.lua", &code("moon", NET, "new"))]);
+        let l = Launcher::new(dir.into(), hub.http());
+        update(&l, "plugin update moon");
+        panic!("it didn't end");
+    }
+    let mut wrong = vec![];
+    let moments = ["update noted", "update exchanged", "update decided", "update kept", "update saved"];
+    // Before the restore, before it and with an undo later, or between the two.
+    for (at, undo, between) in moments.iter().flat_map(|at| [(*at, false, false), (*at, true, false), (*at, true, true)]) {
+        moon(&lists, &hub, 0, &[("moon.lua", &code("moon", "", "full"))]);
+        let l = Launcher::new(folder(), hub.http());
+        get(&l, "moon");
+        let backup = backup_of(&l);
+        std::fs::write(plugins(&l).join("moon/mine.lua"), "mine").unwrap();
+        l.text("plugin reload");
+        let restore = || l.plugins.restore(&backup, &["moon".into()], &way(&l, "one")).unwrap();
+        if between {
+            restore();
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["a_dead_update_and_a_backup", "--exact", "--nocapture"]).env("ENDS_IN", &l.dir).env("ENDS_AT", at);
+        let out = child.output().unwrap();
+        assert_eq!(out.status.code(), Some(9), "{at}: {}", String::from_utf8_lossy(&out.stderr));
+        if !between {
+            restore();
+        }
+        if undo {
+            l.plugins.undo(&l.dir.join("one"), &way(&l, "two")).unwrap();
+        }
+        let l = l.again(|_| ());
+        let files = on_disk(&l);
+        let hidden = files.iter().any(|f| f.starts_with(".new"));
+        let mine = files.iter().any(|f| f.ends_with("mine.lua"));
+        // Without the undo it is where “backup undo” finds it, or beside the plugin.
+        let kept = std::fs::read_dir(l.dir.join("kept")).is_ok_and(|d| d.count() > 0);
+        if hidden || !(mine || !undo && kept) || undo && l.asks("moon") {
+            wrong.push(format!("{at}, undo {undo}, between {between}: {files:?}, {}", choice(&l, "moon")));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// “All are the newest ones” only if somebody has looked.
 #[test]
 fn no_news_that_nobody_knows() {

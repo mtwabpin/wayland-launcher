@@ -660,6 +660,8 @@ fn found(id: &str, m: &Manifest, (installs, here): (bool, bool), data: &Data, ba
 }
 
 pub fn restore(host: &Host, folder: &Path, wanted: &[String], keep: &Keep) -> Result<Option<String>, String> {
+    // First what a launcher in another session left half done: it is written among the rows that are exchanged here.
+    catalogue::settle(host);
     let (good, bad) = plan(host, folder, Some(wanted))?;
     if good.is_empty() {
         return if bad.is_empty() { Ok(None) } else { Err(bad.join(". ")) };
@@ -789,6 +791,7 @@ impl Kept {
 
 /// The way back from `restore`, or from this. What was here comes back exactly, with its permissions, because it is the same folder.
 pub fn undo(host: &Host, from: &Path, keep: &Keep) -> Result<Option<String>, String> {
+    catalogue::settle(host); // As in `restore`.
     if keep.is_after_a_crash() {
         return take_back(host, from, keep);
     }
