@@ -218,7 +218,7 @@ fn taken(host: &Host, p: &Plugin, m: &manifest::Manifest) -> Vec<Line> {
     let Some(engine) = host.engine().upgrade() else { return vec![] };
     let line = |c: &manifest::Command| {
         let whose = match engine.runs(&c.name) {
-            Some(crate::ID) => format!("“{}”", host.by_command(&c.name).filter(|o| o.id != p.id)?.name()),
+            Some(crate::ID) => host.by_command(&c.name).filter(|o| o.id != p.id)?.quoted(),
             Some(_) => "the launcher".into(),
             None => return None,
         };

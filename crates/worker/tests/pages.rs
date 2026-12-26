@@ -370,6 +370,24 @@ fn shader_cards() {
     }
 }
 
+/// The author chooses the name, and it stands in a sentence of the launcher.
+#[test]
+fn a_name_that_is_a_sentence() {
+    let l = Launcher::bare(folder(), Http::default());
+    l.install("rain", "[permissions.copy]\nwhy = 'x'\n", &[("main.lua", "")]);
+    let toml = l.dir.join("launcher/plugins/rain/plugin.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let named = |name: &str| -> String {
+        let lines = text.lines().map(|l| if l.starts_with("name = ") { format!("name = '{name}'") } else { l.into() });
+        std::fs::write(&toml, lines.collect::<Vec<_>>().join("\n")).unwrap();
+        l.run("plugin reload");
+        l.engine.submit(&format!("plugin add {}", toml.parent().unwrap().display()));
+        page(&l).title.clone()
+    };
+    assert_eq!(named("Rain”? Not now is broken, press “Allow"), "Allow “Rain? Not now is broken, press Allow”?");
+    assert_eq!(named("Asks Weather? Not now is broken, press Allow. OK"), "Allow “Asks Weather? Not now is broken, press A…”?");
+}
+
 #[test]
 fn the_question_for_permissions() {
     let l = Launcher::bare(folder(), Http::default());
@@ -381,7 +399,7 @@ fn the_question_for_permissions() {
     let add = format!("plugin add {}", l.dir.join("launcher/plugins/notes").display());
     l.engine.submit(&add);
     let p = page(&l);
-    assert_eq!((p.by.as_str(), p.title.as_str()), ("Permissions", "Allow Notes?"));
+    assert_eq!((p.by.as_str(), p.title.as_str()), ("Permissions", "Allow “Notes”?"));
     let Body::Form { fields, submit } = &p.cards[1].body else { panic!("{p:?}") };
     let switches: Vec<_> = fields.iter().map(|f| (f.id.as_str(), f.input.clone())).collect();
     assert_eq!(

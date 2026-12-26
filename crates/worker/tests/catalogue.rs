@@ -216,7 +216,7 @@ fn getting_one() {
     assert_eq!((hub.asked(), on_disk(&l)), (0, vec![]));
 
     let (_, question) = asks(&l, "plugin get moon");
-    assert_eq!((question.title.as_str(), fields(&question)[0].id.as_str(), hub.asked()), ("Allow The moon?", "internet", 2));
+    assert_eq!((question.title.as_str(), fields(&question)[0].id.as_str(), hub.asked()), ("Allow “The moon”?", "internet", 2));
     assert!(on_disk(&l).starts_with(&["moon/LICENSE".into(), "moon/modules/sky.lua".into(), "moon/moon.lua".into()]), "{:?}", on_disk(&l));
     assert_eq!(std::fs::read_to_string(plugins(&l).join("moon/LICENSE")).unwrap(), "Ann's licence");
     // It lies there, and can do nothing.
@@ -354,7 +354,7 @@ fn an_update() {
 
     let (text_, p) = asks(&l, "plugin update moon");
     assert!(text_.contains("new.js") && text_.contains("Nothing changes until you agree"), "{text_}");
-    assert_eq!((p.by.as_str(), p.title.as_str(), p.tabs.len()), ("Permissions", "Update The moon to 1.1?", 0));
+    assert_eq!((p.by.as_str(), p.title.as_str(), p.tabs.len()), ("Permissions", "Update “The moon” to 1.1?", 0));
     let shown = text(&p);
     for line in ["-local says = 'full'", "+local says = 'new'", "+2\n", "-1\n", "New permission: Internet"] {
         assert!(shown.contains(line), "{line}: {shown}");
@@ -384,7 +384,7 @@ fn an_update() {
     let asked = hub.asked();
     let (_, p) = asks(&l, "plugin update moon back");
     assert!(fields(&p).is_empty() && text(&p).contains("+local says = 'full'"), "{p:?}");
-    assert_eq!(p.title, "Take The moon back to 1.0?");
+    assert_eq!(p.title, "Take “The moon” back to 1.0?");
     agree(&l, &p);
     said(&l);
     assert_eq!((l.text("moon").as_str(), hub.asked()), ("full", asked));
@@ -593,7 +593,7 @@ fn back_from_a_backup() {
     assert_eq!((all_of(&l, "moon"), files_of(&l, ".before/")), (all.clone(), before));
     assert_eq!(l.text("moon"), "third");
     let (_, p) = asks(&l, "plugin update moon back");
-    assert!(p.title == "Take The moon back to 1.1?" && fields(&p)[0].input == Input::Switch(true), "{p:?}");
+    assert!(p.title == "Take “The moon” back to 1.1?" && fields(&p)[0].input == Input::Switch(true), "{p:?}");
     closed_by_hand(&l, &p);
 
     // With an update in between.
