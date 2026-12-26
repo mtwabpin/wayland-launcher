@@ -3,6 +3,7 @@ every sign has a key: here a sign may need a dead key, or another key held down.
   keyboard.py LAYOUT[:VARIANT[:OPTIONS]] what...     one after the other:
     AD01      presses the key with this name in xkb (`xkbcli interactive-wayland` shows them) and lets it go
     +AD01     presses it, -AD01 lets it go
+    ~AD01     does what an input method does with a key that is held down: lets it go and presses it, at the same time
     =LAYOUT…  another layout from here on
     300       waits so many milliseconds
 All keys that are still down go up at the end, and the keyboard is unplugged."""
@@ -53,6 +54,10 @@ def round_trip():
         yield target, event, data
 
 
+def clock():
+    return int(time.monotonic() * 1000) & 0x7FFFFFFF
+
+
 class Names(ctypes.Structure):
     _fields_ = [(n, ctypes.c_char_p) for n in ("rules", "model", "layout", "variant", "options")]
 
@@ -73,12 +78,12 @@ def layout(which):
     os.close(file)
 
 
-def key(name, down):
+def key(name, down, now=None):
     code = xkb.xkb_keymap_key_by_name(keymap, name.encode())
     if code == 0xFFFFFFFF or code == -1:
         sys.exit(f"there is no key {name}")
     held.add(name) if down else held.discard(name)
-    send(KEYBOARD, 1, struct.pack("<III", int(time.monotonic() * 1000) & 0x7FFFFFFF, code - 8, down))
+    send(KEYBOARD, 1, struct.pack("<III", now or clock(), code - 8, down))
     # As the compositor does it for a real keyboard: which modifiers are on now.
     xkb.xkb_state_update_key(state, code, down)
     send(KEYBOARD, 2, struct.pack("<IIII", *(xkb.xkb_state_serialize_mods(state, part) for part in (1, 2, 4)), xkb.xkb_state_serialize_layout(state, 128)))
@@ -106,6 +111,10 @@ for what in sys.argv[2:]:
         list(round_trip())
     elif what.isdigit():
         time.sleep(int(what) / 1000)
+    elif what[0] == "~":
+        now = clock()
+        key(what[1:], False, now)
+        key(what[1:], True, now)
     elif what[0] in "+-":
         key(what[1:], what[0] == "+")
     else:

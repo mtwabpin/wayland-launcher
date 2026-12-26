@@ -83,7 +83,9 @@ impl Panel {
             self.page_still_typing();
         }
         let taken = self.asked.key.take().filter(|key| !event.is_held && *key == event.keystroke);
-        if let Some(key) = taken
+        // An input method has the keys while somebody types into the prompt. A held one comes from it as let go and pressed, again and again.
+        let same = || !self.awake() && self.wayland.as_ref().is_some_and(|w| w.pressed_again());
+        if let Some(key) = taken.filter(|_| !same())
             && !self.act(&key, window, cx)
         {
             let me = cx.weak_entity();

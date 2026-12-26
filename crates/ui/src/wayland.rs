@@ -5,7 +5,7 @@ use gpui_kit::{Bounds, Pixels, Window};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use std::sync::{Arc, Mutex};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
     backend::{Backend, ObjectId},
     delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
@@ -45,7 +45,14 @@ struct State {
     serial: Option<u32>,
     token: Option<String>,
     shown: bool,
+    /// The key that went up last, and when, by the clock of the keyboard.
+    let_go: Option<(u32, u32)>,
+    /// The newest press came right after the same key had gone up.
+    again: bool,
 }
+
+/// An input method lets a key go and presses it again at the same time, or nearly. No finger does that, in milliseconds.
+const SAME_FINGER: u32 = 2;
 
 impl Wayland {
     /// None on anything but Wayland, or when the compositor lacks the basics.
@@ -97,6 +104,13 @@ impl Wayland {
     pub fn tell_when_shown(&self, surface: &WlSurface) {
         self.queue.lock().unwrap().1.shown = false;
         surface.frame(&self.handle, ());
+    }
+
+    /// Whether the key that went down last had been let go only just before, so that it is the same finger. The time comes with the key: it
+    /// doesn't matter how late we get to it.
+    pub fn pressed_again(&self) -> bool {
+        self.drain();
+        self.queue.lock().unwrap().1.again
     }
 
     pub fn shown(&self) -> bool {
@@ -178,6 +192,17 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
     fn event(state: &mut State, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
         if let wl_keyboard::Event::Enter { serial, .. } | wl_keyboard::Event::Key { serial, .. } = event {
             state.serial = Some(serial);
+        }
+        match event {
+            wl_keyboard::Event::Enter { .. } => (state.let_go, state.again) = (None, false),
+            // Programs that type may have no clock: with them it is always 0.
+            wl_keyboard::Event::Key { key, time, state: WEnum::Value(wl_keyboard::KeyState::Released), .. } => {
+                state.let_go = (time > 0).then_some((key, time));
+            }
+            wl_keyboard::Event::Key { key, time, .. } => {
+                state.again = state.let_go.take().is_some_and(|(last, at)| last == key && time.wrapping_sub(at) < SAME_FINGER);
+            }
+            _ => {}
         }
     }
 }

@@ -321,6 +321,15 @@ presses() {
   wtype -k Down; sleep 0.2; type us +DELE 1000 -DELE; sleep 0.3; wtype -k Return; sleep 0.3; wtype -k Return; sleep 0.3
   say "Delete held down in the log removes one entry" test "$(grep -c '^ran \$ three' "$said")" = 2
 
+  # An input method passes a held key on as let go and pressed, 25 times a second. The log now has one, two, three and three.
+  wtype -k Down; sleep 0.2; type us +DELE 600 $(repeat 25 '~DELE' 40) -DELE; sleep 0.3; wtype -k Return; sleep 0.3; wtype -k Return; sleep 0.3
+  say "nor does it more often when an input method passes it on" test "$(grep -c '^ran \$ three' "$said")" = 3
+  wtype -k Down; sleep 0.2; type us DELE 400 DELE 400; sleep 0.3; wtype -k Return; sleep 0.3; wtype -k Return; sleep 0.3
+  say "and two real ones remove two" test "$(grep -c '^ran \$ two' "$said")" = 2
+  sample; wtype off; sleep 0.4; type us +RTRN 600 $(repeat 50 '~RTRN' 40) -RTRN; sleep 0.3
+  say "an Enter that an input method passes on doesn't answer the question it brought" not grep -qx 'ran off now' "$said"
+  type us RTRN; sleep 0.3; say "and the next one does" test "$(grep -cx 'ran off now' "$said")" = 1
+
   sample; page game
   gives 1 "a game: space held down" 'Key("space")' us +SPCE 1000 -SPCE
   gives 1 "and its other key" 'Key("r")' us +AD04 1000 -AD04
