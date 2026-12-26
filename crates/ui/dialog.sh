@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Does a field for a file ask for one, and does the launcher survive it? With real keys in a throwaway compositor, and a pretended program for file
-# dialogs on a bus of its own (samples/dialogs.py). Says ok or FAIL for each point.
-#   crates/ui/dialog.sh [folder for screenshots]      after `tools/build`, about 45 s
+# Does the launcher make room for the windows of others that ask something for it? With real keys in a throwaway compositor. A field for a file asks a
+# pretended program for file dialogs on a bus of its own (samples/dialogs.py), and a terminal is the question of a keyring. Says ok or FAIL for each point.
+#   crates/ui/dialog.sh [folder for screenshots]      after `tools/build`, about a minute
 # UI_BIN: a folder with other programs to test.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
@@ -10,7 +10,7 @@ self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && 
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true
   # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
-  wtype -s 110000 & sleep 0.2
+  wtype -s 150000 & sleep 0.2
   swaybg -c '#5a7a6a' >/dev/null 2>&1 & sleep 0.3
   local bus=$XDG_RUNTIME_DIR/bus service; export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
   cat > "$bus.conf" <<X
@@ -54,13 +54,36 @@ X
   field; wtype -k Return; sleep 1.5; shot none; say "without such a program it stays" mapped
   say "and says why on its error output" grep -q 'no dialog for files' log
   wtype /tmp/typed; sleep 0.6; say "and the path can be typed too" told '"/tmp/typed"'
+  keyring
 }
 
-# A fresh program with a page, and the keyboard in its field for a file.
-field() {
+# A keyring asks for its password in a window of its own. Nobody could type into that while the launcher has the keyboard.
+keyring() {
+  printf '#!/bin/sh\nexec foot -c /dev/null -a question sh -c %s\n' "'read -r said; echo \"\$said\" > \"$shots/said-to-it\"; test \"\$said\" = yes'" > files/ask; chmod +x files/ask
+  begin; question
+  say "a keyring asks" until_yes 4 asks; say "and the launcher has nothing on the screen by then" not covers; sleep 0.8; shot question
+  say "and doesn't come back by itself" not mapped
+  wtype yes -k Return; say "what is typed goes to the question" until_yes 3 grep -qx yes said-to-it
+  say "after a yes the launcher is back" until_yes 4 mapped; sleep 0.6; shot answered
+  wtype x; say "and its page has the keyboard" until_yes 2 grep -q '^page Change' log
+  begin; question; await 4 asks; sleep 0.8; wtype no -k Return; await 3 grep -qx no said-to-it; await 3 grep -q '^the keyring says Err' log; sleep 0.7
+  say "after a no it stays away" not mapped; touch files/toggle; say "until its key shows it" until_yes 3 mapped
+  # The user looks something up meanwhile, and gives the keyboard back.
+  begin; question; await 4 asks; touch files/toggle; await 3 mapped; sleep 0.4; touch files/toggle; await 3 not mapped; sleep 0.5
+  wtype yes -k Return; say "it can also be shown and hidden again while the keyring asks" until_yes 3 grep -qx yes said-to-it
+}
+question() { rm -f "${shots:?}/said-to-it"; wtype '$ keyring' -k Return; }
+asks() { umbriel windows 2>/dev/null | grep -q question; }
+covers() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qxE $'launcher(-keys)?\tyes'; } # The window, or the surface that takes the keyboard early.
+
+# A fresh program.
+begin() {
   if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   "$bin/launcher-ui" --seconds 40 --show --sample "$shots/files" > log 2>&1 & pid=$!; await 10 mapped; sleep 0.5
-  wtype "page ${1:-form}"; sleep 0.2; wtype -k Return; sleep 0.8
+}
+# With a page, and the keyboard in its field for a file.
+field() {
+  begin; wtype "page ${1:-form}"; sleep 0.2; wtype -k Return; sleep 0.8
   local i; for i in {1..7}; do wtype -k Tab; done; sleep 0.3
 }
 told() { grep -q "^page Change .*\"photo\".*${1:-}" log; }
@@ -81,7 +104,7 @@ fi
 export root shots; shots=$(realpath -m "${1:-$TMPDIR/ui-dialog}"); mkdir -p "$shots/files"
 rm -f "${shots:?}/now" "${shots:?}/asked" "${shots:?}/files/toggle"
 printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$shots/nested.toml"
-"$root/tools/nested" -t 100 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
+"$root/tools/nested" -t 140 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
 grep -E '^  (ok|FAIL)' "$shots/said" || true
 grep -q '^the end$' "$shots/said" || { echo "  FAIL  it stopped before the end: $shots/said"; exit 1; }
 echo "screenshots: $shots"

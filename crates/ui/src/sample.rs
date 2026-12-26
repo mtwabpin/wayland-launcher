@@ -3,12 +3,17 @@ mod pages;
 
 use launcher_core::{
     Action, Activation, After, Block, Call, Choice, Engine, Event, Icon, Item, Kind, Line, Output, Page, PageEvent, Provider, Query,
-    Source, Span, Tone, config::Config, page::Body, store::Memory, theme::Theme,
+    Source, Span, Tone,
+    config::Config,
+    page::Body,
+    secrets::{Secret, Secrets},
+    store::Memory,
+    theme::Theme,
 };
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, process::Command, time::Duration};
 
 pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
     let wanted = std::env::var("SAMPLE_THEME").unwrap_or_default();
@@ -29,6 +34,26 @@ pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
         }
     });
     started
+}
+
+/// A keyring that asks before it does anything, and has nothing.
+struct Asks;
+impl Secrets for Asks {
+    fn get(&self, _: &str, _: &str) -> Result<Option<Secret>, String> {
+        Ok(None)
+    }
+    fn set(&self, _: &str, _: &str, _: &Secret) -> Result<(), String> {
+        Ok(())
+    }
+    fn remove(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn names(&self, _: &str) -> Result<Vec<String>, String> {
+        Ok(vec![])
+    }
+    fn confirms(&self) -> bool {
+        true
+    }
 }
 
 /// The last one: the window has hidden, and with it ended the page `once`.
@@ -221,6 +246,20 @@ impl Provider for Sample {
                 let source = Source::App { id: "mail".into(), name: "Mail".into() };
                 let text = ["Ada: lunch at one?", "$ echo from strangers"].map(Line::plain).to_vec();
                 engine.post(None, "", source, vec![Block::Text(text)], false);
+            }
+            // The keyring asks in a window of its own, which is the program `ask` here. After a yes there is a page.
+            "$ keyring" => {
+                let engine = self.1.get().and_then(Weak::upgrade).ok_or("too late")?;
+                let ask = || match Command::new(self.0.join("ask")).status() {
+                    Ok(status) if status.success() => Ok(()),
+                    other => Err(format!("nobody said yes: {other:?}")),
+                };
+                let (answer, press) = engine.out_of_keyring(&Asks, "sample", call.activation.press, ask);
+                println!("the keyring says {answer:?}, and the window is back: {}", press.is_some());
+                if let (Ok(()), Some(press), Some(page)) = (&answer, press, pages::page("form", &self.0)) {
+                    engine.page("sample", Page { press, ..page });
+                }
+                return answer;
             }
             "$ wait" => {
                 let (tx, rx) = std::sync::mpsc::channel();
