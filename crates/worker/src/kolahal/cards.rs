@@ -12,6 +12,8 @@ const CARDS: usize = 45;
 /// Below one card, or at the end of the page.
 const BUTTONS: usize = 18;
 const ROWS: usize = 500;
+/// Letters of a title together with what stands behind it. More would be cut off, beginning with the end.
+const TITLE: usize = 48;
 const POINTS: usize = 60;
 
 /// What a tap does. On a computer it is Enter on a row, or a button.
@@ -116,8 +118,8 @@ pub fn pieces(lines: Vec<Line>) -> Value {
             all.push("\n".into());
         }
         match l {
-            Line::Text(p) => all.extend(p.iter().map(Piece::json)),
-            Line::Row { cells, .. } => {
+            Line::Text(p) | Line::Even(p) => all.extend(p.iter().map(Piece::json)),
+            Line::Row { cells, .. } | Line::Bar(cells) => {
                 for (i, c) in cells.iter().enumerate() {
                     all.extend((i > 0).then(|| "  ".into()));
                     all.extend(c.iter().map(Piece::json));
@@ -243,6 +245,33 @@ impl View {
             self.cards.push(body);
         }
     }
+    /// Text, with a card of its own for each table and all that must have columns in it.
+    pub fn text(&mut self, title: &str, lines: Vec<Line>) {
+        let mut title = title;
+        for (kind, mut args) in super::log::parts(lines) {
+            let first = args.first_mut().map(Value::take).unwrap_or_default();
+            match kind {
+                "table" => self.put(title, json!({ "head": first, "table": args.get(1) })),
+                "grid" => self.even(title, first),
+                kind => self.put(title, json!({ kind: first })),
+            }
+            title = "";
+        }
+    }
+    /// Pieces with letters of the same width. The window makes these as large as there is room for: as a terminal, they are no larger than other text.
+    fn even(&mut self, title: &str, pieces: Value) {
+        const COLUMNS: usize = 80;
+        let mut all = items(&pieces).to_vec();
+        let long = |line: &[Value]| line.iter().map(|p| text(some(&p["text"]).unwrap_or(p)).chars().count()).sum::<usize>();
+        let lines: Vec<usize> = all.split(|p| p == "\n").map(long).collect();
+        // The launcher takes no larger ones.
+        if lines.len() > 100 || lines.iter().any(|n| *n > 300) {
+            return self.put(title, json!({ "text": pieces }));
+        }
+        let end = all.iter().position(|p| p == "\n").unwrap_or(all.len());
+        all.insert(end, " ".repeat(COLUMNS.saturating_sub(lines[0])).into());
+        self.put(title, json!({ "grid": all }));
+    }
     fn moves(&mut self, seconds: f64) {
         self.every = Some(self.every.map_or(seconds, |e| e.min(seconds)));
     }
@@ -253,7 +282,16 @@ impl View {
         if cards.is_empty() {
             return Err("page: cards is needed: a list of 1 to 8 cards".into());
         }
-        self.title = joined([line(&p["title"]), line(&p["subtitle"])], " · ");
+        let (title, under) = (line(&p["title"]), line(&p["subtitle"]));
+        // The window has one line for both, and the tabs. What doesn't fit there is read before the first card.
+        if title.chars().count() + under.chars().count() <= TITLE && items(&p["views"]).is_empty() {
+            self.title = joined([title, under], " · ");
+        } else {
+            self.title = title;
+            if !under.is_empty() {
+                self.put("", json!({ "text": [dim(under)] }));
+            }
+        }
         for (i, c) in cards.iter().enumerate() {
             let kind = c["kind"].as_str().ok_or_else(|| format!("page: card {}: kind is needed: stat, text, list …", i + 1))?;
             self.card(kind, c, "", around).map_err(|e| format!("page: card {}: {e}", i + 1))?;
@@ -311,7 +349,7 @@ impl View {
                 if !caption.is_empty() {
                     all.push(Line::Text(vec![Piece::new(caption, "dim", false)]));
                 }
-                self.put(&title, json!({ "text": pieces(all) }));
+                self.text(&title, all);
             }
             "list" => self.list(&title, c),
             "progress" => self.progress(&title, c),
@@ -387,8 +425,10 @@ impl View {
                 let cut = |l: Line| {
                     Line::Text(vec![Piece::new(
                         match l {
-                            Line::Text(p) => p.iter().map(|p| p.text.as_str()).collect::<String>().chars().take(200).collect::<String>(),
-                            Line::Row { .. } => String::new(),
+                            Line::Text(p) | Line::Even(p) => {
+                                p.iter().map(|p| p.text.as_str()).collect::<String>().chars().take(200).collect::<String>()
+                            }
+                            Line::Row { .. } | Line::Bar(_) => String::new(),
                         },
                         "",
                         false,
@@ -870,19 +910,15 @@ impl View {
             None => self.put(title, json!({ "stat": clock::clock(at), "label": next_one.clone() })),
         }
         self.moves(60.0);
-        let mut lines = vec![Line::Text(vec![Piece::new(
-            format!("{} {}  {} {}", name.0, clock::clock(rises), name.1, clock::clock(sets)),
-            "dim",
-            false,
-        )])];
-        for p in items(&c["phases"]).iter().filter(|p| when(&p["at"]) > now) {
+        self.put("", json!({ "text": [dim(format!("{} {}  {} {}", name.0, clock::clock(rises), name.1, clock::clock(sets)))] }));
+        let row = |p: &Value| {
             let said = phase(number(&p["phase"]).unwrap_or(0.0), p["waxing"] == true);
-            lines.push(Line::Text(vec![
-                Piece::new(format!("{said}  "), "", false),
-                Piece::new(clock::day_name(when(&p["at"]), now), "dim", false),
-            ]));
+            vec![said.into(), clock::day_name(when(&p["at"]), now)]
+        };
+        let phases: Vec<Vec<String>> = items(&c["phases"]).iter().filter(|p| when(&p["at"]) > now).map(row).collect();
+        if !phases.is_empty() {
+            self.table_of("", vec![], phases);
         }
-        self.put("", json!({ "text": pieces(lines) }));
     }
 
     fn share(&mut self, title: &str, c: &Value) {
@@ -904,7 +940,7 @@ impl View {
                 &joined([line(&p["text"]), percent(share)], "  "),
             )
         };
-        self.put(title, json!({ "text": pieces(marks::lines(&parts.iter().map(bar).collect::<Vec<_>>().join("\n"))) }));
+        self.text(title, marks::lines(&parts.iter().map(bar).collect::<Vec<_>>().join("\n")));
     }
 
     fn trip(&mut self, title: &str, c: &Value, now: i64) {
@@ -988,7 +1024,7 @@ impl View {
                         bars.push(marks::meter(0.0, if top > 0.0 { v / top } else { 0.0 }, "accent", &label, &shown(*v)));
                     }
                 }
-                all.push(("text", vec![pieces(marks::lines(&marks::more(bars.clone(), bars.len())))]));
+                all.extend(super::log::parts(marks::lines(&marks::more(bars.clone(), bars.len()))));
             } else {
                 let body = [&c["text"], &c["grid"], &c["code"]].into_iter().find(|v| !v.is_null()).cloned();
                 all.extend(body.map(|b| ("text", vec![b])));
@@ -1080,15 +1116,27 @@ mod tests {
             "previous": { "label": "May", "args": "may" }, "refresh": { "args": "" },
             "views": [{ "label": "Day", "args": "day" }, { "label": "Week", "args": "week", "on": true }],
         }));
-        assert_eq!((v.title.as_str(), &v.tabs[..], v.tab), ("Tides · Den Helder", &["Day".to_string(), "Week".into()][..], 1));
-        assert_eq!((&v.cards[0]["stat"], &v.cards[0]["label"]), (&json!("3 m"), &json!("now")));
+        assert_eq!((v.title.as_str(), &v.tabs[..], v.tab), ("Tides", &["Day".to_string(), "Week".into()][..], 1));
+        assert_eq!(v.cards[0]["text"][0]["text"], "Den Helder", "the tabs need the room behind the title");
+        assert_eq!((&v.cards[1]["stat"], &v.cards[1]["label"]), (&json!("3 m"), &json!("now")));
         let does = |b: &Value| (v.action(b["id"].as_str().unwrap()).unwrap().clone(), b["label"].clone(), b["tone"].clone());
         let all: Vec<_> = v.buttons.iter().map(does).collect();
         let labels: Vec<_> = all.iter().map(|(_, l, t)| (l.as_str().unwrap(), t.as_str().unwrap())).collect();
         assert_eq!(labels, [("‹ May", "normal"), ("Add", "accent"), ("Refresh", "normal")]);
-        let below = &v.cards[1]["buttons"][0];
+        let below = &v.cards[2]["buttons"][0];
         assert_eq!((&below["label"], &below["tone"], does(below).0.what), (&json!("Delete"), &json!("error"), What::Run("rm".into())));
         assert!(all[1].0.what == What::Run("add 5".into()) && all[1].0.above && !all[0].0.above);
+    }
+
+    /// What stands behind a title is never what gets cut off.
+    #[test]
+    fn a_long_title() {
+        let page = |title: &str| view(json!({ "title": title, "subtitle": "24 December 2026", "cards": [{ "kind": "stat", "value": 1 }] }));
+        let v = page("Tides");
+        assert_eq!((v.title.as_str(), v.cards.len()), ("Tides · 24 December 2026", 1));
+        let long = "How the tides of the northern sea were counted";
+        let v = page(long);
+        assert_eq!((v.title.as_str(), &v.cards[0]["text"][0]["text"], v.cards.len()), (long, &json!("24 December 2026"), 2));
     }
 
     #[test]

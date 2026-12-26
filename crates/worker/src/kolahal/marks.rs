@@ -120,8 +120,10 @@ pub fn plain(text: &str) -> String {
         return text.into();
     }
     let line = |l: Line| match l {
-        Line::Text(p) => words(&p),
-        Line::Row { cells, .. } => cells.iter().map(|c| words(c)).filter(|c| !c.is_empty()).collect::<Vec<_>>().join("  "),
+        Line::Text(p) | Line::Even(p) => words(&p),
+        Line::Row { cells, .. } | Line::Bar(cells) => {
+            cells.iter().map(|c| words(c)).filter(|c| !c.is_empty()).collect::<Vec<_>>().join("  ")
+        }
     };
     lines(text).into_iter().map(line).collect::<Vec<_>>().join("\n")
 }
@@ -158,24 +160,19 @@ pub enum Line {
         head: bool,
         cells: Vec<Vec<Piece>>,
     },
+    /// One of several bars that stand below each other: its name, the bar, and what is written behind it. The letters of the window have different
+    /// widths, so only columns make them start in the same place.
+    Bar(Vec<Vec<Piece>>),
+    /// Letters of the same width, as the plugin has asked for: its columns are made with spaces.
+    Even(Vec<Piece>),
 }
 
 /// What a text looks like, line by line. Styles that go over the end of a line go on in the next.
 pub fn lines(text: &str) -> Vec<Line> {
     let mut look = Look::default();
     let raw: Vec<&str> = text.split('\n').collect();
-    // Bars on lines that follow each other line up.
-    let label =
-        |l: &str| l.starts_with(mark(METER)).then(|| l.split(mark(CELL)).nth(1).map_or(0, |t| without(t, 0..=LAST).chars().count()));
-    let mut widths = vec![0; raw.len()];
-    let mut start = 0;
-    while start < raw.len() {
-        let end = raw[start..].iter().position(|l| label(l).is_none()).map_or(raw.len(), |n| start + n);
-        let widest = raw[start..end].iter().filter_map(|l| label(l)).max().unwrap_or(0);
-        widths[start..end].fill(widest);
-        start = end.max(start + 1);
-    }
-    raw.iter().zip(widths).map(|(l, wide)| line(l, wide, &mut look)).collect()
+    let bar = |at: Option<usize>| at.and_then(|i| raw.get(i)).is_some_and(|l| l.starts_with(mark(METER)));
+    raw.iter().enumerate().map(|(i, l)| line(l, bar(i.checked_sub(1)) || bar(Some(i + 1)), &mut look)).collect()
 }
 
 /// The links in a text: what each one says, and where it leads.
@@ -195,7 +192,8 @@ struct Look {
     tones: Vec<&'static str>,
 }
 
-fn line(text: &str, wide: usize, look: &mut Look) -> Line {
+/// `beside`: the line before or after it is a bar.
+fn line(text: &str, beside: bool, look: &mut Look) -> Line {
     let Some(first) = text.chars().next() else { return Line::Text(vec![]) };
     let rest = &text[first.len_utf8()..];
     let cells = |look: &mut Look| rest.split([mark(CELL), mark(CELL + 1)]).skip(1).map(|c| pieces(c, look)).collect::<Vec<_>>();
@@ -209,20 +207,18 @@ fn line(text: &str, wide: usize, look: &mut Look) -> Line {
             let tone = numbers.next().and_then(|c| tone("", c).ok()).unwrap_or("accent");
             let mut texts = cells(look).into_iter();
             let (mut all, end) = (texts.next().unwrap_or_default(), texts.next().unwrap_or_default());
-            let used = words(&all).chars().count();
-            if wide > 0 {
-                all.push(Piece::new(" ".repeat(wide.saturating_sub(used) + 2), "", false));
-            }
             // Something is there, so something shows.
             let to = to.max(from + (to == from && from < WIDE && from > 0) as usize);
-            all.push(Piece::new("░".repeat(from), "dim", false));
-            all.push(Piece::new("█".repeat(to - from), tone, false));
-            all.push(Piece::new("░".repeat(WIDE - to), "dim", false));
-            if !end.is_empty() {
-                all.push(Piece::new("  ", "", false));
-                all.extend(end);
+            let bar = [("░", from, "dim"), ("█", to - from, tone), ("░", WIDE - to, "dim")];
+            let bar = bar.into_iter().filter(|b| b.1 > 0).map(|(sign, n, tone)| Piece::new(sign.repeat(n), tone, false));
+            if beside {
+                return Line::Bar(vec![all, bar.collect(), end]);
             }
-            Line::Text(all.into_iter().filter(|p| !p.text.is_empty()).collect())
+            let gap = |there: bool| there.then(|| Piece::new("  ", "", false));
+            all.extend(gap(!all.is_empty()));
+            all.extend(bar.chain(gap(!end.is_empty())));
+            all.extend(end);
+            Line::Text(all)
         }
         Some(STATS) => {
             let mut all = vec![];
@@ -358,7 +354,8 @@ mod tests {
             (tone, bold) => format!("<{tone}{}:{}>", if bold { "!" } else { "" }, p.text),
         };
         let line = |l: Line| match l {
-            Line::Text(p) => p.iter().map(piece).collect::<String>(),
+            Line::Text(p) | Line::Even(p) => p.iter().map(piece).collect::<String>(),
+            Line::Bar(cells) => cells.iter().map(|c| c.iter().map(piece).collect::<String>()).collect::<Vec<_>>().join(" / "),
             Line::Row { head, cells } => {
                 (if head { "#|" } else { "|" }).to_string()
                     + &cells.iter().map(|c| c.iter().map(piece).collect::<String>()).collect::<Vec<_>>().join("|")
@@ -390,7 +387,11 @@ mod tests {
         assert!(table(&many, false).ends_with("\n+3 more"));
         let bars = [meter(0.0, 0.5, "", "Mon", "4 h"), meter(0.0, 1.0, "warn", "Sunday", "8 h")].join("\n");
         let half = "█".repeat(12);
-        assert_eq!(shown(&bars), format!("Mon     <accent:{half}><dim:{}>  4 h\nSunday  <warn:{half}{half}>  8 h", "░".repeat(12)));
+        assert_eq!(shown(&bars), format!("Mon / <accent:{half}><dim:{}> / 4 h\nSunday / <warn:{half}{half}> / 8 h", "░".repeat(12)));
+        assert_eq!(
+            shown(&format!("Sleep\n{}", meter(0.0, 1.0, "warn", "Sunday", "8 h"))),
+            format!("Sleep\nSunday  <warn:{half}{half}>  8 h")
+        );
         assert_eq!(plain(&meter(0.25, 0.75, "", "", "")), format!("{}{half}{}", "░".repeat(6), "░".repeat(6)));
         assert_eq!(shown(&stats(&[("12".into(), "days".into()), ("3".into(), "".into())])), "<!:12><dim: days>    <!:3>");
         // Numbers that are none.

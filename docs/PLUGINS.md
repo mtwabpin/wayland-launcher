@@ -91,7 +91,7 @@ place, and so does `throw "There is no such city"` in JavaScript, where `e.messa
 | Function | |
 |---|---|
 | `log(text, tone)`, `print(...)` | Lines in the log. From a search they go to `plugin log` |
-| `out.text(text, tone)`, `out.big(text)`, `out.progress(0.5, label)`, `out.table(head, rows)`, `out.list(rows)` | A block in the log. Each returns something with `set(...)`, which changes the block later |
+| `out.text(text, tone)`, `out.grid(text, tone)`, `out.big(text)`, `out.progress(0.5, label)`, `out.table(head, rows)`, `out.list(rows)` | A block in the log. In a grid all letters have the same width, for columns made with spaces and boards. Each returns something with `set(...)`, which changes the block later |
 | `store.get(key)`, `store.set(key, value)`, `store.remove(key)`, `store.keys(start)` | Its own data, 5 MB. Values are anything JSON can hold |
 | `store.add(list, value)`, `store.all(list)` | A list in the store. `add` returns the key; `all` returns `{ key, value }` in order |
 | `json.encode(value)`, `json.decode(text)` | In Lua, `null` stands for an empty place in a list |

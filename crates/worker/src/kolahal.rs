@@ -323,10 +323,11 @@ impl Engine {
                 Some(page) => page.notice = s.log.first().unwrap_or_default(),
                 // Nothing to show: then what it wrote is the page.
                 None => {
-                    let said = cards::pieces(s.log.text());
-                    let said = if s.log.first().is_some() { said } else { json!([{ "text": "Nothing to show", "tone": "dim" }]) };
                     let mut view = View { title: s.header.title.clone(), ..View::default() };
-                    view.put("", json!({ "text": said }));
+                    match s.log.first() {
+                        Some(_) => view.text("", s.log.text()),
+                        None => view.put("", json!({ "text": [{ "text": "Nothing to show", "tone": "dim" }] })),
+                    }
                     return s.open(view);
                 }
             },

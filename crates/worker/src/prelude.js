@@ -13,7 +13,7 @@
   }
 
   // A block in the log that can change later: const p = out.progress(0, "Loading"); p.set(1, "Done")
-  for (const kind of ["text", "big", "table", "list", "progress"]) {
+  for (const kind of ["text", "grid", "big", "table", "list", "progress"]) {
     out[kind] = (...args) => {
       const number = call("out." + kind, args);
       return { set: (...args) => call("out.set", [number, kind, ...args]) };

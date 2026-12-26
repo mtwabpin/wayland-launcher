@@ -324,6 +324,56 @@ if args[1] == "log" then page.log(p) else page.show(p) end
     assert!(kinds[0] == "text" && kinds.windows(2).filter(|k| k == &["list", "text"]).count() == 2, "{kinds:?}");
 }
 
+/// Bars, tables and what is written with spaces have their columns below each other, on a page and in the log: the letters there have different widths.
+#[test]
+fn columns_start_below_each_other() {
+    let source = r#"-- @title Money
+-- @page all
+local bars = fmt.bars({ { "Home", 3, "$30" }, { "Illness", 1, "$10" } })
+local rows = fmt.table({ { "Tea", "2" }, { "Bread", "1" } })
+if args[1] == "log" then
+  log("By kind", bars)
+  log("Bought", rows .. "\nall of it")
+  log("Board", "a b\nWW ii", { mono = "1" })
+  return
+end
+page.show { title = "Money", cards = {
+  { kind = "share", title = "By kind", items = { { label = "Home", value = 3 }, { label = "Illness", value = 1 } } },
+  { kind = "text", title = "Bought", text = "Today\n" .. rows .. "\n" .. bars, caption = "Until now" },
+  { kind = "text", text = fmt.bars({ { "Alone", 1, "all" } }) } } }
+"#;
+    let l = allowed("money.lua", source, Http::default());
+    l.engine.submit("gui money").unwrap();
+    let p = page(&l);
+    let table = |c: &launcher_core::page::Card| if let Body::Table { rows, .. } = &c.body { rows.clone() } else { vec![] };
+    let (home, illness) = (&table(&p.cards[0])[0], &table(&p.cards[0])[1]);
+    assert_eq!((p.cards[0].title.as_str(), home[0].as_str(), illness[0].as_str()), ("By kind", "Home", "Illness"));
+    let full = |row: &[String]| row[1].chars().filter(|c| *c == '█').count();
+    assert_eq!((full(home), full(illness), home[1].chars().count(), illness[1].chars().count()), (18, 6, 24, 24));
+    assert!(home[2].contains("75%") && illness[2].contains("25%"), "{home:?}");
+    let kinds: Vec<&str> = p.cards[1..].iter().map(|c| if let Body::Table { .. } = c.body { "table" } else { "text" }).collect();
+    assert_eq!(kinds, ["text", "table", "table", "text", "text"], "{:?}", words(&p));
+    assert_eq!(
+        (table(&p.cards[2]), table(&p.cards[3])[1][2].as_str()),
+        (vec![vec!["Tea".into(), "2".into()], vec!["Bread".into(), "1".into()]], "$10")
+    );
+
+    let e = l.run("money log");
+    let kinds: Vec<&str> = e
+        .blocks
+        .iter()
+        .map(|b| match b {
+            Block::Table { .. } => "table",
+            Block::Output(_) => "even",
+            Block::Text(_) => "text",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["text", "table", "text", "table", "text", "even"], "{}", e.text());
+    assert!(matches!(&e.blocks[1], Block::Table { rows, .. } if rows[1][0] == "Illness" && rows[1][2] == "$10"));
+    assert!(matches!(&e.blocks[5], Block::Output(all) if all.iter().map(|l| l.text()).collect::<Vec<_>>() == ["a b", "WW ii"]));
+}
+
 /// Escape goes back from a form, a question and a page over another one, as the button does. It isn't one of the plugin's own buttons.
 #[test]
 fn the_button_that_leads_back() {

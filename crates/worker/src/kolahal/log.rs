@@ -18,6 +18,8 @@ pub struct Entry {
     pub title: String,
     pub body: String,
     pub error: bool,
+    /// `mono`: its columns are made with spaces.
+    pub even: bool,
     /// What Enter on it does, and what else it can do.
     pub actions: Vec<Action>,
     pub copy: Option<String>,
@@ -124,6 +126,12 @@ impl Entry {
         if !self.body.is_empty() {
             title.extend(marks::lines(&self.body));
         }
+        // The title above its text is a sentence.
+        for l in title.iter_mut().skip(!self.body.is_empty() as usize).filter(|_| self.even) {
+            if let Line::Text(p) = l {
+                *l = Line::Even(std::mem::take(p));
+            }
+        }
         title
     }
 
@@ -133,7 +141,7 @@ impl Entry {
         let small =
             marks::lines(&self.body).iter().all(|l| matches!(l, Line::Text(_))) && body.lines().count() <= 3 && body.chars().count() <= 200;
         let under = body.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · ");
-        small.then(|| json!({ "title": plain(&self.title).replace('\n', " "), "subtitle": under }))
+        (small && !(self.even && !body.is_empty())).then(|| json!({ "title": plain(&self.title).replace('\n', " "), "subtitle": under }))
     }
 }
 
@@ -213,6 +221,22 @@ fn take_text(text: &mut Vec<Line>, all: &mut Vec<Block>) {
         all.push(("text", vec![pieces(std::mem::take(text))]));
     }
 }
+/// Lines as blocks of the log. A page has a card for each kind.
+pub fn parts(lines: Vec<Line>) -> Vec<Block> {
+    let (mut text, mut all) = (vec![], vec![]);
+    put(lines, &mut text, &mut all);
+    take_text(&mut text, &mut all);
+    all
+}
+/// No column that is empty everywhere, such as the names of bars that have none.
+fn narrow(rows: &mut [Vec<String>]) {
+    let wide = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let full: Vec<bool> = (0..wide).map(|i| rows.iter().any(|r| r.get(i).is_some_and(|c| !c.is_empty()))).collect();
+    for r in rows {
+        let mut keep = full.iter();
+        r.retain(|_| *keep.next().unwrap_or(&true));
+    }
+}
 /// Text and tables, in their order.
 fn put(lines: Vec<Line>, text: &mut Vec<Line>, all: &mut Vec<Block>) {
     if text.len() + lines.len() > TOGETHER {
@@ -225,8 +249,36 @@ fn put(lines: Vec<Line>, text: &mut Vec<Line>, all: &mut Vec<Block>) {
             all.push(("table", vec![json!(std::mem::take(head)), json!(std::mem::take(rows))]));
         }
     };
+    let (mut bars, mut even): (Vec<Vec<String>>, Vec<Line>) = (vec![], vec![]);
+    let done_bars = |bars: &mut Vec<Vec<String>>, all: &mut Vec<Block>| {
+        if !bars.is_empty() {
+            narrow(bars);
+            all.push(("table", vec![json!([]), json!(std::mem::take(bars))]));
+        }
+    };
+    let done_even = |even: &mut Vec<Line>, all: &mut Vec<Block>| {
+        if !even.is_empty() {
+            all.push(("grid", vec![pieces(std::mem::take(even))]));
+        }
+    };
     for l in lines {
+        if !matches!(l, Line::Bar(_)) {
+            done_bars(&mut bars, all);
+        }
+        if !matches!(l, Line::Even(_)) {
+            done_even(&mut even, all);
+        }
         match l {
+            Line::Bar(cells) => {
+                take_text(text, all);
+                done(&mut head, &mut rows, all);
+                bars.push(words(cells));
+            }
+            Line::Even(_) => {
+                take_text(text, all);
+                done(&mut head, &mut rows, all);
+                even.push(l);
+            }
             Line::Row { head: is_head, cells } => {
                 take_text(text, all);
                 if is_head {
@@ -243,6 +295,8 @@ fn put(lines: Vec<Line>, text: &mut Vec<Line>, all: &mut Vec<Block>) {
         }
     }
     done(&mut head, &mut rows, all);
+    done_bars(&mut bars, all);
+    done_even(&mut even, all);
 }
 
 #[cfg(test)]
