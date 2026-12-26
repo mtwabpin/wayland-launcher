@@ -54,8 +54,12 @@ impl Window {
     }
     /// Send it, and show the page that comes of it.
     fn send(&mut self, event: PageEvent) {
+        self.show(event, true);
+    }
+    /// `answer`: to something that the user has just pressed. Otherwise the page comes by itself, as each second with a clock.
+    fn show(&mut self, event: PageEvent, answer: bool) {
         self.l.engine.page_event(&self.state.page, event);
-        self.state.replace(self.l.wait(new_page), true);
+        self.state.replace(self.l.wait(new_page), answer);
         self.state.choose(&|_| Side::Here);
     }
     fn enter(&mut self) {
@@ -238,6 +242,40 @@ page.show { title = "Tides", cards = { { kind = "list", items = rows } },
     assert_eq!(w.titles(), ["Neap", "Spring", "Spring"], "nothing that nobody wanted to delete");
     // Two that are the same in everything but their place aren't the same: the second one goes, and the first stays.
     assert_ne!(row(&mut w, "Neap", true), row(&mut w, "Spring", true));
+}
+
+/// Only a number in the title changes in both rows. The time that is left is the same row, as its button does the same. Another order isn't.
+#[test]
+fn the_time_goes_on_and_the_next_order_comes() {
+    let source = r#"-- @title Tides
+-- @page all
+local n = tonumber(store.get("n") or "0") + 1
+store.set("n", tostring(n))
+local rows = {
+  { title = "Ebb in " .. 90 - n .. " s", menu = { { label = "Stop", args = "stop ebb" } } },
+  { title = "Order " .. 100 + n, menu = { { label = "Cancel", args = "cancel " .. 100 + n, danger = true } } },
+  { title = "Flood in " .. 50 - n .. " s", tap = { args = "flood" }, menu = { { label = "Stop", args = "stop flood" } } },
+  { title = "Boat " .. n, tap = { args = "boat " .. n } },
+}
+page.show { title = "Tides", cards = { { kind = "list", items = rows } }, refresh = { args = "" } }
+"#;
+    for (r, button, before, after) in [
+        (0, true, "Stop of Ebb in 89 s", "Stop of Ebb in 88 s"),
+        (1, true, "Cancel of Order 101", "row Order 102"),
+        (2, true, "Stop of Flood in 49 s", "Stop of Flood in 48 s"),
+        (2, false, "row Flood in 49 s", "row Flood in 48 s"),
+        (3, false, "row Boat 1", "row Boat 2"),
+    ] {
+        let mut w = Window::open(source);
+        w.state.focus = Some(if button { Stop::RowButton(0, r, 0) } else { Stop::Row(0, r) });
+        assert_eq!(w.at(), before);
+        let again = w.state.page.buttons.iter().find(|b| b.label == "Refresh").unwrap().id.clone();
+        w.show(PageEvent::Button(again), false);
+        assert_eq!(w.at(), after);
+        // Nothing is pressed on what the user hasn't seen yet.
+        let other = matches!(r, 1 | 3);
+        assert_eq!(w.key("enter").is_none(), other, "{after}");
+    }
 }
 
 /// A page that is only drawn again, perhaps with a new card above, takes nothing away from the user.
