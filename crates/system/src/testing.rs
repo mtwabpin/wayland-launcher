@@ -42,6 +42,13 @@ impl Folder {
         assert!(write.wait().unwrap().success());
         path
     }
+    /// A program that isn't a script. Nobody starts it.
+    pub fn program(&self, name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.file(name, "\x7fELF and so on");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
     /// Both are paths in here.
     pub fn link(&self, to: &str, at: &str) {
         let at = self.path(at);
