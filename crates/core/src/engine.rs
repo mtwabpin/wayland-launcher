@@ -467,7 +467,7 @@ impl Engine {
         self.commands.lock().unwrap().all.clone()
     }
     /// The id of the provider that runs a command.
-    pub(crate) fn runs(&self, command: &str) -> Option<&str> {
+    pub fn runs(&self, command: &str) -> Option<&str> {
         let at = self.commands.lock().unwrap().by_name.get(command).copied()?;
         Some(self.providers[at].id())
     }
