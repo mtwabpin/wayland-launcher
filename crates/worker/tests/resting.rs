@@ -69,7 +69,7 @@ fn a_closed_page_does_not_go_on() {
     for id in tries {
         l.engine.stop(id);
         let e = l.finished(id);
-        assert!(e.text().contains("Slow has kept the launcher busy, and starts in about "), "{:?} {}", e.state, e.text());
+        assert!(e.text().contains("Slow has kept the launcher busy, and starts "), "{:?} {}", e.state, e.text());
     }
 }
 
@@ -84,6 +84,33 @@ fn a_command_whose_page_is_closed() {
     assert!(matches!(&e.state, State::Failed(why) if why.contains("Slow was stopped 3 s after its page was closed")), "{:?}", e.state);
     assert!(closed.elapsed() < Duration::from_secs(8), "{:?}", closed.elapsed());
     wait("the place of the command", || l.plugins.busy() == 0);
+}
+
+/// The user presses Enter again and again, because nothing seems to happen. One after the other gets its turn, and other plugins theirs at once.
+#[test]
+fn the_same_command_again() {
+    let l =
+        launcher("command('slow', function() for i = 1, 40 do status('n ' .. i) end return 'done' end) command('read', function() end)");
+    let ids: Vec<i64> = (0..5).map(|_| l.engine.submit("slow").unwrap()).collect();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        assert!(l.plugins.busy() <= 1, "{}", l.plugins.busy());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(l.text("hello"), "hello");
+    // One that waits can be stopped, and the others don't notice.
+    l.engine.stop(ids[2]);
+    let e = l.finished(ids[2]);
+    assert_eq!(
+        (&e.state, e.text().as_str()),
+        (&State::Stopped, "Slow has kept the launcher busy, and starts when its command before this one is done")
+    );
+    assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    for i in [0, 1, 3, 4] {
+        let e = l.finished(ids[i]);
+        assert!(e.state == State::Done && e.text().ends_with("done"), "{i}: {:?} {}", e.state, e.text());
+        assert!(l.plugins.busy() <= 1);
+    }
 }
 
 /// Every other way to end one that waits: its entry is stopped, it is switched off, it goes away.
@@ -149,17 +176,17 @@ fn events_wait_for_their_turn() {
     }
 }
 
-/// Plugins that take all places in the background and have to wait there. One that is honest comes soon, and each of them comes to an end.
+/// Four plugins that take all places in the background and have to wait there. One that is honest comes soon, and each of them comes to an end.
 #[test]
 fn others_come_soon() {
     let l = Launcher::new(folder(), Http::default());
-    for id in ["one", "two"] {
-        let lua = "command('ID', function() schedule.at(time.now(), { name = 'n' }) store.set('go', 1) end)
-            local function hold() if store.get('go') then while true do get() end end end
-            on('opened', hold) on('schedule', hold)";
+    let four = ["one", "two", "three", "four"];
+    for id in four {
+        let lua = "command('ID', function() schedule.at(time.now(), { name = 'n' }) end)
+            on('schedule', function() while true do get() end end)";
         let commands = "[[command]]\nname = 'burnID'\n[[command]]\nname = 'ID'\n".replace("ID", id);
         let lua = (BURN.replace("'burn'", "'burnID'") + lua).replace("ID", id);
-        l.install(id, &format!("events = ['opened']\n{commands}"), &[("main.lua", &lua)]);
+        l.install(id, &commands, &[("main.lua", &lua)]);
         l.text(&format!("plugin allow {id}"));
     }
     let honest = "command('plan', function() store.set('came', time.now()) schedule.at(time.now(), { name = 'h' }) end)
@@ -167,14 +194,9 @@ fn others_come_soon() {
     l.install("honest", "[[command]]\nname = 'plan'\n", &[("main.lua", honest)]);
     l.text("plugin allow honest");
     l.engine.opened();
-    for id in ["one", "two"] {
-        (0..10).for_each(|_| drop(l.text(&format!("burn{id}"))));
-    }
-    for id in ["one", "two"] {
-        l.engine.submit(id).unwrap();
-    }
-    std::thread::sleep(Duration::from_millis(1500));
-    l.engine.opened();
+    // With 0.4 s left nobody has to wait yet, and they start together.
+    four.iter().for_each(|id| (0..9).for_each(|_| drop(l.text(&format!("burn{id}")))));
+    four.iter().for_each(|id| assert!(l.engine.submit(id).is_some()));
     wait("runs that take all places", || l.plugins.busy_later() == 4);
     let start = Instant::now();
     l.engine.submit("plan").unwrap();
@@ -182,7 +204,7 @@ fn others_come_soon() {
     assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
     // Nobody waits for the others, so they have a little more time.
     wait("the end of all of them", || l.plugins.busy_later() == 0);
-    assert!((8..25).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
-    let log = l.text("plugin log one") + &l.text("plugin log two");
+    assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
+    let log: String = four.map(|id| l.text(&format!("plugin log {id}"))).concat();
     assert_eq!(log.matches("has kept the launcher busy for too long and was stopped").count(), 4, "{log}");
 }

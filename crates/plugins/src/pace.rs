@@ -36,6 +36,10 @@ impl Pace {
         all.come_back(Instant::now());
         all.wait(plugin)
     }
+    /// Has it used so much of its stock that its runs go one after the other? Beside each other they would all have to wait before they are done.
+    pub fn low(&self, plugin: &str) -> bool {
+        self.used(plugin) > STOCK / 2
+    }
     /// What it has used and hasn't got back yet.
     pub fn used(&self, plugin: &str) -> Duration {
         launcher_core::lock(&self.0).all.get(plugin).copied().unwrap_or_default()

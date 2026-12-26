@@ -1,5 +1,6 @@
 //! How many workers may run at the same time, all plugins together. A worker gets a fixed amount of memory at most, so this limits the
 //! memory too. The three kinds have places of their own: timers that hang can't keep the user from running a command.
+use crate::process::Wake;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -71,5 +72,43 @@ impl Drop for Place {
     fn drop(&mut self) {
         self.0.used.lock().unwrap()[self.1 as usize] -= 1;
         self.0.freed.notify_all();
+    }
+}
+
+/// What the user has started, in the order in which it came: what waits for its start, and what runs.
+#[derive(Default)]
+pub struct Queue(Mutex<Vec<Arc<Queued>>>);
+
+struct Queued {
+    plugin: String,
+    wake: Arc<Wake>,
+}
+
+/// Belongs to one of them until its end.
+pub struct Turn(Arc<Queue>, Arc<Queued>);
+
+impl Queue {
+    pub fn join(self: &Arc<Self>, plugin: &str, wake: &Arc<Wake>) -> Turn {
+        let me = Arc::new(Queued { plugin: plugin.into(), wake: wake.clone() });
+        launcher_core::lock(&self.0).push(me.clone());
+        Turn(self.clone(), me)
+    }
+}
+
+impl Turn {
+    /// Is there no other one of the same plugin before it?
+    pub fn is_first(&self) -> bool {
+        launcher_core::lock(&self.0.0).iter().find(|o| o.plugin == self.1.plugin).is_some_and(|o| Arc::ptr_eq(o, &self.1))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut all = launcher_core::lock(&self.0.0);
+        all.retain(|o| !Arc::ptr_eq(o, &self.1));
+        // The next one may be waiting for this.
+        if let Some(next) = all.iter().find(|o| o.plugin == self.1.plugin) {
+            next.wake.ring();
+        }
     }
 }

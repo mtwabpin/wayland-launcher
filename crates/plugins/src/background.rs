@@ -49,12 +49,14 @@ impl Jobs {
         }
     }
     /// One timer and one event of a plugin at a time. Those that wait for a slow server hold up their own plugin, not the others.
-    fn free(&self, job: &Job) -> bool {
-        !self.running.iter().any(|r| (&r.plugin, r.kind) == (&job.plugin, job.kind))
+    /// And only one of them for a plugin that has little left of what it may use.
+    fn free(&self, job: &Job, pace: &Pace) -> bool {
+        let low = pace.low(&job.plugin);
+        !self.running.iter().any(|r| r.plugin == job.plugin && (low || r.kind == job.kind))
     }
     /// Those that could start now: their plugin owes the launcher nothing, see pace.rs. The others keep their place in the line.
     fn ready(&self, pace: &Pace) -> Vec<usize> {
-        let ready = |j: &Job| self.free(j) && pace.owes(&j.plugin).is_zero();
+        let ready = |j: &Job| self.free(j, pace) && pace.owes(&j.plugin).is_zero();
         let mut all: Vec<usize> = (0..self.waiting.len()).filter(|i| ready(&self.waiting[*i])).collect();
         // Whoever has used less goes first, in whole seconds: among most plugins, and within one, it is the order in which they came.
         all.sort_by_key(|i| pace.used(&self.waiting[*i].plugin).as_secs());
@@ -195,7 +197,7 @@ impl Background {
             }
             let Some(&i) = ready.first() else {
                 // How long a plugin has to wait changes with what others use. So this looks each second, until nobody waits for that.
-                return jobs.waiting.iter().any(|j| jobs.free(j)).then_some(now + 1);
+                return jobs.waiting.iter().any(|j| jobs.free(j, &self.host.pace)).then_some(now + 1);
             };
             let (me, job) = (self.clone(), jobs.waiting[i].clone());
             let work = move || {
@@ -553,6 +555,11 @@ mod tests {
         jobs.add(job("a", "event"));
         jobs.add(Job { name: "y".into(), ..job("a", "event") });
         assert_eq!((jobs.waiting.len(), jobs.ready(&pace)), (6, vec![3, 4, 1]));
+        // And nothing else, when it has little left.
+        pace.uses("a", Duration::from_secs(4));
+        assert_eq!(jobs.ready(&pace), [3, 1]);
+        jobs.running.clear();
+        assert_eq!(jobs.ready(&pace), [3, 1, 4, 5]);
     }
 
     /// The same user has a launcher in two sessions, and both use the same database.
