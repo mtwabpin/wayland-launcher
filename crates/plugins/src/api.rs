@@ -124,9 +124,18 @@ fn simple(run: &mut Run, a: &Args) -> Answer {
     Ok(Value::Null)
 }
 
+/// Not for a timer, an event or a search: then nobody expects that the browser opens, or that something else is in the clipboard.
+fn by_hand(run: &Run, what: &str) -> Result<(), String> {
+    if run.user.is_some() {
+        Ok(())
+    } else {
+        Err(format!("“{what}” works only in what the user has started: a command, or a press on a page"))
+    }
+}
 /// Also for a search result that copies.
 pub fn copy(run: &Run, text: &str) -> Result<(), String> {
     allowed(run, "copy")?;
+    by_hand(run, "copy")?;
     run.host.send(Event::Copy(copyable(text)));
     Ok(())
 }
@@ -136,6 +145,7 @@ pub fn copyable(text: &str) -> String {
 }
 pub fn open(run: &mut Run, link: &str) -> Result<(), String> {
     allowed(run, "open")?;
+    by_hand(run, "open")?;
     let activation = run.activation.clone();
     run.activation.token = None; // Works once.
     run.host.send(Event::Open { url: http::check_link(link)?, activation });
