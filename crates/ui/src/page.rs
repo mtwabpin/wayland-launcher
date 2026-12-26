@@ -49,6 +49,8 @@ pub struct Open {
     reveal: bool,
     /// What has the focus comes into sight only with the next picture. Until that is on the screen, nobody can mean it.
     unseen: bool,
+    /// How often that was said. A picture that was on its way before doesn't count.
+    news: u64,
     /// What the user did last (`Page::press`), and how far the page was scrolled then, or since then by us. With what they have done after it.
     press: u64,
     at: Pixels,
@@ -168,6 +170,10 @@ impl Open {
         moves
     }
 
+    fn not_seen_yet(&mut self) {
+        (self.unseen, self.news) = (true, self.news + 1);
+    }
+
     /// The user has done something since the last press.
     fn touched(&self) -> bool {
         self.touched || (self.cards.scroll.offset().y - self.at).abs() > px(1.)
@@ -185,7 +191,8 @@ impl Open {
         self.reveal = self.state.focus.is_some() && !self.state.fresh;
         self.cards.to(to);
         self.lists.clear();
-        (self.at, self.unseen) = (-to, true);
+        self.at = -to;
+        self.not_seen_yet();
         self.state.fresh |= asked;
     }
 }
@@ -231,7 +238,7 @@ impl Panel {
             && let Some(open) = &mut self.page
         {
             open.reveal |= seen;
-            open.unseen = true;
+            open.not_seen_yet();
         }
     }
 
@@ -255,6 +262,7 @@ impl Panel {
             shaders: Shaders::default(),
             reveal: false,
             unseen: true,
+            news: 0,
             at: px(0.),
             touched: false,
             drag: None,
@@ -279,7 +287,7 @@ impl Panel {
     pub fn page_hidden(&mut self) {
         self.page_left_once = false;
         for open in [&mut self.page, &mut self.behind].into_iter().flatten() {
-            open.unseen = true;
+            open.not_seen_yet();
             open.state.forget_secrets();
             open.texts.clear();
             open.tabs.1 = None; // The next window may be narrower.
@@ -314,16 +322,17 @@ impl Panel {
     /// The user takes the page.
     pub fn page_wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.page else { return };
-        (open.asleep, open.drag, open.unseen) = (false, None, true);
+        (open.asleep, open.drag) = (false, None);
+        open.not_seen_yet();
         self.engine.typed(); // What was started before must not take this page away again.
         open.state.reopened();
         self.page_sync(window, cx);
     }
 
     /// The page and what has the focus on it.
-    fn page_place(&self) -> Option<(String, u64, Option<Stop>)> {
+    fn page_place(&self) -> Option<(String, u64, impl PartialEq + use<>)> {
         let state = &self.page.as_ref()?.state;
-        Some((state.page.provider.clone(), state.page.id, state.focus))
+        Some((state.page.provider.clone(), state.page.id, state.whereabouts()))
     }
 
     /// Scroll to what has the focus.
@@ -339,7 +348,8 @@ impl Panel {
         if open.state.fresh {
             let sides: HashMap<Stop, Side> = open.state.stops().map(|s| (s, open.side(s))).collect();
             again = open.state.choose(&|s| sides[&s]);
-            (open.reveal, open.unseen) = (false, true);
+            open.reveal = false;
+            open.not_seen_yet();
             match open.text() {
                 Some(t) => t.input.focus(window, cx),
                 None => open.focus.focus(window, cx),
@@ -348,17 +358,20 @@ impl Panel {
         if std::mem::take(&mut open.reveal) {
             let (seen, touched) = (open.in_sight(), open.touched());
             if open.show() {
-                (again, open.unseen) = (true, open.unseen || !seen);
+                again = true;
+                if !seen {
+                    open.not_seen_yet();
+                }
                 if !touched {
                     open.at = open.cards.scroll.offset().y;
                 }
             }
         }
         if again || open.unseen {
-            let me = cx.weak_entity();
+            let (me, news) = (cx.weak_entity(), open.news);
             window.on_next_frame(move |_, cx| {
                 let _ = me.update(cx, |this, cx| {
-                    this.page.iter_mut().for_each(|open| open.unseen = false);
+                    this.page.iter_mut().for_each(|open| open.unseen &= open.news != news);
                     if again {
                         cx.notify();
                     }
@@ -379,7 +392,8 @@ impl Panel {
         if let Some(open) = &mut self.page {
             open.asleep = open.asleep && !self.engine.takes(open.state.page.press);
             open.texts.clear();
-            (open.drag, open.unseen) = (None, true);
+            open.drag = None;
+            open.not_seen_yet();
             match open.asleep {
                 true => open.state.focus = None,
                 false => open.state.reopened(),
@@ -454,7 +468,9 @@ impl Panel {
                     let (scroll, seen) = (&open.cards.scroll, open.in_sight());
                     let to = scroll.bounds().size.height * by - scroll.offset().y;
                     open.cards.to(to.min(scroll.max_offset().y.abs()));
-                    open.unseen |= !seen;
+                    if !seen {
+                        open.not_seen_yet();
+                    }
                 }
                 cx.notify();
                 return true;
@@ -475,7 +491,7 @@ impl Panel {
             return self.page_close(true, Some(window), cx);
         };
         self.page_left_once = true;
-        self.page_tell(PageEvent::Button(button));
+        self.page_tell(PageEvent::Back(button)); // Never a yes to anything.
         cx.notify();
     }
 

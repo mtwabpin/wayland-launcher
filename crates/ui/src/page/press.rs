@@ -5,6 +5,10 @@ use gpui_kit::Keystroke;
 impl Panel {
     /// Whether this key does something on the page that has the keyboard, instead of typing or moving. Enter isn't asked about here: it always does.
     pub fn page_presses(&self, key: &Keystroke) -> bool {
+        // One step back for each time it is pressed: from a form to its list, from there to the prompt, and then out of the window.
+        if key.key == "escape" {
+            return true;
+        }
         // A field gets what is typed, and a page with every key gets each of them as often as it comes: games need that.
         if !self.awake() || !self.page_is_pressed() {
             return false;

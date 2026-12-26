@@ -197,15 +197,15 @@ back() {
   # Escape goes one step back, and the second one in a row always to the prompt.
   start back; page shelf; shot back; wtype -k Down -k Down -k Right; sleep 0.2; shot back-focus; wtype -k Return; sleep 0.6; shot back-form
   say "a button of a row opens a form" told 'button: Some("rename")'
-  wtype -k Escape; sleep 0.6; shot back-again; say "Esc presses the button that leads back" told 'Button("cancel")'; say "and closes nothing" not told Closed
+  wtype -k Escape; sleep 0.6; shot back-again; say "Esc presses the button that leads back" told 'Back("cancel")'; say "and closes nothing" not told Closed
   wtype -k Return; sleep 0.6; say "the focus is where it was" times 2 'row: "Tools", button: Some("rename")'
   wtype -M ctrl -k a -m ctrl; wtype Hammers; wtype -k Return; sleep 0.6; shot back-renamed; wtype -k Return; sleep 0.3
   say "after a new name it is on the row with that name" told 'Row { card: "rows", row: "Hammers", button: None }'
-  wtype -k Escape; sleep 0.6; wtype -k Escape; sleep 0.4; say "from the first page Esc leads to the prompt" told 'Button("home")' Closed
+  wtype -k Escape; sleep 0.6; wtype -k Escape; sleep 0.4; say "from the first page Esc leads to the prompt" told 'Back("home")' Closed
   start back-stuck; page stuck; wtype -k Escape; sleep 0.4; shot back-stuck; say "a plugin that doesn't answer" not told Closed
   wtype -k Escape; sleep 0.4; say "can't hold the user" told Closed; shot back-prompt; say "who is back at the prompt" mapped
   start back-loop; page loop; wtype -k Escape; sleep 0.5; wtype -k Escape; sleep 0.4; say "nor one that always shows one more page" told Closed
-  start back-arrow; page stuck; click 473 191; sleep 0.4; say "the arrow at the top does the same" told 'Button("home")'; say "at first" not told Closed
+  start back-arrow; page stuck; click 473 191; sleep 0.4; say "the arrow at the top does the same" told 'Back("home")'; say "at first" not told Closed
   click 473 191; sleep 0.4; say "and leads to the prompt then" told Closed
 }
 search() {

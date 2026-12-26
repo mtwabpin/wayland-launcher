@@ -402,6 +402,7 @@ fn around(n: usize) -> Page {
 pub fn next(page: u64, event: &PageEvent) -> Option<Page> {
     let cancel = || (vec![button("cancel", "Cancel", Tone::Normal)], Some("cancel".to_string()));
     let base = shelf("shelf", "Tools");
+    let event = &if let PageEvent::Back(id) = event { PageEvent::Button(id.clone()) } else { event.clone() };
     match event {
         PageEvent::Button(b) if page == id("events") => Some(events(b == "next")),
         PageEvent::Button(b) if page == id("loop") => {

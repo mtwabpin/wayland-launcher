@@ -350,7 +350,7 @@ impl State {
     }
 
     /// What has the focus: the names of it, and its place in the page.
-    fn whereabouts(&self) -> Option<(Stop, Vec<String>, usize)> {
+    pub fn whereabouts(&self) -> Option<(Stop, Vec<String>, usize)> {
         let stop = self.focus?;
         Some((stop, self.names(stop), self.places.iter().position(|p| p.stop == stop)?))
     }
