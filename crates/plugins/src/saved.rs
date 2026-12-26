@@ -215,6 +215,13 @@ impl Walk {
         Has { address: false, secret: large && matches!(self.secret, Says::Secret) }
     }
 }
+/// The name that the launcher gives to an entry of a list, "todo/000000000042". Plugins write it down under "key". No key looks like this: a word in
+/// small letters, and a number that begins with zeros.
+fn is_entry(text: &str) -> bool {
+    let word = |list: &str| (1..=40).contains(&list.len()) && list.bytes().all(|b| b.is_ascii_lowercase() || b == b'-' || b == b'_');
+    text.split_once('/')
+        .is_some_and(|(list, n)| word(list) && n.len() == 12 && n.starts_with("0000") && n.bytes().all(|b| b.is_ascii_digit()))
+}
 impl<'de> Visitor<'de> for Walk {
     type Value = Has;
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -238,7 +245,7 @@ impl<'de> Visitor<'de> for Walk {
     fn visit_str<E>(self, text: &str) -> Result<Has, E> {
         let secret = match self.secret {
             Says::Nothing => false,
-            Says::Perhaps => text.len() >= 16 && !text.contains(char::is_whitespace),
+            Says::Perhaps => text.len() >= 16 && !text.contains(char::is_whitespace) && !is_entry(text),
             Says::Texts | Says::Secret => !text.trim().is_empty(),
         };
         Ok(Has { address: self.address && saved::has_key(text), secret })
@@ -1496,6 +1503,8 @@ mod tests {
             ("inside", json!({ "credentials": { "a": ["x", { "b": "hunter2" }] } })),
             ("lock", json!({ "pin": 471_100 })),
             ("long", json!({ "key": "hunter2hunter2hunter2" })),
+            ("path", json!({ "key": "hunter2/000000000042" })),
+            ("large", json!({ "key": "hunter/471100471100" })),
             ("site", json!({ "href": "https://me:hunter2@x.example/" })),
             ("names", json!({ "https://me:hunter2@x.example/": 5 })),
             ("otp", json!("hunter2")),
@@ -1505,6 +1514,7 @@ mod tests {
         let good = [
             ("note", json!({ "text": "my password is easy", "pin": true })),
             ("row", json!([{ "key": "first one", "value": 1 }, { "key": "b" }])),
+            ("undo", json!({ "what": "Pinned", "list": [{ "key": "todo/000000000042", "before": { "text": "tea", "pin": true } }] })),
             ("used", json!({ "tokens": 120_000, "session": 5 })),
             ("form", json!({ "password": "", "token": null })),
         ];
@@ -1516,9 +1526,9 @@ mod tests {
         old.db.step(true, store).unwrap();
         let note = save(&old, &w.at("backup")).unwrap().unwrap();
         let data = read_data(&w.at("backup/mail")).unwrap();
-        assert_eq!(data.store.keys().collect::<Vec<_>>(), ["form", "note", "row", "used"]);
+        assert_eq!(data.store.keys().collect::<Vec<_>>(), ["form", "note", "row", "undo", "used"]);
         assert_eq!(data.planned.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["look"]);
-        assert!(note.contains("names in them, look like a secret: 9 of mail"), "{note}");
+        assert!(note.contains("names in them, look like a secret: 11 of mail"), "{note}");
         assert!(!fs::read_to_string(w.at("backup/mail/data.json")).unwrap().contains("hunter2") && !note.contains("hunter2"));
     }
 
