@@ -26,16 +26,20 @@ in Kolahal's guide. This page says what is different here.
 - **Widgets** are pages: `gui habits` opens the widget when a plugin has no page. There is no place where several of them stay.
 - **Cards** are made of the ones that this launcher has: a sky card is its times and a line, a versus card is a table. A deck shows its other side
   after Enter. A picture comes from the websites of `@connects`. A card with a web page (`web`) or a shader only shows its words.
+- **Columns** start below each other: bars and tables that a plugin writes with letters (`fmt.bars`, `fmt.table`, a share card) are tables here, on a
+  page and in the log. What it writes with `mono` has letters of one width. A subtitle stands behind a short title, and below a long one.
 - **Keys** (`@secret`) are typed on a page of the launcher (`plugin secret gemini`) and stay in your keyring. The plugin gets a text that stands
   for the key, and the launcher puts the key into the request, only for the website that the header names.
-- **Your lists** (`@uses todos`, `notes`, `reminders`, `calendar`, `feeds`, `add`) are one permission here: who may read one may read all.
+- **Your lists** (`@uses todos`, `notes`, `reminders`, `calendar`, `feeds`, `add`) are one permission here: who may read one may read all. The question
+  says which of them the header names.
   A todo with a day that a plugin adds begins with the plugin's name, because it may end in a notification.
 - **Buttons** stand directly below their card, and those of the page at its end. “Back” and “Cancel” are also what Escape does. A button is known by
   its label, so that “+ 1” can be pressed again and again. A press that comes just when the page is
   drawn again does what the button does then. So one that deletes something, or that must not count for another thing, needs `danger = true`: then such a
   press does nothing. For rows and their buttons that is always so.
 - **`tty.screen`** gets a grid of 80 × 25 characters and every key but Escape.
-- **Limits** are those of every plugin: 5 seconds of processor time for a run, 64 MB, 50 requests, 20,000 lines.
+- **Limits** are those of every plugin: 5 seconds of processor time for a run, 64 MB, 50 requests, 20,000 lines. What the launcher does for it has
+  [a limit too](PLUGINS.md#limits).
 
 ## Which of them run
 All 103, as they are at `42e0448` of their repository, were tried on 26 December 2026 in the whole launcher (commit `9a57447`), one after the other.
