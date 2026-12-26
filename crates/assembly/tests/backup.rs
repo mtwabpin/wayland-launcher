@@ -189,7 +189,7 @@ fn to_another_computer() {
         "config/launcher/config.toml",
         "results = 9\n[calendar]\nsources = ['https://calendar.example/private-hunter2hunter2/basic.ics']\n",
     );
-    old.write("config/launcher/themes/mine.toml", "base = 'nord'\naccent = '#102030'\n");
+    old.write("config/launcher/themes/mine.toml", "base = 'nord'\naccent = '#a0d0f0'\n");
     old.write("data/launcher/plugins/hello/plugin.toml", "id = 'hello'\nname = 'Hello'\nversion = '1.0.0'\napi = 1\nmain = 'main.lua'\n");
     old.write("data/launcher/plugins/hello/main.lua", "command('hello', function() end)");
     std::fs::remove_dir(new.0.join("data/launcher/plugins/hello")).unwrap();
@@ -201,7 +201,7 @@ fn to_another_computer() {
     // Any other program can read it, too.
     let tar = |option: &str| Command::new("tar").arg(option).arg(&files[0]).output().unwrap();
     let all = String::from_utf8_lossy(&tar("-xzOf").stdout).into_owned();
-    assert!(all.contains("$ ls -l") && all.contains("#102030") && !all.contains("hunter2"), "{all}");
+    assert!(all.contains("$ ls -l") && all.contains("#a0d0f0") && !all.contains("hunter2"), "{all}");
 
     let said = new.run("new", &files[0]);
     for part in [

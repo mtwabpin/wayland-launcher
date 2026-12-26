@@ -73,6 +73,7 @@ pub struct Panel {
     picked: bool,
     /// The key at hand was typed before its results could be seen.
     blind: bool,
+    asked: key::Asked,
     /// Since when the rows that ask for care have been on the screen, by their places in the results of this search.
     drawn: (u64, Vec<(usize, Instant)>),
     /// Since when a text that the launcher itself put into the prompt is there.
@@ -374,6 +375,7 @@ impl Panel {
             selected: None,
             picked: false,
             blind: false,
+            asked: key::Asked::default(),
             drawn: (0, vec![]),
             filled: None,
             waiting: vec![],
@@ -488,7 +490,6 @@ impl Panel {
         {
             let surface = &shape.borrow().surface;
             wayland.tell_when_shown(surface);
-            wayland.forget_presses();
         }
         self.settle_when_shown(window, cx);
     }

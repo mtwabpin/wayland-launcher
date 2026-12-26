@@ -4,7 +4,7 @@ pub mod keys;
 
 use crate::config::Config;
 use crate::saved::undo::{self, Keep};
-use crate::theme::Theme;
+use crate::theme::{Around, Theme, following, readable};
 use crate::{EntryId, lock, parse, paths};
 use keys::{Key, short};
 use serde::{Deserialize, Serialize};
@@ -138,11 +138,14 @@ impl Settings {
         self.folders.last().expect("at least one folder")
     }
 
-    pub fn read(&self) -> Loaded {
+    /// `around` is what a theme can follow, as it is now.
+    pub fn read(&self, around: &Around) -> Loaded {
         let mut out = Loaded { themes: Theme::built_in(), ..Loaded::default() };
         for folder in &self.folders {
             read_themes(&folder.join(THEMES), &mut out);
         }
+        // Those of the user are there already, so they win.
+        following(&mut out.themes, around);
         // What the user's own file says, if there is no mistake in it.
         let mut own = BTreeSet::new();
         for folder in &self.folders {
@@ -310,7 +313,9 @@ impl Settings {
         coming: Vec<Theme>,
         write: impl FnOnce(&Changed, Option<New>) -> Result<(), String>,
     ) -> Result<Changed, String> {
-        let themes = [self.read().themes, coming].concat();
+        // The names don't depend on what is around.
+        let mut themes = [self.read(&Around::default()).themes, coming].concat();
+        following(&mut themes, &Around::default());
         let mut names = BTreeSet::new();
         for (name, choice) in &mut settings {
             if keys::find(name).is_none() && !name.starts_with("searches.") {
@@ -733,6 +738,18 @@ fn read_theme(name: String, text: &str, out: &mut Loaded) -> Theme {
             format!("{}: {} missing, so {start} fills in. `base = \"nord\"` starts from another theme", file.name, missing.join(", "));
         file.problems.push(text);
     }
+    // An error or a question of the launcher has to be readable in any theme.
+    if let Some(moved) = theme.make_readable(&readable::THEIRS) {
+        file.problems.push(format!("{}: {moved}", file.name));
+    }
+    if light == Some(!theme.is_light()) {
+        let (is, other) = if theme.is_light() { ("light", "dark") } else { ("dark", "light") };
+        file.problems.push(format!(
+            "{}: “light” says that it is a {other} theme, but its colours are those of a {is} one, so that counts",
+            file.name
+        ));
+    }
+    theme.light = theme.is_light();
     theme
 }
 
@@ -769,20 +786,27 @@ mod tests {
         }
         fn read(&self, text: &str) -> Loaded {
             self.write("user/config.toml", text);
-            self.settings().read()
+            self.settings().read(&Around::default())
         }
+    }
+
+    fn nothing_set() -> Loaded {
+        let mut out = Loaded { themes: Theme::built_in(), ..Loaded::default() };
+        following(&mut out.themes, &Around::default());
+        out
     }
 
     #[test]
     fn everything_set() {
         let p = Place::new();
-        assert_eq!(p.settings().read(), Loaded { themes: Theme::built_in(), ..Loaded::default() });
+        assert_eq!(p.settings().read(&Around::default()), nothing_set());
         p.write("system/config.toml", "theme = 'nord'\nresults = 5\naliases.a = 'x'\naliases.b = 'y'");
         let l = p.read(
             "theme = \"mine\"\nglass = 1\nterminal = \"foot -e 'a b'\"\n[aliases]\ngs = \"$ git status | cat 'x\"\nb = 'z && y'\n\
              [wallpaper]\nmax_fps = 30\nbattery = \"slow\"\nidle = 0",
         );
-        assert_eq!(l.problems, ["config.toml, line 1: there is no theme “mine”. There are: gruvbox, gruvbox-light, nord, rose-pine"]);
+        assert_eq!(l.problems.len(), 1, "{:?}", l.problems);
+        assert!(l.problems[0].starts_with("config.toml, line 1: there is no theme “mine”. There are: gruvbox, nord, rose-pine, "));
         let c = l.config;
         assert_eq!((c.theme.name.as_str(), c.glass, c.results, c.terminal.join("+").as_str()), ("nord", 1.0, 5, "foot+-e+a b"));
         assert_eq!(format!("{:?}", c.aliases), r#"{"a": "x", "b": "z && y", "gs": "$ git status | cat 'x"}"#);
@@ -794,7 +818,7 @@ mod tests {
         assert_eq!((folders("[]"), p.read("[files]").config.files.folders), (Some(vec![]), None));
         for wrong in ["'~/A'", "['A']", "['~/A', 1]", "['~other/A']", "['']"] {
             assert_eq!(folders(wrong), None);
-            assert!(p.settings().read().problems[0].contains("line 2: “folders” must be a list of folders"), "{wrong}");
+            assert!(p.settings().read(&Around::default()).problems[0].contains("line 2: “folders” must be a list of folders"), "{wrong}");
         }
         for (address, fine) in [
             ("", true),
@@ -903,7 +927,7 @@ mod tests {
         // A file that is broken may have said it in the part that is lost.
         assert_eq!(all(&p.read("clipboard = \n[notifications\nlog = false")), [false, true, false, false, true]);
         fs::write(p.0.0.join("user/config.toml"), b"\xff").unwrap();
-        assert_eq!(all(&p.settings().read()), [false; 5]);
+        assert_eq!(all(&p.settings().read(&Around::default())), [false; 5]);
         // A calendar's address may have a key in it, and problems go into the log.
         for text in
             ["calendar = 'https://a.example/key'", "[calendar]\nsources = 'https://a.example/key'", "calendar.sources = ['https://k ey']"]
@@ -939,7 +963,7 @@ mod tests {
         let save = |_: &Changed, new: Option<New>| new.map_or(Ok(()), |n| fs::write(n.file, n.text).map_err(|e| e.to_string()));
         s.choose_alias("a", Some("help")).unwrap();
         s.choose_settings(vec![("glass".into(), choice(0.3.into()))]).unwrap();
-        let first = s.read();
+        let first = s.read(&Around::default());
         // What doesn't fit, in the company of something that does.
         for (name, value, alias, part) in [
             ("results", Value::from(500), ("b", "help"), "from 1 to 50"),
@@ -953,7 +977,7 @@ mod tests {
             let settings = vec![("glass".into(), choice(0.9.into())), (name.into(), choice(value))];
             let e = s.choose_all(settings, of(&[("c", "help"), alias]), vec![], save).unwrap_err();
             assert!(e.contains(part), "{name}: {e}");
-            assert_eq!(s.read(), first, "{name}");
+            assert_eq!(s.read(&Around::default()), first, "{name}");
         }
         assert!(s.choose_all(vec![("plugins".into(), None)], None, vec![], save).is_err());
         // Everything at once, and back again.
@@ -966,22 +990,22 @@ mod tests {
             s.choose_all(settings.clone(), of(&[("b", "$ ls")]), vec![], |_, _| Err("the disk is full".into())).unwrap_err(),
             "the disk is full"
         );
-        assert_eq!(s.read(), first);
+        assert_eq!(s.read(&Around::default()), first);
         let changed = s.choose_all(settings, of(&[("b", "$ ls")]), vec![], save).unwrap();
-        let l = s.read();
+        let l = s.read(&Around::default());
         assert_eq!((l.config.glass, l.config.web_search.contains("brave"), l.config.searches.len()), (0.14, true, 4));
         assert_eq!(l.own_aliases, of(&[("b", "$ ls")]).unwrap());
-        let after = s.read();
+        let after = s.read(&Around::default());
         let user = Keep::default();
         let (again, stay) = s.choose_back(&changed, &user, save).unwrap();
-        assert_eq!((s.read(), stay.len()), (first.clone(), 0));
+        assert_eq!((s.read(&Around::default()), stay.len()), (first.clone(), 0));
         // It is there already.
         assert_eq!(
             s.choose_back(&changed, &user, |_, new| if new.is_some() { Err("nothing to write".into()) } else { Ok(()) }).unwrap(),
             (Changed::default(), vec![])
         );
         s.choose_back(&again, &user, save).unwrap();
-        assert_eq!(s.read(), after);
+        assert_eq!(s.read(&Around::default()), after);
         // What was new and the user has changed since stays. What was replaced comes back in any case.
         s.choose_alias("b", Some("$ ls -l")).unwrap();
         s.choose_settings(vec![("glass".into(), choice(0.7.into())), ("searches.gh".into(), choice("https://b.example/%s".into()))])
@@ -989,10 +1013,10 @@ mod tests {
         // After a crash nobody could go back from that, so there both stay.
         let (done, stay) = s.choose_back(&changed, &Keep::nothing(Path::new("nowhere")), save).unwrap();
         assert_eq!((done.settings.len(), stay), (1, ["glass", "searches.gh", "b"].map(String::from).into()));
-        assert_eq!(s.read().config.glass, 0.7);
+        assert_eq!(s.read(&Around::default()).config.glass, 0.7);
         let (_, stay) = s.choose_back(&changed, &user, save).unwrap();
         assert_eq!(stay, ["searches.gh", "b"]);
-        let l = s.read();
+        let l = s.read(&Around::default());
         assert_eq!(
             (l.config.glass, l.config.searches["gh"].as_str(), l.config.web_search),
             (0.3, "https://b.example/%s", first.config.web_search)
@@ -1048,7 +1072,7 @@ mod tests {
         std::os::unix::fs::symlink("/nowhere/config.toml", p.0.0.join("user/config.toml")).unwrap();
         fs::create_dir_all(p.0.0.join("system/config.toml")).unwrap();
         fs::write(p.0.0.join("user/themes/x.toml"), b"\xff\xfe").unwrap();
-        let l = p.settings().read();
+        let l = p.settings().read(&Around::default());
         // Nobody knows what it says about plugins, so they stay off.
         assert_eq!((l.config, l.problems.len()), (Config { plugins: false, ..Config::default() }, 3), "{:?}", l.problems);
         assert!(l.problems[0].contains("UTF-8") && l.problems[2].contains("doesn't exist"));
@@ -1087,6 +1111,28 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_that_nobody_could_read() {
+        let p = Place::new();
+        p.write("user/themes/sea.toml", "base = 'nord-light'\nwarn = '#ebcb8b'");
+        p.write("user/themes/night.toml", "base = 'gruvbox'\nlight = true\nfg = '#1d2021'");
+        p.write("user/themes/swap.toml", "base = 'gruvbox'\nbg = '#ffffff'\nsurface = '#eeeeee'");
+        let l = p.read("theme = 'sea'");
+        let said = [
+            "themes/night.toml: fg can't be read on bg, a lighter one is used",
+            "themes/night.toml: “light” says that it is a light theme, but its colours are those of a dark one, so that counts",
+            "themes/sea.toml: warn can't be read on bg, a darker one is used",
+            "themes/swap.toml: fg, dim, accent, good, warn and info can't be read on bg, darker ones are used",
+        ];
+        assert_eq!(l.problems, said);
+        let nord = Theme::built_in().remove(3);
+        assert_eq!(l.config.theme, Theme { name: "sea".into(), warn: l.config.theme.warn, ..nord });
+        for (name, light) in [("sea", true), ("night", false), ("swap", true)] {
+            let t = l.themes.iter().find(|t| t.name == name).unwrap();
+            assert_eq!((t.unreadable(&readable::THEIRS), t.light), (vec![], light), "{name}");
+        }
+    }
+
+    #[test]
     fn chosen_with_a_command() {
         let p = Place::new();
         let s = p.settings();
@@ -1096,7 +1142,7 @@ mod tests {
         };
         choose("theme", "rose-pine".into(), Some("nord".into()));
         s.choose_alias("a", Some("own")).unwrap();
-        let l = s.read();
+        let l = s.read(&Around::default());
         assert_eq!(
             (l.config.theme.name.as_str(), l.in_file["theme"].as_str(), l.config.aliases["a"].as_str()),
             ("rose-pine", Some("nord"), "own")
@@ -1107,8 +1153,15 @@ mod tests {
         choose("theme", "nord".into(), None);
         assert_eq!(p.read("").config.theme.name, "nord");
         assert_eq!(p.read("theme = 'gruvbox'").config.theme.name, "gruvbox");
+        // One that follows the desktop is a theme like any other.
+        assert_eq!(p.read("theme = 'nord-auto'").config.theme.bg, Theme::built_in()[2].bg);
+        let light = s.read(&Around { light: true, wallpaper: None }).config.theme;
+        assert_eq!((light.name.as_str(), light.bg, light.light), ("nord-auto", Theme::built_in()[3].bg, true));
+        // Unless the user has written one with that name.
+        p.write("user/themes/nord-auto.toml", "base = 'rose-pine'");
+        assert_eq!(p.read("theme = 'nord-auto'").config.theme.bg, Theme::built_in()[4].bg);
         s.choose_alias("a", None).unwrap();
-        assert_eq!(s.read().config.aliases.len(), 0);
+        assert_eq!(s.read(&Around::default()).config.aliases.len(), 0);
         // Each setting on its own, and the way back.
         let before = choose("wallpaper.idle", 60.into(), None);
         choose("glass", 0.3.into(), None);
@@ -1124,21 +1177,21 @@ mod tests {
         let l = p.read("glass = 0.5");
         choose("results", 7.into(), None);
         s.forget(&l);
-        assert_eq!((p.read("").config.glass, s.read().config.results), (0.14, 7));
+        assert_eq!((p.read("").config.glass, s.read(&Around::default()).config.results), (0.14, 7));
         let l = p.read("glass = 0.5\nresults = 9");
         choose("results", 8.into(), Some(9.into()));
         s.forget(&l);
-        assert_eq!(s.read().config.results, 8);
+        assert_eq!(s.read(&Around::default()).config.results, 8);
         s.choose_settings(vec![("results".into(), None)]).unwrap();
         choose("glass", 0.3.into(), None);
         s.choose_settings(before).unwrap();
         p.read("theme = 'gruvbox'\nglass = 0.5");
-        assert_eq!(s.read().config.wallpaper.idle, 300);
+        assert_eq!(s.read(&Around::default()).config.wallpaper.idle, 300);
         choose("glass", 0.3.into(), Some(0.5.into()));
-        assert_eq!(s.read().config.glass, 0.3);
+        assert_eq!(s.read(&Around::default()).config.glass, 0.3);
         // As drop 7 kept it. And what doesn't fit any more is left out.
         fs::write(p.0.0.join("state/chosen.json"), r#"{"theme":{"name":"nord","instead_of":"gruvbox"},"aliases":{"b":"c"}}"#).unwrap();
-        let l = s.read();
+        let l = s.read(&Around::default());
         assert_eq!((l.config.theme.name.as_str(), l.config.aliases["b"].as_str()), ("nord", "c"));
         // From drop 7 to this one, back, and here again, with what each of them writes.
         #[derive(Serialize, Deserialize)]
@@ -1158,23 +1211,23 @@ mod tests {
         assert_eq!(old.theme.as_ref().unwrap().name, "rose-pine");
         old.theme.as_mut().unwrap().name = "gruvbox-light".into();
         fs::write(&file, serde_json::to_string_pretty(&old).unwrap()).unwrap();
-        assert_eq!(s.read().config.theme.name, "gruvbox-light");
+        assert_eq!(s.read(&Around::default()).config.theme.name, "gruvbox-light");
         s.choose_settings(vec![("theme".into(), None)]).unwrap();
         old = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-        assert!(old.theme.is_none() && s.read().config.theme.name == "gruvbox");
+        assert!(old.theme.is_none() && s.read(&Around::default()).config.theme.name == "gruvbox");
         fs::write(
             &file,
             r#"{"theme":{"name":"nord","instead_of":"gruvbox"},"settings":{"theme":{"value":"rose-pine","instead_of":"gruvbox"}}}"#,
         )
         .unwrap();
-        assert_eq!(s.read().config.theme.name, "rose-pine", "the newer form wins");
+        assert_eq!(s.read(&Around::default()).config.theme.name, "rose-pine", "the newer form wins");
         choose("theme", "nord".into(), Some("gruvbox".into()));
         choose("results", 5000.into(), None);
         choose("nonsense", 1.into(), None);
-        let l = s.read();
+        let l = s.read(&Around::default());
         assert_eq!((l.config.theme.name.as_str(), l.config.results, l.problems.len()), ("nord", 8, 0));
         fs::write(p.0.0.join("state/chosen.json"), "{").unwrap();
-        assert_eq!(s.read().problems.len(), 0);
+        assert_eq!(s.read(&Around::default()).problems.len(), 0);
     }
 
     /// Each of two launchers reads the file, changes something and writes all of it. What the other one has set meanwhile stays.
@@ -1187,7 +1240,7 @@ mod tests {
             s.spawn(|| set(&one, "one"));
             s.spawn(|| set(&two, "two"));
         });
-        assert_eq!(one.read().own_aliases.len(), 200);
+        assert_eq!(one.read(&Around::default()).own_aliases.len(), 200);
         // One that doesn't come to an end holds up nobody for long.
         let held = two.alone().unwrap();
         let start = Instant::now();

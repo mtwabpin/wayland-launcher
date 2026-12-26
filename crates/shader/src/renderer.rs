@@ -1,5 +1,6 @@
 //! Compiles shaders and draws them into whatever framebuffer is bound, or into a `Canvas`.
 use crate::complete::{Ready, in_the_file, readable, ready};
+use crate::follow::{clock, numbers};
 use crate::guard::Trust;
 use crate::header::NO_PAGE;
 use crate::{Header, Look, Source, careful, check};
@@ -37,10 +38,9 @@ pub struct Shader {
 }
 
 impl Shader {
-    /// Whether a change of this live value changes the picture.
-    pub fn follows(&self, value: &str, chosen: &BTreeMap<String, f32>) -> bool {
-        self.uniforms.contains_key(value)
-            || self.header.params.iter().any(|p| !chosen.contains_key(&p.id) && p.follow.as_ref().is_some_and(|f| f.0 == value))
+    /// Whether it asks for this value itself, without a setting in between.
+    pub fn uses(&self, value: &str) -> bool {
+        self.uniforms.contains_key(value) && !self.header.params.iter().any(|p| p.id == value)
     }
 }
 
@@ -75,7 +75,7 @@ pub struct Frame<'a> {
     /// Pixels for one point of the desktop's own measure: 1.25 on a monitor at 125%.
     pub scale: f32,
     pub look: &'a Look,
-    /// Values the user picked. The other parameters follow a live value, or keep their default.
+    /// Numbers for the settings, as the user has chosen them. The others follow a live value, or keep their default.
     pub params: &'a BTreeMap<String, f32>,
     pub values: &'a BTreeMap<String, f32>,
     pub photo: Option<&'a Photo>,
@@ -102,6 +102,8 @@ pub struct Renderer {
     pending_queries: VecDeque<glow::Query>,
     /// How much of the shader at work goes into one job at most.
     rows_at_once: Cell<u32>,
+    /// It goes over what is there.
+    over: Cell<bool>,
 }
 
 impl Renderer {
@@ -154,6 +156,7 @@ impl Renderer {
                 idle_queries: vec![],
                 pending_queries: VecDeque::new(),
                 rows_at_once: Cell::new(1),
+                over: Cell::new(false),
             })
         }
     }
@@ -208,9 +211,9 @@ impl Renderer {
             let uses_pointer_age = has("pointerAge") || has("touchAge");
             Ok(Shader {
                 name: source.name.clone(),
+                animated: has("time") || has("progress") && header.once.is_some(),
                 header,
-                animated: has("time"),
-                uses_date: has("date"),
+                uses_date: ["date", "day", "night"].into_iter().any(has),
                 uses_photo: has("photo"),
                 uses_pointer_age,
                 uses_pointer: uses_pointer_age || ["pointer", "touch", "pressed", "_mouse"].into_iter().any(has),
@@ -291,6 +294,7 @@ impl Renderer {
                 gl.active_texture(glow::TEXTURE0);
             }
             gl.viewport(0, 0, part.width as i32, part.height as i32);
+            clock(frame.date[3]).iter().for_each(|(name, v)| set(name, &[*v]));
             // Mains and a full battery, for who doesn't say anything else, such as a preview.
             set("battery", &[100.0]);
             set("charging", &[1.0]);
@@ -309,6 +313,7 @@ impl Renderer {
             set("grid", &grid);
             set("origin", &[(w - grid[0] * cell[0]) / 2.0, 0.0]);
             set("time", &[frame.time as f32]);
+            set("progress", &[shader.header.progress(frame.time) as f32]);
             set("scale", &[frame.scale]);
             set("dark", &[frame.look.dark]);
             set("wallpaper", &[1.0]);
@@ -327,10 +332,8 @@ impl Renderer {
                 set(name, color);
             }
             set("link", &frame.look.colors[8]);
-            for p in &shader.header.params {
-                let live = || p.follow.as_ref().and_then(|(name, factor)| Some(frame.values.get(name)? * factor));
-                let value = frame.params.get(&p.id).copied().or_else(live).filter(|v| v.is_finite()).unwrap_or(p.default);
-                set(&p.id, &[value.clamp(p.min, p.max)]);
+            for (name, v) in numbers(&shader.header, frame.params, &BTreeMap::new(), frame.values) {
+                set(&name, &[v]);
             }
             if transparent {
                 gl.disable(glow::BLEND);
@@ -361,7 +364,9 @@ impl Renderer {
     fn area(&self, x: u32, y: u32, width: u32, height: u32) {
         unsafe {
             self.gl.scissor(x as i32, y as i32, width as i32, height as i32);
-            self.gl.clear(glow::COLOR_BUFFER_BIT);
+            if !self.over.get() {
+                self.gl.clear(glow::COLOR_BUFFER_BIT);
+            }
             self.gl.draw_arrays(glow::TRIANGLES, 0, 3);
         }
     }
@@ -370,6 +375,13 @@ impl Renderer {
         let all = Part { x: 0, y: 0, width: frame.width, height: frame.height };
         self.begin(shader, frame, all, transparent);
         self.rows(all, 0, all.height);
+    }
+
+    /// Over the picture that is there, which shows through where the shader has nothing.
+    pub fn draw_over(&self, shader: &Shader, frame: &Frame) {
+        self.over.set(true);
+        self.draw(shader, frame, false);
+        self.over.set(false);
     }
 
     /// The same in strips that take a few milliseconds each, and waits for it. Other programs have their turn in between.
