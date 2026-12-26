@@ -39,7 +39,7 @@ pub struct Open {
     /// The row of tabs, and the one that was brought into view last.
     tabs: (ScrollHandle, Option<usize>),
     /// Lists and tables that are long enough to scroll by themselves, by the id of their card.
-    lists: HashMap<String, UniformListScrollHandle>,
+    lists: HashMap<String, Long>,
     texts: HashMap<Name, Text>,
     /// Text the plugin doesn't know yet.
     unsent: HashMap<Name, Task<()>>,
@@ -61,6 +61,12 @@ pub struct Open {
     asleep: bool,
     /// The user has run something else since, so it no longer takes the room of the log.
     pub aside: bool,
+}
+
+/// A list with so many rows that GPUI makes elements only for those that can be seen. So all rows have the same height.
+struct Long {
+    handle: UniformListScrollHandle,
+    high: f32,
 }
 
 /// A text field of the Kit. It belongs to one window, so there are new ones each time the launcher is shown.
@@ -119,37 +125,43 @@ impl Open {
     fn room(&self, stop: Stop) -> &Room {
         if let Stop::Button(_) = stop { &self.bar } else { &self.cards }
     }
-    /// The rows of a long list, which scrolls by itself: the start of it, and how much of it is shown.
-    fn rows(&self, c: usize) -> Option<(ScrollHandle, Bounds<Pixels>)> {
-        let handle = self.lists.get(&self.state.page.cards.get(c)?.id)?.0.borrow().base_handle.clone();
-        Some((handle, self.cards.place(Spot::Rows(c))?))
-    }
-    /// A row in its list. All of them have the same height, so it doesn't matter whether GPUI has made an element for this one.
-    fn row(&self, stop: Stop) -> Option<(usize, (Pixels, Pixels))> {
+    /// A row of a long list, which scrolls by itself: the list, where that is, and the row from the start of the list. It doesn't matter whether there is
+    /// an element for this row.
+    fn in_long(&self, stop: Stop) -> Option<(ScrollHandle, Bounds<Pixels>, (Pixels, Pixels))> {
         let (c, at) = self.state.position(stop)?;
-        let high = look::px(if let Stop::Line(..) = stop { view::LINE } else { view::ROW });
-        Some((c, (high * at as f32, high * (at + 1) as f32)))
+        let list = self.lists.get(&self.state.page.cards.get(c)?.id)?;
+        let (handle, high) = (list.handle.0.borrow().base_handle.clone(), look::px(list.high));
+        Some((handle, self.cards.place(Spot::Rows(c))?, (high * at as f32, high * (at + 1) as f32)))
     }
-    /// From the start of the cards or of the buttons.
+    /// From the start of the cards or of the buttons. None: it isn't laid out.
     fn place(&self, stop: Stop) -> Option<Bounds<Pixels>> {
-        let Some((c, (top, bottom))) = self.row(stop) else { return self.room(stop).place(Spot::Of(stop)) };
-        let all = self.cards.place(Spot::Rows(c))?;
-        let scrolled = self.rows(c).map_or(px(0.), |(handle, _)| handle.offset().y);
-        Some(Bounds { origin: point(all.left(), all.top() + top + scrolled), size: size(all.size.width, bottom - top) })
+        let measured = self.room(stop).place(Spot::Of(stop));
+        let Some((handle, all, (top, bottom))) = self.in_long(stop) else { return measured };
+        let row = Bounds { origin: point(all.left(), all.top() + top + handle.offset().y), size: size(all.size.width, bottom - top) };
+        match stop {
+            // Where it lies in its row, since the list may have been scrolled after that was measured.
+            Stop::RowButton(c, r, _) => {
+                let (button, was) = (measured?, self.cards.place(Spot::Of(Stop::Row(c, r)))?);
+                Some(Bounds { origin: row.origin + (button.origin - was.origin), size: button.size })
+                    .filter(|b| b.bottom() <= row.bottom() + px(1.))
+            }
+            _ => Some(row),
+        }
     }
-    /// Where something is for the user right now. What isn't laid out yet hasn't been reached yet.
+    /// Where something is for the user right now. What isn't laid out hasn't been reached yet.
     fn side(&self, stop: Stop) -> Side {
-        let Some(place) = self.place(stop) else { return Side::Below };
-        if let Some((_, list)) = self.position_in_long(stop) {
+        let Some(place) = self.place(stop) else {
+            // The button of a row that nobody sees.
+            let row = if let Stop::RowButton(c, r, _) = stop { self.side(Stop::Row(c, r)) } else { Side::Below };
+            return if row == Side::Here { Side::Below } else { row };
+        };
+        if let Some((_, list, _)) = self.in_long(stop) {
             let side = sight::side((place.top(), place.bottom()), (list.top(), list.bottom()));
             if side != Side::Here {
                 return side;
             }
         }
         self.room(stop).side(place)
-    }
-    fn position_in_long(&self, stop: Stop) -> Option<(ScrollHandle, Bounds<Pixels>)> {
-        self.rows(self.state.position(stop)?.0)
     }
     fn in_sight(&self) -> bool {
         self.state.focus.is_some_and(|stop| self.side(stop) == Side::Here)
@@ -159,9 +171,11 @@ impl Open {
     fn show(&self) -> bool {
         let Some(stop) = self.state.focus else { return false };
         let mut moves = false;
-        if let (Some((_, row)), Some((handle, list))) = (self.row(stop), self.position_in_long(stop)) {
+        if let Some((handle, list, row)) = self.in_long(stop) {
             let from = -handle.offset().y;
-            let to = if row.0 < from { row.0 } else { from.max(row.1 - list.size.height) };
+            let start = list.top() - from;
+            let thing = self.place(stop).map_or(row, |p| (p.top() - start, p.bottom() - start));
+            let to = if thing.0 < from { thing.0 } else { from.max(thing.1 - list.size.height).min(thing.0) };
             if to != from {
                 handle.set_offset(point(px(0.), -to));
                 moves = true;
@@ -362,8 +376,10 @@ impl Panel {
         }
         if std::mem::take(&mut open.reveal) {
             let (seen, touched) = (open.in_sight(), open.touched());
+            let known = open.state.focus.is_none_or(|s| open.place(s).is_some());
             if open.show() {
                 again = true;
+                open.reveal = !known; // The button of a row that has an element only now.
                 if !seen {
                     open.not_seen_yet();
                 }

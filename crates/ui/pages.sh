@@ -6,7 +6,7 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
-parts=(question late todo held form secret screen charts pictures load shaders themes glass wallpaper outside unknown status codes strangers letters search tabs sight next buttons back)
+parts=(question late todo held form secret screen charts pictures load shaders themes glass wallpaper outside unknown status codes strangers letters search tabs sight next buttons back rows)
 limit=70 # Seconds for one part.
 
 question() {
@@ -211,6 +211,23 @@ back() {
   start back-loop; page loop; wtype -k Escape; sleep 0.5; wtype -k Escape; sleep 0.4; say "nor one that always shows one more page" told Closed
   start back-arrow; page stuck; click 473 191; sleep 0.4; say "the arrow at the top does the same" told 'Back("home")'; say "at first" not told Closed
   click 473 191; sleep 0.4; say "and leads to the prompt then" told Closed
+}
+rows() {
+  # All buttons of a row can be reached, however many there are, and nothing is pressed that can't be seen.
+  local kind i all
+  for kind in wide "wide long"; do
+    start "rows-${kind#* }"; page "$kind"; shot "rows-${kind#* }"; wtype -k Down; all=()
+    for i in {1..20}; do all+=("row: \"job2\", button: Some(\"b$i\")"); wtype -k Right; sleep 0.12; wtype -k Return; sleep 0.12; done
+    shot "rows-${kind#* }-last"; say "$kind: each of 20 long buttons is pressed when it can be seen" told "${all[@]}"
+    wtype -k Down -k Right -k Return; sleep 0.3; say "$kind: and the row below it" told 'row: "job3", button: Some("remove")'
+  done
+  # What the user does to a row leads to the next one. What goes by itself never brings the focus to a button.
+  start rows-timers; page timers; wtype $(printf -- '-k Down %.0s' {1..40}) -k Right; sleep 0.3; shot rows-timers; wtype -k Return; sleep 0.6; shot rows-timers-removed
+  say "the row is removed" told 'row: "job41", button: Some("remove")'; say "and the list stays where it is" bar rows-timers rows-timers-removed
+  wtype -k Return; sleep 0.3; say "with the focus on the same button of the next row" told 'row: "job42", button: Some("remove")'
+  start rows-news; page news; wtype -k Down -k Down -k Right; sleep 0.3; shot rows-news; until_yes 5 grep -qx news "$log"; wtype -k Return; wtype -k space; sleep 0.2; shot rows-news-gone
+  say "a row that goes by itself: Enter does nothing right after it" not told Row; sleep 0.6; wtype -k Return; sleep 0.2
+  say "and then means the row in its place, not its button" told 'row: "job4", button: None'
 }
 search() {
   local l

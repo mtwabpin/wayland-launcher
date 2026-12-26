@@ -1,18 +1,26 @@
 //! How a page looks. Forms are in form.rs, pictures and charts in graphic.rs, and grids in grid.rs.
-use super::Open;
 use super::sight::Spot;
 use super::state::{Did, LONG, PERMISSIONS, State, Stop};
+use super::{Long, Open};
 use crate::home::text;
 use crate::look::{Look, icon, mono, px, zoom};
 use crate::panel::{Panel, hints};
 use gpui_kit::{prelude::*, *};
 use launcher_core::Tone;
-use launcher_core::page::{Body, Button};
-use std::ops::Range;
+use launcher_core::page::{Body, Button, Row};
+use std::{collections::HashMap, ops::Range};
 
-pub(super) const ROW: f32 = 46.;
+const ROW: f32 = 46.;
+/// Between the things in a row, and between the lines of its buttons.
+const GAP: (f32, f32) = (12., 8.);
+/// So much of a row is for what it says. Buttons that don't fit beside that stand below it.
+const SAYS: f32 = 0.4;
+/// The small buttons, in rows and between cards: their height, and what they have beside the label.
+const SMALL: (f32, f32) = (32., 22.);
+/// So many different labels are measured to know how high the rows of a long list are.
+const LABELS: usize = 200;
 /// Of a table.
-pub(super) const LINE: f32 = 30.;
+const LINE: f32 = 30.;
 /// How many rows of a long list or table are visible at once.
 const VISIBLE: usize = 9;
 /// The buttons below the page get so much room, which is three rows. More of them scroll.
@@ -35,7 +43,9 @@ impl Panel {
         let width = if two { (wide - 18.) / 2. } else { wide };
         for (card, shown) in open.state.page.cards.iter().zip(&open.state.shown) {
             if shown.len() > LONG {
-                open.lists.entry(card.id.clone()).or_insert_with(UniformListScrollHandle::new);
+                let high = if let Body::List { rows, .. } = &card.body { tallest(rows, width, window) } else { LINE };
+                let new = || Long { handle: UniformListScrollHandle::new(), high };
+                open.lists.entry(card.id.clone()).or_insert_with(new).high = high;
             } else {
                 open.lists.remove(&card.id);
             }
@@ -263,7 +273,7 @@ impl Panel {
             .flex_none()
             .max_w_full()
             .items_center()
-            .h(px(if small { 32. } else { 44. }))
+            .h(px(if small { SMALL.0 } else { 44. }))
             .px(px(if small { 10. } else { 16. }))
             .rounded(px(radius))
             .border_1()
@@ -297,10 +307,15 @@ impl Panel {
             })
             .when(shown == 0, |d| d.child(div().text_color(look.dim).child(nothing)))
             .when(shown > 0, |d| {
+                let Some(list) = open.lists.get(&open.state.page.cards[c].id) else {
+                    let rows: Vec<_> = (0..shown).filter_map(|i| self.page_row(c, i, cx)).collect();
+                    return d.child(div().mx(px(-10.)).children(rows));
+                };
                 let row = move |this: &mut Self, range: Range<usize>, _: &mut Window, cx: &mut Context<Self>| {
                     range.filter_map(|i| this.page_row(c, i, cx)).collect::<Vec<_>>()
                 };
-                d.child(long(open, c, uniform_list(("list", c), shown, cx.processor(row)), shown, ROW, look).mx(px(-10.)))
+                let rows = uniform_list(("list", c), shown, cx.processor(row));
+                d.child(long(open, c, list, rows, look).mx(px(-10.)))
             })
     }
 
@@ -308,6 +323,7 @@ impl Panel {
         let (open, look) = (self.page.as_ref()?, Look::of(cx));
         let (Body::List { rows, .. }, r) = (&open.state.page.cards.get(c)?.body, *open.state.shown.get(c)?.get(at)?) else { return None };
         let (row, stop) = (rows.get(r)?, Stop::Row(c, r));
+        let high = open.lists.get(&open.state.page.cards[c].id).map(|l| l.high);
         // A row is one or the other. If it says both, it is a switch.
         let check = row.check.filter(|_| row.on.is_none());
         let (chosen, done, hover) = (open.state.focus == Some(stop), check == Some(true), look.hover);
@@ -320,33 +336,49 @@ impl Panel {
             false => t.font_weight(if check.is_some() { FontWeight::NORMAL } else { FontWeight::MEDIUM }),
         });
         let subtitle = div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(look.dim).child(row.subtitle.clone());
-        let element = div()
-            .id(name(stop))
-            .relative()
-            .h(px(ROW))
-            .w_full()
+        let all = |things: Vec<AnyElement>| div().flex().gap_x(px(GAP.0)).gap_y(px(GAP.1)).children(things);
+        let says = div()
+            .flex_1()
+            .min_w(relative(SAYS))
             .flex()
             .items_center()
-            .gap(px(12.))
-            .px(px(10.))
-            .rounded(px(10.))
-            .cursor_pointer()
-            .map(|r| if chosen { r.bg(soft(&look)) } else { r.hover(move |r| r.bg(hover)) })
+            .gap(px(GAP.0))
             .children(check.map(|on| tick(on, &look)))
             .children(row.on.map(|on| super::form::switch(on, &look)))
-            .child(div().flex_1().min_w_0().flex().items_baseline().gap(px(10.)).child(title).child(subtitle))
-            .child(div().flex_none().text_size(px(13.)).text_color(look.dim).child(row.note.clone()))
+            .child(div().flex_1().min_w(relative(SAYS)).flex().items_baseline().gap(px(10.)).child(title).child(subtitle))
+            .child(div().min_w_0().truncate().text_size(px(13.)).text_color(look.dim).child(row.note.clone()))
             .children((!row.value.is_empty()).then(|| {
                 let value =
                     div().flex_none().max_w(relative(0.5)).truncate().font_family(mono()).text_size(px(22.)).line_height(relative(1.2));
                 value.text_color(look.fg).child(row.value.clone())
-            }))
-            .children(buttons)
+            }));
+        let element = div()
+            .id(name(stop))
+            .relative()
+            .map(|r| match high {
+                Some(high) => r.h(px(high)).overflow_hidden(),
+                None => r.min_h(px(ROW)),
+            })
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .content_center()
+            .gap_x(px(GAP.0))
+            .gap_y(px(GAP.1))
+            .px(px(10.))
+            .py(px((ROW - SMALL.0) / 2.))
+            .rounded(px(10.))
+            .cursor_pointer()
+            .map(|r| if chosen { r.bg(soft(&look)) } else { r.hover(move |r| r.bg(hover)) })
+            .child(says)
+            .children((!buttons.is_empty()).then(|| all(buttons).max_w_full().flex_wrap()))
             .children(row.left.map(|left| {
                 let part = if left.is_finite() { left.clamp(0., 1.) } else { 0. };
                 let bar = div().h_full().w(relative(part)).rounded(px(1.)).bg(look.accent);
                 div().absolute().left(px(10.)).right(px(10.)).bottom(px(2.)).h(px(2.)).rounded(px(1.)).bg(soft(&look)).child(bar)
             }))
+            .child(open.cards.mark(Spot::Of(stop)))
             // On a row with a box or a switch, a click means that.
             .on_click(cx.listener(move |this, _, window, cx| {
                 let act = |s: &mut State| match s.check(c, r) {
@@ -392,7 +424,13 @@ impl Panel {
         div()
             .text_size(px(14.))
             .when(!head.is_empty(), |d| d.child(div().h(px(LINE)).flex().items_center().gap(px(16.)).text_color(look.dim).children(heads)))
-            .when(shown > 0, |d| d.child(long(open, c, uniform_list(("table", c), shown, cx.processor(lines)), shown, LINE, look)))
+            .when(shown > 0, |d| {
+                let all = uniform_list(("table", c), shown, cx.processor(lines));
+                d.child(match open.lists.get(&card.id) {
+                    Some(list) => long(open, c, list, all, look),
+                    None => div().child(all.h(px(shown as f32 * LINE))),
+                })
+            })
     }
 }
 
@@ -420,16 +458,50 @@ fn tick(on: bool, look: &Look) -> Div {
     }
 }
 
-/// All rows below each other, or a part that scrolls when there are many.
-fn long(open: &Open, c: usize, list: UniformList, rows: usize, height: f32, look: &Look) -> Div {
-    match open.lists.get(&open.state.page.cards[c].id) {
-        Some(handle) => {
-            let scroll = handle.0.borrow().base_handle.clone();
-            div().relative().child(list.track_scroll(handle).h(px(VISIBLE as f32 * height))).child(more(scroll, look))
+/// A part of a list that scrolls by itself.
+fn long(open: &Open, c: usize, list: &Long, rows: UniformList, look: &Look) -> Div {
+    let scroll = list.handle.0.borrow().base_handle.clone();
+    let rows = rows.track_scroll(&list.handle).h(px(VISIBLE as f32 * list.high.min(ROW)));
+    div().relative().child(rows).child(more(scroll, look)).child(open.cards.mark(Spot::Rows(c)))
+}
+
+/// How high the rows of a long list are: as the one with the most lines of buttons. `width`: what a row has for its content.
+fn tallest(rows: &[Row], width: f32, window: &Window) -> f32 {
+    let mut known: HashMap<&str, f32> = HashMap::new();
+    let mut high = ROW;
+    for row in rows.iter().filter(|r| !r.buttons.is_empty()) {
+        let mut all = Vec::with_capacity(row.buttons.len());
+        for Button { label, .. } in &row.buttons {
+            // A plugin mustn't let the window measure thousands of them again and again. Then each counts as wide as it may be.
+            let measured = known.len() < LABELS;
+            let wide = *known
+                .entry(label.as_str())
+                .or_insert_with(|| if measured { wide(label, window) } else { label.chars().count() as f32 * 14. });
+            all.push((wide + SMALL.1).min(width));
         }
-        None => div().relative().child(list.h(px(rows as f32 * height))),
+        high = high.max(ROW + lines(&all, width) as f32 * (SMALL.0 + GAP.1));
     }
-    .child(open.cards.mark(Spot::Rows(c)))
+    high
+}
+fn wide(label: &str, window: &Window) -> f32 {
+    let label = label.replace('\n', " ");
+    let mut run = window.text_style().to_run(label.len());
+    run.font.weight = FontWeight::MEDIUM;
+    let line = window.text_system().shape_line(label.into(), px(13.), &[run], None);
+    f32::from(line.width().ceil()) / zoom() + 1.
+}
+/// How many lines of buttons stand below what a row says. None if there is room for them beside it.
+fn lines(buttons: &[f32], width: f32) -> usize {
+    let beside = buttons.iter().map(|b| b + GAP.0).sum::<f32>() + width * SAYS <= width;
+    let mut left = 0.;
+    let mut lines = 0;
+    for wide in buttons.iter().filter(|_| !beside) {
+        if lines == 0 || *wide > left {
+            (lines, left) = (lines + 1, width);
+        }
+        left -= wide + GAP.0;
+    }
+    lines
 }
 
 /// Over something that scrolls: a bar at its side, and a soft edge where it goes on.
@@ -525,7 +597,14 @@ fn key_name(key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{key_name, widths};
+    use super::{key_name, lines, widths};
+
+    #[test]
+    fn buttons_of_a_row_stand_beside_it_or_below() {
+        assert_eq!([lines(&[], 700.), lines(&[80.; 3], 700.), lines(&[80.; 5], 700.)], [0, 0, 1], "92 for each, and 280 for the title");
+        assert_eq!([lines(&[80.; 8], 700.), lines(&[700.; 3], 700.), lines(&[400., 400., 100.], 700.)], [2, 3, 2]);
+        assert_eq!(lines(&[338., 338.], 688.), 1, "to the last pixel");
+    }
 
     #[test]
     fn keys_and_columns() {

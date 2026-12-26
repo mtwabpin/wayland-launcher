@@ -203,6 +203,11 @@ impl Provider for Sample {
                 }
                 return Ok(());
             }
+            if name == "news" {
+                std::thread::sleep(Duration::from_secs(3));
+                engine.card("sample", id, pages::jobs(6, Some("job3")));
+                println!("news");
+            }
             for _ in 0..if busy { 40 } else { 0 } {
                 std::thread::sleep(Duration::from_millis(100));
                 cards.iter().for_each(|c| engine.card("sample", id, c.clone()));
