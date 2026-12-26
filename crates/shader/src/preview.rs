@@ -484,10 +484,10 @@ mod tests {
             p.next();
         }
         assert!(start.elapsed() < Duration::from_millis(300), "{:?}", start.elapsed());
-        // 60, 120, 240 and 480 ms.
+        // 250, 500, 1000 and 2000 ms.
         let (at, shot) = shots.recv_timeout(Duration::from_secs(15)).unwrap();
         assert!(matches!(&shot, Shot::Problem(e) if e.contains("doesn't answer")), "{shot:?}");
-        assert!(at - start >= Duration::from_millis(900), "{:?}", at - start);
+        assert!(at - start >= Duration::from_millis(3700), "{:?}", at - start);
         assert_eq!(std::fs::read_to_string(dir.join("starts")).unwrap().lines().count(), 1 + TRIES as usize);
         // Then it is over, and still nothing waits.
         p.show(&scene("late", 60_000));
