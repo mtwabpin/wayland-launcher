@@ -213,6 +213,7 @@ function show() {
   if (back) buttons.push({ id: "undo", label: back.label });
   page.open({
     title: "Feeds", tabs: [n ? `New (${n})` : "New", "All", "Saved", "Websites"], tab, cards, buttons, every: looking ? 0.05 : null,
+    back: buttons.some(b => b.id === "close") ? "close" : null,
     on: { tick, tab: turn, row, submit, change: typed, button },
   });
 }
