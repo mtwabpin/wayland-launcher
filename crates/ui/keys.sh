@@ -81,7 +81,8 @@ inside() {
   texts
   unseen
   between
-  presses; cells; folded
+  if made_for_tests sample; then presses; cells; else echo "  skipped  held keys on a page, and pages made of characters: only a development build has made-up pages"; fi
+  folded
 
   if ! made_for_tests hang; then
     echo "  skipped  a launcher that hangs: only a development build can be told to"
@@ -372,8 +373,6 @@ presses() {
   kill "$pid"; wait "$pid" 2>/dev/null || true; unset XCOMPOSEFILE LC_CTYPE
 }
 click() { wlrctl pointer move -9999 -9999; wlrctl pointer move $(($1 * 4 / 5)) $(($2 * 4 / 5)); wlrctl pointer click left; } # a pixel of a screenshot
-# Does it know this option? A package doesn't, nor does a version from before the option. It ends at once then, the next command starts one without it,
-# and everything would seem to work.
 # After a window that hung, the next starts show the prompt and one line, and nothing that comes back by itself: whatever made it hang could do that again.
 # In a home of its own. What is on the screen is compared as a picture, below the prompt, where the caret doesn't blink.
 folded() (
@@ -480,6 +479,8 @@ folded() (
   else echo "  skipped  a timer that rings: no dbus-daemon here"; fi
 )
 
+# Does it know this option? A package doesn't, nor does a version from before the option. It ends at once then, the next command starts one without it,
+# and everything would seem to work.
 made_for_tests() { ("$bin/launcher-ui" "--$1" 2>&1 || true) | grep -q 'needs a value'; }
 ended() { ! kill -0 "$1"; }
 

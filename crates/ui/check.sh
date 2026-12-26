@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Does the window work? Drives it with real keys in a throwaway compositor and says ok or FAIL for each point.
 #   crates/ui/check.sh [folder for screenshots]      after `tools/build`
+# A package has no made-up apps and no made-up end of the connection: what needs them is skipped there.
 # UI_BIN: a folder with other programs to test.
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
@@ -11,46 +12,9 @@ inside() {
   # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
   wtype -s 270000 & sleep 0.2
   swaybg -i "$shots/wallpaper.png" >/dev/null 2>&1 & sleep 0.5
-  "$bin/launcher-ui" --seconds 40 --show --sample "$shots/icons" > "$shots/log" 2>&1 & pid=$!
-  await 10 mapped; sleep 0.6; shot home
-  say "the window opens" mapped
-  wtype fi; sleep 0.3; shot results
-  wtype -k Down; sleep 0.1; wtype -k Return; sleep 0.6
-  say "Down and Enter open the second result, with a token" grep -qE '^activated Files with a token of [1-9]' "$shots/log"
-  say "then the window hides" not mapped
-  say "hidden, it still runs" kill -0 $pid
-  say "hidden, it needs no processor time: $(cpu 2) ms in 2 s" test "$(cpu 2)" -lt 5
-
-  # The log, with every kind of block, a long one, and stopping.
-  kill $pid; wait $pid 2>/dev/null || true; start "$shots/log-sample" --show --sample "$shots/icons"
-  line '$ everything'; sleep 0.5; shot everything
-  wtype -k Down; sleep 0.1; wtype -k Tab; sleep 0.2; shot log-item; wtype -k Return
-  say "Tab reaches what is in an entry, and Enter opens it" until_yes 3 grep -q '^activated' "$shots/log-sample"
-  kill $pid; wait $pid 2>/dev/null || true; start "$shots/log-sample" --show --sample "$shots/icons"
-  line '$ many'; sleep 1.5; shot many
-  wtype -k Next; sleep 0.3; shot many-down
-  wtype -k Up; sleep 0.2; wtype -k Up; sleep 0.3; shot recalled; wtype -k Escape
-  line '$ wait'; sleep 0.4; shot running; wtype -M ctrl c -m ctrl; sleep 0.3
-  say "Ctrl+C stops the running command" grep -q '^stopped true' "$shots/log-sample"
-  line '12 * 7.5'; sleep 0.4; shot answer
-  wtype o; sleep 0.3; wtype -k Down; sleep 0.2; shot down1; wtype -k Down; sleep 0.2; shot many-results; wtype -k Escape; sleep 0.2
-  wtype -k Tab -k Tab; sleep 0.2; shot pin; wtype -k Return
-  say "Tab chooses a pinned app and Enter opens it" until_yes 3 grep -q '^activated Terminal' "$shots/log-sample"
-
-  # A question before something that can't be undone, which the sample puts into the prompt after "off". And a result that isn't chosen by itself.
-  kill $pid; wait $pid 2>/dev/null || true; start "$shots/log-careful" --show --sample "$shots/icons"
-  wtype off -k Return -k Return; sleep 1; shot question
-  say "two quick Enters ask, but don't answer" asked; wtype -k Escape; sleep 0.2
-  wtype off -P Return -s 1500 -p Return; sleep 0.2
-  say "nor does one that is held down" asked; wtype -k Return
-  say "one after reading does" until_yes 3 grep -qx 'ran off now' "$shots/log-careful"; sleep 0.3
-  wtype hand; sleep 0.4; shot by-hand; wtype -k Return; sleep 0.4
-  say "a result that fits only somehow isn't chosen by itself" not grep -q '^activated By hand' "$shots/log-careful"
-  wtype hand; sleep 0.4; wtype -k Down; sleep 0.1; wtype -k Return
-  say "but the arrow key can choose it" until_yes 3 grep -q '^activated By hand' "$shots/log-careful"
+  if made_for_tests; then samples; else echo "  skipped  results, entries and questions that are made up: only a development build has them"; fi
 
   # The real program: apps from desktop entries, the socket and the command.
-  kill $pid; wait $pid 2>/dev/null || true
   # Only made-up ones: a test must not start what is installed here.
   mkdir -p "$XDG_DATA_HOME/applications"; export XDG_DATA_DIRS="$shots/none"
   printf '[Desktop Entry]\nType=Application\nName=Zebra test\nExec=touch %s/started\nActions=two;\n[Desktop Action two]\nName=Second thing\nExec=touch %s/second\n' "$shots" "$shots" > "$XDG_DATA_HOME/applications/zebra.desktop"
@@ -100,8 +64,8 @@ inside() {
   say "text that no font here has doesn't hold up the window" until_yes 4 test -e "$shots/after-boxes"
   "$bin/launcher" toggle; say "toggle hides it" until_yes 3 not mapped
 
-  kill $pid; wait $pid 2>/dev/null || true; both_ways
-  kill $pid; wait $pid 2>/dev/null || true
+  stop; both_ways
+  stop
   "$bin/launcher-ui" --seconds 200 > "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
   # The log without a mouse: down from the empty prompt.
   "$bin/launcher" show; await 3 mapped; sleep 0.4
@@ -180,6 +144,50 @@ inside() {
   say "the launcher doesn't keep the lock of the shell that started it" flock -n "$shots/lock" true
   "$bin/launcher" quit; sleep 0.8
 
+  if made_for_tests; then lost; else echo "  skipped  the end of the connection to the compositor: only a development build can make one up"; fi
+}
+samples() {
+  "$bin/launcher-ui" --seconds 40 --show --sample "$shots/icons" > "$shots/log" 2>&1 & pid=$!
+  await 10 mapped; sleep 0.6; shot home
+  say "the window opens" mapped
+  wtype fi; sleep 0.3; shot results
+  wtype -k Down; sleep 0.1; wtype -k Return; sleep 0.6
+  say "Down and Enter open the second result, with a token" grep -qE '^activated Files with a token of [1-9]' "$shots/log"
+  say "then the window hides" not mapped
+  say "hidden, it still runs" kill -0 $pid
+  say "hidden, it needs no processor time: $(cpu 2) ms in 2 s" test "$(cpu 2)" -lt 5
+
+  # The log, with every kind of block, a long one, and stopping.
+  stop; start "$shots/log-sample" --show --sample "$shots/icons"
+  line '$ everything'; sleep 0.5; shot everything
+  wtype -k Down; sleep 0.1; wtype -k Tab; sleep 0.2; shot log-item; wtype -k Return
+  say "Tab reaches what is in an entry, and Enter opens it" until_yes 3 grep -q '^activated' "$shots/log-sample"
+  stop; start "$shots/log-sample" --show --sample "$shots/icons"
+  line '$ many'; sleep 1.5; shot many
+  wtype -k Next; sleep 0.3; shot many-down
+  wtype -k Up; sleep 0.2; wtype -k Up; sleep 0.3; shot recalled; wtype -k Escape
+  line '$ wait'; sleep 0.4; shot running; wtype -M ctrl c -m ctrl; sleep 0.3
+  say "Ctrl+C stops the running command" grep -q '^stopped true' "$shots/log-sample"
+  line '12 * 7.5'; sleep 0.4; shot answer
+  wtype o; sleep 0.3; wtype -k Down; sleep 0.2; shot down1; wtype -k Down; sleep 0.2; shot many-results; wtype -k Escape; sleep 0.2
+  wtype -k Tab -k Tab; sleep 0.2; shot pin; wtype -k Return
+  say "Tab chooses a pinned app and Enter opens it" until_yes 3 grep -q '^activated Terminal' "$shots/log-sample"
+
+  # A question before something that can't be undone, which the sample puts into the prompt after "off". And a result that isn't chosen by itself.
+  stop; start "$shots/log-careful" --show --sample "$shots/icons"
+  wtype off -k Return -k Return; sleep 1; shot question
+  say "two quick Enters ask, but don't answer" asked; wtype -k Escape; sleep 0.2
+  wtype off -P Return -s 1500 -p Return; sleep 0.2
+  say "nor does one that is held down" asked; wtype -k Return
+  say "one after reading does" until_yes 3 grep -qx 'ran off now' "$shots/log-careful"; sleep 0.3
+  wtype hand; sleep 0.4; shot by-hand; wtype -k Return; sleep 0.4
+  say "a result that fits only somehow isn't chosen by itself" not grep -q '^activated By hand' "$shots/log-careful"
+  wtype hand; sleep 0.4; wtype -k Down; sleep 0.1; wtype -k Return
+  say "but the arrow key can choose it" until_yes 3 grep -q '^activated By hand' "$shots/log-careful"
+
+  stop
+}
+lost() {
   # When the compositor is gone, that is an error for whoever started us, and not a crash. Everything is saved and cleaned up before.
   "$bin/launcher-ui" --seconds 20 --show --lose 4 2> "$shots/lost" & pid=$!; await 3 mapped; sleep 0.3
   wtype '$ echo kept' -k Return; sleep 0.3
@@ -187,7 +195,11 @@ inside() {
   say "and says so" grep -q 'connection to the compositor has ended' "$shots/lost"
   say "and the log is kept" grep -rq 'echo kept' "$XDG_STATE_HOME"
 }
+# Not so in a package.
+made_for_tests() { ("$bin/launcher-ui" --sample 2>&1 || true) | grep -q 'needs a value'; }
 
+# Also when it has ended by itself, which is for the checks to say.
+stop() { kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true; }
 start() { local log=$1; shift; "$bin/launcher-ui" --seconds 40 "$@" > "$log" 2>&1 & pid=$!; await 10 mapped; sleep 0.5; }
 line() { wtype "$1"; sleep 0.2; wtype -k Return; }
 # Milliseconds until a command has run that is typed now, whatever is in the prompt.
