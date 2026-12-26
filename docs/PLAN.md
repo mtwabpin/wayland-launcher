@@ -318,7 +318,7 @@ As of 2026-12-26. Nothing here stops daily use.
 - `find` shows folders with the icon of a file, and a single letter takes 0.15 s with 200,000 names.
 - `storage` counts files that share their data on the disk (reflinks) each in full, and doesn't look into file systems that are mounted below a folder.
 - `installs` knows only the versions of a system or profile that are still there, and neither Flatpak nor other distributions. `data` can't say what one
-  app had: that needs root.
+  app had: that needs root. A network card that isn't here any more counts only if the kernel or udev gave it its name, and a line says what is left out.
 - `info` finds folders of an app by their name, so one with another name is missing. For a page that a browser shows
   as an app it often can't tell whether it runs.
 - A plugin's timer still runs twice when the same user has a launcher in two sessions and both wake in the same second. A run is only noted at its
