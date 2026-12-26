@@ -464,7 +464,7 @@ fn draw(host: &Host, p: &Plugin, id: u64, press: u64, problem: Option<String>) {
         fields.push(Field {
             id: k.name.clone(),
             label: k.name.clone(),
-            help: format!("{}. Goes only to {to}", k.about),
+            help: format!("Goes only to {to}. The plugin says: {}", k.about),
             warn: String::new(),
             input,
         });
