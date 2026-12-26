@@ -140,9 +140,9 @@ impl Read {
     }
 }
 
-/// Less than half of the shorter one is on the other one too. A list that only grew or shrank is the same.
-fn little(old: &HashSet<u64>, new: &HashSet<u64>) -> bool {
-    old.intersection(new).count() * 2 < old.len().min(new.len())
+/// Less than such a part of the shorter one is on the other one too. A list that only grew or shrank is the same.
+fn less(part: f32, old: &HashSet<u64>, new: &HashSet<u64>) -> bool {
+    (old.intersection(new).count() as f32) < old.len().min(new.len()) as f32 * part
 }
 
 /// The rows of the list in this card, if it is one.
@@ -154,7 +154,8 @@ fn rows<'a>(page: &'a Page, card: &str) -> &'a [Row] {
 }
 
 /// The page has turned: somebody who reads it wants to begin at its beginning. `list`: the card with the list in which they pressed something.
-pub fn turned(old: &Page, new: &Page, list: Option<&str>) -> bool {
+/// `goes_on`: they pressed a button that says something else now, as one for the next part does. "Refresh" stays what it is.
+pub fn turned(old: &Page, new: &Page, list: Option<&str>, goes_on: bool) -> bool {
     let known = |c: &Card| old.cards.iter().any(|o| o.id == c.id);
     // Only a title and buttons: "Delete Tools?".
     let Some(first) = new.cards.first() else { return old.title != new.title };
@@ -169,7 +170,13 @@ pub fn turned(old: &Page, new: &Page, list: Option<&str>) -> bool {
         return false;
     }
     let (before, now) = Read::both(old, new);
-    little(&before.names, &now.names) || old.title != new.title && little(&before.whole, &now.whole)
+    // A title that only counts is no other one: "Timer 4:59", "3 of 7 done".
+    let words = |title: &str| title.chars().filter(|c| !c.is_numeric()).collect::<String>();
+    let other = words(&old.title) != words(&new.title);
+    // A single thing can be a clock and says nothing. And of more than a few, some may be on every page, such as links.
+    let things = before.whole.len().min(now.whole.len());
+    let part = if other && things > 3 { 0.66 } else { 0.5 };
+    less(0.5, &before.names, &now.names) || things > 1 && (other || goes_on) && less(part, &before.whole, &now.whole)
 }
 
 /// Does the launcher's own question ask for something else now? What the user has chosen in it doesn't count, nor a warning about that.
@@ -191,12 +198,12 @@ pub fn asks_else(old: &Page, new: &Page) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{asks_else, bare, letters, own_ids};
-    use launcher_core::page::{Body, Card, Field, Input, Page, Row};
+    use launcher_core::page::{Body, Card, Field, Input, Page, Picture, Row};
     use launcher_core::{Line, Tone};
 
     /// After a press on something that isn't in a list.
     fn turned(old: &Page, new: &Page) -> bool {
-        super::turned(old, new, None)
+        super::turned(old, new, None, false)
     }
     fn card(id: &str, body: Body) -> Card {
         Card { id: id.into(), title: String::new(), column: 0, body }
@@ -248,18 +255,18 @@ mod tests {
         for id in ids {
             let old = timers(600, None, id);
             for gone in [1, 41, 60] {
-                assert!(!super::turned(&old, &timers(599, Some(gone), id), Some("list")), "removed");
+                assert!(!super::turned(&old, &timers(599, Some(gone), id), Some("list"), false), "removed");
             }
-            assert!(!super::turned(&old, &timers(599, None, id), Some("list")), "one of them stopped");
+            assert!(!super::turned(&old, &timers(599, None, id), Some("list"), false), "one of them stopped");
         }
         // The ids are made from what the rows say.
         let fresh =
             |left| named("Timers", &(1..=60).map(|n| (format!("x{}", left * n), format!("Timer {} s", left + n))).collect::<Vec<_>>());
-        assert!(!super::turned(&fresh(600), &fresh(599), Some("list")));
+        assert!(!super::turned(&fresh(600), &fresh(599), Some("list"), false));
         // Rows that lead to another list.
         let folder =
             |all: [&str; 3]| named("Folder", &all.iter().zip(1..).map(|(t, n)| (n.to_string(), t.to_string())).collect::<Vec<_>>());
-        assert!(super::turned(&folder(["Letters", "Pictures", "Music"]), &folder(["Anna", "Bela", "Carl"]), Some("list")));
+        assert!(super::turned(&folder(["Letters", "Pictures", "Music"]), &folder(["Anna", "Bela", "Carl"]), Some("list"), false));
     }
 
     #[test]
@@ -321,6 +328,49 @@ mod tests {
             page("Counter", vec![card("stat", stat), text("text", &["A tap counts one."])])
         };
         assert!(!turned(&count("3"), &count("4")));
+    }
+
+    #[test]
+    fn the_same_links_below_another_text() {
+        let comic = |title: &str, picture: u8, words: &str| {
+            let links = list(&[("Open the page", ""), ("What it means", "")]);
+            page(title, vec![card("picture", Body::Image(Picture(vec![picture; 9].into()))), text("words", &[words]), links])
+        };
+        let one = comic("Comic 12 Ships", 1, "Nobody sails there.");
+        assert!(turned(&one, &comic("Comic 11 Trees", 2, "Nobody climbs them.")));
+        assert!(!turned(&one, &comic("Comic 12 Ships, read", 1, "Nobody sails there.")));
+    }
+
+    #[test]
+    fn a_title_that_only_counts() {
+        let all = |title: &str, notes: [&str; 5]| {
+            page(title, vec![list(&["Run", "Read", "Water", "Walk", "Sleep"].into_iter().zip(notes).collect::<Vec<_>>())])
+        };
+        let (old, new) = (["1 s", "2 s", "3 s", "4 s", "5 s"], ["2 s", "3 s", "4 s", "5 s", "6 s"]);
+        for (was, is) in [("Timer 4:59", "Timer 5:00"), ("9:59", "10:00"), ("3 of 7 done", "4 of 7 done"), ("Habits · 9", "Habits · 10")]
+        {
+            assert!(!turned(&all(was, old), &all(is, new)), "{is}");
+        }
+        // Other words after a tick, and nearly all is as it was.
+        let ticked = ["1 s", "2 s", "3 s", "4 s", "done"];
+        for (was, is) in [("Habits, Friday", "Habits, Friday"), ("Habits, one is left", "Habits, all done"), ("Habits", "Habits, Friday")] {
+            assert!(!turned(&all(was, old), &all(is, ticked)), "{is}");
+        }
+        assert!(turned(&all("Habits, Friday", old), &all("Habits, Thursday", new)), "the day before");
+        let clock = |title: &str, value: &str| {
+            page(title, vec![card("time", Body::Stat { value: value.into(), label: "left".into(), tone: Tone::Normal })])
+        };
+        assert!(!super::turned(&clock("Running", "4:59"), &clock("Paused", "4:58"), None, true), "the same clock");
+    }
+
+    /// The same things in each month, for other prices.
+    #[test]
+    fn a_button_that_goes_on() {
+        let prices = |all: [&str; 4]| page("Prices", vec![list(&["Tea", "Bread", "Tea", "Milk"].into_iter().zip(all).collect::<Vec<_>>())]);
+        let (old, new) = (prices(["1", "2", "3", "4"]), prices(["5", "6", "7", "8"]));
+        assert!(super::turned(&old, &new, None, true));
+        assert!(!super::turned(&old, &new, None, false), "the same ones again");
+        assert!(!super::turned(&old, &prices(["1", "2", "3", "9"]), None, true), "a switch that is off now, and most is as it was");
     }
 
     #[test]

@@ -43,7 +43,9 @@ inside() {
   wtype -M ctrl -M shift -k Tab -m shift -m ctrl; sleep 0.4; say "the wheel goes to its end" bottom long-wheel
   say "it needs no processor time while nothing changes: $(cpu 2) ms in 2 s" test "$(cpu 2)" -lt 5
   echo "        (the window has $(memory) MB)"
-  allow; say "and a long one can be agreed to as well" until_yes 3 has $atlas "many maps"
+  say "its title isn't cut: the parts are on a line of their own" plain long 280x36+1160+172
+  # An arrow goes to what is in sight at the end. Tab goes on to the form, and brings it into view.
+  wtype -k Tab; sleep 0.2; wtype -k Tab; sleep 0.3; shot long-allow; wtype -k Return; say "and a long one can be agreed to as well" until_yes 3 has $atlas "many maps"
   sleep 0.5; say "nothing is left over" test "$(find "$plugins/.new" -mindepth 1 2>/dev/null | wc -l)" = 0
   "$bin/launcher" quit; wait $pid 2>/dev/null || true
   echo "the end"
@@ -61,6 +63,7 @@ says() { "$bin/launcher" run --wait planted-tide 2>&1 | grep -qF "$1"; }
 has() { grep -qF "$2" "$plugins/$1/$1.lua"; }
 page_is_there() { shot now; not cmp -s <(top prompt) <(top now); }
 top() { magick "$shots/$1.png" -crop 900x60+460+175 +repage rgb:-; } # The title of a page, or the prompt.
+plain() { test "$(magick "$shots/$1.png" -crop "$2" +repage -format %k info:)" = 1; } # Nothing is there.
 same() { cmp -s <(middle "$1") <(middle "$2"); }
 middle() { magick "$shots/$1.png" -crop 900x500+460+260 +repage rgb:-; }
 wheel() { wlrctl pointer move -9999 -9999; wlrctl pointer move 768 400; wlrctl pointer scroll "$1" 0; sleep 0.4; }

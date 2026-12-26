@@ -127,9 +127,11 @@ impl Panel {
         let mut run = window.text_style().to_run(start.len());
         run.font.weight = FontWeight::SEMIBOLD;
         let least = window.text_system().shape_line(start.into(), px(20.), &[run], None).width().ceil().min(px(TITLE));
-        let mut title = div().min_w(least).truncate().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(page.title.clone());
-        title.style().flex_shrink = Some(1000.);
         let (hover, ours) = (look.hover, page.by == PERMISSIONS);
+        let title = div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(page.title.clone());
+        // What the launcher asks is never cut, however many parts the page has. They get a line of their own.
+        let mut title = if ours { title.min_w_0() } else { title.min_w(least).truncate() };
+        title.style().flex_shrink = Some(1000.);
         let tabs = page.tabs.iter().enumerate().map(|(i, t)| {
             let on = i == page.tab;
             div()
@@ -139,7 +141,7 @@ impl Panel {
                 .flex()
                 .flex_none()
                 .items_center()
-                .when(i == 0, |t| t.ml_auto()) // At the right side, but only while there is room: what doesn't fit is there to be scrolled to.
+                .when(i == 0 && !ours, |t| t.ml_auto()) // At the right side, but only while there is room: what doesn't fit is there to be scrolled to.
                 .rounded(px(10.))
                 .cursor_pointer()
                 .text_color(if on { look.fg } else { look.dim })
@@ -173,19 +175,11 @@ impl Panel {
             true => b.px(px(8.)).py(px(2.)).rounded(px(6.)).bg(look.accent).text_color(look.bg),
             false => b.text_color(look.dim),
         });
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(12.))
-            .px(px(18.))
-            .py(px(8.))
-            .border_b_1()
-            .border_color(if ours { look.accent } else { look.line })
-            .child(back)
-            .child(title)
-            .child(by)
-            .child(div().id("tabs").flex().flex_auto().min_w_0().gap(px(4.)).overflow_x_scroll().track_scroll(&open.tabs.0).children(tabs))
+        let below = ours && !tabs.is_empty();
+        let tabs = div().id("tabs").flex().flex_auto().min_w_0().gap(px(4.)).overflow_x_scroll().track_scroll(&open.tabs.0).children(tabs);
+        let line = div().flex().items_center().gap(px(12.)).child(back).child(title).child(by);
+        let head = div().flex_none().px(px(18.)).py(px(8.)).border_b_1().border_color(if ours { look.accent } else { look.line });
+        if below { head.child(line).child(tabs.mt(px(4.))) } else { head.child(line.child(tabs)) }
     }
 
     /// `width` is what the card has, for things that have to fit.

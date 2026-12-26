@@ -297,8 +297,11 @@ impl State {
         let ours = page.by == PERMISSIONS;
         let tab = answer && std::mem::take(&mut self.tab_chosen);
         // A question that says something else is a new one, and Enter must not find an old focus on "Allow".
-        let turned =
-            if ours { same::asks_else(&self.page, &page) } else { answer && (tab || same::turned(&self.page, &page, self.list())) };
+        let turned = if ours {
+            same::asks_else(&self.page, &page)
+        } else {
+            answer && (tab || same::turned(&self.page, &page, self.list(), self.goes_on(&page)))
+        };
         self.page = page;
         if !turned {
             self.settle(before, own);
@@ -346,6 +349,20 @@ impl State {
     fn list(&self) -> Option<&str> {
         let had = &self.pressed.as_ref()?.had;
         had.names.first().filter(|_| matches!(had.stop, Row(..) | RowButton(..))).map(String::as_str)
+    }
+
+    /// The button that the user has pressed isn't on the new page, or it says something else there.
+    fn goes_on(&self, page: &Page) -> bool {
+        fn label<'a>(page: &'a Page, had: &Had) -> Option<&'a str> {
+            let mut cards = page.cards.iter().filter(|c| Some(&c.id) == had.names.first());
+            let all = match (had.stop, cards.next().map(|c| &c.body)) {
+                (Button(_), _) => &page.buttons,
+                (CardButton(..), Some(Body::Buttons(all))) => all,
+                _ => return None,
+            };
+            all.iter().find(|b| Some(&b.id) == had.names.last()).map(|b| b.label.as_str())
+        }
+        self.pressed.as_ref().is_some_and(|l| label(&self.page, &l.had) != label(page, &l.had))
     }
 
     /// What was pressed, on this page. A row that says something else now is the one that wasn't there before, or it stands in the same place.
