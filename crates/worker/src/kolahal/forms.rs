@@ -57,6 +57,11 @@ fn cut(v: &Value, most: usize) -> String {
     plain(&text(v)).replace('\n', " ").trim().chars().take(most).collect()
 }
 
+/// What stands in the field while nothing is chosen. A choice of the plugin with the same name would mean that one.
+fn open(all: &[(Value, String)]) -> &'static str {
+    if all.iter().any(|c| c.1 == "–") { "" } else { "–" }
+}
+
 impl Form {
     pub fn read(action: &Action) -> Result<Form, String> {
         let f = action.form.as_ref().ok_or("this has no form")?;
@@ -185,9 +190,9 @@ impl Field {
                 let chosen = all.iter().find(|c| c.0 == *start || c.1 == text(start)).map(|c| c.1.as_str()).unwrap_or_default();
                 let mut options: Vec<&str> = all.iter().map(|c| c.1.as_str()).collect();
                 if self.optional || chosen.is_empty() {
-                    options.insert(0, "");
+                    options.insert(0, open(all));
                 }
-                json!({ "choice": chosen, "options": options })
+                json!({ "choice": if chosen.is_empty() { open(all) } else { chosen }, "options": options })
             }
             Kind::Date { .. } => {
                 let day = if start == "today" { clock::iso(clock::now() as i64) } else { text(start) };
@@ -226,7 +231,10 @@ impl Field {
 
     /// None: it was left empty, and may be.
     fn check(&self, typed: &Value, now: i64) -> Result<Option<Value>, String> {
-        let said = text(typed).trim().to_string();
+        let mut said = text(typed).trim().to_string();
+        if matches!(&self.kind, Kind::Choice(all) if said == open(all)) {
+            said.clear();
+        }
         if self.kind == Kind::Switch {
             return Ok(Some((*typed == true).into()));
         }
@@ -370,6 +378,18 @@ mod tests {
         // One about the whole form comes first.
         assert_eq!(f.view(&json!({}), &[(String::new(), "Too late".into())]).cards[0]["text"], "Too late");
         assert_eq!(view.buttons.len(), 1);
+        // Nothing chosen yet has something to look at, and is still nothing.
+        let two = |more: Value| {
+            let mut f = json!({ "name": "mood", "kind": "choice", "choices": ["good", "bad"] });
+            more.as_object().unwrap().iter().for_each(|(k, v)| f[k] = v.clone());
+            form(json!([f, { "name": "n", "kind": "number", "optional": true }]))
+        };
+        let (must, may) = (two(json!({})), two(json!({ "optional": true, "value": "bad" })));
+        let first = |f: &Form| f.view(&Value::Null, &[]).cards[0]["form"][0].clone();
+        assert_eq!((&first(&must)["choice"], &first(&must)["options"]), (&json!("–"), &json!(["–", "good", "bad"])));
+        assert_eq!((&first(&may)["choice"], &first(&may)["options"]), (&json!("bad"), &json!(["–", "good", "bad"])));
+        assert_eq!(must.check(&json!({ "mood": "–" }), 0), Err(vec![("mood".into(), "Required".into())]));
+        assert!(may.check(&json!({ "mood": "–" }), 0).unwrap()["mood"].is_null());
         // One choice alone is a list, and none at all a question.
         let mood = form(json!([{ "name": "mood", "kind": "choice", "choices": ["good", "bad"] }]));
         assert_eq!(
