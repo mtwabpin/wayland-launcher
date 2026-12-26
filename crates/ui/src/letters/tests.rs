@@ -262,3 +262,35 @@ fn a_long_line_takes_as_long_as_it_is_long() {
         assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
     }
 }
+
+#[test]
+fn only_so_many_marks_of_a_letter_get_a_glyph() {
+    let (letters, _news) = letters();
+    read(&letters);
+    let long = super::LONG;
+    let width = |part: &str, many: usize| {
+        let text = "ab".to_string() + &part.repeat(many) + "cd";
+        let line = letters.layout_line(&text, px(15.), &[run(&letters, "Fira Mono", text.len())]);
+        let glyphs: Vec<_> = line.runs.iter().flat_map(|run| run.glyphs.iter()).collect();
+        assert_eq!(line.len, text.len());
+        // What comes after them is there, and in its place.
+        let last = glyphs.iter().map(|glyph| glyph.index).max();
+        assert_eq!(last, Some(text.len() - 1), "{part:?}");
+        assert!(line.closest_index_for_x(line.width) == text.len() && line.x_for_index(text.len() - 2) < line.width);
+        assert!(glyphs.len() < 2 * long, "{part:?}: {}", glyphs.len());
+        line.width
+    };
+    // Marks with a font and without, characters that can't be seen, and clusters of other kinds: joined emoji, old Korean, Devanagari.
+    let parts = [
+        "\u{301}", "\u{301}\u{10efd}", "\u{200b}", "\u{200d}", "\u{2060}", "\u{ad}", "\u{fe0f}", "\u{e0061}", "\u{2066}\u{2069}",
+        "\u{202b}\u{202c}",
+    ];
+    for part in parts.into_iter().chain(["\u{200d}\u{1f469}", "\u{1100}", "\u{94d}\u{915}"]) {
+        assert_eq!(width(part, 2_000), width(part, 200), "{part:?}");
+    }
+    // Usual text has all of its glyphs, whatever its length.
+    for text in ["漢字".repeat(100), "e\u{301}".repeat(100), "שׁ".repeat(100), "🇩🇪👩🏽\u{200d}🚀".repeat(50), "क\u{94d}ष".repeat(50)]
+    {
+        assert!(super::crowded(&text).is_empty(), "{text}");
+    }
+}
