@@ -223,7 +223,7 @@ impl Panel {
                 }
             }
             Event::Card { provider, page, card } => match self.page_of(&provider, page) {
-                Some(open) => open.state.card(card),
+                Some(open) => open.state.card(card, !open.touched()),
                 None => return,
             },
             Event::ClosePage { provider, page } if of(&self.page, &provider, page) => return self.page_close(false, window, cx),
