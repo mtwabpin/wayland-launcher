@@ -20,6 +20,9 @@ pub struct Page {
     pub columns: u8,
     pub cards: Vec<Card>,
     pub buttons: Vec<Button>,
+    /// The one of the buttons that leads back to where the user came from, such as "Cancel" below a form. Escape presses it. A second Escape right
+    /// after it always leads to the prompt, so that no plugin can hold the user on its pages.
+    pub back: Option<String>,
     /// ("space", "Pause"): shown as hints, and sent to the plugin.
     pub keys: Vec<(String, String)>,
     /// `Activation::press` of the command, the result or the event that this page answers. Only the answer to the last thing the user did
