@@ -276,6 +276,8 @@ pub fn page(name: &str, folder: &Path) -> Option<Page> {
             }
         }
         "signs" => page("Signs", 1, vec![card("signs", "", 0, Body::Grid(super::grids::signs()))]),
+        "different" => page("Different", 1, vec![card("different", "", 0, Body::Grid(super::grids::different()))]),
+        "from the right" => page("From the right", 1, vec![card("right", "", 0, Body::Grid(super::grids::from_the_right()))]),
         "blocks" => page("Blocks", 1, vec![card("blocks", "", 0, Body::Grid(super::grids::blocks()))]),
         "game" => {
             let edge = |l: &str, r: &str| Line::toned(&format!("{l}{}{r}", "─".repeat(40)), Tone::Dim);
