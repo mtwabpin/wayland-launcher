@@ -22,7 +22,7 @@ impl Panel {
     /// A key is held down. As long as it is, nobody has begun to read a question of the launcher.
     pub fn page_still_typing(&mut self) {
         if let Some(open) = &mut self.page {
-            open.state.still_typing();
+            open.state.stir();
         }
     }
 
