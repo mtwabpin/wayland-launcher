@@ -42,6 +42,10 @@ const PATIENCE: u32 = 5;
 /// So often a run that works and asks for nothing sees whether it still may.
 const LOOK: Duration = Duration::from_secs(1);
 
+/// So long a run goes on after the user has closed its page, when it would have to wait otherwise: for what it is doing, and for its `closed`.
+/// Without an end it would keep its place, and nobody knows of it.
+const LAST: Duration = Duration::from_secs(3);
+
 /// How long a worker may take to start. It needs some 10 ms, but the kernel can hold up every new sandbox for many seconds when the computer is
 /// very busy, and then waiting is better than an error. After `SLOW` the user reads why nothing happens.
 const START: Duration = Duration::from_secs(30);
@@ -103,6 +107,8 @@ pub enum Stop {
     Slow,
     /// What the user decided can't be read.
     Unknown(String),
+    /// Its page is closed, and it didn't come to an end.
+    Closed,
 }
 
 impl Stop {
@@ -120,6 +126,7 @@ impl Stop {
             Stop::NoStart(why) => format!("{name} could not start: {why}"),
             Stop::Slow => format!("{name} didn't start within {} s, because the computer is very busy. Try again", START.as_secs()),
             Stop::Unknown(why) => format!("{name} was stopped, because nobody knows whether it still may run: {why}"),
+            Stop::Closed => format!("{name} was stopped {} s after its page was closed", LAST.as_secs()),
             Stop::Worker(End::Stopped) => return None,
             Stop::Worker(End::Refused(why)) => format!("{name} didn't run, because its sandbox could not be closed: {}", clean(why)),
             Stop::Worker(end) => format!("{name} crashed ({})", describe(end)),
@@ -164,6 +171,8 @@ pub struct Run {
     pub base: crate::base::Part,
     end: Instant,
     total: Duration,
+    /// Its page is closed and it waits no more. It ends here, whatever comes.
+    last: Option<Instant>,
     /// When the processor time of this thread gets here, the launcher has worked long enough for the event at hand.
     enough: Duration,
     /// Until where the launcher's work for this plugin is counted, see pace.rs: a thread, and its processor time then.
@@ -189,6 +198,8 @@ pub struct Used {
     pub looked: bool,
     /// The web didn't answer: the reason why this run failed may not be the plugin's fault.
     pub offline: bool,
+    /// Its time was over while it had to wait for the launcher.
+    pub waited: bool,
 }
 
 impl Run {
@@ -249,6 +260,7 @@ impl Run {
             base: Default::default(),
             end: Instant::now(),
             total: Duration::ZERO,
+            last: None,
             enough: Duration::ZERO,
             counted: (std::thread::current().id(), ours()),
             elsewhere: Cell::default(),
@@ -276,7 +288,8 @@ impl Run {
     fn send(&mut self, kind: u8, body: &[u8], limits: Limits) -> Result<Value, Stop> {
         self.may()?; // The worker of an open page can have started long ago.
         let mut looked = Instant::now();
-        (self.end, self.total) = (Instant::now() + limits.total, limits.total);
+        let end = Instant::now() + limits.total;
+        (self.end, self.total) = (self.last.map_or(end, |last| last.min(end)), limits.total);
         self.rest()?;
         // What the launcher does for the plugin counts as the plugin's work, or a loop of large questions would be free.
         let used = |w: &Worker| w.used() + ours();
@@ -300,7 +313,7 @@ impl Run {
             let (kind, body) = match message {
                 Ok(Some(m)) => m,
                 Ok(None) => continue,
-                Err(End::TimeLimit) if self.end <= Instant::now() => return Err(Stop::TimeLimit(limits.total)),
+                Err(End::TimeLimit) if self.left().is_zero() => return Err(self.late()),
                 Err(End::TimeLimit) => {
                     if self.screen.due().is_some_and(|d| d <= Instant::now()) {
                         self.screen.flush();
@@ -331,7 +344,11 @@ impl Run {
                         Ok(_) => self.worker.write(wire::REPLY, &[&[1], b"the answer is too long"], until, &self.wake),
                         Err(e) => self.worker.write(wire::REPLY, &[&[1], e.as_bytes()], until, &self.wake),
                     };
-                    sent.map_err(|e| if e == End::TimeLimit { Stop::TimeLimit(limits.work) } else { Stop::Worker(e) })?;
+                    sent.map_err(|e| match e {
+                        End::TimeLimit if self.left().is_zero() => self.late(),
+                        End::TimeLimit => Stop::TimeLimit(limits.work),
+                        e => Stop::Worker(e),
+                    })?;
                 }
                 wire::DONE => {
                     let (status, rest) = body.split_first().ok_or(Stop::Worker(End::Protocol("short message")))?;
@@ -370,11 +387,17 @@ impl Run {
         let here = if before.0 == now.0 { now.1.saturating_sub(before.1) } else { Duration::ZERO };
         self.host.pace.uses(&self.plugin.id, here + self.elsewhere.take())
     }
-    /// The plugin waits if it has used more than it gets. That is part of the time that the event at hand may take, and not of its work.
+    /// The plugin waits if it has used more than it gets. That is part of the time that the event at hand may take, and not of its work. When the
+    /// user closes its page it gets the rest at once, but not for long. What that costs is counted like everything else.
     fn rest(&mut self) -> Result<(), Stop> {
         let wait = self.count();
         let (until, mut looked) = (Instant::now() + wait, Instant::now());
         while Instant::now() < until {
+            if self.wake.closed() {
+                let last = *self.last.get_or_insert_with(|| Instant::now() + LAST);
+                self.end = self.end.min(last);
+                return if self.left().is_zero() { Err(self.late()) } else { Ok(()) };
+            }
             let due = self.screen.due();
             self.wake.sleep(due.into_iter().fold(until.min(self.end).min(looked + LOOK), Instant::min));
             if let Some(stop) = self.stopped() {
@@ -384,7 +407,8 @@ impl Run {
                 self.screen.flush();
             }
             if self.left().is_zero() {
-                return Err(Stop::TimeLimit(self.total));
+                self.used.waited = true;
+                return Err(self.late());
             }
             if looked.elapsed() >= LOOK {
                 self.may()?;
@@ -397,6 +421,11 @@ impl Run {
     /// How long something the plugin asked for may take at most.
     pub fn left(&self) -> Duration {
         self.end.saturating_duration_since(Instant::now())
+    }
+
+    /// Why there is no time left.
+    fn late(&self) -> Stop {
+        if self.last.is_some_and(|last| last <= Instant::now()) { Stop::Closed } else { Stop::TimeLimit(self.total) }
     }
 
     /// Is there still time for something that takes long and is done here? It is part of the plugin's work.
@@ -423,7 +452,7 @@ impl Run {
                     return Err(Stop::Error("this part of the launcher crashed".into()));
                 }
                 Err(_) if self.wake.stopped() => return Err(Stop::Worker(End::Stopped)),
-                Err(_) if self.left().is_zero() => return Err(Stop::TimeLimit(self.total)),
+                Err(_) if self.left().is_zero() => return Err(self.late()),
                 Err(_) if looked.elapsed() >= LOOK => {
                     self.may()?;
                     looked = Instant::now();

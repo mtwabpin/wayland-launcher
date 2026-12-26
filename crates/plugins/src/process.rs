@@ -33,6 +33,8 @@ pub enum End {
 /// Wakes up whoever waits for a worker.
 pub struct Wake {
     stopped: AtomicBool,
+    /// The page of this run is gone.
+    closed: AtomicBool,
     fd: OwnedFd,
 }
 
@@ -42,7 +44,8 @@ impl Wake {
         let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
         check(fd, "eventfd")?;
         // SAFETY: `check` has let it through, so it is an open descriptor. It is new, and nobody else knows it.
-        Ok(Arc::new(Wake { stopped: AtomicBool::new(false), fd: unsafe { OwnedFd::from_raw_fd(fd) } }))
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        Ok(Arc::new(Wake { stopped: AtomicBool::new(false), closed: AtomicBool::new(false), fd }))
     }
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Relaxed);
@@ -55,6 +58,14 @@ impl Wake {
     }
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
+    }
+    /// The user has closed the page. The run may still finish what it is doing, see `Run::rest`.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+        self.ring();
+    }
+    pub fn closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
     /// Until then, or until somebody rings.
     pub fn sleep(&self, until: Instant) {

@@ -40,6 +40,10 @@ impl Places {
             Place(self.clone(), what)
         })
     }
+    #[cfg(feature = "testing")]
+    pub fn used(&self, what: For) -> usize {
+        self.used.lock().unwrap()[what as usize]
+    }
     /// Until one is free, or a few milliseconds.
     pub fn wait(&self) {
         let used = self.used.lock().unwrap();
