@@ -1,10 +1,12 @@
 //! The two pages: how backups are made, and what one of them would bring back. Only how they look; what happens on them is in `lib.rs`.
 use crate::make::{self, LEFT_OUT, TYPED, WRITTEN, size, time};
 use crate::record::{Made, Record};
-use crate::restore::{self, Opened};
+use crate::restore::Opened;
+use crate::undo::{Last, UNDO};
 use launcher_core::config::{self, Every};
 use launcher_core::entry::clean;
-use launcher_core::page::{Body, Button, Card, Field, Input, Page, Row};
+pub use launcher_core::page::Page;
+use launcher_core::page::{Body, Button, Card, Field, Input, Row};
 use launcher_core::{Line, Tone, paths, saved};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -17,6 +19,8 @@ pub const FILES: &str = "files";
 const DAY: &str = "%-d %B %Y, %H:%M";
 /// More nobody looks through.
 const ROWS: usize = 50;
+/// So many letters fit into a row.
+const WIDE: usize = 100;
 
 fn card(id: &str, title: &str, body: Body) -> Card {
     Card { id: id.into(), title: title.into(), column: 0, body }
@@ -68,7 +72,7 @@ pub fn list(record: &Record, folder: Option<&Path>) -> Vec<Made> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Say(pub Vec<(String, Tone)>);
 
-pub fn main(id: u64, press: u64, config: &config::Backup, record: &Record, folder: Option<&Path>, say: &Say) -> Page {
+pub fn main(id: u64, press: u64, config: &config::Backup, record: &Record, folder: Option<&Path>, undo: bool, say: &Say) -> Page {
     let mut about: Vec<Line> = say.0.iter().map(|(text, tone)| Line::toned(text, *tone)).collect();
     let whole = record.made.iter().find(|m| m.whole);
     about.push(Line::plain(&match whole {
@@ -112,7 +116,7 @@ pub fn main(id: u64, press: u64, config: &config::Backup, record: &Record, folde
     ];
     let rows: Vec<Row> = list(record, folder).iter().map(row).collect();
     let mut buttons = vec![button("now", "Back up now", Tone::Accent)];
-    buttons.extend(restore::before(record).map(|_| button("undo", "Undo the last restore…", Tone::Normal)));
+    buttons.extend(undo.then(|| button("undo", "Undo the last restore…", Tone::Normal)));
     Page {
         id,
         press,
@@ -152,15 +156,12 @@ fn lower(text: &str) -> String {
     all.next().map(|c| c.to_lowercase().chain(all).collect()).unwrap_or_default()
 }
 
-/// The question before anything is replaced.
-pub fn question(id: u64, press: u64, opened: &Opened) -> Page {
+/// The question before anything is replaced. `last`: what could be taken back until now.
+pub fn question(id: u64, press: u64, opened: &Opened, last: Option<&Last>) -> Page {
     let about = &opened.about;
     let made = [(about.at > 0).then(|| time(about.at, DAY)), Some(clean(&about.made_by)).filter(|b| !b.is_empty())];
     let made: Vec<String> = made.into_iter().flatten().collect();
-    let mut text = vec![Line::plain(&match opened.undo {
-        true => format!("This is how everything was before you restored something, on {}.", time(about.at, DAY)),
-        false => format!("{}: {}", paths::short(&opened.path), cut(&made.join(", by "), 200)),
-    })];
+    let mut text = vec![Line::plain(&format!("{}: {}", paths::short(&opened.path), cut(&made.join(", by "), 200)))];
     let bad = |t: String| Line::toned(&t, Tone::Warn);
     text.extend(
         about
@@ -170,14 +171,32 @@ pub fn question(id: u64, press: u64, opened: &Opened) -> Page {
             .map(|id| bad(format!("“{}” is missing in it, because it couldn't be saved then.", cut(&make::label(id), 60)))),
     );
     text.extend(opened.useless.iter().take(20).map(|t| Line::toned(&format!("Not offered: {}", cut(t, 300)), Tone::Dim)));
-    text.push(Line::plain(
-        "What you choose here replaces what is there now. A copy of everything is kept first: “backup undo” brings that back.",
-    ));
-    if opened.pieces.iter().any(|p| !p.warn.is_empty()) && !opened.undo {
-        text.push(bad("What has a warning is off. Switch it on only if this file is yours.".into()));
+    let what = "What you choose here replaces what is there now.";
+    match last {
+        None => text.push(Line::plain(&format!(
+            "{what} That is kept exactly as it is, for 7 days or until you restore something again: “{UNDO}” brings it back."
+        ))),
+        // There is only one way back.
+        Some(last) => {
+            text.push(Line::plain(what));
+            text.push(bad(format!(
+                "You can go back to before {} only until you restore this. After that, “{UNDO}” leads to how things are now.",
+                time(last.at, DAY)
+            )));
+        }
+    }
+    if let Some(last) = last.filter(|last| !last.again.is_empty()) {
+        text.push(bad(format!(
+            "The last undo isn't finished: “{UNDO}” still has to bring back {}. If you choose that here, how it was can't come back any more.",
+            quoted(&last.again)
+        )));
+    }
+    if opened.pieces.iter().any(|p| !p.warn.is_empty()) {
+        text.push(bad("What has a warning is off. Switch it on only if this file is yours, and if you want that.".into()));
     }
     text.push(Line::toned(
-        "Plugins ask for their permissions again. Passwords and keys aren't in a backup, so type them in again.",
+        "Plugins ask for their permissions again. Passwords and keys aren't in a backup, so type them in again. What no backup may hold stays \
+         here as it is, such as notifications.",
         Tone::Dim,
     ));
     let fields = opened.pieces.iter().map(|p| Field {
@@ -185,21 +204,71 @@ pub fn question(id: u64, press: u64, opened: &Opened) -> Page {
         label: cut(&p.title, 200),
         help: cut(&p.text, saved::SHOWN),
         warn: cut(&p.warn, 2000),
-        input: Input::Switch(p.warn.is_empty() || opened.undo),
+        input: Input::Switch(p.warn.is_empty()),
     });
     Page {
         id,
         press,
         by: "Backup".into(),
-        title: if opened.undo { "Undo the last restore?" } else { "Restore this backup?" }.into(),
+        title: "Restore this backup?".into(),
         columns: 1,
-        cards: vec![
-            card("about", "", Body::Text(text)),
-            card(PIECES, "", Body::Form { fields: fields.collect(), submit: "Restore".into() }),
-        ],
+        cards: [card("about", "", Body::Text(text)), card(PIECES, "", Body::Form { fields: fields.collect(), submit: "Restore".into() })]
+            .into_iter()
+            .chain(opened.pieces.iter().enumerate().filter(|(_, p)| !p.more.is_empty()).map(|(n, p)| more(n, &p.title, &p.more)))
+            .collect(),
         buttons: vec![button("later", "Not now", Tone::Normal)],
         ..Page::default()
     }
+}
+
+/// What has no room beside the switch, to look through.
+fn more(n: usize, title: &str, lines: &[String]) -> Card {
+    let mut rows = vec![];
+    for (n, line) in lines.iter().enumerate() {
+        let letters: Vec<char> = line.chars().collect();
+        // A row shows only one line, and cuts it. So a long one goes on in the next row.
+        for (part, letters) in letters.chunks(WIDE).enumerate() {
+            let start = if part > 0 { "… " } else { "" };
+            rows.push(Row { id: format!("{n}/{part}"), title: format!("{start}{}", letters.iter().collect::<String>()), ..Row::default() });
+        }
+    }
+    let title = format!("The others of “{}”: {}", cut(title, 100), lines.len());
+    card(&format!("more-{n}"), &title, Body::List { rows, search: true, empty: "Nothing has these letters".into() })
+}
+
+/// The question before a restore is taken back, or an undo.
+pub fn undo(id: u64, press: u64, last: &Last) -> Page {
+    let mut text = vec![Line::plain(&format!("{}: {}", time(last.at, DAY), cut(&clean(&last.what), 300)))];
+    if !last.again.is_empty() {
+        let what = format!("That couldn't bring back {}. Only this is tried again now, and the rest stays as it is.", quoted(&last.again));
+        text.push(Line::toned(&what, Tone::Warn));
+    }
+    text.extend(last.said.iter().take(20).map(|line| Line::toned(&cut(&clean(line), 1000), Tone::Dim)));
+    text.push(Line::plain(
+        "Undo brings back exactly what that has replaced, also if you have changed it since. What it has added goes away.",
+    ));
+    text.push(Line::plain("What wasn't here before and was changed by you since stays, and so does what is new in the log."));
+    text.push(Line::toned("“backup undo” once more takes the undo back, for 7 days or until you restore something again.", Tone::Dim));
+    Page {
+        id,
+        press,
+        by: "Backup".into(),
+        title: match last {
+            Last { again, .. } if !again.is_empty() => "Finish the undo?",
+            last if last.what == UNDO => "Take the undo back?",
+            _ => "Undo the last restore?",
+        }
+        .into(),
+        columns: 1,
+        cards: vec![card("about", "", Body::Text(text)), card(PIECES, "", Body::Form { fields: vec![], submit: "Undo".into() })],
+        buttons: vec![button("later", "Not now", Tone::Normal)],
+        ..Page::default()
+    }
+}
+
+/// “Notes”, “Log”
+fn quoted(names: &[String]) -> String {
+    names.iter().map(|name| format!("“{}”", cut(name, 60))).collect::<Vec<_>>().join(", ")
 }
 
 fn cut(text: &str, longest: usize) -> String {

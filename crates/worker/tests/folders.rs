@@ -22,9 +22,11 @@ fn plugin(at: &Path, id: &str, permissions: &str, code: &str) {
 fn page(l: &Launcher) -> Arc<Page> {
     l.wait(|e| if let Event::Page(p) = e { Some(p.clone()) } else { None })
 }
-fn exchange(l: &Launcher, at: &Path, next: &Path) {
-    std::fs::rename(at, l.dir.join("gone")).unwrap();
-    std::fs::rename(next, at).unwrap();
+/// In one step, or the launcher may look just when there is none.
+fn exchange(at: &Path, next: &Path) {
+    let [at, next] = [at, next].map(|p| std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap());
+    let done = unsafe { libc::renameat2(libc::AT_FDCWD, at.as_ptr(), libc::AT_FDCWD, next.as_ptr(), libc::RENAME_EXCHANGE) };
+    assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
 }
 
 /// The user agrees to what the question showed, and not to what has come to its place since.
@@ -67,7 +69,7 @@ fn an_old_question() {
         l.engine.submit("rain");
         let old = page(&l);
         plugin(&next, "rain", NOTIFY, "return store.get('key')");
-        exchange(&l, &at, &next);
+        exchange(&at, &next);
         if reload {
             l.text("plugin reload");
         }
@@ -95,7 +97,7 @@ fn an_open_page() {
         l.others.lock().unwrap().clear();
         l.engine.submit("rain");
         let p = page(&l);
-        exchange(&l, &at, &next);
+        exchange(&at, &next);
         l.engine.page_event(&p, PageEvent::Button("go".into()));
         let seen = l.wait(|e| match e {
             Event::Card { card, .. } => Some(format!("{:?}", card.body)),
@@ -413,7 +415,7 @@ fn nobody_stops_silently() {
     std::thread::sleep(Duration::from_millis(200));
     let next = l.dir.join("next");
     plugin(&next, "rain", "", "return 'another one'");
-    exchange(&l, &own.join("rain"), &next);
+    exchange(&own.join("rain"), &next);
     let e = l.finished(run);
     assert!(matches!(&e.state, State::Failed(t) if t.contains("off until you agree again")), "{e:?}");
     until(&l, "rain", "off until you agree again");

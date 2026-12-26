@@ -15,6 +15,7 @@ use crate::{
 };
 use launcher_core::config::Config;
 use launcher_core::ipc::Wallpaper;
+use launcher_core::saved::undo::Keep;
 use launcher_core::theme::Theme;
 use launcher_core::{
     Action, Activation, Block, Call, CommandInfo, Engine, Event, Icon, Item, Kind, Line, Output, PageEvent, Provider, Query, Tone, paths,
@@ -25,8 +26,8 @@ use std::io::Read;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed, Ordering::SeqCst};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -40,13 +41,15 @@ const LISTED: i32 = 1490;
 #[derive(Default)]
 pub struct Shaders {
     shared: Arc<Shared>,
+    /// To the thread that talks to the wallpaper, because nothing here may wait for it. It ends when this is gone.
+    jobs: OnceLock<Arc<Sender<Job>>>,
 }
 
 #[derive(Default)]
 struct Shared {
     engine: OnceLock<Weak<Engine>>,
-    /// To the thread that talks to the wallpaper, because nothing else here may wait for it.
-    jobs: OnceLock<Sender<Job>>,
+    /// The same, for what that thread and others find out themselves.
+    jobs: OnceLock<Weak<Sender<Job>>>,
     gallery: Gallery,
     /// What the wallpaper remembers, somewhere else in tests.
     state: Option<PathBuf>,
@@ -54,9 +57,12 @@ struct Shared {
     list: Mutex<Arc<Vec<(Entry, Small)>>>,
     /// What the list was made from.
     seen: Mutex<Option<(Stamp, Look)>>,
-    /// Values from plugins that shaders can follow, kept for a wallpaper that starts later. Those from before the launcher started count until
-    /// their plugin says something else.
+    /// The numbers of plugins as they are now, also for a wallpaper that starts later.
     values: Mutex<BTreeMap<String, f32>>,
+    /// They have changed, and a job for that is on its way. No second one is needed.
+    news: AtomicBool,
+    /// Those that the wallpaper has kept from before this start. They count only for a moment, see `EARLY`.
+    kept: Mutex<BTreeMap<String, f32>>,
     /// For which wallpaper there are colours, see `colours`.
     coloured: Mutex<Option<String>>,
     monitors: Mutex<Vec<Monitor>>,
@@ -96,16 +102,59 @@ enum Job {
     /// The window has opened or closed. What is true now counts, not the order in which these arrive.
     Window,
     Monitors,
-    Values(BTreeMap<String, f32>),
+    /// The numbers of plugins have changed. What they are when this is done counts.
+    Values,
     /// Another wallpaper is on, or another photo.
     Colours,
 }
 
-impl Shaders {
-    fn tell(&self, job: Job) {
-        if let Some(jobs) = self.shared.jobs.get() {
-            let _ = jobs.send(job);
+/// At most ten times a second the wallpaper hears of new numbers. It goes there softly anyway, and a plugin can give thousands.
+const BETWEEN: Duration = Duration::from_millis(100);
+/// So long after the start of the launcher the numbers from before still count. By then each plugin that gives one at the start has had its turn, and a
+/// wallpaper with three boats for three todos doesn't lose them for a moment at each login.
+const EARLY: Duration = Duration::from_secs(10);
+
+/// Puts off the job for the numbers until its time has come. The others don't wait for it.
+#[derive(Default)]
+struct Pace {
+    /// When the wallpaper heard of numbers.
+    last: Option<Instant>,
+    /// There are new ones.
+    waits: bool,
+    /// Then those from before the start are over.
+    early: Option<Instant>,
+}
+
+impl Pace {
+    /// None: the launcher ends.
+    fn next(&mut self, todo: &Receiver<Job>) -> Option<Job> {
+        loop {
+            let paced = self.waits.then(|| self.last.map_or_else(Instant::now, |last| last + BETWEEN));
+            let job = match paced.into_iter().chain(self.early).min() {
+                None => todo.recv().ok()?,
+                Some(at) if at <= Instant::now() => {
+                    let early = self.early.filter(|early| *early > Instant::now());
+                    *self = Pace { last: Some(Instant::now()), waits: false, early };
+                    return Some(Job::Values);
+                }
+                Some(at) => match todo.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                    Ok(job) => job,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => return None,
+                },
+            };
+            match job {
+                Job::Values => self.waits = true,
+                other => return Some(other),
+            }
         }
+    }
+}
+
+impl Shaders {
+    /// Whether somebody is there who does it.
+    fn tell(&self, job: Job) -> bool {
+        self.jobs.get().is_some_and(|jobs| jobs.send(job).is_ok())
     }
 }
 
@@ -119,20 +168,26 @@ impl Provider for Shaders {
         let (jobs, todo) = channel();
         let shared = self.shared.clone();
         if std::thread::Builder::new().name("wallpaper".into()).spawn(move || shared.work(&todo)).is_ok() {
-            let _ = self.shared.jobs.set(jobs);
+            let jobs = Arc::new(jobs);
+            let _ = self.shared.jobs.set(Arc::downgrade(&jobs));
+            let _ = self.jobs.set(jobs);
         }
     }
     fn configure(&self, config: &Arc<Config>) {
         self.tell(Job::Settings(config.clone()));
+    }
+    fn values(&self, values: &BTreeMap<String, f32>) {
+        launcher_core::lock(&self.shared.values).clone_from(values);
+        // Before the start nobody is there yet. It looks at the numbers itself then.
+        if !self.shared.news.swap(true, SeqCst) && !self.tell(Job::Values) {
+            self.shared.news.store(false, SeqCst);
+        }
     }
     fn opened(&self) {
         self.tell(Job::Window);
     }
     fn closed(&self) {
         self.tell(Job::Window);
-    }
-    fn values(&self, values: &BTreeMap<String, f32>) {
-        self.tell(Job::Values(values.clone()));
     }
 
     fn commands(&self) -> Vec<CommandInfo> {
@@ -216,11 +271,11 @@ impl Provider for Shaders {
     fn look(&self, folder: &Path) -> Result<Vec<launcher_core::Found>, String> {
         self.shared.look_in(folder)
     }
-    fn restore(&self, folder: &Path) -> Result<Option<String>, String> {
-        self.shared.restore_from(folder, None)
+    fn restore(&self, folder: &Path, wanted: &[String], keep: &Keep) -> Result<Option<String>, String> {
+        self.shared.restore_from(folder, wanted, keep)
     }
-    fn restore_only(&self, folder: &Path, wanted: &[String]) -> Result<Option<String>, String> {
-        self.shared.restore_from(folder, Some(wanted))
+    fn undo(&self, from: &Path, keep: &Keep) -> Result<Option<String>, String> {
+        self.shared.undo_from(from, keep)
     }
 }
 
@@ -337,8 +392,9 @@ impl Shared {
     /// The thread that keeps the wallpaper up to date.
     fn work(self: Arc<Shared>, todo: &Receiver<Job>) {
         let mut config: Option<Arc<Config>> = None;
-        let (mut told, mut given) = (String::new(), BTreeMap::new());
-        while let Ok(job) = todo.recv() {
+        let mut told = String::new();
+        let mut pace = Pace::default();
+        while let Some(job) = pace.next(todo) {
             match job {
                 Job::Settings(new) => {
                     self.read_shaders(&new);
@@ -347,7 +403,10 @@ impl Shared {
                     self.colours(&new);
                     let new = self.engine().map_or(new, |e| e.config());
                     match config.replace(new.clone()) {
-                        None => self.begin(&new),
+                        None => {
+                            self.begin(&new);
+                            pace.early = (!launcher_core::lock(&self.kept).is_empty()).then(|| Instant::now() + EARLY);
+                        }
                         Some(old) if client::running() => {
                             if old.theme != new.theme {
                                 self.say(&Wallpaper::Theme { theme: new.theme.clone() });
@@ -371,17 +430,14 @@ impl Shared {
                     }
                 }
                 Job::Monitors => drop(self.look_at_monitors()),
-                Job::Values(new) => {
-                    let values = {
-                        let mut all = self.values.lock().unwrap();
-                        // What was there and isn't any more was taken back: its plugin is off, or gone.
-                        all.retain(|k, _| !given.contains_key(k) || new.contains_key(k));
-                        all.extend(new.clone());
-                        all.clone()
-                    };
-                    given = new;
+                Job::Values => {
+                    // Before they are read: what changes from now on needs another job.
+                    self.news.store(false, SeqCst);
+                    if pace.early.is_none() {
+                        launcher_core::lock(&self.kept).clear();
+                    }
                     if client::running() {
-                        self.say(&Wallpaper::Values { values });
+                        self.say(&Wallpaper::Values { values: self.numbers() });
                     }
                     let known = self.page.lock().unwrap().is_some().then(|| self.known());
                     if let Some(known) = known {
@@ -421,16 +477,14 @@ impl Shared {
 
     /// At the start of the launcher: finds the wallpaper that still runs, or starts the one the user has chosen.
     fn begin(self: &Arc<Shared>, config: &Config) {
-        {
-            // What a plugin has said already is newer.
-            let mut values = self.values.lock().unwrap();
-            for (name, v) in remembered(self.saved().values, &paths::data().join("plugins")) {
-                values.entry(name).or_insert(v);
-            }
-        }
-        if client::running() {
+        let running = client::running();
+        let status: Option<Value> = running.then(|| client::ask(&Wallpaper::Status).ok()).flatten().and_then(|s| serde_json::from_str(&s).ok());
+        let mut kept = status.as_ref().map_or_else(|| self.saved().values, |s| floats(&s["values"]));
+        // The others it finds out itself.
+        kept.retain(|name, v| name.contains('.') && v.is_finite());
+        *launcher_core::lock(&self.kept) = kept;
+        if running {
             // After an update the old version would stay until the next login.
-            let status = client::ask(&Wallpaper::Status).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
             let theirs = status.and_then(|s| Some(PathBuf::from(s["program"].as_str()?)));
             match client::program().canonicalize() {
                 Ok(ours) if theirs.is_some_and(|t| t != ours) => client::quit(),
@@ -448,17 +502,23 @@ impl Shared {
         self.say(&Wallpaper::Power { power: config.wallpaper.clone() });
         self.say(&self.pause_or_resume());
         // Also when there are none: it may still have one of a plugin that is gone.
-        let values = self.values.lock().unwrap().clone();
-        self.say(&Wallpaper::Values { values });
+        self.say(&Wallpaper::Values { values: self.numbers() });
+    }
+
+    /// The numbers of plugins. These are all that there are now: one that isn't among them was taken back.
+    fn numbers(&self) -> BTreeMap<String, f32> {
+        let mut all = launcher_core::lock(&self.kept).clone();
+        all.extend(launcher_core::lock(&self.values).clone());
+        all
     }
 
     /// All values there are: what the wallpaper finds out itself, if it runs, the time of day, and what plugins say.
     fn known(&self) -> BTreeMap<String, f32> {
         let mut all: BTreeMap<String, f32> = clock(date(None)[3]).map(|(name, v)| (name.to_string(), v)).into();
         let status = client::ask(&Wallpaper::Status).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
-        let theirs = status["values"].as_object().into_iter().flatten();
-        all.extend(theirs.filter_map(|(name, v)| Some((name.clone(), v.as_f64()? as f32))));
-        all.extend(self.values.lock().unwrap().clone());
+        // Those of plugins may have changed since it heard of them.
+        all.extend(floats(&status["values"]).into_iter().filter(|(name, _)| !name.contains('.')));
+        all.extend(self.numbers());
         all
     }
 
@@ -748,6 +808,15 @@ impl Shared {
         self.surround(made);
     }
 
+    /// Another wallpaper is on, and the theme in use may have its colours.
+    fn other_colours(&self, engine: &Engine) {
+        if engine.config().theme.follows.wallpaper
+            && let Some(jobs) = self.jobs.get().and_then(Weak::upgrade)
+        {
+            let _ = jobs.send(Job::Colours);
+        }
+    }
+
     fn surround(&self, colours: Option<Colours>) {
         if let Some(engine) = self.engine() {
             engine.surround(|around| around.wallpaper = colours.map(|c| c.0));
@@ -762,11 +831,7 @@ impl Shared {
         if !self.saved().any() {
             client::quit(); // Nothing left to show.
         }
-        if engine.config().theme.follows.wallpaper
-            && let Some(jobs) = self.jobs.get()
-        {
-            let _ = jobs.send(Job::Colours);
-        }
+        self.other_colours(&engine);
         Ok(problems)
     }
 
@@ -863,11 +928,8 @@ fn steady(theme: &Theme) -> Theme {
     if theme.follows.wallpaper { Theme::plain(theme.light) } else { theme.clone() }
 }
 
-/// What the wallpaper has kept of the values, without those of plugins that are gone. `plugins` has a folder for each.
-fn remembered(mut values: BTreeMap<String, f32>, plugins: &Path) -> BTreeMap<String, f32> {
-    let id = |name: &str| name.split_once('.').map(|n| n.0.to_string()).filter(|id| !id.is_empty() && !id.contains('/'));
-    values.retain(|name, v| v.is_finite() && id(name).is_some_and(|id| plugins.join(id).is_dir()));
-    values
+fn floats(values: &Value) -> BTreeMap<String, f32> {
+    values.as_object().into_iter().flatten().filter_map(|(name, v)| Some((name.clone(), v.as_f64()? as f32))).collect()
 }
 
 /// A number for people: 0.25, and not 0.25000012.
@@ -912,9 +974,37 @@ mod tests {
 
     fn shaders() -> Shaders {
         let state = Some("/nowhere/wallpaper.json".into());
-        let s = Shaders { shared: Arc::new(Shared { gallery: Gallery { folders: vec![] }, state, ..Shared::default() }) };
+        let s = Shaders { shared: Arc::new(Shared { gallery: Gallery { folders: vec![] }, state, ..Shared::default() }), ..Shaders::default() };
         s.shared.read_shaders(&Config::default());
         s
+    }
+
+    #[test]
+    fn numbers_never_pile_up_and_nobody_waits_for_them() {
+        let (s, (jobs, todo)) = (shaders(), channel());
+        let give = |n: f32| s.values(&BTreeMap::from([("tides.high".into(), n)]));
+        give(1.0); // Before the start.
+        s.jobs.set(Arc::new(jobs)).unwrap();
+        (0..1000).for_each(|n| give(n as f32));
+        assert!(matches!(todo.try_recv(), Ok(Job::Values)) && todo.try_recv().is_err(), "one for all of them");
+        assert_eq!(s.shared.values.lock().unwrap()["tides.high"], 999.0);
+
+        // The wallpaper has just heard of some, so the next have to wait. What comes after them doesn't.
+        let start = Instant::now();
+        let mut pace = Pace { last: Some(start + Duration::from_secs(1)), ..Pace::default() };
+        s.tell(Job::Values);
+        s.tell(Job::Window);
+        s.tell(Job::Monitors);
+        assert!(matches!(pace.next(&todo), Some(Job::Window)) && matches!(pace.next(&todo), Some(Job::Monitors)));
+        assert!(matches!(pace.next(&todo), Some(Job::Values)), "also when nothing comes after them");
+        assert!(start.elapsed() >= Duration::from_secs(1) + BETWEEN);
+        // Those from before the start end by themselves, once, and don't hold up new ones.
+        let mut pace = Pace { early: Some(Instant::now() + Duration::from_millis(300)), ..Pace::default() };
+        s.tell(Job::Values);
+        assert!(matches!(pace.next(&todo), Some(Job::Values)) && pace.early.is_some());
+        assert!(matches!(pace.next(&todo), Some(Job::Values)) && pace.early.is_none() && todo.try_recv().is_err());
+        drop(s);
+        assert!(pace.next(&todo).is_none());
     }
 
     #[test]
@@ -968,16 +1058,6 @@ mod tests {
         assert_eq!(target(Some(&dir.join("a.png")), "koi", "2x3", true), dir.join("a-2x3.png"));
         assert_eq!((name("photo:/p/sky.jpg"), name("color:#102030")), ("sky".into(), "102030".into()));
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn values_of_plugins_that_are_gone_are_forgotten() {
-        let plugins = std::env::temp_dir().join(format!("plugins-{}", std::process::id()));
-        std::fs::create_dir_all(plugins.join("todo")).unwrap();
-        let old = [("todo.open", 3.0), ("gone.rain", 1.0), ("battery", 5.0), (".x", 1.0), ("../todo.open", 1.0), ("todo.bad", f32::NAN)];
-        let old = old.map(|(name, v)| (name.to_string(), v)).into();
-        assert_eq!(remembered(old, &plugins), [("todo.open".to_string(), 3.0)].into());
-        std::fs::remove_dir_all(plugins).unwrap();
     }
 
     #[test]

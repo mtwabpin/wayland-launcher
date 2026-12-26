@@ -661,12 +661,13 @@ impl App {
                 self.save();
                 let look = Look::from(&theme);
                 if look != self.look {
-                    self.remember(|_| true);
+                    self.remember();
                     self.look = look;
                 }
                 done("")
             }
             Wallpaper::Values { values } => {
+                // The battery is our own. These are all that others give, so what isn't among them any more is gone.
                 self.renew(|_, given| *given = values.into_iter().filter(|(_, v)| v.is_finite()).take(MANY).collect());
                 done("")
             }
@@ -735,10 +736,10 @@ impl App {
     }
 
     /// Fades from the picture as it is to the one with whatever is changed next.
-    fn remember(&mut self, which: impl Fn(&View) -> bool) {
+    fn remember(&mut self) {
         for i in 0..self.screens.len() {
             let (view, mut tools) = self.split(i);
-            if let Some(v) = view.filter(|v| which(v)) {
+            if let Some(v) = view {
                 v.remember(&mut tools);
                 v.changed();
             }

@@ -31,6 +31,10 @@ const LONGEST: f64 = 7200.0;
 const STALE: Ns = 60_000 * MS;
 /// So long after the pointer has moved, a picture that asks for its age may still change.
 const SETTLE: Ns = 6_000 * MS;
+/// The compositor hasn't asked for another picture for so long: nobody sees this one.
+const UNSEEN: Ns = 200 * MS;
+/// A number so soon after another one belongs to a row of them. That moves by itself and doesn't fade.
+const ROW: Ns = 1_000 * MS;
 
 /// What is on it.
 #[derive(Clone)]
@@ -90,6 +94,10 @@ pub struct View {
     /// It takes pointer input, because the shader has a use for it.
     pub touchable: bool,
     hand: Hand,
+    /// A number that the scene follows has changed, and that isn't drawn yet.
+    news: bool,
+    /// When one of them changed last.
+    heard: Option<Ns>,
 }
 
 /// The pointer over this monitor, in points from its top left.
@@ -119,6 +127,9 @@ struct Work {
     /// Readable when the last batch is finished. None where the driver has no such thing: then it is finished already.
     fence: Option<OwnedFd>,
     moment: Moment,
+    /// With its numbers as they were when it began. Otherwise its parts wouldn't fit together.
+    scene: Scene,
+    values: BTreeMap<String, f32>,
 }
 
 #[derive(Default)]
@@ -190,6 +201,8 @@ impl View {
             stats: Stats { since: now(), ..Stats::default() },
             touchable: false,
             hand: Hand::default(),
+            news: false,
+            heard: None,
         }
     }
 
@@ -259,6 +272,8 @@ impl View {
         // A shader that moves anyway shows the pointer with its next frame. A still one needs a frame for it, though never more a second.
         let settling = scene.compiled.shader.uses_pointer_age && self.hand.at.is_some() && now() - self.hand.moved < SETTLE;
         let touched = self.touchable && rules.moves && !self.governor.stopped() && (self.hand.news || settling);
+        // The same for the numbers it follows, however many come. While nobody sees it they wait, and what they are then counts.
+        let told = self.news && rules.refresh && !self.governor.stopped();
         let fps = if self.ghost.is_some() { FADE_FPS.min(rules.max_fps) } else { self.governor.fps(self.asked(rules.max_fps)) };
         self.pace.cap = (1e9 / fps) as Ns;
         if self.pace.refresh == 0 {
@@ -266,9 +281,9 @@ impl View {
         }
         match self.waiting {
             // It may be hidden. A slider that moves quickly doesn't need more pictures than the monitor shows.
-            Some((_, since)) if self.dirty => Next::At(since + 200 * MS),
+            Some((_, since)) if self.dirty => Next::At(since + UNSEEN),
             None if self.dirty => Next::At(0),
-            None if self.ghost.is_some() || animated || touched || playing => Next::At(self.pace.next()),
+            None if self.ghost.is_some() || animated || touched || playing || told => Next::At(self.pace.next()),
             None if stale => Next::At(self.pace.last().unwrap_or(0) + STALE),
             _ => Next::Nothing,
         }
@@ -318,14 +333,14 @@ impl View {
         let Some(scene) = self.scene.clone() else { return Ok(false) };
         self.dirty = false;
         let moment = self.moment();
-        (self.hand.news, self.hand.just_clicked) = (false, false);
+        (self.hand.news, self.hand.just_clicked, self.news) = (false, false, false);
         if careful {
             if self.canvas.as_ref().is_none_or(|c| (c.width, c.height) != self.buffer) {
                 self.canvas.take().into_iter().for_each(|c| c.delete(t.renderer));
                 self.canvas = Some(Canvas::new(t.renderer, self.buffer.0, self.buffer.1)?);
             }
             self.canvas_full = false;
-            self.work = Some(Work { next_row: 0, fence: None, moment });
+            self.work = Some(Work { next_row: 0, fence: None, moment, scene, values: t.values.clone() });
             self.batch(t, global);
             return Ok(false);
         }
@@ -367,7 +382,7 @@ impl View {
     }
 
     fn batch(&mut self, t: &mut Tools, global: u32) {
-        let (Some(work), Some(canvas), Some(scene)) = (&mut self.work, &self.canvas, &self.scene) else { return };
+        let (Some(work), Some(canvas)) = (&mut self.work, &self.canvas) else { return };
         let height = self.buffer.1;
         let rows = ((height as f64 * BATCH / self.cost.max(0.1)) as u32).clamp(1, height);
         let (from, to) = (work.next_row, (work.next_row + rows).min(height));
@@ -375,7 +390,7 @@ impl View {
         canvas.bind(t.renderer);
         let density = self.buffer.0 as f32 / self.logical.0 as f32;
         let started = now();
-        let timed = t.renderer.timed(|r| draw(r, t.look, t.values, scene, self.buffer, density, work.moment, from..to, self.cost));
+        let timed = t.renderer.timed(|r| draw(r, t.look, &work.values, &work.scene, self.buffer, density, work.moment, from..to, self.cost));
         work.fence = t.egl.fence(&t.renderer.gl);
         if work.fence.is_none() {
             t.renderer.finish(std::time::Duration::from_secs(4));
@@ -467,21 +482,33 @@ impl View {
         }
     }
 
-    /// The values are other ones now. `t` still has the old ones, and `changed` the names of those that are different.
+    /// The values are other ones now. `t` still has the old ones, and `changed` the names of those that are different. The next picture shows what
+    /// follows them, and that one comes when it would anyway: never sooner than the limit allows, and not while nobody sees it. A picture that moves
+    /// gets there by and by. A still one fades if the step is a large one, but in a row of them only for the first, because each needs a whole picture
+    /// of its own for that.
     pub fn values(&mut self, t: &mut Tools, changed: &[String], values: &BTreeMap<String, f32>, rules: Rules) {
         let Some(scene) = &self.scene else { return };
         let (change, to) = scene.numbers.plan(scene.header(), values, self.animated(rules));
         let change = if changed.iter().any(|name| scene.compiled.shader.uses(name)) { Change::Fade } else { change };
-        if change == Change::Fade {
+        if change == Change::Nothing {
+            return;
+        }
+        let now = now();
+        let since = self.heard.replace(now).map_or(Ns::MAX, |last| now - last);
+        let seen = rules.refresh && self.waiting.is_none_or(|(_, since)| now - since < UNSEEN);
+        if change == Change::Fade && since > ROW && seen {
+            // Before they change: the picture as it was still needs the old ones.
+            let dirty = self.dirty;
             self.remember(t);
+            self.dirty = dirty;
         }
         let Some(scene) = &mut self.scene else { return };
         match change {
-            Change::Nothing => return,
-            Change::Glide => return scene.numbers.glide(to),
-            Change::Redraw | Change::Fade => scene.numbers.jump(to),
+            // In a row of them each has the time until the next one. Otherwise it would begin again and again, and never get far.
+            Change::Glide => scene.numbers.glide(to, since as f32 / 1e9),
+            _ => scene.numbers.jump(to),
         }
-        self.changed();
+        self.news = true;
     }
 
     /// What was drawn so far no longer fits.

@@ -113,7 +113,7 @@ fn simple(run: &mut Run, a: &Args) -> Answer {
             let text = if a.get(1).is_some() { a.text(1, "text")? } else { String::new() };
             let text: Vec<String> = text.lines().take(10).map(|l| clean(l).chars().take(300).collect()).collect();
             // Always with the name of the plugin, so that it can't speak for somebody else.
-            run.host.send(Event::Notify { title: format!("{}: {title}", run.plugin.name()), text: text.join("\n"), buttons: vec![] });
+            run.host.send(Event::Notify { title: format!("{}: {title}", run.plugin.signature()), text: text.join("\n"), buttons: vec![] });
         }
         "files.folders" => {
             allowed(run, "files")?;
@@ -124,9 +124,18 @@ fn simple(run: &mut Run, a: &Args) -> Answer {
     Ok(Value::Null)
 }
 
+/// Not for a timer, an event or a search: then nobody expects that the browser opens, or that something else is in the clipboard.
+fn by_hand(run: &Run, what: &str) -> Result<(), String> {
+    if run.user.is_some() {
+        Ok(())
+    } else {
+        Err(format!("“{what}” works only in what the user has started: a command, or a press on a page"))
+    }
+}
 /// Also for a search result that copies.
 pub fn copy(run: &Run, text: &str) -> Result<(), String> {
     allowed(run, "copy")?;
+    by_hand(run, "copy")?;
     run.host.send(Event::Copy(copyable(text)));
     Ok(())
 }
@@ -136,6 +145,7 @@ pub fn copyable(text: &str) -> String {
 }
 pub fn open(run: &mut Run, link: &str) -> Result<(), String> {
     allowed(run, "open")?;
+    by_hand(run, "open")?;
     let activation = run.activation.clone();
     run.activation.token = None; // Works once.
     run.host.send(Event::Open { url: http::check_link(link)?, activation });
@@ -303,17 +313,23 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
             if let Err(e) = once_more(&mut run.used.requests, REQUESTS, "requests") {
                 return Ok(Err(e));
             }
-            let secret = match keys::fill(run, &mut request, auth, &mut rules)? {
-                Ok(used) => used,
+            let sent = match keys::fill(run, &mut request, auth, &mut rules)? {
+                Ok(sent) => sent,
                 Err(e) => return Ok(Err(e)),
             };
             request.timeout = request.timeout.min(run.left());
             let host = run.host.clone();
-            let answer = match run.slowly(move || host.http.fetch(&rules, &request))? {
+            let fetch = move || {
+                let mut seen = vec![];
+                (host.http.fetch_seen(&rules, &request, &mut seen), seen)
+            };
+            let (answer, seen) = run.slowly(fetch)?;
+            let search = keys::Search::new(run, &sent, &seen)?;
+            let answer = match answer.and_then(|a| search.readable(a)) {
                 Ok(a) => a,
                 Err(e) => {
                     run.used.offline |= !e.starts_with("not allowed");
-                    return Ok(Err(secret.hide(e)));
+                    return Ok(Err(search.hide(run, e)?));
                 }
             };
             run.used.loaded += answer.body.len();
@@ -322,11 +338,12 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
             }
             let ok = (200..300).contains(&answer.status);
             // Some sites repeat what they were sent, for example in an error.
-            let headers: BTreeMap<String, String> = answer.headers.into_iter().map(|(n, v)| (secret.hide(n), secret.hide(v))).collect();
-            let v = json!({ "status": answer.status, "ok": ok, "headers": headers, "body": secret.hide(answer.body) });
+            let headers = answer.headers.into_iter().map(|(n, v)| Ok((search.hide(run, n)?, search.hide(run, v)?)));
+            let headers = headers.collect::<Result<BTreeMap<_, _>, Stop>>()?;
+            let v = json!({ "status": answer.status, "ok": ok, "headers": headers, "body": search.hide(run, answer.body)? });
             // The address can hold what the user typed.
             let text = v.to_string();
-            if age.is_some() && ok && !keys::doubtful(run, &text) {
+            if age.is_some() && ok && !search.blind && !keys::doubtful(run, &text) {
                 let text = keys::neutral(run, text);
                 let disk = !run.private && !run.typing;
                 // In memory it is only for this launcher, so the one in the other session needn't wait.

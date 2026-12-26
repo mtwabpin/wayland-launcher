@@ -161,7 +161,7 @@ fn another_prefix_asks_again() {
 /// Two plugins have the same id, and each session knows only one of them. A yes to the second doesn't hand it what the first one stored.
 #[test]
 fn a_yes_to_the_wrong_one() {
-    for with_question in [false, true] {
+    for (with_question, noticed) in [(false, false), (true, false), (true, true)] {
         let one = Launcher::new(folder(), Http::default());
         let two = Launcher::new(one.dir.clone(), Http::default());
         let reads = "command('bank', function() return 'reads ' .. tostring(store.get('kept')) end)";
@@ -172,6 +172,9 @@ fn a_yes_to_the_wrong_one() {
         if with_question {
             let asked =
                 two.others.lock().unwrap().iter().find_map(|e| if let Event::Page(p) = e { Some(p.clone()) } else { None }).unwrap();
+            if noticed {
+                two.text("plugin reload"); // As it can happen by itself at any moment.
+            }
             two.engine.page_event(&asked, PageEvent::Submit { card: "permissions".into(), values: Default::default() });
             let said = two.wait(|e| if let Event::Page(p) = e { Some(format!("{:?}", p.cards)) } else { None });
             assert!(said.contains("another plugin with the id “bank”"), "{said}");

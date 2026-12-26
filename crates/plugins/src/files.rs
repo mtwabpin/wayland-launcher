@@ -134,6 +134,11 @@ impl Held {
     pub fn stamp(&self) -> String {
         self.0.metadata().map(stamp).unwrap_or_default()
     }
+    /// Also one that can't be read, or a link to nothing.
+    pub fn has_manifest(&self) -> bool {
+        let found = rustix::fs::statat(&self.0, "plugin.toml", rustix::fs::AtFlags::SYMLINK_NOFOLLOW);
+        !matches!(found, Err(rustix::io::Errno::NOENT))
+    }
     /// Like any file of a plugin it can be a link, a pipe, or without end.
     pub fn manifest(&self) -> Result<String, String> {
         let name = "plugin.toml";

@@ -50,7 +50,7 @@ fn timers_and_events() {
     quiet(&l); // Not before the user agreed.
     l.text("plugin allow clock");
     let (why, e) = by_itself(&l);
-    assert_eq!((why.as_str(), e.text().as_str(), e.input.as_str()), ("every 30 min", "fetched", "Clock"));
+    assert_eq!((why.as_str(), e.text().as_str(), e.input.as_str()), ("every 30 min", "fetched", "clock"));
     l.engine.opened();
     assert_eq!(by_itself(&l).1.text(), "hello");
     l.engine.closed();
@@ -257,12 +257,12 @@ fn no_room_for_another_thread() {
     assert_eq!(by_itself(&l).1.text(), "hello");
 }
 
-/// A log that crashes as soon as the plugin “Clock” writes to it.
+/// A log that crashes as soon as the plugin “clock” writes to it.
 #[derive(Default)]
 struct Cracked(AtomicUsize);
 impl Store for Cracked {
     fn save(&self, entry: &Entry) {
-        if entry.input == "Clock" {
+        if entry.input == "clock" {
             self.0.fetch_add(1, SeqCst);
             panic!("on purpose");
         }
@@ -341,4 +341,22 @@ fn nothing_wakes_up_while_plugins_wait() {
     assert!(before.len() > 3, "{before:?}");
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(slept(), before);
+}
+
+/// Nobody expects a page in the browser or something else in the clipboard when nobody has pressed anything.
+#[test]
+fn a_timer_opens_and_copies_nothing() {
+    let l = Launcher::new(folder(), Http::default());
+    let toml = "[[timer]]\nname = 'fetch'\nevery = '30m'\n[[command]]\nname = 'go'\n[permissions.open]\nwhy = 'x'\n[permissions.copy]\nwhy = 'x'\n";
+    let lua = "local function both()
+            local a, why = pcall(open, 'https://example.org/')
+            return tostring(a) .. tostring(pcall(copy, 'x')) .. ' ' .. tostring(why)
+        end
+        timer('fetch', function() log(both()) end)
+        command('go', both)";
+    l.install("clock", toml, &[("main.lua", lua)]);
+    l.text("plugin allow clock");
+    let text = by_itself(&l).1.text();
+    assert!(text.starts_with("falsefalse") && text.contains("only in what the user has started"), "{text}");
+    assert!(l.text("go").starts_with("truetrue"));
 }

@@ -1,12 +1,12 @@
 //! Making one: every part of the launcher puts what it has into a folder of its own, and that becomes one file.
 use crate::archive::{self, Limits};
-use crate::record::{Made, Record};
+use crate::record::{Made, Record, care, no_care};
 use jiff::{Timestamp, tz::TimeZone};
 use launcher_core::{Engine, NAME, paths, saved};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -14,19 +14,21 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 pub const ENDING: &str = ".tar.gz";
+const PART: &str = ".part";
 pub const ABOUT: &str = "about.json";
 /// Goes up when an older launcher can't read what a newer one writes.
 pub const FORMAT: u32 = 1;
 
 /// What stays out of every backup, whatever the parts say.
-pub const LEFT_OUT: &str = "Passwords, keys and 2FA codes, addresses of calendars, what plugins may do, notifications of other apps, screen time, \
+pub const LEFT_OUT: &str = "What this launcher recognises as a password or a key, 2FA codes, addresses of calendars, what plugins may do, notifications of other apps, screen time, \
                             and lines that began with a space";
 pub const TYPED: &str = "It holds the log, and with it what you typed and what came out, also notes, todos and a password in a command. \
                          Keep it where nobody else reads it";
 
 /// Nobody can see from a text whether there is a secret in it. Notes and todos belong to plugins, so they are in every backup, also without the log.
-pub const WRITTEN: &str =
-    "Aliases, notes, todos, dates and reminders are in it as you wrote them, also a password or a link with a key in one";
+pub const WRITTEN: &str = "Aliases, notes, todos, dates and reminders are in it as you wrote them, and so is what plugins have stored, config.toml with \
+                           its comments and with tables that nobody knows, and every file in the folder of a plugin. Also a password, the login of \
+                           a plugin or a link with a key in one of them: only what is recognised by its name stays out";
 
 /// `about.json`, the first file in a backup. For whoever reads it, all of this may be a lie.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -82,21 +84,27 @@ pub fn size(bytes: u64) -> String {
 /// makes its own.
 pub struct Work {
     pub path: PathBuf,
+    place: PathBuf,
     /// As long as it is locked, somebody needs the folder.
     _lock: File,
 }
 
 impl Work {
+    /// Folders that nobody needs any more, because a launcher was killed. The lock is only for the time that this takes.
+    pub fn tidy(place: &Path) -> io::Result<File> {
+        let one = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(place.join("work.lock"))?;
+        one.lock()?;
+        for old in fs::read_dir(place)?.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("work-")) {
+            if File::open(old.path()).is_ok_and(|f| f.try_lock().is_ok()) {
+                fs::remove_dir_all(old.path())?;
+            }
+        }
+        Ok(one)
+    }
     pub fn new(place: &Path) -> Result<Work, String> {
         let make = || {
             paths::private(place)?;
-            let one = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(place.join("work.lock"))?;
-            one.lock()?; // Only for the time of this function.
-            for old in fs::read_dir(place)?.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("work-")) {
-                if File::open(old.path()).is_ok_and(|f| f.try_lock().is_ok()) {
-                    fs::remove_dir_all(old.path())?;
-                }
-            }
+            let _one = Work::tidy(place)?;
             for n in 0.. {
                 let path = place.join(format!("work-{}-{n}", std::process::id()));
                 match DirBuilder::new().mode(0o700).create(&path) {
@@ -105,7 +113,8 @@ impl Work {
                 }
                 let lock = File::open(&path)?;
                 lock.try_lock().map_err(io::Error::from)?;
-                return Ok(Work { path, _lock: lock });
+                care(place)?;
+                return Ok(Work { path, place: place.into(), _lock: lock });
             }
             unreachable!("one of them is free")
         };
@@ -117,6 +126,7 @@ impl Drop for Work {
         if let Err(e) = fs::remove_dir_all(&self.path) {
             launcher_core::complain(format!("{} can't be deleted: {e}", self.path.display()));
         }
+        no_care(&self.place);
     }
 }
 
@@ -138,20 +148,16 @@ impl Outcome {
     }
 }
 
-/// Where it goes.
-pub enum Goal<'a> {
-    /// A new file with the date in its name. It never takes the place of another one.
-    New(&'a Path),
-    /// This file, in place of the one before.
-    Fixed(&'a Path),
-}
-
-/// `place`: the launcher's own folder for this. `log`: with the log and the history.
-pub fn make(engine: &Engine, place: &Path, goal: &Goal, log: bool, stop: &dyn Fn() -> bool) -> Result<Outcome, String> {
-    let (folder, name) = match goal {
-        Goal::New(folder) => (*folder, None),
-        Goal::Fixed(path) => (path.parent().ok_or("this isn't the name of a file")?, path.file_name().and_then(|n| n.to_str())),
-    };
+/// A new file in `folder`, with the date in its name. It never takes the place of another one. `place`: the launcher's own folder for this. `log`: with
+/// the log and the history. `begin` hears which file is there only until it is whole.
+pub fn make(
+    engine: &Engine,
+    place: &Path,
+    folder: &Path,
+    log: bool,
+    stop: &dyn Fn() -> bool,
+    begin: &mut dyn FnMut(&Path),
+) -> Result<Outcome, String> {
     if !folder.is_dir() {
         return Err(format!("the folder {} isn't there", paths::short(folder)));
     }
@@ -170,7 +176,7 @@ pub fn make(engine: &Engine, place: &Path, goal: &Goal, log: bool, stop: &dyn Fn
     };
     for (id, result) in engine.save(part_of) {
         match result {
-            Ok(note) => notes.extend(note),
+            Ok(note) => notes.extend(note.map(|n| launcher_core::sentence(&n))),
             Err(e) => {
                 // Half of a part is none. There may be no folder, if that was what didn't work.
                 match plain(&id).then(|| fs::remove_dir_all(root.join(&id))) {
@@ -213,19 +219,17 @@ pub fn make(engine: &Engine, place: &Path, goal: &Goal, log: bool, stop: &dyn Fn
     let first = [ABOUT, "README.txt"].map(|name| PathBuf::from(&top).join(name));
     let files: Vec<PathBuf> = first.into_iter().chain(files).collect();
     let bytes = files.iter().map(|f| fs::metadata(work.path.join(f)).map_or(0, |m| m.len())).sum::<u64>();
-    let Limits { bytes: most, files: many, .. } = archive::LIMITS;
-    if bytes > most || files.len() > many {
-        return Err(format!("it would be too large: {} in {} files", size(bytes), files.len()));
+    let folders = files.iter().flat_map(|f| f.ancestors().skip(1)).collect::<BTreeSet<_>>().len();
+    let Limits { bytes: most, files: many, folders: places, .. } = archive::LIMITS;
+    if bytes > most || files.len() > many || folders > places {
+        return Err(format!("it would be too large: {} in {} files and {folders} folders", size(bytes), files.len()));
     }
 
-    let part = folder.join(format!(".{top}-{}.part", std::process::id()));
+    let part = folder.join(format!(".{top}-{}{PART}", std::process::id()));
+    begin(&part);
     let written = write(&work.path, &files, &part, at, stop).and_then(|(sum, bytes)| {
         let end = if missing.is_empty() { "" } else { "-incomplete" };
-        let name = match name {
-            Some(name) => fs::rename(&part, folder.join(name)).map(|()| name.to_string()),
-            None => free_name(&part, folder, &format!("{top}{end}")),
-        };
-        let name = name.map_err(|e| format!("{}: {e}", paths::short(folder)))?;
+        let name = free_name(&part, folder, &format!("{top}{end}")).map_err(|e| format!("{}: {e}", paths::short(folder)))?;
         let _ = File::open(folder).and_then(|f| f.sync_all()); // Some file systems can't.
         Ok(Made { folder: folder.into(), name, sum, at, size: bytes, log, whole: missing.is_empty() })
     });
@@ -291,7 +295,7 @@ fn free_name(part: &Path, folder: &Path, name: &str) -> io::Result<String> {
 fn readme(about: &About) -> String {
     let mut text = format!(
         "A backup of {NAME}, made on {} by {}.\n\nTo bring it back, type in {NAME}: backup restore <this file>\nIt shows first what is in it \
-         and what it would replace.\n\nWhat is in here are ordinary files: settings, and lists as JSON.\n",
+         and what it would replace. “backup undo” takes that back, for 7 days or until you restore something again.\n\nWhat is in here are ordinary files: settings, and lists as JSON.\n",
         time(about.at, "%-d %B %Y, %H:%M"),
         about.made_by
     );
@@ -303,6 +307,37 @@ fn readme(about: &About) -> String {
 }
 
 // ---------- old ones ----------
+
+/// ".launcher-backup-2026-12-25-1030-no-log-4711.part"
+fn is_part(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let inside = name.strip_prefix(&format!(".{NAME}-backup-")).and_then(|n| n.strip_suffix(PART)).unwrap_or_default();
+    let mut words: Vec<&str> = inside.split('-').collect();
+    if words.len() == 7 && words[4..6] == ["no", "log"] {
+        words.drain(4..6);
+    }
+    let lengths = [Some(4), Some(2), Some(2), Some(4), None];
+    let fits = |(word, length): (&&str, &Option<usize>)| {
+        !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()) && length.is_none_or(|n| word.len() == n)
+    };
+    words.len() == lengths.len() && words.iter().zip(&lengths).all(fits)
+}
+
+/// What a launcher that was killed has left in the folder for backups goes: only files that are written down as ours, and that have such a name.
+/// If the folder isn't there, that has to wait.
+pub fn tidy_parts(record: &mut Record) {
+    record.parts.retain(|part| {
+        if !part.parent().is_some_and(Path::is_dir) {
+            return true;
+        }
+        if is_part(part) && part.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            let _ = fs::remove_file(part);
+        }
+        false
+    });
+    let many = record.parts.len().saturating_sub(100);
+    record.parts.drain(..many);
+}
 
 /// Is the file still exactly what we wrote? Everybody can give a file such a name.
 pub fn ours(made: &Made) -> bool {

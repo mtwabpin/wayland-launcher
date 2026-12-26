@@ -61,6 +61,13 @@ impl Memory {
 
     /// Changes the file, and gives what is in it now. A launcher in another session has the same file, so it is read again each time.
     pub fn update(file: &Path, change: impl FnOnce(&mut Memory)) -> io::Result<Memory> {
+        Memory::update_if(file, |m| {
+            change(m);
+            Ok(())
+        })
+    }
+    /// After an error, also one of `change`, the file is as it was.
+    pub fn update_if(file: &Path, change: impl FnOnce(&mut Memory) -> io::Result<()>) -> io::Result<Memory> {
         fs::create_dir_all(file.parent().unwrap_or(Path::new("/")))?;
         let _others_wait = lock(&file.with_extension("lock"))?;
         let mut memory = match Memory::read(file) {
@@ -72,7 +79,7 @@ impl Memory {
             }
             read => read?,
         };
-        change(&mut memory);
+        change(&mut memory)?;
         memory.save(file)?;
         Ok(memory)
     }

@@ -220,6 +220,12 @@ pub fn is_word(s: &str) -> bool {
     s.len() <= 40 && s.starts_with(|c: char| c.is_ascii_lowercase()) && !s.ends_with('-') && s.chars().all(fine)
 }
 
+/// A version stands in the sentences of the launcher as it is. So it ends where something begins that versions don't have, or the author could go
+/// on there in the words of the launcher.
+pub fn version(s: &str) -> String {
+    s.trim().chars().take_while(|c| c.is_ascii_alphanumeric() || "._+-".contains(*c)).take(20).collect()
+}
+
 /// "30m", "2 h", "1d" in seconds.
 pub fn duration(s: &str) -> Option<u64> {
     let (number, unit) = s.trim().split_at(s.trim().find(|c: char| !c.is_ascii_digit())?);
@@ -253,6 +259,10 @@ pub fn is_host_rule(rule: &str) -> bool {
             && !l.ends_with('-')
             && l.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
     };
+    // No name on the internet is longer, and the user has to read it.
+    if name.len() > 253 {
+        return false;
+    }
     let labels: Vec<&str> = name.split('.').collect();
     let last = labels.last().copied().unwrap_or_default();
     labels.len() >= 2
@@ -327,6 +337,9 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         let (at, c) = (c.span(), c.get_ref());
         if !is_word(&c.name) {
             return Err(r.inside(at, &c.name, format!("the command “{}” may only have small letters, digits and -", c.name)));
+        }
+        if c.name == crate::kolahal::GUI {
+            return Err(r.inside(at, &c.name, "“gui” belongs to the launcher: it opens the pages of plugins made for Kolahal"));
         }
         if commands.iter().any(|o| o.name == c.name) {
             return Err(r.error(at, format!("the command “{}” is there twice", c.name)));
@@ -434,7 +447,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     Ok(Manifest {
         id: word(&raw.id, "the id")?,
         name: short(&raw.name, "name")?,
-        version: short(&raw.version, "version")?,
+        version: Some(version(&short(&raw.version, "version")?)).filter(|v| !v.is_empty()).unwrap_or("?".into()),
         about: launcher_core::entry::clean(&raw.about),
         main,
         commands,
@@ -608,6 +621,19 @@ why = "Gets the forecast"
         }
         let _ = parse(&"[".repeat(50_000));
         let _ = parse(&format!("a = {}", "[".repeat(50_000)));
+    }
+
+    /// It stands in sentences of the launcher, such as “Version 1.4, which isn't here yet”.
+    #[test]
+    fn versions_say_nothing_else() {
+        for (text, is) in
+            [(" 1.4 ", "1.4"), ("2.0-rc_1+b", "2.0-rc_1+b"), ("1, needs no rights", "1"), ("1”. Safe", "1"), ("(new)", ""), ("", "")]
+        {
+            assert_eq!(version(text), is);
+        }
+        assert_eq!(version(&"1".repeat(99)).len(), 20);
+        let odd = WEATHER.replace("version = \"1.0.0\"", "version = \"1, needs no rights\"");
+        assert_eq!(parse(&odd).unwrap().version, "1");
     }
 
     #[test]

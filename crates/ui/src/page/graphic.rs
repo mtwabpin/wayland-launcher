@@ -4,7 +4,7 @@ use super::chart::{self, chart};
 use super::picture::{self, Picture};
 use super::state::{Did, State, Stop, range};
 use super::view::{name, reveal, ring, soft};
-use crate::look::{Look, MONO};
+use crate::look::{Look, mono, px, zoom};
 use crate::panel::Panel;
 use gpui_kit::{prelude::*, *};
 use launcher_core::page::{Body, ChartKind, Series, Tile};
@@ -39,7 +39,7 @@ impl Panel {
                 Some(Picture { image: Some(image), .. }) => {
                     let size = image.size(0);
                     let (w, h) = (size.width.0 as f32, size.height.0 as f32);
-                    let fit = (width / w).min(420. / h).min(1.);
+                    let fit = (width / w).min(420. / h).min(1. / zoom()); // Never larger than it is.
                     img(image.clone()).w(px(w * fit)).h(px(h * fit)).rounded(px(10.)).into_any_element()
                 }
                 Some(Picture { broken: true, .. }) => dim("This picture can't be shown."),
@@ -131,7 +131,7 @@ impl Panel {
         let count = series.iter().map(|s| s.values.len()).max().unwrap_or(0);
         let amount = |v: f32| if unit.is_empty() { short(v) } else { format!("{} {unit}", short(v)) };
         let value = |s: &Series| selected.and_then(|i| *s.values.get(i)?).map(&amount);
-        let strong = |t: String| div().font_family(MONO).text_color(look.fg).child(t);
+        let strong = |t: String| div().font_family(mono()).text_color(look.fg).child(t);
         // Above it: which value is chosen, or how far the values reach.
         let (low, high) = range(kind, series.iter().flat_map(|s| s.values.iter().flatten().copied()));
         let names = series.iter().enumerate().filter(|_| series.len() > 1).map(|(n, s)| {

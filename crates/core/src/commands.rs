@@ -6,6 +6,7 @@ mod page;
 
 use crate::engine::only_the_user;
 use crate::provider::{Call, CommandInfo, Found, Output, Provider, Query};
+use crate::saved::undo::Keep;
 use crate::settings::{self, Loaded, Settings, keys};
 use crate::theme::{self, Around};
 use crate::{Action, Activation, Block, Choice, Engine, Entry, Icon, Item, Kind, Line, NAME, PageEvent, Source, Tone};
@@ -185,15 +186,13 @@ impl Provider for Commands {
         saved::own::save(&self.0.settings, &*self.0.engine()?, folder)
     }
     fn look(&self, folder: &Path) -> Result<Vec<Found>, String> {
-        saved::own::look(&self.0.settings, folder)
+        saved::own::look(&self.0.settings, &*self.0.engine()?, folder)
     }
-    /// Without what the user has to choose.
-    fn restore(&self, folder: &Path) -> Result<Option<String>, String> {
-        let free = self.look(folder)?.into_iter().filter(|f| f.warn.is_empty()).map(|f| f.id).collect::<Vec<_>>();
-        self.restore_only(folder, &free)
+    fn restore(&self, folder: &Path, wanted: &[String], keep: &Keep) -> Result<Option<String>, String> {
+        saved::own::restore(&self.0.settings, &*self.0.engine()?, folder, wanted, keep)
     }
-    fn restore_only(&self, folder: &Path, wanted: &[String]) -> Result<Option<String>, String> {
-        saved::own::restore(&self.0.settings, &*self.0.engine()?, folder, wanted)
+    fn undo(&self, from: &Path, keep: &Keep) -> Result<Option<String>, String> {
+        saved::own::undo(&self.0.settings, &*self.0.engine()?, from, keep)
     }
 
     fn start(&self, engine: Weak<Engine>) {
@@ -314,7 +313,7 @@ impl Provider for Commands {
 }
 
 fn no_setting(name: &str) -> String {
-    let all = || keys::KEYS.iter().map(|k| k.name);
+    let all = || keys::all().map(|k| k.name);
     // “idle” is enough to find “wallpaper.idle”.
     let last = all().filter(|n| n.rsplit('.').next() == Some(name)).collect::<Vec<_>>();
     match if last.is_empty() { parse::closest(name, all()).into_iter().collect() } else { last }.as_slice() {
@@ -558,6 +557,30 @@ mod tests {
     }
 
     #[test]
+    fn a_key_never_becomes_an_alias_or_a_setting() {
+        let (dir, engine, _events, _commands) = start();
+        for line in [
+            "codes add otpauth://totp/a?secret=b", "HXDMVJECJJWSRB3H", "help | copy otpauth://totp/a",
+            "config calendar.sources https://a.example/key",
+        ] {
+            let (state, text) = run(&engine, &format!("alias x = {line}"));
+            assert!(state != State::Done && text.contains("private") && !text.contains(line), "{line}: {text}");
+            assert!(engine.secret(&format!("alias x = {line}")) && engine.history(9).is_empty(), "{line}");
+        }
+        assert!(!engine.config().aliases.contains_key("x"));
+        for line in
+            ["font.mono HXDMVJECJJWSRB3H", "files.folders + ~/HXDMVJECJJWSRB3H", "searches.x https://a.example/HXDMVJECJJWSRB3H?q=%s"]
+        {
+            let (state, _) = run(&engine, &format!("config {line}"));
+            assert!(matches!(&state, State::Failed(e) if e.contains("looks like a key")), "{line}: {state:?}");
+        }
+        assert!(
+            !fs::read_dir(dir.0.join("state")).into_iter().flatten().flatten().any(|f| fs::read(f.path()).is_ok_and(|t| !t.is_empty()))
+        );
+        assert_eq!(run(&engine, "alias x = help w").0, State::Done);
+    }
+
+    #[test]
     fn themes_and_aliases() {
         let (_dir, engine, _events, commands) = start();
         let run = |line: &str| run(&engine, line);
@@ -676,8 +699,11 @@ mod tests {
 
         // The address of a calendar may have a key in it.
         let line = "config calendar.sources https://a.example/top-secret.ics";
-        let said = run(line);
-        assert!(said.contains("https://a.example/…") && !said.contains("top-secret"), "{said}");
+        let said = fails(line);
+        assert!(
+            said.contains("“agenda add <address>”") && !said.contains("top-secret") && engine.config().calendar.sources.is_empty(),
+            "{said}"
+        );
         for line in [
             line, "config calendar.source https://a.example/top-secret.ics", "config set calendar.sources x",
             "alias c = config calendar.sources https://b",
@@ -847,11 +873,11 @@ mod tests {
         for tab in 0..p.tabs.len() {
             engine.page_event(&p, PageEvent::Tab(tab));
             let p = newest(&|p| p.tab == tab);
-            seen.extend(keys::KEYS.iter().filter(|k| field(&p, k.name).is_some()).map(|k| k.name));
+            seen.extend(keys::all().filter(|k| field(&p, k.name).is_some()).map(|k| k.name));
             assert!(p.cards.len() > 1, "{tab}");
         }
         seen.insert("commands_off");
-        assert_eq!(seen.len(), keys::KEYS.len());
+        assert_eq!(seen.len(), keys::all().count());
 
         // At once: a slider, whose last value counts.
         run(&engine, "settings look");
@@ -871,6 +897,9 @@ mod tests {
         run(&engine, "undo");
         assert_eq!(engine.config().glass, 0.14, "a slider is one step");
 
+        run(&engine, "settings changed");
+        let p = newest(&|p| p.cards.iter().any(|c| c.id == "none"));
+        assert!(matches!(&p.cards.last().unwrap().body, Body::Text(lines) if lines[0].0[0].text == "Nothing is changed here."));
         run(&engine, "config results 7");
         run(&engine, "settings changed");
         let only = newest(&|p| field(p, "results").is_some());
@@ -899,9 +928,12 @@ mod tests {
         let p = newest(&|p| !field(p, "calendar.sources").unwrap().warn.is_empty());
         assert_eq!(field(&p, "calendar.sources").unwrap().id, first, "what was typed is still there");
         submit(&p, "add:calendar.sources", &[("calendar.sources", "https://a.example/key.ics")]);
+        let p = newest(&|p| field(p, "calendar.sources").unwrap().warn.contains("agenda add"));
+        assert!(engine.config().calendar.sources.is_empty(), "a key would be in a file");
+        submit(&p, "add:calendar.sources", &[("calendar.sources", "~/key.ics")]);
         let p = newest(&|p| !rows(p, "list:calendar.sources").is_empty() && field(p, "calendar.sources").unwrap().id != first);
-        assert_eq!(rows(&p, "list:calendar.sources")[0].title, "https://a.example/…");
-        press(&p, "list:calendar.sources", "https://a.example/key.ics");
+        assert_eq!(rows(&p, "list:calendar.sources")[0].title, "~/key.ics");
+        press(&p, "list:calendar.sources", "~/key.ics");
         newest(&|p| rows(p, "list:calendar.sources").is_empty());
         assert!(engine.config().calendar.sources.is_empty());
 
@@ -911,6 +943,10 @@ mod tests {
         submit(&p, "new search", &[("search", "gh"), ("address", "https://a.example/?q=%s")]);
         let p = newest(&|p| rows(p, "searches").iter().any(|r| r.id == "gh"));
         assert_eq!(rows(&p, "changed searches").len(), 1);
+        run(&engine, "settings changed");
+        newest(&|p| rows(p, "changed searches").len() == 1 && rows(p, "searches").is_empty());
+        run(&engine, "settings search");
+        let p = newest(&|p| p.tab == 1 && rows(p, "searches").len() == 4);
         press(&p, "searches", "yt");
         press(&p, "searches", "gh");
         newest(&|p| rows(p, "searches").len() == 2);

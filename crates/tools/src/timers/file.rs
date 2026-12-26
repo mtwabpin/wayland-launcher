@@ -6,6 +6,7 @@ use super::commands::line;
 use super::list::{Clock, List, MOST, MOST_KEPT, Past, Saved, tidy};
 use super::repeat::Repeat;
 use super::text::several;
+use launcher_core::saved::undo::{Keep, Swap};
 use launcher_core::{complain, paths};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -16,7 +17,7 @@ use std::sync::Mutex;
 
 /// Of a file in a backup.
 const LARGEST: u64 = 4 << 20;
-const IN_BACKUP: &str = "reminders.json";
+pub const IN_BACKUP: &str = "reminders.json";
 
 pub struct Files {
     timers: PathBuf,
@@ -78,7 +79,8 @@ impl Files {
         list
     }
 
-    pub fn save(&self, list: &List) {
+    /// Both files as they should be: for timers and simple reminders, and for the others.
+    fn texts(&self, list: &List) -> [Option<serde_json::Result<Vec<u8>>>; 2] {
         let (old, new): (Vec<&Saved>, Vec<&Saved>) = list.pending.iter().map(|p| &p.saved).partition(|s| s.is_old());
         let reminders = new.iter().filter_map(|s| serde_json::to_value(s).ok());
         // Private ones have nothing to do on the disk once they went off.
@@ -88,12 +90,30 @@ impl Files {
             reminders: reminders.chain(list.strange[0].iter().cloned()).collect(),
             past: past.chain(list.strange[1].iter().cloned()).collect(),
         };
-        let mut written = launcher_core::lock(&self.written);
+        let needed = !(kept.reminders.is_empty() && kept.past.is_empty()) || self.reminders.exists();
+        [Some(serde_json::to_vec(&old)), needed.then(|| serde_json::to_vec(&kept))]
+    }
+
+    pub fn save(&self, list: &List) {
+        let ([old, new], mut written) = (self.texts(list), launcher_core::lock(&self.written));
         // The new one first: what just went off is in both then, if the computer is switched off between the two, and not in none.
-        if !(kept.reminders.is_empty() && kept.past.is_empty()) || self.reminders.exists() {
-            change(&self.reminders, &mut written[1], serde_json::to_vec(&kept));
+        for (file, before, text) in [(&self.reminders, 1, new), (&self.timers, 0, old)] {
+            text.into_iter().for_each(|text| change(file, &mut written[before], text));
         }
-        change(&self.timers, &mut written[0], serde_json::to_vec(&old));
+    }
+
+    /// Both or none.
+    pub fn save_whole(&self, list: &List, keep: &Keep) -> Result<(), String> {
+        let (texts, mut written) = (self.texts(list), launcher_core::lock(&self.written));
+        let (mut swap, mut new) = (Swap::new(keep), vec![]);
+        for (i, text) in texts.into_iter().enumerate() {
+            let Some(text) = text.transpose().map_err(|e| e.to_string())?.filter(|text| *text != written[i]) else { continue };
+            swap.file([&self.timers, &self.reminders][i].clone(), &text)?;
+            new.push((i, text));
+        }
+        drop(swap.now()?);
+        new.into_iter().for_each(|(i, text)| written[i] = text);
+        Ok(())
     }
 }
 
@@ -143,6 +163,24 @@ fn read<T: DeserializeOwned>(file: &Path) -> Option<T> {
 
 // ---------- the backup ----------
 
+/// For `backup undo`: what came, and what went.
+pub const CHANGED: &str = "changed.json";
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Changed {
+    pub came: Vec<Saved>,
+    pub came_past: Vec<Past>,
+    pub gone: Vec<Saved>,
+    pub gone_past: Vec<Past>,
+}
+
+/// Do they say the same, at the same times?
+pub fn same(a: &Saved, b: &Saved) -> bool {
+    let rule = |s: &Saved| s.repeat.as_ref().map(Repeat::to_string);
+    (a.what, &a.name, &a.by, rule(a)) == (b.what, &b.name, &b.by, rule(b)) && (a.repeat.is_some() || a.due == b.due)
+}
+
 /// Writes what the user would miss. Timers that count aren't among it, and what is private stays off every disk but this one.
 pub fn back_up(list: &List, folder: &Path) -> Result<Option<String>, String> {
     let all = list.pending.iter().map(|p| &p.saved).filter(|s| s.what.is_reminder());
@@ -173,8 +211,6 @@ pub fn find(list: &List, folder: &Path, now: i64) -> Result<(Vec<Saved>, Vec<Pas
         return Err("there are too many reminders in this backup".into());
     }
     let (mut reminders, mut past): (Vec<Saved>, Vec<Past>) = (vec![], vec![]);
-    let about =
-        |s: &Saved| (s.what, s.name.clone(), s.by.clone(), s.repeat.as_ref().map(Repeat::to_string), s.repeat.is_none().then_some(s.due));
     let all = found.reminders.into_iter().map(|saved| (Past { saved, done: false }, false));
     for (Past { saved, done }, over) in all.chain(found.past.into_iter().map(|p| (p, true))) {
         if !saved.what.is_reminder() || !possible(saved.start) || !(possible(saved.due) || saved.repeat.is_some()) {
@@ -190,10 +226,10 @@ pub fn find(list: &List, folder: &Path, now: i64) -> Result<(Vec<Saved>, Vec<Pas
         // It will stand in the log, ready to be run again: so it is one of ours.
         saved.line = line(&saved);
         if !over && saved.due > now {
-            if !list.pending.iter().map(|p| &p.saved).chain(&reminders).any(|s| about(s) == about(&saved)) {
+            if !list.pending.iter().map(|p| &p.saved).chain(&reminders).any(|s| same(s, &saved)) {
                 reminders.push(saved);
             }
-        } else if !list.past.iter().chain(&past).any(|p| about(&p.saved) == about(&saved)) {
+        } else if !list.past.iter().chain(&past).any(|p| same(&p.saved, &saved)) {
             past.push(Past { saved, done });
         }
     }

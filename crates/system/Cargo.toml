@@ -9,3 +9,5 @@ publish.workspace = true
 [dependencies]
 launcher-core.workspace = true
 launcher-apps.workspace = true
+rustix.workspace = true
+serde_json.workspace = true

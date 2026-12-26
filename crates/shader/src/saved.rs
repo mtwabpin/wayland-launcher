@@ -81,6 +81,14 @@ impl Saved {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        self.write(path, false)
+    }
+    /// The same, and a power cut right after it can't take it back any more, once the folder is on the disk as well.
+    pub fn save_on_disk(&self, path: &Path) -> Result<(), String> {
+        self.write(path, true)?;
+        launcher_core::saved::undo::sync(path.parent().unwrap_or(Path::new("/")))
+    }
+    fn write(&self, path: &Path, on_disk: bool) -> Result<(), String> {
         let part = path.with_extension("part");
         let write = || -> std::io::Result<()> {
             paths::private(path.parent().unwrap_or(Path::new("/")))?;
@@ -88,6 +96,9 @@ impl Saved {
             let _ = std::fs::remove_file(&part);
             let mut file = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&part)?;
             file.write_all(&serde_json::to_vec_pretty(self)?)?;
+            if on_disk {
+                file.sync_all()?;
+            }
             std::fs::rename(&part, path)
         };
         write().map_err(|e| format!("Can't save the wallpaper settings in {}: {}", path.display(), crate::why(&e)))

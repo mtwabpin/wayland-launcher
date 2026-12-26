@@ -1,0 +1,103 @@
+2048: no: the game is a web page of the plugin
+app-time: no: it needs a phone's screen time
+aqi: runs
+battery-life: without use and charges, it looks once an hour
+birthdays: runs
+books: runs
+breathe: no: the exercise is a web page of the plugin
+cards: without its page for learning, the questions come in the log
+charge-reminder: no: plugins don't hear when the charger comes or goes
+chess: runs
+claude: runs
+coin-dice: runs
+countdown: runs
+counter: runs
+cricket: runs
+crypto: runs
+data-month: no: it needs a phone's data use
+days-since: runs
+define: runs
+element: runs
+element-quiz: without its page with the game, the questions come in the log
+elements: without the moving atom
+episodes: runs
+exchange: runs
+focus: runs
+football: runs
+forecast: runs
+gemini: runs
+github-backup: no: plugins can't read the launcher's backup
+github-stars: runs
+gpt: runs
+gym: runs
+habit: runs
+habits: runs
+headlines: runs
+hn: runs
+holidays: runs
+ip: runs
+journal: runs
+left-on: no: it needs a phone's ringer
+lend: runs
+lobsters: runs
+math: no: the lessons are web pages of the plugin
+mines: no: the game is a web page of the plugin
+mood: runs
+moon: runs
+morse: without its lessons
+night-dnd: no: plugins can't change Do Not Disturb
+night-work: no: it needs a phone's work profile
+notifiers: no: plugins can't read notifications
+ollama: no: plugins can't reach programs on this computer
+onthisday: runs
+openrouter: runs
+packing: runs
+pills: runs
+plants: runs
+puzzle: without the drawn board, the pieces are named
+quick-toggles: no: plugins can't change Do Not Disturb
+quote: runs
+reddit-broken: no: Reddit refuses its requests, also in Kolahal
+releases: runs
+rss-digest: runs
+screen-time: no: it needs a phone's screen time
+screen-time-months: no: it needs a phone's screen time
+shopping: runs
+sizes: runs
+sleep: without noting nights by itself
+snippets: runs
+spent: runs
+split: runs
+subscriptions: runs
+sudoku: no: the game is a web page of the plugin
+sun: runs
+text-tools: runs
+tonight: without the picture of the sky and the wallpaper
+tty-boot: without the numbers of apps and unlocks
+tty-clock: runs
+tty-decode: runs
+tty-matrix: runs
+tty-pipes: runs
+tty-sl: runs
+tty-top: without screen time, which is most of it
+umbrella: runs
+unlock-chart: no: it needs a phone's count of unlocks
+unlock-times: no: it needs a phone's count of unlocks
+unread-feeds: runs
+unused-apps: no: it needs a phone's list of apps and their use
+urban: runs
+wallhaven: no: plugins can't set the wallpaper
+weather: runs
+webdav-backup: no: plugins can't read the launcher's backup
+webnumber: runs
+week: without screen time and unlocks
+weight: runs
+wikipedia: runs
+wiktionary: runs
+word: runs
+work-hours: runs
+world-clocks: runs
+xkcd: runs
+year: without screen time and unlocks
+your-day: runs
+youtube-subscribers: runs

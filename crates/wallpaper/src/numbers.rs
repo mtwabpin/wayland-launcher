@@ -6,7 +6,7 @@ use launcher_shader::Header;
 use launcher_shader::follow::{between, followed, jumps, numbers, step};
 use std::collections::BTreeMap;
 
-/// Seconds from the old number to a new one.
+/// Seconds from the old number to a new one, at most.
 const WAY: f32 = 2.0;
 /// A still picture that changes by less than this part of a setting's range needs no soft change.
 const LITTLE: f32 = 0.05;
@@ -32,8 +32,8 @@ pub struct Numbers {
     /// As they are drawn.
     now: BTreeMap<String, f32>,
     to: BTreeMap<String, f32>,
-    /// Where they come from, and how far they are, from 0 to 1.
-    way: Option<(BTreeMap<String, f32>, f32)>,
+    /// Where they come from, how far they are, from 0 to 1, and how many seconds the whole way takes.
+    way: Option<(BTreeMap<String, f32>, f32, f32)>,
 }
 
 impl Numbers {
@@ -72,8 +72,9 @@ impl Numbers {
         (self.now, self.to, self.way) = (to.clone(), to, None);
     }
 
-    pub fn glide(&mut self, to: BTreeMap<String, f32>) {
-        (self.to, self.way) = (to, Some((self.now.clone(), 0.0)));
+    /// Seconds from here to there, `WAY` at most.
+    pub fn glide(&mut self, to: BTreeMap<String, f32>, seconds: f32) {
+        (self.to, self.way) = (to, Some((self.now.clone(), 0.0, seconds.clamp(0.001, WAY))));
     }
 
     /// There may be no picture after this one.
@@ -85,8 +86,8 @@ impl Numbers {
 
     /// Another picture is drawn, so many seconds after the last one.
     pub fn go_on(&mut self, header: &Header, seconds: f32) {
-        let Some((from, t)) = &mut self.way else { return };
-        *t += seconds / WAY;
+        let Some((from, t, whole)) = &mut self.way else { return };
+        *t += seconds / *whole;
         if *t >= 1.0 {
             return self.arrive();
         }
@@ -114,17 +115,23 @@ mod tests {
         assert_eq!(n.plan(&h, &[("drops".to_string(), 3.0)].into(), true).0, Change::Fade);
         let (change, to) = n.plan(&h, &rain(0.8), true);
         assert_eq!(change, Change::Glide);
-        n.glide(to);
+        n.glide(to, f32::MAX);
         assert_eq!(n.plan(&h, &rain(0.8), true).0, Change::Nothing, "on the way there already");
         n.go_on(&h, 1.0);
         assert!((n.now()["a"] - 0.5).abs() < 1e-5, "{:?}", n.now());
         // Another value on the way begins from here.
-        n.glide(n.plan(&h, &rain(0.1), true).1);
+        n.glide(n.plan(&h, &rain(0.1), true).1, f32::MAX);
         n.go_on(&h, 0.0);
         assert!((n.now()["a"] - 0.5).abs() < 1e-5);
         n.go_on(&h, 5.0);
         assert_eq!((n.now()["a"], n.way.is_none()), (0.1, true));
-        n.glide(n.plan(&h, &rain(0.7), true).1);
+        // In a quick row of them it keeps up.
+        for i in 0..20 {
+            n.glide(n.plan(&h, &rain(0.1 + i as f32 * 0.02), true).1, 0.1);
+            (0..3).for_each(|_| n.go_on(&h, 1.0 / 30.0));
+        }
+        assert!((n.now()["a"] - 0.48).abs() < 0.01, "{:?}", n.now());
+        n.glide(n.plan(&h, &rain(0.7), true).1, f32::MAX);
         n.arrive();
         assert_eq!(n.now()["a"], 0.7, "the last picture has it all");
         n.jump(n.plan(&h, &rain(0.1), false).1);

@@ -3,12 +3,13 @@ use super::graphic::short;
 use super::state::{Did, State, Stop};
 use super::view::{name, reveal, ring, soft};
 use super::{Field, Open};
-use crate::look::{Look, MONO};
+use crate::look::{Look, mono, px};
 use crate::panel::Panel;
-use gpui_kit::component::input::{Input as TextInput, Textarea};
+use gpui_kit::component::input::{Input as TextInput, InputState, Textarea};
 use gpui_kit::{prelude::*, *};
 use launcher_core::Tone;
 use launcher_core::page::Input;
+use std::ops::Range;
 
 type Act = fn(&mut State, usize, usize) -> Did;
 
@@ -28,14 +29,9 @@ impl Panel {
         let arrows = |cx: &mut Context<Self>| (arrow("‹", |s, c, f| s.step(c, f, -1), cx), arrow("›", |s, c, f| s.step(c, f, 1), cx));
         let control = match &field.input {
             Input::Switch(on) => {
-                let knob = div().absolute().top(px(3.)).size(px(16.)).rounded(px(8.));
-                let knob = if *on { knob.right(px(3.)).bg(look.bg) } else { knob.left(px(3.)).bg(look.dim) };
-                let switch = div().relative().flex_none().w(px(40.)).h(px(24.)).rounded(px(12.)).border_1().child(knob);
-                let switch =
-                    if *on { switch.bg(look.accent).border_color(look.accent) } else { switch.bg(look.surface).border_color(look.dim) };
                 let label = div().flex_1().min_w_0().child(field.label.clone()).children(about());
                 let row = div().id(name(stop)).flex().gap(px(12.)).py(px(4.)).cursor_pointer();
-                let row = row.child(switch.children(ring(open, stop, 12., &look))).child(label);
+                let row = row.child(switch(*on, &look).children(ring(open, stop, 12., &look))).child(label);
                 return row.on_click(click(|s, c, f| s.activate(Stop::Field(c, f)), cx)).into_any_element();
             }
             Input::Text { .. } | Input::Secret { .. } => self.page_text(open, stop, &look),
@@ -101,7 +97,7 @@ impl Panel {
                 let track = track.child(bar().w(relative(part)).bg(look.accent)).child(knob);
                 let track = track.child(self.page_pointer(stop, move |s, x| s.slide(c, f, x), cx));
                 let head = div().flex().justify_between().child(field.label.clone());
-                let head = head.child(div().font_family(MONO).text_color(look.dim).child(short(value)));
+                let head = head.child(div().font_family(mono()).text_color(look.dim).child(short(value)));
                 let track = div().relative().mt(px(5.)).child(track).children(ring(open, stop, 8., &look));
                 return div().text_size(px(14.)).child(head).child(track).children(about()).into_any_element();
             }
@@ -114,7 +110,10 @@ impl Panel {
 
     pub(super) fn page_text(&self, open: &Open, stop: Stop, look: &Look) -> AnyElement {
         let text = open.state.name(stop).and_then(|n| open.texts.get(&n)).map(|t| match &t.input {
-            Field::One(input) => TextInput::new(input).appearance(false).px_0().h(px(42.)).text_size(px(16.)).into_any_element(),
+            Field::One(input) => {
+                let field = TextInput::new(input).appearance(false).px_0().h(px(42.)).text_size(px(16.));
+                div().w_full().child(field).children(t.secret.then(|| silent(input.clone()))).into_any_element()
+            }
             Field::Many(input) => {
                 let height = open.state.lines(stop).clamp(2, 12) as f32 * 24. + 12.;
                 Textarea::new(input).appearance(false).px_0().h(px(height)).text_size(px(16.)).into_any_element()
@@ -130,6 +129,60 @@ fn clicked((c, f): (usize, usize), act: Act, cx: &mut Context<Panel>) -> impl Fn
     let panel = cx.weak_entity();
     move |_, window, cx| {
         let _ = panel.update(cx, |this, cx| this.page_click(Stop::Field(c, f), |s| act(s, c, f), window, cx));
+    }
+}
+
+/// For something that is on or off.
+pub(super) fn switch(on: bool, look: &Look) -> Div {
+    let knob = div().absolute().top(px(3.)).size(px(16.)).rounded(px(8.));
+    let knob = if on { knob.right(px(3.)).bg(look.bg) } else { knob.left(px(3.)).bg(look.dim) };
+    let switch = div().relative().flex_none().w(px(40.)).h(px(24.)).rounded(px(12.)).border_1().child(knob);
+    if on { switch.bg(look.accent).border_color(look.accent) } else { switch.bg(look.surface).border_color(look.dim) }
+}
+
+/// Painted after a field for a secret, and so in charge of its text: an input method hears nothing of it. It could suggest it again somewhere else, or
+/// send it away, and GPUI has no way to tell it what the field is for. Keys arrive as always.
+fn silent(input: Entity<InputState>) -> impl IntoElement {
+    let paint = move |bounds, _, window: &mut Window, cx: &mut App| {
+        let focus = input.focus_handle(cx);
+        window.handle_input(&focus, Silent(ElementInputHandler::new(bounds, input)), cx);
+    };
+    canvas(|_, _, _| {}, paint).absolute().size_0()
+}
+
+struct Silent(ElementInputHandler<InputState>);
+
+#[rustfmt::skip]
+impl InputHandler for Silent {
+    /// This is all the difference.
+    fn accepts_text_input(&mut self, _: &mut Window, _: &mut App) -> bool {
+        false
+    }
+    fn selected_text_range(&mut self, disabled: bool, window: &mut Window, cx: &mut App) -> Option<UTF16Selection> {
+        self.0.selected_text_range(disabled, window, cx)
+    }
+    fn marked_text_range(&mut self, window: &mut Window, cx: &mut App) -> Option<Range<usize>> {
+        self.0.marked_text_range(window, cx)
+    }
+    fn text_for_range(&mut self, range: Range<usize>, now: &mut Option<Range<usize>>, window: &mut Window, cx: &mut App) -> Option<String> {
+        self.0.text_for_range(range, now, window, cx)
+    }
+    fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut App) {
+        self.0.replace_text_in_range(range, text, window, cx)
+    }
+    fn replace_and_mark_text_in_range(
+        &mut self, range: Option<Range<usize>>, text: &str, selected: Option<Range<usize>>, window: &mut Window, cx: &mut App,
+    ) {
+        self.0.replace_and_mark_text_in_range(range, text, selected, window, cx)
+    }
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut App) {
+        self.0.unmark_text(window, cx)
+    }
+    fn bounds_for_range(&mut self, range: Range<usize>, window: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
+        self.0.bounds_for_range(range, window, cx)
+    }
+    fn character_index_for_point(&mut self, point: Point<Pixels>, window: &mut Window, cx: &mut App) -> Option<usize> {
+        self.0.character_index_for_point(point, window, cx)
     }
 }
 

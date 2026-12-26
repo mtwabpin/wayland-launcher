@@ -1,5 +1,6 @@
 //! How a part of the launcher adds commands and search results.
 use crate::entry::{Block, Line, Tone};
+use crate::saved::undo::Keep;
 use crate::{Item, engine::Running};
 use serde_json::Value;
 use std::sync::Arc;
@@ -78,18 +79,24 @@ pub trait Provider: Send + Sync + 'static {
     fn save(&self, _folder: &std::path::Path) -> Result<Option<String>, String> {
         Ok(None)
     }
-    /// Bring back what `save` wrote, perhaps by an older version, or changed by somebody: believe nothing in it. Either all of it or nothing. The
-    /// text says what came back: "12 reminders". What isn't restored: permissions of plugins, and anything that switches on by itself.
-    fn restore(&self, _folder: &std::path::Path) -> Result<Option<String>, String> {
-        Ok(None)
-    }
-    /// What `restore` would find there, for the question before it. Changes nothing, and believes nothing in it either.
+    /// What `restore` would find there, for the question before it. Changes nothing, and believes nothing in it.
     fn look(&self, _folder: &std::path::Path) -> Result<Vec<Found>, String> {
         Ok(vec![])
     }
-    /// `restore`, but only the pieces with these ids of `look`.
-    fn restore_only(&self, folder: &std::path::Path, _wanted: &[String]) -> Result<Option<String>, String> {
-        self.restore(folder)
+    /// Bring back the pieces with these ids of `look`: what `save` wrote, perhaps an older version, or somebody who has changed it: believe
+    /// nothing in it. Either all of it or nothing. The text says what came back: "12 reminders". What isn't restored: permissions of plugins, and
+    /// anything that switches on by itself. What no backup may have stays as it is here.
+    ///
+    /// Before anything changes, write into `keep` what `undo` needs, and then call `Keep::ready`.
+    fn restore(&self, _folder: &std::path::Path, _wanted: &[String], _keep: &Keep) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    /// `from` is what `restore` or `undo` itself has kept. Everything that was replaced is exactly as before, and what was added is gone, unless the
+    /// user has changed it since: then it stays, and the text says so. After a crash it is called for something that was done by half or not at
+    /// all, so whatever is as before already stays as it is, and needs no room on the disk. None: nothing was different.
+    fn undo(&self, _from: &std::path::Path, _keep: &Keep) -> Result<Option<String>, String> {
+        // Not None: then the only copy of something would be thrown away, by a stand-in for the part that has kept it.
+        Err("this part of the launcher isn't there now".into())
     }
     /// Another part of the launcher asks for something, such as "reminders". None: that isn't mine. The one who asks says who may do that.
     fn answer(&self, _what: &str, _data: &Value) -> Option<Result<Value, String>> {
@@ -112,6 +119,8 @@ pub struct Found {
     pub text: String,
     /// Why this isn't chosen until the user does it. Empty: chosen.
     pub warn: String,
+    /// The lines that have no room in `text`, which says how many they are. See `saved::listing`.
+    pub more: Vec<String>,
 }
 
 pub struct Query {
