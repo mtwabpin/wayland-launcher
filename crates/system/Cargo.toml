@@ -11,5 +11,3 @@ launcher-core.workspace = true
 launcher-apps.workspace = true
 rustix.workspace = true
 serde_json.workspace = true
-# The version that other parts of the launcher have, with the same features.
-zbus = { version = "=6.6.0", default-features = false, features = ["default-rt", "proxy", "service", "object-manager", "tracing"] }

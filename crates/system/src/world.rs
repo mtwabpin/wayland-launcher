@@ -4,22 +4,21 @@ use std::path::{Path, PathBuf};
 pub struct World {
     /// "/"
     root: PathBuf,
-    /// The address of the system bus.
-    pub bus: Option<String>,
+    /// How many files were read.
+    #[cfg(test)]
+    pub reads: std::sync::atomic::AtomicUsize,
 }
 
 impl World {
     pub fn current() -> World {
-        // Beside a session only: a launcher in a test, with a runtime folder of its own, must not find the bus of the computer.
-        let text = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-        let session = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).is_some_and(|d| d.is_absolute() && d.join("bus").exists());
-        let usual = || session.then(|| "unix:path=/run/dbus/system_bus_socket".to_string());
-        World { root: "/".into(), bus: text("DBUS_SYSTEM_BUS_ADDRESS").or_else(usual) }
+        World::of("/".into())
     }
-
-    #[cfg(test)]
     pub fn of(root: PathBuf) -> World {
-        World { root, bus: None }
+        World {
+            root,
+            #[cfg(test)]
+            reads: Default::default(),
+        }
     }
 
     /// "proc/uptime"
@@ -28,6 +27,8 @@ impl World {
     }
     /// A small file of the kernel or the system, or nothing.
     pub fn read(&self, path: &str) -> String {
+        #[cfg(test)]
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         read(&self.at(path))
     }
 }

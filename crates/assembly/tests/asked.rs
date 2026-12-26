@@ -7,7 +7,7 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Whoever starts it reads what comes out, and would wait for ever.
 fn end_in_time() {
@@ -46,24 +46,38 @@ fn launcher() {
     let battery = engine.request("device.battery", &Value::Null).unwrap();
     assert!(battery.is_null() || battery["level"].as_u64().is_some_and(|n| n <= 100) && battery["charging"].is_boolean());
     let network = engine.request("device.network", &Value::Null).unwrap();
-    assert!(network["online"].is_boolean() && network.get("metered").is_some());
+    assert!(network["online"].is_boolean() && network["metered"].is_null());
     assert_eq!(engine.request("reminders", &Value::Null), Ok(json!([])));
     let no = engine.request("reminders.add", &Value::Null).unwrap_err();
     assert!(!no.contains("nobody here has"), "{no}");
 
-    // From a plugin to the wallpaper: always all that there are, so that it forgets the others.
-    let next = || loop {
-        let message = told.recv_timeout(Duration::from_secs(20)).expect("the wallpaper hears nothing");
-        if message["do"] == "values" {
-            return message["values"].clone();
+    // From a plugin to the wallpaper: always all that there are, so that it forgets the others. How many messages it took.
+    let arrives = |want: Value| {
+        for n in 1.. {
+            let message = loop {
+                let message = told.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| panic!("the wallpaper never hears {want}"));
+                if message["do"] == "values" {
+                    break message;
+                }
+            };
+            if message["values"] == want {
+                return n;
+            }
         }
+        unreachable!()
     };
     engine.give("tides.high", Some(0.5));
-    assert_eq!(next(), json!({ "tides.high": 0.5 }));
+    arrives(json!({ "tides.high": 0.5 }));
     engine.give("tides.low", Some(1.0));
-    assert_eq!(next(), json!({ "tides.high": 0.5, "tides.low": 1.0 }));
+    arrives(json!({ "tides.high": 0.5, "tides.low": 1.0 }));
     engine.give("tides.high", None);
-    assert_eq!(next(), json!({ "tides.low": 1.0 }));
+    arrives(json!({ "tides.low": 1.0 }));
+    // Many in a short time are a few messages, and the last number arrives although nothing comes after it.
+    let start = Instant::now();
+    (0..20_000).for_each(|n| engine.give("tides.low", Some(n as f32)));
+    let messages = arrives(json!({ "tides.low": 19_999.0 }));
+    let most = start.elapsed().as_millis() / 100 + 2;
+    assert!(messages <= most, "{messages} messages, and {most} were allowed");
     engine.end();
     println!("all of it");
 }

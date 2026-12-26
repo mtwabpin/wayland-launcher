@@ -3,14 +3,6 @@
 use crate::world::World;
 use serde_json::{Value, json};
 use std::fs;
-use std::time::Duration;
-use zbus::OwnedVariant;
-use zbus::connection::Builder;
-use zbus::proxy::{CacheProperties, MethodFlags, Proxy};
-
-/// A plugin waits for this.
-const PATIENCE: Duration = Duration::from_millis(30);
-const NM: &str = "org.freedesktop.NetworkManager";
 
 /// `{ "level": 61, "charging": false }`, or null without a battery.
 pub fn battery(world: &World) -> Value {
@@ -55,10 +47,10 @@ struct Battery {
     charging: bool,
 }
 
-/// `{ "online": true, "metered": false }`. Metered is null when nobody knows.
+/// `{ "online": true, "metered": null }`. Whether the connection costs by amount only NetworkManager knows, and nobody asks it yet: a question to the bus
+/// of the system needs a limit around all of it, also around the connection.
 pub fn network(world: &World) -> Value {
-    let online = online(world);
-    json!({ "online": online, "metered": if online { metered(world, PATIENCE) } else { None } })
+    json!({ "online": online(world), "metered": null })
 }
 
 /// Whether there is a way out of the home network. Nobody on the internet is asked, so it can still be that nobody answers there.
@@ -82,32 +74,10 @@ fn online(world: &World) -> bool {
     four || six
 }
 
-/// Whether the connection costs by amount, if NetworkManager runs and has an opinion. It isn't started for this.
-fn metered(world: &World, patience: Duration) -> Option<bool> {
-    let address = world.bus.as_deref()?;
-    let answer = zbus::block_on(async {
-        let bus = Builder::address(address).method_timeout(patience).build().await?;
-        let nm = zbus::proxy::Builder::<Proxy>::new(&bus)
-            .destination(NM)
-            .path("/org/freedesktop/NetworkManager")
-            .interface("org.freedesktop.DBus.Properties")
-            .cache_properties(CacheProperties::No)
-            .build()
-            .await?;
-        nm.call_with_flags::<_, _, OwnedVariant>("Get", MethodFlags::NO_AUTO_START, &(NM, "Metered")).await
-    });
-    // 1 and 2 are certain, 3 and 4 are good guesses, such as for the hotspot of a phone.
-    match u32::try_from(answer.ok()??).ok()? {
-        1 | 3 => Some(true),
-        2 | 4 => Some(false),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Bus, Folder};
+    use crate::testing::Folder;
 
     #[test]
     fn batteries_of_the_computer() {
@@ -159,33 +129,5 @@ mod tests {
         t.file("sys/class/net/eth0/operstate", "down\n");
         assert!(!is(&four("eth0", "00000000", "0003"), "odd\n"));
         assert_eq!(network(&t.world()), json!({ "online": false, "metered": null }));
-    }
-
-    struct Manager(u32);
-    #[zbus::interface(name = "org.freedesktop.NetworkManager")]
-    impl Manager {
-        #[zbus(property)]
-        fn metered(&self) -> u32 {
-            self.0
-        }
-    }
-
-    #[test]
-    fn what_costs_by_amount() {
-        let t = Folder::new("metered");
-        t.file("proc/net/route", &format!("{HEAD}wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n"));
-        let bus = Bus::start(&t);
-        let world = |bus: &str| {
-            let mut world = t.world();
-            world.bus = Some(bus.into());
-            world
-        };
-        let long = Duration::from_secs(10); // The computer may be busy with other things.
-        assert_eq!(network(&world(&bus.address)), json!({ "online": true, "metered": null }), "nobody is there, and nobody is started");
-        for (says, want) in [(0, None), (1, Some(true)), (2, Some(false)), (3, Some(true)), (4, Some(false)), (9, None)] {
-            let _manager = bus.serve(NM, "/org/freedesktop/NetworkManager", Manager(says));
-            assert_eq!(metered(&world(&bus.address), long), want, "{says}");
-        }
-        assert_eq!(metered(&world("unix:path=/nowhere"), long), None);
     }
 }

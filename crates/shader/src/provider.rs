@@ -22,8 +22,8 @@ use std::io::Read;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed, Ordering::SeqCst};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -51,8 +51,10 @@ struct Shared {
     list: Mutex<Arc<Vec<(Entry, Small)>>>,
     /// What the list was made from.
     seen: Mutex<Option<(Stamp, Look)>>,
-    /// Live values from plugins, kept for a wallpaper that starts later.
+    /// The numbers of plugins as they are now, also for a wallpaper that starts later.
     values: Mutex<BTreeMap<String, f32>>,
+    /// They have changed, and a job for that is on its way. No second one is needed.
+    news: AtomicBool,
     monitors: Mutex<Vec<Monitor>>,
     /// The window was opened since they were looked up.
     old_monitors: AtomicBool,
@@ -90,14 +92,51 @@ enum Job {
     /// The window has opened or closed. What is true now counts, not the order in which these arrive.
     Window,
     Monitors,
-    Values(BTreeMap<String, f32>),
+    /// The numbers of plugins have changed. What they are when this is done counts.
+    Values,
+}
+
+/// At most ten times a second the wallpaper hears of new numbers. It goes there softly anyway, and a plugin can give thousands.
+const BETWEEN: Duration = Duration::from_millis(100);
+
+/// Puts off the job for the numbers until its time has come. The others don't wait for it.
+#[derive(Default)]
+struct Pace {
+    /// When the wallpaper heard of numbers.
+    last: Option<Instant>,
+    /// There are new ones.
+    waits: bool,
+}
+
+impl Pace {
+    /// None: the launcher ends.
+    fn next(&mut self, todo: &Receiver<Job>) -> Option<Job> {
+        loop {
+            let left = self.last.map_or(Duration::ZERO, |last| (last + BETWEEN).saturating_duration_since(Instant::now()));
+            let job = match self.waits {
+                false => todo.recv().ok()?,
+                true if left.is_zero() => {
+                    *self = Pace { last: Some(Instant::now()), waits: false };
+                    return Some(Job::Values);
+                }
+                true => match todo.recv_timeout(left) {
+                    Ok(job) => job,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => return None,
+                },
+            };
+            match job {
+                Job::Values => self.waits = true,
+                other => return Some(other),
+            }
+        }
+    }
 }
 
 impl Shaders {
-    fn tell(&self, job: Job) {
-        if let Some(jobs) = self.jobs.get() {
-            let _ = jobs.send(job);
-        }
+    /// Whether somebody is there who does it.
+    fn tell(&self, job: Job) -> bool {
+        self.jobs.get().is_some_and(|jobs| jobs.send(job).is_ok())
     }
 }
 
@@ -118,7 +157,11 @@ impl Provider for Shaders {
         self.tell(Job::Settings(config.clone()));
     }
     fn values(&self, values: &BTreeMap<String, f32>) {
-        self.tell(Job::Values(values.clone()));
+        launcher_core::lock(&self.shared.values).clone_from(values);
+        // Before the start nobody is there yet. It looks at the numbers itself then.
+        if !self.shared.news.swap(true, SeqCst) && !self.tell(Job::Values) {
+            self.shared.news.store(false, SeqCst);
+        }
     }
     fn opened(&self) {
         self.tell(Job::Window);
@@ -328,7 +371,8 @@ impl Shared {
     fn work(self: Arc<Shared>, todo: &Receiver<Job>) {
         let mut config: Option<Arc<Config>> = None;
         let mut told = String::new();
-        while let Ok(job) = todo.recv() {
+        let mut pace = Pace::default();
+        while let Some(job) = pace.next(todo) {
             match job {
                 Job::Settings(new) => {
                     let old = config.replace(new.clone());
@@ -359,10 +403,12 @@ impl Shared {
                     }
                 }
                 Job::Monitors => drop(self.look_at_monitors()),
-                Job::Values(values) => {
-                    // They are all that there are now: one that isn't among them was taken back.
-                    *self.values.lock().unwrap() = values.clone();
+                Job::Values => {
+                    // Before they are read: what changes from now on needs another job.
+                    self.news.store(false, SeqCst);
                     if client::running() {
+                        // They are all that there are now: one that isn't among them was taken back.
+                        let values = launcher_core::lock(&self.values).clone();
                         self.say(&Wallpaper::Values { values });
                     }
                 }
@@ -727,6 +773,29 @@ mod tests {
         };
         s.shared.read_shaders(&Config::default());
         s
+    }
+
+    #[test]
+    fn numbers_never_pile_up_and_nobody_waits_for_them() {
+        let (s, (jobs, todo)) = (shaders(), channel());
+        let give = |n: f32| s.values(&BTreeMap::from([("tides.high".into(), n)]));
+        give(1.0); // Before the start.
+        s.jobs.set(jobs).unwrap();
+        (0..1000).for_each(|n| give(n as f32));
+        assert!(matches!(todo.try_recv(), Ok(Job::Values)) && todo.try_recv().is_err(), "one for all of them");
+        assert_eq!(s.shared.values.lock().unwrap()["tides.high"], 999.0);
+
+        // The wallpaper has just heard of some, so the next have to wait. What comes after them doesn't.
+        let start = Instant::now();
+        let mut pace = Pace { last: Some(start + Duration::from_secs(1)), waits: false };
+        s.tell(Job::Values);
+        s.tell(Job::Window);
+        s.tell(Job::Monitors);
+        assert!(matches!(pace.next(&todo), Some(Job::Window)) && matches!(pace.next(&todo), Some(Job::Monitors)));
+        assert!(matches!(pace.next(&todo), Some(Job::Values)), "also when nothing comes after them");
+        assert!(start.elapsed() >= Duration::from_secs(1) + BETWEEN);
+        drop(s);
+        assert!(pace.next(&todo).is_none());
     }
 
     #[test]

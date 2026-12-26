@@ -56,6 +56,7 @@ let it, and goes on. A line under what it shows says so:
 | `device.unlocks`, `device.unlockLimit`, `device.work` | 0 and nothing. A computer has no such thing |
 | `clipboard.get` | Nothing, as on a phone while another app is open |
 | `shader.play`, `shader.redraw`, `shader.picture` | Nothing, without a line |
+| `device.network` | “eth” for every connection, or “offline”, without a line. A plugin that spares mobile data, such as `wallhaven`, can't see yet that a connection costs by amount |
 
 These stop the run with a line that says why:
 

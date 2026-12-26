@@ -570,7 +570,7 @@ impl App {
                 self.save();
                 let look = Look::from(&theme);
                 if look != self.look {
-                    self.remember(|_| true);
+                    self.remember();
                     self.look = look;
                 }
                 done("")
@@ -623,10 +623,10 @@ impl App {
     }
 
     /// Fades from the picture as it is to the one with whatever is changed next.
-    fn remember(&mut self, which: impl Fn(&View) -> bool) {
+    fn remember(&mut self) {
         for i in 0..self.screens.len() {
             let (view, mut tools) = self.split(i);
-            if let Some(v) = view.filter(|v| which(v)) {
+            if let Some(v) = view {
                 v.remember(&mut tools);
                 v.changed();
             }
@@ -636,8 +636,15 @@ impl App {
     fn new_values(&mut self, values: BTreeMap<String, f32>, gone: Vec<String>) {
         let new = values.iter().filter(|(k, v)| v.is_finite() && self.values.get(*k) != Some(*v)).map(|(k, _)| k.clone());
         let changed: Vec<String> = new.chain(gone.iter().cloned()).collect();
-        // The picture as it was still needs the old ones.
-        self.remember(|v| v.scene.as_ref().is_some_and(|s| changed.iter().any(|name| s.compiled.shader.follows(name, &s.params))));
+        let rules = self.rules();
+        for i in 0..self.screens.len() {
+            let (view, mut tools) = self.split(i);
+            let follows = |s: &Scene| changed.iter().any(|name| s.compiled.shader.follows(name, &s.params));
+            if let Some(v) = view.filter(|v| v.scene.as_ref().is_some_and(follows)) {
+                // Before they change: the picture as it was still needs the old ones.
+                v.number(&mut tools, rules);
+            }
+        }
         self.values.retain(|name, _| !gone.contains(name));
         self.values.extend(values.into_iter().filter(|(_, v)| v.is_finite()).take(1000));
     }
