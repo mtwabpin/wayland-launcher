@@ -7,7 +7,7 @@ wallpapers. "Launcher" is a working title.
 - **Search** for apps (most used first), open windows and commands. `pin`, `hide` and `rename` change what an app is called and where it shows
 - **Type** a sum (`18 * 1.21`), a conversion (`5 ft 3 in to cm`), a date (`next friday`), or `$` and a shell command. Answers and output stay in the log
 - **The log:** `/parcel @yesterday` searches it by words, day, kind or plugin, and what you type after `/` is never saved. `log only plugins` shows one
-  kind, `log all` everything again
+  kind, `log all` everything again. A line that begins with a space isn't saved, and neither is one with a key for 2FA codes in it
 - **Files:** `find tax` looks for names of files and folders in Documents, Downloads, Pictures, Music, Videos and Desktop. `find` alone says how to
   choose others. The names are only in memory, never on the disk
 - **Commands** for timers and a stopwatch, open windows, media players, themes, aliases. `help` lists them all, and `help louder` finds one by what it does.
