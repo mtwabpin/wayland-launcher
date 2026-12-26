@@ -253,6 +253,10 @@ pub fn is_host_rule(rule: &str) -> bool {
             && !l.ends_with('-')
             && l.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
     };
+    // No name on the internet is longer, and the user has to read it.
+    if name.len() > 253 {
+        return false;
+    }
     let labels: Vec<&str> = name.split('.').collect();
     let last = labels.last().copied().unwrap_or_default();
     labels.len() >= 2
@@ -327,6 +331,9 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         let (at, c) = (c.span(), c.get_ref());
         if !is_word(&c.name) {
             return Err(r.inside(at, &c.name, format!("the command “{}” may only have small letters, digits and -", c.name)));
+        }
+        if c.name == crate::kolahal::GUI {
+            return Err(r.inside(at, &c.name, "“gui” belongs to the launcher: it opens the pages of plugins made for Kolahal"));
         }
         if commands.iter().any(|o| o.name == c.name) {
             return Err(r.error(at, format!("the command “{}” is there twice", c.name)));

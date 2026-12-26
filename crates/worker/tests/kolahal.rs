@@ -2,8 +2,8 @@
 mod common;
 use common::{Launcher, Web, folder};
 use launcher_core::page::{Body, Field, Input};
-use launcher_core::{Action, Block, Due, DueKind, Entry, Event, Page, PageEvent, Provider, State};
-use launcher_plugins::Http;
+use launcher_core::{Action, Block, Call, CommandInfo, Due, DueKind, Entry, Event, Output, Page, PageEvent, Provider, State};
+use launcher_plugins::{Http, kolahal};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -329,6 +329,127 @@ fn names_that_belong_to_others() {
     assert!(l.error("gui todo").contains("made for Kolahal"));
     l.engine.submit("gui k-2048").unwrap();
     assert_eq!(words(&page(&l)), ["2048", "a game"]);
+}
+
+/// Its word belongs to the launcher, and the user reads that before and after the yes.
+#[test]
+fn a_word_that_is_taken() {
+    struct Ships;
+    impl Provider for Ships {
+        fn id(&self) -> &str {
+            "ships"
+        }
+        fn commands(&self) -> Vec<CommandInfo> {
+            vec![CommandInfo { name: "harbor".into(), usage: String::new(), about: "Which ships are there".into() }]
+        }
+        fn run(&self, _: &Call, out: &Output) -> Result<(), String> {
+            out.text("a ship");
+            Ok(())
+        }
+    }
+    let l = Launcher::among(vec![Arc::new(Ships)], folder(), Http::default());
+    install(&l, "harbor.lua", "-- @title Harbor\nlog('the plugin')");
+    let taken = "“harbor” is a command of the launcher, which comes first. “gui harbor” opens the plugin";
+    assert!(l.text("plugin info harbor").contains(taken) && l.text("plugin allow harbor").contains(taken));
+    assert_eq!(l.text("harbor"), "a ship");
+    l.engine.submit("gui harbor").unwrap();
+    assert_eq!(words(&page(&l)), ["Harbor", "the plugin"]);
+    // One of our own kind, and one with a word of its own.
+    let toml = "[[command]]\nname = \"harbor\"\n[[command]]\nname = \"lens\"\n";
+    l.install("lens", toml, &[("main.lua", "command('lens', function() return 'sharp' end)")]);
+    let info = l.text("plugin info lens");
+    assert!(info.contains("“harbor” is a command of the launcher, which comes first") && !info.contains("“lens” is a command"), "{info}");
+    // `gui` opens the pages of plugins like these, so nobody else can have it.
+    l.install("shapes", "[[command]]\nname = \"gui\"\n", &[("main.lua", "")]);
+    assert!(l.run("plugin").text().contains("“gui” belongs to the launcher"), "{}", l.run("plugin").text());
+}
+
+/// In milliseconds, as in Kolahal. A run that only waits ends as one whose server says nothing: after 25 seconds.
+#[test]
+fn waiting() {
+    let l = allowed("nap.lua", "-- @title Nap\nsleep(args[1])\nlog('awake')", Http::default());
+    install(&l, "doze.js", "// @title Doze\nawait sleep(Number(args[0]));\nlog('awake')");
+    l.text("plugin allow doze");
+    for id in ["nap", "doze"] {
+        for (time, least) in [("0", 0), ("0.5", 0), ("-7", 0), ("x", 0), ("300", 300), ("300.9", 300)] {
+            let start = Instant::now();
+            assert_eq!(l.text(&format!("{id} {time}")), "awake", "{id} {time}");
+            assert!(start.elapsed() >= Duration::from_millis(least), "{id} {time}: {:?}", start.elapsed());
+        }
+    }
+    // Nobody waits for a run that was stopped.
+    let (start, id) = (Instant::now(), l.engine.submit("nap 5000").unwrap());
+    std::thread::sleep(Duration::from_millis(300));
+    l.engine.stop(id);
+    assert_eq!(l.finished(id).state, State::Stopped);
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+}
+
+/// The files of a plugin are read in the same way from memory, as `plugin get` has them, and from its folder.
+#[test]
+fn the_same_file_from_memory_and_from_the_disk() {
+    let l = Launcher::new(folder(), Http::default());
+    let (one, two, js) = ("-- @title One\nlog('one')", "-- @title Two\nlog('two')", "// @title Three\nlog('three')");
+    let large = |text: &str| format!("{text}\n{}", "-- xxxxx\n".repeat(150_000));
+    let cases = [
+        ("weather", vec![("weather.lua", one.to_string()), ("k-weather.lua", two.into())]),
+        ("weather", vec![("weather.js", js.into()), ("k-weather.lua", two.into())]),
+        ("sky", vec![("sky.lua", one.into()), ("sky.js", js.into())]),
+        ("sky", vec![("sky.lua", "log('no header')".into()), ("sky.js", js.into())]),
+        ("sky", vec![("sky.lua", format!("\u{feff}{}", one.replace('\n', "\r\n")))]),
+        ("sky", vec![("sky.lua", large(two)), ("sky.js", js.into())]),
+    ];
+    for (name, files) in cases {
+        let mut memory: BTreeMap<String, String> = files.iter().map(|(n, t)| (n.to_string(), t.clone())).collect();
+        let m = kolahal::prepare(name, &mut memory).unwrap();
+        let place = l.dir.join("launcher/plugins").join(&m.id);
+        std::fs::create_dir_all(&place).unwrap();
+        files.iter().for_each(|(n, t)| std::fs::write(place.join(n), t).unwrap());
+        l.run("plugin reload");
+        let info = l.text(&format!("plugin info {}", m.id));
+        assert!(info.starts_with(&format!("{} ", m.name)), "{name}: {} from memory, but {info}", m.name);
+        std::fs::remove_dir_all(&place).unwrap();
+        l.run("plugin reload");
+    }
+}
+
+/// A plugin.toml that can't be read isn't the same as none: its author meant something else than the header says.
+#[test]
+fn a_plugin_toml_that_nobody_can_read() {
+    let l = Launcher::new(folder(), Http::default());
+    let at = l.dir.join("launcher/plugins/sky/plugin.toml");
+    let bad: [(&str, &dyn Fn()); 3] = [
+        ("no text", &|| std::fs::write(&at, b"id = 'sky'\n# \xff\xfe").unwrap()),
+        ("too large", &|| std::fs::write(&at, format!("id = 'sky'\n{}", "#".repeat(200_000))).unwrap()),
+        ("a link to nothing", &|| std::os::unix::fs::symlink(l.dir.join("nowhere"), &at).unwrap()),
+    ];
+    for (what, make) in bad {
+        install(&l, "sky.lua", "-- @title Sky\n-- @uses clipboard\nlog('hi')");
+        assert!(l.text("plugin info sky").contains("Made for Kolahal"));
+        make();
+        l.run("plugin reload");
+        let state = l.run("plugin info sky").state;
+        assert!(matches!(&state, State::Failed(why) if why.contains("plugin.toml")), "{what}: {state:?}");
+        std::fs::remove_dir_all(at.parent().unwrap()).unwrap();
+        l.run("plugin reload");
+    }
+}
+
+/// The plugin only reads false. The user reads why.
+#[test]
+fn links_that_are_not_opened() {
+    let source = "-- @title Sky\n-- @uses internet\n-- @connects a.example.org\nlocal t = {}\n\
+        for i = 1, tonumber(args[1]) do t[i] = tostring(web.open('https://b.example.org/' .. i)) end\nlog(table.concat(t, ' '))";
+    let l = allowed("sky.lua", source, Http::default());
+    assert_eq!(l.text("sky 2"), "true true");
+    let text = l.text("sky 5");
+    assert!(
+        text.starts_with("true true true false false") && text.contains("Not every link was opened: not allowed: more than 3"),
+        "{text}"
+    );
+    l.text("plugin deny sky open");
+    let text = l.text("sky 1");
+    assert!(text.starts_with("false") && text.contains("Not every link was opened: "), "{text}");
 }
 
 fn rows(e: &Entry) -> Vec<launcher_core::Item> {

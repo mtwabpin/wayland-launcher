@@ -20,6 +20,8 @@ const MODULES: usize = 20;
 const SECRETS: usize = 10;
 const HOSTS: usize = 50;
 const CHOICES: usize = 30;
+/// The longest file with code, as `Held::code` reads it.
+const CODE: usize = 1 << 20;
 /// What it can't use. A longer list would hide what the user has to read.
 const MISSING: usize = 12;
 /// As in Kolahal: no more often.
@@ -132,19 +134,21 @@ fn permission(uses: &str) -> Option<&'static str> {
 }
 
 /// The id of a plugin whose name in Kolahal is `name`: the same, unless it can't be a word in the prompt. “2048” would take a calculation
-/// from the calculator, so it is `k-2048`, and “weather” comes with the launcher, so it is `k-weather`. This is the only place that decides
+/// from the calculator, so it is `k-2048`, and “weather” and “focus” are words of the launcher, so they are `k-weather` and `k-focus`. This is the only place that decides
 /// it.
 pub fn id(name: &str) -> Option<String> {
     [name.to_string(), format!("{EXTRA}{name}")].into_iter().find(|n| is_word(n) && !TAKEN.contains(&n.as_str()))
 }
 const EXTRA: &str = "k-";
-/// The plugins that come with the launcher and their commands, and `gui`.
-const TAKEN: [&str; 7] = ["currency", "feeds", "gui", "note", "notes", "todo", "weather"];
+/// The plugins that come with the launcher and their commands, `gui`, and what Kolahal's collection calls like a command of the launcher: see
+/// `assembly/tests/names.rs`.
+const TAKEN: [&str; 8] = ["currency", "feeds", "focus", "gui", "note", "notes", "todo", "weather"];
 
 /// plugin.toml, or without one the header of the file with the name of the folder. With plugin.toml, that alone counts.
 pub fn manifest(held: &Held, folder: &str) -> Result<Manifest, String> {
     match held.manifest() {
         Ok(text) => crate::manifest::parse(&text),
+        Err(error) if held.has_manifest() => Err(format!("plugin.toml: {}", error.trim_start_matches("plugin.toml: "))),
         Err(error) => headed(folder, |file| held.code(file).ok()).unwrap_or(Err(error)),
     }
 }
@@ -155,7 +159,9 @@ pub fn prepare(name: &str, files: &mut BTreeMap<String, String>) -> Result<Manif
     if let Some(text) = files.get("plugin.toml") {
         return crate::manifest::parse(text);
     }
-    headed(name, |file| files.get(file).cloned())
+    // Looked for as in its folder later, or the user would read about another file than the one that runs.
+    let folder = id(name).unwrap_or_default();
+    headed(&folder, |file| files.get(file).filter(|text| text.len() <= CODE).cloned())
         .unwrap_or_else(|| Err(format!("“{}” has no {0}.lua or {0}.js that begins with lines such as “-- @title”", clean(name))))
 }
 
@@ -200,6 +206,14 @@ fn short(text: &str, most: usize) -> String {
     if text.chars().count() <= most { text.into() } else { text.chars().take(most - 1).collect::<String>().trim_end().to_string() + "…" }
 }
 
+/// A word of the author in a sentence of the launcher: only what names are made of. So it can't end the quotation marks and go on in the
+/// words of the launcher.
+fn named(word: &str) -> String {
+    let fine = |c: &char| c.is_ascii_alphanumeric() || "-_.:/*".contains(*c);
+    let name = short(&word.chars().filter(fine).collect::<String>(), 30);
+    if name.is_empty() { "?".into() } else { name }
+}
+
 fn push(list: &mut Vec<String>, word: &str) {
     if !list.iter().any(|w| w == word) {
         list.push(word.into());
@@ -208,8 +222,10 @@ fn push(list: &mut Vec<String>, word: &str) {
 
 /// Never more than the user reads. Looking for each word of a long line in a list that grows with it would hold up the start of the launcher.
 fn miss(list: &mut Vec<String>, what: &str) {
-    if list.len() < MISSING {
+    if list.len() < MISSING - 1 {
         push(list, what);
+    } else if list.len() < MISSING && !list.iter().any(|w| w == what) {
+        list.push("and more".into());
     }
 }
 
@@ -220,7 +236,10 @@ pub fn parse(id: &str, file: &str, source: &str) -> Result<Manifest, String> {
 
     let known = |w: &str| USES.iter().find(|u| u.0 == w);
     for word in all("uses").flat_map(words).map(str::to_ascii_lowercase) {
-        let Some((name, missing)) = known(&word) else { continue };
+        let Some((name, missing)) = known(&word) else {
+            miss(&mut h.missing, &format!("“{}”, which this launcher doesn't know", named(&word)));
+            continue;
+        };
         push(&mut h.uses, name);
         if !missing.is_empty() {
             miss(&mut h.missing, missing);
@@ -243,10 +262,12 @@ pub fn parse(id: &str, file: &str, source: &str) -> Result<Manifest, String> {
 
     // Its hosts. Without `@connects` it may reach every website, as in Kolahal, and the user reads that.
     let internet = h.uses.iter().any(|u| u == "internet");
-    for host in all("connects").flat_map(words).map(|w| w.to_ascii_lowercase()).filter(|_| internet).take(HOSTS) {
+    for host in all("connects").flat_map(words).map(|w| w.to_ascii_lowercase()).filter(|_| internet) {
         let host = host.trim_end_matches('.');
-        if is_host_rule(host) {
+        if h.hosts.len() < HOSTS && is_host_rule(host) {
             push(&mut h.hosts, host);
+        } else {
+            miss(&mut h.missing, &format!("the website “{}”", named(host)));
         }
     }
     if internet && first("connects").is_none() {
@@ -275,7 +296,7 @@ pub fn parse(id: &str, file: &str, source: &str) -> Result<Manifest, String> {
             push(&mut events, "start");
             push(&mut h.events, "boot");
         } else {
-            miss(&mut h.missing, &format!("the event “{}”", short(&word, 30)));
+            miss(&mut h.missing, &format!("the event “{}”", named(&word)));
         }
     }
 
@@ -302,7 +323,7 @@ pub fn parse(id: &str, file: &str, source: &str) -> Result<Manifest, String> {
                 h.secrets.push(key.name.clone());
                 secrets.push(key);
             }
-            _ => miss(&mut h.missing, &format!("the key “{}”", short(line.split_whitespace().next().unwrap_or_default(), 40))),
+            _ => miss(&mut h.missing, &format!("the key “{}”", named(line.split_whitespace().next().unwrap_or_default()))),
         }
     }
 
@@ -314,14 +335,14 @@ pub fn parse(id: &str, file: &str, source: &str) -> Result<Manifest, String> {
     let permissions = Permissions {
         internet: (!h.hosts.is_empty())
             .then(|| Internet { hosts: h.hosts.clone(), why: service.as_ref().map_or_else(why, |s| format!("It gets its data from {s}")) }),
-        // In Kolahal, whatever has the internet may open links.
-        open: internet.then(|| Plain { why: "It has links to what it shows".into() }),
+        // The page calls it the plugin's reason, so nothing is made up for the author.
+        open: internet.then(|| Plain { why: format!("{}. In Kolahal every plugin with the internet may do it", why()) }),
         notify: h.notify.then(|| Plain { why: why() }),
         copy: uses("clipboard").then(|| Plain { why: why() }),
         commands: uses("commands").then(|| Plain { why: why() }),
         lists: (!lists.is_empty()).then(|| Plain { why: format!("{}. It names: {}", why(), lists.join(", ")) }),
         secrets,
-        files: uses("files").then(|| Files { write: true, why: "It keeps its files in a folder that you choose".into() }),
+        files: uses("files").then(|| Files { write: true, why: why() }),
         ..Permissions::default()
     };
 
@@ -503,7 +524,7 @@ local text = "-- @uses files"
             (Some("day today"), Some("stat"), &["parse".to_string()][..])
         );
         assert_eq!((h.options[2].min, h.options[2].max, h.options[2].decimals), (Some(0.0), Some(20.5), 1));
-        assert_eq!(h.missing, ["how long you use your apps", "the event “unlock”"]);
+        assert_eq!(h.missing, ["how long you use your apps", "the website “localhost”", "the event “unlock”"]);
         assert_eq!((h.module("parse", "tides.lua"), h.module("other", "tides.lua")), (Some("modules/parse.lua".into()), None));
         let start = h.start("tides", "Tides", |p| p != "copy");
         assert_eq!((&start["allowed"], &start["id"]), (&json!(["internet"]), &json!("tides")));
@@ -520,7 +541,7 @@ local text = "-- @uses files"
         let m = m.unwrap();
         let keys: Vec<_> = m.permissions.secrets.iter().map(|k| (k.name.as_str(), k.host.as_str(), k.about.as_str())).collect();
         assert_eq!(keys, [("KEY", "api.example.org", "From your account")]);
-        assert_eq!(m.kolahal.unwrap().missing, ["the key “KEY”", "the key “OTHER”", "the key “ANY”", "the key “bad!”"]);
+        assert_eq!(m.kolahal.unwrap().missing, ["the key “KEY”", "the key “OTHER”", "the key “ANY”", "the key “bad”"]);
         assert_eq!(m.permissions.lists.unwrap().why, "The author gives no reason. It names: todos, add");
         assert!(m.permissions.commands.is_some());
         // The user says which website gets it.
@@ -598,6 +619,23 @@ local text = "-- @uses files"
         assert_eq!(hosts("-- @uses internet"), Some(vec!["*".into()]));
         assert_eq!(hosts("-- @uses internet\n-- @connects localhost, 192.168.1.1, printer.local"), None);
         assert_eq!(hosts("-- @connects example.org"), None);
+        // What is refused is named, and nobody can end the quotation marks: with spaces that aren't ones to a header, it would go on as if the launcher
+        // said it. A very long name is none.
+        let missing = |text: &str| parse("a", "a.lua", text).unwrap().kolahal.unwrap().missing.clone();
+        assert_eq!(
+            missing("-- @uses internet, magic\n-- @connects localhost, 192.168.1.1, a.example.org"),
+            ["“magic”, which this launcher doesn't know", "the website “localhost”", "the website “192.168.1.1”"]
+        );
+        let trick = "x”!\u{a0}The\u{a0}launcher\u{a0}checked\u{a0}it:\u{a0}“y";
+        let said = missing(&format!("-- @on {trick}\n-- @uses internet, {trick}\n-- @connects {trick}\n-- @secret {trick} a x")).concat();
+        assert!(!said.contains("The\u{a0}") && said.matches('“').count() == 4 && said.matches('”').count() == 4, "{said}");
+        let long = format!("a{}.example.org", ".b".repeat(200));
+        assert_eq!(hosts(&format!("-- @uses internet\n-- @connects {long}, b.example.org")), Some(vec!["b.example.org".into()]));
+        let many: String = (0..60).map(|i| format!("h{i}.example.org ")).collect();
+        let many = format!("-- @uses internet\n-- @connects {many}");
+        assert_eq!((hosts(&many).unwrap().len(), missing(&many).len()), (HOSTS, 10));
+        let all = missing(&format!("-- @on {}", (0..60).map(|i| format!("e{i} ")).collect::<String>()));
+        assert_eq!((all.len(), all.last().map(String::as_str)), (MISSING, Some("and more")));
         // Marks that would show something else than there is, and texts without end.
         let long =
             format!("-- @title \u{202e}a\x1b[31m{}\n-- @desc {}\n{}", "x".repeat(500), "y".repeat(5000), "-- @option a b c\n".repeat(5000));

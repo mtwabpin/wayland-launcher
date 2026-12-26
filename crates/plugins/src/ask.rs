@@ -102,7 +102,7 @@ fn page(host: &Host, p: &Plugin, id: u64, press: u64, problem: Option<&str>) {
         (None, false) => "This plugin runs in a sandbox. It gets only what you switch on here.",
     }));
     text.extend(p.leftover().map(|t| Line::toned(&t, Tone::Warn)));
-    text.extend(manage::words(m));
+    text.extend(manage::words(host, p, m));
     let from = if p.shipped { "comes with the launcher".into() } else { format!("from {}", p.folder.display()) };
     text.push(Line::toned(&format!("{} {}, {from}", p.id, m.version), Tone::Dim));
     let card = |id: &str, body| Card { id: id.into(), title: String::new(), column: 0, body };

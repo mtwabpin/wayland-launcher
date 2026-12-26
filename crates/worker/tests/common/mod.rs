@@ -119,7 +119,8 @@ impl Launcher {
             work,
         };
         let plugins = Arc::new(Plugins::of(user, options).unwrap());
-        let all = [vec![plugins.clone() as Arc<dyn Provider>], more].concat();
+        // The plugins come last, as in the launcher itself.
+        let all = [more, vec![plugins.clone() as Arc<dyn Provider>]].concat();
         let (engine, events) = Engine::new(Config::default(), log.clone(), all);
         Launcher { engine, plugins, events, dir, others: Default::default(), log, keyring }
     }

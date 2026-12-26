@@ -15,8 +15,8 @@ in Kolahal's guide. This page says what is different here.
   launcher. `plugin update habits back` returns to the version before. A folder of your own works too: `plugin add ~/code/habits`.
 - **The header** (`-- @uses internet`, `// @every 1h`) becomes a normal manifest, which you read and agree to like that of any other plugin. When a
   new version wants more, you are asked again. What the header doesn't say is refused, with a line that names what is missing.
-- **Names:** the folder has the name of the plugin. A name that can't be a command here, or that a plugin of this launcher has, begins with `k-`:
-  `k-2048`, `k-weather`.
+- **Names:** the folder has the name of the plugin. A name that can't be a command here, or that this launcher or one of its plugins has already,
+  begins with `k-`: `k-2048`, `k-focus`, `k-weather`.
 - **A plugin has the rights of any plugin here, no more.** Without `@connects` it may ask every website, but no computer in your own network,
   so a program on this computer can't be asked either.
 - **A run** is the whole file from top to bottom, as in Kolahal. A tap, a form, a timer and a widget that shows itself again are new runs with an

@@ -90,6 +90,8 @@ struct Run {
     seen: Vec<(String, Value)>,
     /// What it asked for and this launcher doesn't have: why, and which functions.
     lacks: BTreeMap<&'static str, BTreeSet<String>>,
+    /// Why `web.open` didn't open a link, the first time.
+    unopened: Option<String>,
 }
 
 /// A page as the plugin described it.
@@ -264,7 +266,11 @@ impl Engine {
                 .and_then(|l| l.run(&self.file, &self.source).map(|said| (said, Live::Js(l)))),
         };
         let mut s = self.state.borrow_mut();
-        let lacks = missing(std::mem::take(&mut s.run.lacks));
+        let mut lacks = missing(std::mem::take(&mut s.run.lacks));
+        if let Some(why) = s.run.unopened.take() {
+            lacks.extend((!lacks.is_empty()).then_some('\n'));
+            lacks += &format!("Not every link was opened: {why}");
+        }
         let (said, live) = result.map_err(|e| {
             // What it wrote before an error helps to find it, and what isn't here is often the reason.
             drop(s.log.flush());

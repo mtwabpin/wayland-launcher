@@ -7,7 +7,8 @@ use super::values::{cells, items, named, number, some, text};
 use super::{Shown, State, clock, host};
 use crate::base::{self, Values};
 use serde_json::{Map, Value, json};
-use std::time::Duration;
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Times above this are milliseconds.
 const LATE: f64 = 1e11;
@@ -15,6 +16,8 @@ const SEEN: usize = 500;
 const STORED: usize = 1 << 20;
 /// Values for one statement of the database.
 const PLACES: usize = 32_766;
+/// The longest `sleep`, in milliseconds.
+const SLEEP: f64 = 5000.0;
 /// Text in one item of a feed.
 const SUMMARY: usize = 280;
 
@@ -124,7 +127,12 @@ impl State {
             "clipboard.get" => self.needs(name, "clipboard")?,
             "web.open" => {
                 self.needs(name, "internet")?;
-                return Ok(host("open", vec![must(0)?.into()]).is_ok().into());
+                let opened = host("open", vec![must(0)?.into()]);
+                // As in Kolahal, the plugin only reads false. The user reads why.
+                if let Err(why) = &opened {
+                    self.run.unopened.get_or_insert_with(|| why.clone());
+                }
+                return Ok(opened.is_ok().into());
             }
             "launcher.run" => {
                 self.needs(name, "commands")?;
@@ -133,9 +141,8 @@ impl State {
                 return Ok(true.into());
             }
             "sleep" => {
-                let seconds = number(get(0)).ok_or("sleep: this needs a number of seconds")?.clamp(0.0, 60.0);
                 self.log.flush()?;
-                rest(Duration::from_secs_f64(seconds));
+                rest(Duration::from_millis(number(get(0)).unwrap_or_default().clamp(0.0, SLEEP) as u64));
             }
             "module" => return host("source", vec![must(0)?.into()]),
             _ => return self.more(name, args),
@@ -440,11 +447,13 @@ impl State {
     }
 }
 
-/// Waiting without work. The sandbox has no `nanosleep`, but this waits on a futex, which it has.
+/// Waiting without work. The sandbox has no `nanosleep`, but this waits on a futex, which it has. `park_timeout` would do that too, but first it asks
+/// for the number of the thread, which the sandbox answers by ending the worker.
 fn rest(time: Duration) {
-    let end = std::time::Instant::now() + time;
-    while let Some(left) = end.checked_duration_since(std::time::Instant::now()).filter(|l| !l.is_zero()) {
-        std::thread::park_timeout(left);
+    let (end, nobody, bell) = (Instant::now() + time, Mutex::new(()), Condvar::new());
+    let mut held = nobody.lock().unwrap_or_else(PoisonError::into_inner);
+    while let Some(left) = end.checked_duration_since(Instant::now()).filter(|l| !l.is_zero()) {
+        held = bell.wait_timeout(held, left).unwrap_or_else(PoisonError::into_inner).0;
     }
 }
 

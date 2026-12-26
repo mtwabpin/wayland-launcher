@@ -159,7 +159,7 @@ fn show(host: &Host, p: &Plugin, out: &Output) -> Result<(), String> {
     let Some(m) = &p.manifest else { return Err(format!("{}: {}", p.folder.display(), p.error)) };
     let choice = p.choice();
     let mut l = vec![title(p, m), Line::plain(&m.about)];
-    l.extend(words(m));
+    l.extend(words(host, p, m));
     l.extend(m.timers.iter().map(|t| Line::toned(&format!("Runs {}", t.when), Tone::Dim)));
     let wants = m.permissions.wants();
     if wants.is_empty() {
@@ -202,15 +202,30 @@ fn show(host: &Host, p: &Plugin, out: &Output) -> Result<(), String> {
 }
 
 /// The words that the prompt hands to this plugin.
-pub fn words(m: &manifest::Manifest) -> Vec<Line> {
+pub fn words(host: &Host, p: &Plugin, m: &manifest::Manifest) -> Vec<Line> {
     let command = |c: &manifest::Command| {
         Line(vec![span(format!("{} {}", c.name, c.usage), Tone::Accent), span(format!("  {}", c.about), Tone::Dim)])
     };
-    let mut all: Vec<Line> = m.commands.iter().map(command).collect();
+    let mut all: Vec<Line> = m.commands.iter().map(command).chain(taken(host, p, m)).collect();
     if let Some(k) = &m.kolahal {
         all.push(Line::toned(&k.origin(), Tone::Dim));
     }
     all
+}
+
+/// Those of its words that do something else when the user types them: everything of the launcher comes before the plugins.
+fn taken(host: &Host, p: &Plugin, m: &manifest::Manifest) -> Vec<Line> {
+    let Some(engine) = host.engine().upgrade() else { return vec![] };
+    let line = |c: &manifest::Command| {
+        let whose = match engine.runs(&c.name) {
+            Some(crate::ID) => format!("“{}”", host.by_command(&c.name).filter(|o| o.id != p.id)?.name()),
+            Some(_) => "the launcher".into(),
+            None => return None,
+        };
+        let other = if m.kolahal.is_some() { format!(". “gui {}” opens the plugin", p.id) } else { String::new() };
+        Some(Line::toned(&format!("“{}” is a command of {whose}, which comes first{other}", c.name), Tone::Warn))
+    };
+    m.commands.iter().filter_map(line).collect()
 }
 
 fn hint(p: &Plugin, m: &manifest::Manifest) -> String {
@@ -265,6 +280,7 @@ fn allow(host: &Host, p: &Plugin, which: &[&str], out: &Output) -> Result<(), St
     refresh(host);
     let now = host.plugin(&p.id).ok_or("the plugin is gone")?;
     let (choice, mut l) = (now.choice(), vec![Line::plain(&may(&now))]);
+    l.extend(now.manifest.iter().flat_map(|m| taken(host, &now, m)));
     l.extend(leftover.map(|t| Line::toned(&t, Tone::Warn)));
     // What exactly, because plugin.toml can have changed since the user read it.
     for w in wants.iter().filter(|w| choice.allowed.contains(w.id)) {
@@ -497,6 +513,7 @@ fn remove(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), St
     }
     // First what it stored. As long as that is there, the plugin is too, and the user can try again.
     let left = host.forget(&p.id)?;
+    host.db.sync()?; // Or after a power cut its folder could be gone, and all of this still there.
     let gone = if !p.place.as_os_str().is_empty() {
         host.db.unlink(&p.place)
     } else {

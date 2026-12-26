@@ -146,13 +146,15 @@ fn agree(l: &Launcher, p: &Page) {
 fn closed(l: &Launcher, id: u64) {
     l.wait(|e| if let Event::ClosePage { page, .. } = e { (*page == id).then_some(()) } else { None });
 }
-/// What a yes writes into the log.
+/// What the yes to an update writes into the log. That to a new plugin has the same title, and may come late.
 fn said(l: &Launcher) -> Entry {
-    l.wait(
-        |e| {
-            if let Event::Entry(e) = e { (e.input.starts_with("The ") && e.state != State::Running).then(|| Entry::clone(e)) } else { None }
-        },
-    )
+    l.wait(|e| {
+        if let Event::Entry(e) = e {
+            (e.state != State::Running && e.text().contains(" is version ")).then(|| Entry::clone(e))
+        } else {
+            None
+        }
+    })
 }
 fn plugins(l: &Launcher) -> PathBuf {
     l.dir.join("launcher/plugins")
