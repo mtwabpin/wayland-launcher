@@ -303,21 +303,23 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
             if let Err(e) = once_more(&mut run.used.requests, REQUESTS, "requests") {
                 return Ok(Err(e));
             }
-            let secret = match keys::fill(run, &mut request, auth, &mut rules)? {
-                Ok(used) => used,
+            let sent = match keys::fill(run, &mut request, auth, &mut rules)? {
+                Ok(sent) => sent,
                 Err(e) => return Ok(Err(e)),
             };
             request.timeout = request.timeout.min(run.left());
             let host = run.host.clone();
-            let strict = !secret.is_empty();
             let fetch = move || {
-                if strict { host.http.fetch_bytes(&rules, &request).and_then(keys::readable) } else { host.http.fetch(&rules, &request) }
+                let mut seen = vec![];
+                (host.http.fetch_seen(&rules, &request, &mut seen), seen)
             };
-            let answer = match run.slowly(fetch)? {
+            let (answer, seen) = run.slowly(fetch)?;
+            let search = keys::Search::new(run, &sent, &seen)?;
+            let answer = match answer.and_then(|a| search.readable(a)) {
                 Ok(a) => a,
                 Err(e) => {
                     run.used.offline |= !e.starts_with("not allowed");
-                    return Ok(Err(secret.hide(e)));
+                    return Ok(Err(search.hide(run, e)?));
                 }
             };
             run.used.loaded += answer.body.len();
@@ -326,11 +328,12 @@ fn web(run: &mut Run, a: &Args) -> Result<Answer, Stop> {
             }
             let ok = (200..300).contains(&answer.status);
             // Some sites repeat what they were sent, for example in an error.
-            let headers: BTreeMap<String, String> = answer.headers.into_iter().map(|(n, v)| (secret.hide(n), secret.hide(v))).collect();
-            let v = json!({ "status": answer.status, "ok": ok, "headers": headers, "body": secret.hide(answer.body) });
+            let headers = answer.headers.into_iter().map(|(n, v)| Ok((search.hide(run, n)?, search.hide(run, v)?)));
+            let headers = headers.collect::<Result<BTreeMap<_, _>, Stop>>()?;
+            let v = json!({ "status": answer.status, "ok": ok, "headers": headers, "body": search.hide(run, answer.body)? });
             // The address can hold what the user typed.
             let text = v.to_string();
-            if age.is_some() && ok && !keys::doubtful(run, &text) {
+            if age.is_some() && ok && !search.blind && !keys::doubtful(run, &text) {
                 let text = keys::neutral(run, text);
                 let disk = !run.private && !run.typing;
                 // In memory it is only for this launcher, so the one in the other session needn't wait.
