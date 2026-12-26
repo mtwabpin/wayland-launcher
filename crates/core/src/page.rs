@@ -164,6 +164,9 @@ pub enum Input {
 pub enum PageEvent {
     Tab(usize),
     Button(String),
+    /// `Page::back`, pressed with Escape or the arrow at the top. The window sends it, so that it never counts as a yes of the user: nobody reads a
+    /// label before Escape.
+    Back(String),
     /// `button` is None for Enter on the row.
     Row { card: String, row: String, button: Option<String> },
     Check { card: String, row: String, on: bool },

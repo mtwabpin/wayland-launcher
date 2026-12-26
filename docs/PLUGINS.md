@@ -179,7 +179,7 @@ A key that is held down counts once, except arrows and the page keys. With `scre
 with the launcher. A grid of 80 × 25 fits well as the only card, and a click on it is `select(index)`, counted row by row.
 
 `back = "cancel"` names the button that leads back to where the user came from. Escape presses it, and a second Escape right after it goes to the
-prompt. Nobody agrees to anything with Escape, so `open`, `copy` and `run` are refused in what this button does.
+prompt. Nobody agrees to anything with Escape, so `open`, `copy` and `run` are refused in what comes of it then.
 
 A page that comes more than a second after Enter, or after the user typed on, is shown without the keyboard until the user takes it. The window
 shows about 1000 lines and 100,000 letters of text, code and grids together, 2000 letters in a line, 300 in a title or cell, and 40,000 values

@@ -302,8 +302,12 @@ fn buttons_in_a_card() {
         press(&p, "undo");
         let said = |p: &Page| if let Body::Text(l) = &p.cards[0].body { l[0].text() } else { String::new() };
         assert!(said(&page(&l)).contains("page.card: two buttons have the id “back”"), "{}", code.0);
-        press(&p, "back");
+        l.engine.page_event(&p, PageEvent::Back("back".into()));
         assert_eq!(page(&l).title, "back false", "{}", code.0);
+        // The page may have changed while the event was on its way: what the window says counts, and not what the page has now.
+        l.engine.submit("split");
+        l.engine.page_event(&page(&l), PageEvent::Back("open".into()));
+        assert_eq!(page(&l).title, "open false", "{}", code.0);
         l.engine.submit("split");
         let p = page(&l);
         press(&p, "open");

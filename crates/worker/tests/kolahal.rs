@@ -395,7 +395,7 @@ page.show { title = "Tides", cards = { { kind = "text", text = "All" } }, button
         let back = p.back.clone().unwrap();
         let named: Vec<&str> = buttons(&p).into_iter().filter(|b| b.id == back).map(|b| b.label.as_str()).collect();
         assert_eq!((named, &p.buttons.last().unwrap().id), (vec![leads], &back), "{:?}", words(&p));
-        l.engine.page_event(&p, PageEvent::Button(back));
+        l.engine.page_event(&p, PageEvent::Back(back));
         first = page(&l);
     }
 }

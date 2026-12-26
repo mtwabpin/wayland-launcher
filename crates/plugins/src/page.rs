@@ -634,8 +634,8 @@ pub fn stay(mut run: Run) {
         run.user = None;
         let event = match waiting.pop_front().expect("not empty") {
             Message::Event(event, activation, at) => {
-                // Escape presses the button that leads back, and nobody says yes to anything with Escape.
-                let back = matches!((&event, &page.page.back), (PageEvent::Button(id), Some(back)) if id == back);
+                // Nobody says yes to anything with Escape. The window says that it was that: the page may have changed since.
+                let back = matches!(event, PageEvent::Back(_));
                 run.user = Some(at).filter(|_| event != PageEvent::Closed && !back);
                 run.activation = Activation { token: activation.token.filter(|_| !back), ..activation };
                 Some(event)
@@ -717,7 +717,7 @@ fn with_files(event: PageEvent) -> Result<PageEvent, String> {
 fn arguments(event: PageEvent) -> (&'static str, Vec<Value>) {
     match event {
         PageEvent::Tab(n) => ("tab", vec![n.into()]),
-        PageEvent::Button(id) => ("button", vec![id.into()]),
+        PageEvent::Button(id) | PageEvent::Back(id) => ("button", vec![id.into()]),
         PageEvent::Row { card, row, button } => ("row", vec![row.into(), button.into(), card.into()]),
         PageEvent::Check { card, row, on } => ("check", vec![row.into(), on.into(), card.into()]),
         PageEvent::Select { card, index } => ("select", vec![index.into(), card.into()]),
