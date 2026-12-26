@@ -27,6 +27,7 @@ in Kolahal's guide. This page says what is different here.
 - **Keys** (`@secret`) are typed on a page of the launcher (`plugin secret gemini`) and stay in your keyring. The plugin gets a text that stands
   for the key, and the launcher puts the key into the request, only for the website that the header names.
 - **Your lists** (`@uses todos`, `notes`, `reminders`, `calendar`, `feeds`, `add`) are one permission here: who may read one may read all.
+  A todo with a day that a plugin adds begins with the plugin's name, because it may end in a notification.
 - **`tty.screen`** gets a grid of 80 × 25 characters and every key but Escape.
 - **Limits** are those of every plugin: 5 seconds of processor time for a run, 64 MB, 50 requests, 20,000 lines.
 

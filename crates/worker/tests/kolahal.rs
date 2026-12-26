@@ -495,7 +495,7 @@ log('battery', device.battery().level .. ' ' .. device.network())";
     for part in [
         "added integer 9",
         "ticked true false false",
-        "todo First – or second false nil 0 todo Later false nil 0 todo Buy tea true true 1",
+        "todo First – or second false nil 0 todo Later false nil 0 todo Day (plugin): Buy tea true true 1",
         "note top 0 note Title/text 0",
         "reminder Take out the bins every week 0 reminder Call Ada nil 0",
         "event Fair true true event Meeting false true",

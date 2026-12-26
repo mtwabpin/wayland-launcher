@@ -206,6 +206,13 @@ fn push(list: &mut Vec<String>, word: &str) {
     }
 }
 
+/// Never more than the user reads. Looking for each word of a long line in a list that grows with it would hold up the start of the launcher.
+fn miss(list: &mut Vec<String>, what: &str) {
+    if list.len() < MISSING {
+        push(list, what);
+    }
+}
+
 pub fn parse(id: &str, file: &str, source: &str) -> Result<Manifest, String> {
     let first = |name: &str| lines(source).find(|l| l.0 == name).map(|l| l.1);
     let all = |name: &'static str| lines(source).filter(move |l| l.0 == name).map(|l| l.1);
@@ -216,7 +223,7 @@ pub fn parse(id: &str, file: &str, source: &str) -> Result<Manifest, String> {
         let Some((name, missing)) = known(&word) else { continue };
         push(&mut h.uses, name);
         if !missing.is_empty() {
-            push(&mut h.missing, missing);
+            miss(&mut h.missing, missing);
         }
     }
     let screen = h.uses.iter().any(|u| u == "tty");
@@ -225,13 +232,13 @@ pub fn parse(id: &str, file: &str, source: &str) -> Result<Manifest, String> {
     h.page = first("page").map(|p| short(p, 200));
     h.modules = all("modules").flat_map(words).filter(|m| is_file(m)).take(MODULES).map(String::from).collect();
     if first("web").is_some() {
-        push(&mut h.missing, "cards that are a web page");
+        miss(&mut h.missing, "cards that are a web page");
     }
     if first("share").is_some() {
-        push(&mut h.missing, "what other apps share with a phone");
+        miss(&mut h.missing, "what other apps share with a phone");
     }
     if first("shaders").is_some() {
-        push(&mut h.missing, "shaders of its own");
+        miss(&mut h.missing, "shaders of its own");
     }
 
     // Its hosts. Without `@connects` it may reach every website, as in Kolahal, and the user reads that.
@@ -268,7 +275,7 @@ pub fn parse(id: &str, file: &str, source: &str) -> Result<Manifest, String> {
             push(&mut events, "start");
             push(&mut h.events, "boot");
         } else {
-            push(&mut h.missing, &format!("the event “{}”", short(&word, 30)));
+            miss(&mut h.missing, &format!("the event “{}”", short(&word, 30)));
         }
     }
 
@@ -295,11 +302,10 @@ pub fn parse(id: &str, file: &str, source: &str) -> Result<Manifest, String> {
                 h.secrets.push(key.name.clone());
                 secrets.push(key);
             }
-            _ => push(&mut h.missing, &format!("the key “{}”", short(line.split_whitespace().next().unwrap_or_default(), 40))),
+            _ => miss(&mut h.missing, &format!("the key “{}”", short(line.split_whitespace().next().unwrap_or_default(), 40))),
         }
     }
 
-    h.missing.truncate(MISSING);
     // The header has no reasons, and the launcher doesn't invent one.
     let why = || "The author gives no reason".to_string();
     let service = first("service").map(|s| short(s, 100)).filter(|s| !s.is_empty());
@@ -417,6 +423,32 @@ fn number(text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// It is read at each start, before anybody has agreed to anything.
+    #[test]
+    fn a_header_as_long_as_a_file_can_be() {
+        let long = |line: &str, word: &dyn Fn(usize) -> String| {
+            let mut text = format!("-- @uses internet\n{line}");
+            (0..)
+                .map(|n| word(n) + " ")
+                .take_while(|w| {
+                    text.push_str(w);
+                    text.len() < 1_000_000
+                })
+                .for_each(drop);
+            text
+        };
+        let start = std::time::Instant::now();
+        for name in ["on", "uses", "connects", "at", "modules", "option", "secret", "desc", "every", "no-such"] {
+            for word in [&(|n| format!("w{n:x}")) as &dyn Fn(usize) -> String, &|n| format!("h{n:x}.example.org"), &|n| format!("{n}|")] {
+                let m = parse("x", "x.lua", &long(&format!("-- @{name} "), word)).unwrap();
+                assert!(m.kolahal.unwrap().missing.len() <= MISSING, "{name}");
+            }
+            // The same in many lines.
+            parse("x", "x.lua", &long("", &|n| format!("\n-- @{name} w{n:x}"))).unwrap();
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+    }
 
     const HEADER: &str = r#"-- tides.lua — high and low water.
 -- @title Tides
