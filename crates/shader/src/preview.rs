@@ -477,7 +477,7 @@ mod tests {
     #[test]
     fn a_stuck_process_never_holds_up_the_window() {
         // More than a socket holds, and nobody reads it.
-        let (dir, p, shots) = script("stuck", "echo x >> starts; exec sleep 20", 60);
+        let (dir, p, shots) = script("stuck", "echo x >> starts; exec sleep 20", 250);
         let start = Instant::now();
         for n in 0..40 {
             p.show(&scene(&format!("{n}"), 60_000));

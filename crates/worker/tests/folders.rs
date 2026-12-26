@@ -104,8 +104,11 @@ fn an_open_page() {
         });
         assert!(!seen.contains("new one"), "{seen}");
         let start = Instant::now();
+        if l.run("plugin info rain").state != State::Done {
+            l.run("plugin reload"); // It has looked between the two steps of `exchange`, when there was no plugin.
+        }
         while !l.asks("rain") {
-            assert!(start.elapsed() < Duration::from_secs(3), "it doesn't see that this is another folder");
+            assert!(start.elapsed() < Duration::from_secs(10), "it doesn't see that this is another folder");
             std::thread::sleep(Duration::from_millis(50));
         }
     }

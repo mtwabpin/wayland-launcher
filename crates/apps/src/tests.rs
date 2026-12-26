@@ -394,8 +394,12 @@ fn icons_are_there_from_the_start() {
     }
     drop(apps);
     // A folder that can't be written costs only the memory for the next time.
-    std::fs::remove_dir_all(t.path("cache")).unwrap();
-    t.file("cache", "");
+    // The launcher from before may be saving there just now.
+    let cache = t.path("cache");
+    while std::fs::write(&cache, "").is_err() {
+        assert!(wait.elapsed() < Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&cache);
+    }
     let (.., lists) = start(&full(&first));
     assert_eq!(lists.last(), Some(&full(&first)));
 }
