@@ -6,7 +6,7 @@ here=$(dirname "$(readlink -f "$0")") root=$(readlink -f "$here/../../..")
 bin=${BIN:-${CARGO_TARGET_DIR:-$root/target}/debug} wall=$bin/launcher-wallpaper
 if [[ -z ${INSIDE:-} ]]; then
   [[ -x $wall && -x $bin/examples/testwin ]] || { echo "build it first, see above"; exit 1; }
-  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes logout dark heavy change once play follow colours search desktop pointer provider values kept again page})
+  sections=(${@:-pause hidden monitors late shaders android reload battery idle restore crashes logout dark heavy change once play follow colours search desktop full pointer provider values kept again page})
   tmp=$(mktemp -d) bad=0
   export BIN=$bin INSIDE=1 root here
   printf '%s\n' "${sections[@]}" | xargs -P "${AT_ONCE:-3}" -I{} bash -c '"$root/tools/nested" -t 60 -c "$here/nested.toml" -- "$here/nested.sh" {} > "'"$tmp"'/{}" 2>&1; echo $? > "'"$tmp"'/{}.code"'
@@ -406,6 +406,11 @@ launcher; sleep 0.5; say "wallpaper paper" > /dev/null; echo "desktop light" >&3
 launcher; low=1; for _ in {1..12}; do m=$(mean); low=$(awk "BEGIN{print ($m < $low) ? $m : $low}"); sleep 0.1; done; check "it stays light until the desktop has said something" "$low > 0.8" "never below $low"; yes "with the same wallpaper" ".pid==$pid" .pid
 echo "desktop light" >&3; low=1; for _ in {1..8}; do m=$(mean); low=$(awk "BEGIN{print ($m < $low) ? $m : $low}"); sleep 0.1; done; check "and after that" "$low > 0.8" "never below $low"; echo "desktop dark" >&3; becomes "dark when it wants that" "< 0.3"; exec 3>&-; wait $who; rm "$HOME/in"
 launcher; sleep 0.5; say "theme gruvbox-light" > /dev/null; becomes "one that follows nothing waits for nobody" "> 0.8"; "$wall" quit; exec 3>&-; wait $who ;;
+full)
+echo "== a wallpaper that can't be saved"
+launcher; sleep 0.5; chmod 500 "$(dirname "$state")"; t=$(say "wallpaper koi"); check "the first one: says so" "$(grep -c "only until the next start. Can't save" <<< "$t")" "$(tr '\n' ' ' <<< "$t")"; sleep 1; yes "and is on" '.screens[0].shader=="koi"' '.screens[0].shader'
+t=$(say "wallpaper koi speed=0.5"); check "a setting" "$(grep -c "only until the next start. Can't save" <<< "$t")" "$(tr '\n' ' ' <<< "$t")"; chmod 700 "$(dirname "$state")"
+t=$(say "wallpaper koi speed=1.5"); check "nothing to say when there is room again" "$(grep -c "Can't save" <<< "$t") == 0" "$(jq -c .all "$state")"; say "wallpaper off" > /dev/null; sleep 0.5; check "off ends it" "$("$wall" status 2>&1 | grep -c 'No wallpaper is running')" "$("$wall" status 2>&1)"; exec 3>&-; wait $who ;;
 pointer)
 echo "== the pointer over the wallpaper"
 start; "$wall" power --idle 0 --max-fps 60; "$wall" set koi; sleep 1; yes "nothing for a shader without a use for it" '.screens[0].pointer|not' '.screens[0].pointer'

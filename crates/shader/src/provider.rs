@@ -794,8 +794,9 @@ impl Shared {
         let engine = self.engine().ok_or("The launcher is about to end")?;
         self.ensure(&engine.config())?;
         let problems = client::ask(message)?;
-        if !self.saved().any() {
-            client::quit(); // Nothing left to show.
+        // Nothing left to show. What the file says doesn't count for one that couldn't be saved.
+        if matches!(message, Wallpaper::Set { shader, .. } if shader == "off") && !self.saved().any() {
+            client::quit();
         }
         self.other_colours(&engine);
         Ok(problems)
