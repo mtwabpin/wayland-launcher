@@ -1,8 +1,8 @@
 //! Reads the user's photos.
 use crate::{Photo, Renderer, Shader, why};
 use image::{DynamicImage, ImageDecoder, ImageError, ImageReader, Limits, imageops::FilterType};
-use std::fs::File;
-use std::io::{BufReader, ErrorKind::UnexpectedEof};
+use launcher_core::paths;
+use std::io::{BufReader, ErrorKind, ErrorKind::UnexpectedEof};
 use std::path::{Path, PathBuf};
 
 /// The photo a shader is to show: named after "photo:", or chosen beside it.
@@ -31,11 +31,9 @@ pub struct Pixels {
 /// JPEG, PNG or WebP, turned the way the camera was held, and no longer than `longest` on either side.
 pub fn load(path: &Path, longest: u32) -> Result<Pixels, String> {
     let fail = |why: String| format!("Can't show {}: {why}", path.display());
-    if !std::fs::metadata(path).map_err(|e| fail(why(&e)))?.is_file() {
-        return Err(fail("it isn't a file".into()));
-    }
+    let file = paths::open(path).map_err(|e| fail(if e.kind() == ErrorKind::Other { "it isn't a file".into() } else { why(&e) }))?;
     // By what is in it: its name may be wrong.
-    let reader = File::open(path).and_then(|f| ImageReader::new(BufReader::new(f)).with_guessed_format());
+    let reader = ImageReader::new(BufReader::new(file)).with_guessed_format();
     let mut reader = reader.map_err(|e| fail(why(&e)))?;
     if reader.format().is_none() {
         return Err(fail("it isn't a JPEG, PNG or WebP picture".into()));

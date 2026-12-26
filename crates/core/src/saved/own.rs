@@ -144,7 +144,7 @@ pub fn save(settings: &Settings, engine: &Engine, folder: &Path) -> Result<Optio
     let text = |kept: &Kept| serde_json::to_vec_pretty(kept).map_err(|e| e.to_string());
 
     let own = settings.folder();
-    match fs::read_to_string(own.join(settings::FILE)) {
+    match paths::read(&own.join(settings::FILE), settings::LARGEST) {
         Ok(config_text) => {
             let shown = |(name, value): (&String, &Value)| {
                 let public = name == "web_search" || name == "catalogues" || name.starts_with("searches.");
@@ -236,7 +236,7 @@ fn plan(settings: &Settings, engine: &Engine, folder: &Path, with_themes: bool) 
     let (now, mut plan) = (settings.read(&Around::default()), Plan::default());
     for (name, data) in theme_files(&folder.join(THEMES))? {
         let path = settings.folder().join(THEMES).join(&name);
-        if fs::read(&path).is_ok_and(|old| old == data) {
+        if paths::read(&path, THEME).is_ok_and(|old| old.as_bytes() == data) {
             continue;
         }
         match path.symlink_metadata() {

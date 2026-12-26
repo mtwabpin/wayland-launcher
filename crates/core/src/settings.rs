@@ -3,6 +3,7 @@
 pub mod keys;
 
 use crate::config::Config;
+use crate::entry::clean;
 use crate::saved::undo::{self, Keep};
 use crate::theme::{Around, Theme, following, readable};
 use crate::{EntryId, lock, parse, paths};
@@ -21,6 +22,8 @@ use toml::de::{DeTable, DeValue};
 
 pub const FILE: &str = "config.toml";
 const THEMES: &str = "themes";
+/// More than any settings or colours need.
+pub const LARGEST: u64 = 1 << 20;
 const CHOSEN: &str = "chosen.json";
 /// More than anybody has, in a backup that somebody else may have written.
 const MOST_SETTINGS: usize = 1000;
@@ -446,7 +449,7 @@ fn put_settings(chosen: &mut Chosen, new: Vec<(String, Option<Choice>)>) -> Vec<
 }
 
 fn read(path: &Path, problems: &mut Vec<String>) -> Option<String> {
-    let problem = match fs::read_to_string(path) {
+    let problem = match paths::read(path, LARGEST) {
         Ok(text) => return Some(text),
         // No settings are fine, but a link that leads nowhere isn't.
         Err(e) if e.kind() == ErrorKind::NotFound && fs::symlink_metadata(path).is_err() => return None,
@@ -454,7 +457,7 @@ fn read(path: &Path, problems: &mut Vec<String>) -> Option<String> {
         Err(e) if e.kind() == ErrorKind::InvalidData => "isn't UTF-8 text".into(),
         Err(e) => format!("can't be read: {e}"),
     };
-    problems.push(format!("{} {problem}", paths::short(path)));
+    problems.push(format!("{} {problem}", clean(&paths::short(path))));
     None
 }
 
@@ -678,7 +681,11 @@ fn read_themes(folder: &Path, out: &mut Loaded) {
     files.sort();
     for path in files {
         let Some(text) = read(&path, &mut out.problems) else { continue };
-        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        // It is shown in many places, also in a terminal.
+        let name = clean(&path.file_stem().unwrap_or_default().to_string_lossy());
+        if name.is_empty() {
+            continue;
+        }
         if name.contains(char::is_whitespace) {
             out.problems.push(format!("{THEMES}/{name}.toml: the name of a theme can't have spaces"));
             continue;
@@ -1108,6 +1115,24 @@ mod tests {
         assert_eq!(l.problems.len(), 3, "{:?}", l.problems);
         assert!(l.problems[0].starts_with("themes/dusk.toml, line 3: “bg” must be a colour such as \"#8ec07c\", not '#zz0000'"));
         assert!(l.problems[1].contains("line 4: “warm” isn't") && l.problems[2].contains("surface, fg, dim"));
+    }
+
+    #[test]
+    fn files_that_are_no_themes() {
+        let p = Place::new();
+        p.write("user/themes/sea.toml", "base = 'nord'");
+        p.write("user/themes/s\u{1b}[31mea\u{202e}2.toml", "base = 'nord'");
+        p.write("user/themes/\u{1b}.toml", "base = 'nord'");
+        p.write("user/themes/large.toml", &"#".repeat(LARGEST as usize + 1));
+        crate::testing::pipe(&p.0.0.join("user/themes/pi\u{7}pe.toml"));
+        let start = std::time::Instant::now();
+        let l = p.read("theme = 'sea'");
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        let own: Vec<_> = l.themes.iter().map(|t| t.name.as_str()).filter(|n| n.contains("ea")).collect();
+        assert_eq!((own, l.config.theme.name.as_str()), (vec!["s[31mea2", "sea"], "sea"));
+        assert_eq!(l.problems.len(), 2, "{:?}", l.problems);
+        assert!(l.problems[0].ends_with("themes/large.toml can't be read: it is larger than 1024 kB"), "{:?}", l.problems);
+        assert!(l.problems[1].ends_with("themes/pipe.toml can't be read: it isn't an ordinary file"), "{:?}", l.problems);
     }
 
     #[test]
