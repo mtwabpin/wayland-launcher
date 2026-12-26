@@ -321,8 +321,9 @@ impl Panel {
         if open.asleep {
             open.state.focus = None;
         }
-        if !takes && self.awake() {
-            // The user is busy with another page, which this one mustn't take away.
+        let wanted = self.awake() || self.folded() && self.page.is_some() && !self.page_folded();
+        if !takes && wanted {
+            // The user is busy with another page, or has asked for one that waits, which this one mustn't take away.
             if let Some(old) = self.behind.replace(open) {
                 self.engine.page_event(&old.state.page, PageEvent::Closed);
             }
@@ -349,9 +350,16 @@ impl Panel {
         self.page.as_ref().is_some_and(|p| !p.asleep)
     }
 
+    /// It came by itself, and after a window that hung nothing does that until the user has asked for everything. One that somebody has asked for since
+    /// then is there as always.
+    pub fn page_folded(&self) -> bool {
+        self.folded() && self.page.as_ref().is_some_and(|p| p.asleep && p.press == 0 && p.state.page.press == 0)
+    }
+
     /// The page is there without the keyboard, and the empty prompt leaves it the room.
     pub fn page_below(&self) -> bool {
-        self.page.as_ref().is_some_and(|p| p.asleep && !p.aside)
+        !self.page_folded()
+            && self.page.as_ref().is_some_and(|p| p.asleep && !p.aside)
             && self.text.trim().is_empty()
             && (self.menu.is_none() && self.entry.is_none() && self.pin.is_none())
     }
@@ -360,7 +368,7 @@ impl Panel {
     pub fn page_late_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let below = self.page_below();
         match (key.modifiers.control, key.modifiers.shift, key.key.as_str()) {
-            _ if self.page.is_none() => return false,
+            _ if self.page.is_none() || self.page_folded() => return false,
             (true, false, "o") => self.page_wake(window, cx),
             (false, false, "tab" | "down") if below => self.page_wake(window, cx),
             (false, false, "escape") if below => self.page_close(true, Some(window), cx),

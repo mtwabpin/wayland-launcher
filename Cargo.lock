@@ -3381,6 +3381,7 @@ dependencies = [
  "futures-channel",
  "gpui-kit",
  "icu_normalizer",
+ "icu_properties",
  "image",
  "jiff",
  "launcher-assembly",

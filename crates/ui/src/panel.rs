@@ -4,6 +4,7 @@ mod draw;
 mod key;
 
 use crate::dialog::Dialog;
+use crate::folded::Fold;
 use crate::icons::{APPS, Icons};
 use crate::keys::{Found, Keys};
 use crate::log::Log;
@@ -91,6 +92,8 @@ pub struct Panel {
     history: Vec<String>,
     recalled: Option<usize>,
     pub log: Log,
+    /// After a window that hung, only the prompt and one line are there until the user asks for the rest.
+    pub fold: Fold,
     pub status: Statuses,
     pub searches: Searches,
     /// The entry of the log that the keys are about, and perhaps one of the items in it.
@@ -107,7 +110,7 @@ pub struct Panel {
     /// Escape has pressed the button of the page that leads back, and nothing was done since. The next one leads to the prompt.
     pub page_left_once: bool,
     pub dialog: Dialog,
-    loading: bool,
+    pub loading: bool,
     #[cfg(debug_assertions)]
     pub slow: Duration,
 }
@@ -390,6 +393,7 @@ impl Panel {
             history: vec![],
             recalled: None,
             log: Log::new(vec![], true),
+            fold: Fold::at_start(),
             entry: None,
             example: None,
             copied: None,
@@ -470,7 +474,9 @@ impl Panel {
             _subscriptions: subscriptions,
         });
         self.log.fresh();
-        self.watch_scrolling(&self.log.list, cx);
+        self.fold.log_mut().into_iter().for_each(Log::fresh);
+        self.watch_scrolling(&self.listed().list, cx);
+        self.fold_try(cx);
         if let Some(apps) = self.icons.prepared(self.search) {
             self.pins = apps; // The first window has them in its first picture.
         }
@@ -645,6 +651,7 @@ impl Panel {
             Event::Entry(entry) => {
                 self.sent = false;
                 self.search_entry(&entry);
+                self.fold.entry(&entry);
                 self.log.entry(Arc::unwrap_or_clone(entry))
             }
             Event::Lines { id, block, lines, dropped, replaced } => {
@@ -660,7 +667,8 @@ impl Panel {
             }
             Event::Cleared => {
                 self.entry = None;
-                self.logs().for_each(Log::clear)
+                self.logs().for_each(Log::clear);
+                self.unfold(cx); // The user has emptied it, or brought another one back, and wants to see that.
             }
             Event::Filter(filter) => self.search_kept(filter, cx),
             Event::Fill(text) => {
@@ -885,8 +893,8 @@ impl Panel {
         .detach();
     }
 
-    fn load_older(&mut self, cx: &mut Context<Self>) {
-        if self.search_on(cx) || self.loading || !self.log.more {
+    pub fn load_older(&mut self, cx: &mut Context<Self>) {
+        if self.search_on(cx) || self.folded() || self.loading || !self.log.more {
             return;
         }
         self.loading = true;
