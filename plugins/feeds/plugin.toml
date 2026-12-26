@@ -1,6 +1,6 @@
 id = "feeds"
 name = "Feeds"
-version = "1.1.0"
+version = "1.2.0"
 api = 1
 main = "main.js"
 about = "News from the websites you choose (RSS and Atom)"

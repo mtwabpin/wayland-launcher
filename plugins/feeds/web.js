@@ -1,5 +1,5 @@
 // Asks the websites, and as seldom as it can: only for what has changed, and those that don't answer less and less often.
-const { news, change, put } = require("kept");
+const { LOGIN, news, change, put } = require("kept");
 
 const HALF_HOUR = 1800; // The timer looks no more often, and it is what a feed has without a choice.
 const DAY = 86400;
@@ -8,6 +8,10 @@ const plain = e => e.message.replace("feed.parse: ", ""); // The place in the co
 const every = f => f.every ?? HALF_HOUR;
 
 function ask(url, timeout, headers = {}) {
+  if (LOGIN.test(url)) {
+    throw new Error("Feeds can't follow an address with a name or password in it: its list of websites is in every backup, "
+      + "and that is no place for a password");
+  }
   const answer = http.get(url, { timeout, headers });
   if (answer.ok || answer.status === 304) return answer;
   const wait = +answer.headers["retry-after"] || 0;

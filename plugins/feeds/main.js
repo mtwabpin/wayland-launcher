@@ -1,5 +1,5 @@
 // The page, the commands and the timer. What is kept is in kept.js, how websites are asked in web.js.
-const { feeds, name, news, change, put, trim, remove, restore, visit, upgrade } = require("kept");
+const { LOGIN, feeds, name, news, change, put, trim, remove, restore, visit, upgrade } = require("kept");
 const { ask, find, renew, reading, waiting, plain, HALF_HOUR } = require("web");
 const opml = require("opml");
 
@@ -22,6 +22,9 @@ const hasAll = (text, words) => {
   const all = lower(text);
   return words.every(w => all.includes(w));
 };
+
+// An address that can be asked: with the name of a website and nothing around it, such as a password or a port.
+const RIGHT = /^https:\/\/[^\s/\\?#@:]+(:443)?([/\\?#]\S*)?$/i;
 
 const NEVER = "Never";
 const TIMES = {
@@ -60,7 +63,8 @@ function take(text) {
   for (const f of found) {
     const url = f.url.replace(/^(http|feed):/i, "https:");
     if (urls.has(url)) left.push("already there");
-    else if (!/^https:\/\/\S{1,1000}$/i.test(url)) left.push("without a right address");
+    else if (LOGIN.test(url)) left.push("with a name or password in the address, which has no safe place here");
+    else if (!RIGHT.test(url) || url.length > 1000) left.push("without a right address");
     else if (urls.size >= FEEDS) left.push(`too many (${FEEDS} is the most)`);
     else {
       store.add("feed", { url, title: (f.title || url).slice(0, 200), tags: f.tags });
