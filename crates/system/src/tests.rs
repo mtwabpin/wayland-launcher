@@ -533,6 +533,60 @@ fn data_counts_real_cards_only() {
     assert!(matches!(run(system(&t, None), "data year").state, State::Failed(_)));
 }
 
+fn network_card(t: &Folder, name: &str, real: bool, received: u64) {
+    t.file(&format!("sys/class/net/{name}/statistics/rx_bytes"), &format!("{received}\n"));
+    t.file(&format!("sys/class/net/{name}/statistics/tx_bytes"), "0\n");
+    if real {
+        t.file(&format!("sys/class/net/{name}/device/x"), "");
+    }
+}
+/// Stands in for vnstat, which has counted this much for each card today, and ten times as much this month.
+fn vnstat(t: &Folder, cards: &[(&str, u64)]) {
+    let now = jiff::ZonedDateTime::now().date();
+    let month = json!({ "year": now.year(), "month": now.month() });
+    let day = json!({ "year": now.year(), "month": now.month(), "day": now.day() });
+    let one = |(name, bytes): &(&str, u64)| {
+        let entry = |date: &Value, rx: u64| json!([{ "date": date, "rx": rx, "tx": 0 }]);
+        json!({ "name": name, "traffic": { "day": entry(&day, *bytes), "month": entry(&month, bytes * 10) } })
+    };
+    let all = json!({ "jsonversion": "2", "interfaces": cards.iter().map(one).collect::<Vec<_>>() });
+    t.script("bin/vnstat", &format!("echo '{all}'"));
+}
+
+/// A card counts when it is a real one, whether it rests now, or was pulled out. What goes through a VPN or a bridge goes through a card too.
+#[test]
+fn data_of_cards_that_rest_or_are_gone() {
+    const GB: u64 = 1_000_000_000;
+    let t = Folder::new("data-rests");
+    network_card(&t, "wlan0", true, 1_000_000);
+    network_card(&t, "eth0", true, 0);
+    network_card(&t, "wg-office", false, 5_000);
+    network_card(&t, "br0", false, 5_000);
+    vnstat(&t, &[("lo", 70 * GB), ("wlan0", GB), ("eth0", 4 * GB), ("wg-office", 80 * GB), ("br0", 80 * GB), ("docker0", 0)]);
+    let text = good(system(&t, None), "data month");
+    assert!(
+        text.starts_with("This month\n\tReceived\tSent\nCable\t40.0 GB\t0 bytes\nWi-Fi\t10.0 GB\t0 bytes\nTogether\t50.0 GB\t0 bytes\n"),
+        "{text}"
+    );
+    assert!(text.contains("Not counted: 2 connections such as a VPN, a bridge or a container"), "{text}");
+    let text = good(system(&t, None), "data");
+    assert!(text.contains("\nWi-Fi\t1 MB\t0 bytes\n") && text.contains("Today\n\tReceived\tSent\nCable\t4.0 GB\t"), "{text}");
+
+    // Nothing is plugged in any more, and since the start nothing went through any card.
+    let t = Folder::new("data-gone");
+    vnstat(
+        &t,
+        &[("enp0s20f0u1", 2 * GB), ("enx001122334455", 3 * GB), ("wlp3s0", 4 * GB), ("wg-office", 80 * GB), ("veth12ab34c", 80 * GB)],
+    );
+    let text = good(system(&t, None), "data today");
+    let want = "Today\n\tReceived\tSent\nCable (enp0s20f0u1)\t2.0 GB\t0 bytes\nCable 2\t3.0 GB\t0 bytes\nWi-Fi\t4.0 GB\t0 bytes\nTogether\t9.0 GB\t";
+    assert!(text.starts_with(want) && text.contains("Not counted: 2 connections that aren’t here now"), "{text}");
+    // This stays in the log on the disk.
+    assert!(!text.contains("office") && !text.contains("0011") && !text.contains("veth"), "{text}");
+    network_card(&t, "wlp3s0", true, 0);
+    assert!(good(system(&t, None), "data").starts_with("Nothing went over the network since the computer started\nToday\n"));
+}
+
 #[test]
 fn installs_compares_the_versions_of_the_system() {
     let t = Folder::new("installs");
