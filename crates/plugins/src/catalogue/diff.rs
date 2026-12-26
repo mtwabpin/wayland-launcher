@@ -73,11 +73,16 @@ fn change(path: &str, old: Option<&String>, new: Option<&String>) -> Change {
 fn show(sign: char, line: &str, out: &mut Vec<String>) {
     let mut seen = String::from(sign);
     let mut width = 0;
-    for c in line.chars() {
+    let words = line.split_inclusive(|c: char| !c.is_alphanumeric());
+    let letters = words.flat_map(|w| {
+        let latin = w.contains(|c: char| c.is_ascii_alphabetic()); // Once: a word can be as long as the file.
+        w.chars().map(move |c| (c, latin && is_twin(c)))
+    });
+    for (c, mixed) in letters {
         let shown = match c {
             '\t' => "    ".into(),
             ' '..='~' => c.to_string(),
-            _ if looks_empty(c) || is_huge(c) || clean(c.encode_utf8(&mut [0; 4])).is_empty() => format!("‹U+{:04X}›", c as u32),
+            _ if mixed || looks_empty(c) || is_huge(c) || clean(c.encode_utf8(&mut [0; 4])).is_empty() => format!("‹U+{:04X}›", c as u32),
             _ => c.to_string(),
         };
         let more: usize = shown.chars().map(|c| if is_wide(c) { 2 } else { 1 }).sum();
@@ -94,6 +99,11 @@ fn show(sign: char, line: &str, out: &mut Vec<String>) {
 /// Other spaces, and letters that are drawn as nothing.
 fn looks_empty(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{2800}' | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{1d159}')
+}
+/// Greek and Cyrillic. Many of these letters look like Latin ones, so beside those in one word they get their number too. A word that has only such
+/// letters is one of another language.
+fn is_twin(c: char) -> bool {
+    matches!(c, '\u{370}'..='\u{52f}')
 }
 /// Single signs as wide as a word: whole Arabic phrases, very long dashes, cuneiform.
 fn is_huge(c: char) -> bool {
@@ -162,8 +172,8 @@ mod tests {
         }
         assert!(all.starts_with("@@ line 1+"));
         // However it is written, nothing stands so far to the right that the window doesn't show it.
-        let seen = [" ", "\t", "長", "ж", "\u{102a}"];
-        let by_number = ["\u{200b}", "\u{e0041}", "\u{a0}", "\u{2800}", "\u{3000}", "\u{fdfd}", "\u{2e3b}", "\u{1242b}"];
+        let seen = [" ", "\t", "長", "ж ", "\u{102a}"];
+        let by_number = ["ж", "\u{200b}", "\u{e0041}", "\u{a0}", "\u{2800}", "\u{3000}", "\u{fdfd}", "\u{2e3b}", "\u{1242b}"];
         for before in seen.into_iter().chain(by_number) {
             let text = format!("{}evil()\n", before.repeat(400));
             let lines = changes(&Files::new(), &files(&[("a.lua", &text)])).remove(0).lines;
@@ -172,6 +182,22 @@ mod tests {
             assert_eq!(lines.concat().contains("‹U+"), by_number.contains(&before), "{before:?}");
         }
     }
+    /// A name with one Cyrillic letter in it would look like the real one.
+    #[test]
+    fn letters_that_look_like_others() {
+        let text = "get('p\u{430}ypal.example')\nlocal \u{441}ount, c\u{3bf}st = 1\n-- Привет, мир: αβγ 5 naïve Ärger\n";
+        let lines = changes(&Files::new(), &files(&[("a.lua", text)])).remove(0).lines;
+        assert_eq!(
+            lines[1..],
+            ["+get('p‹U+0430›ypal.example')", "+local ‹U+0441›ount, c‹U+03BF›st = 1", "+-- Привет, мир: αβγ 5 naïve Ärger"]
+        );
+        let start = Instant::now();
+        for word in ["\u{430}".repeat(400_000), format!("{}a", "\u{430}".repeat(400_000))] {
+            changes(&Files::new(), &files(&[("a.lua", &word)]));
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    }
+
     #[test]
     fn a_large_change() {
         let text = |word: &str| (0..60_000).map(|i| format!("{word}{}\n", i * 7 % 1000)).collect::<String>();
