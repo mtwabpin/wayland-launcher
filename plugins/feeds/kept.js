@@ -89,10 +89,11 @@ function restore(key, [feed, ...parts]) {
 }
 
 // The user looks at the page. Version 1.0 knows only this time, so going back to it loses nothing.
+// “marked” comes first, and `upgrade` reads it last: another run can look between the two, and must not take this for a visit of version 1.0.
 function visit() {
   const now = time.now();
-  store.set("visited", now);
   store.set("marked", now);
+  store.set("visited", now);
 }
 
 // Such an address can still be in the store, for example from a backup. No website is ever asked with it, so only this part goes.
@@ -101,19 +102,19 @@ function forget() {
   for (const f of feeds().filter(f => LOGIN.test(f.url))) change(f.key, { url: bare(f.url), title: bare(f.title), next: 0 });
 }
 
-// The user comes from version 1.0, for the first time or after going back to it: then these two times differ. What was there when they
-// looked at the page of that version is read.
+// The user comes from version 1.0, for the first time or after going back to it. That version only knows “visited”, so this is the later one then.
+// What was there when they looked at the page of that version is read.
 function upgrade() {
   forget();
   const visited = store.get("visited") ?? 0, marked = store.get("marked") ?? 0;
-  if (visited === marked) return;
+  if (visited <= marked) return;
   const all = feeds().map(f => f.key), gone = key => !all.includes(key.slice(key.indexOf(":") + 1));
   ["index:", "read:"].forEach(start => store.keys(start).filter(gone).forEach(key => store.remove(key)));
   for (const key of all) {
     const old = store.get("read:" + key) ?? {}, read = n => old[n.id] || (n.seen > marked && n.seen <= visited);
     store.set("read:" + key, Object.fromEntries(keep(key, news(key)).filter(read).map(n => [n.id, 1])));
   }
-  store.set("marked", visited);
+  if (!(store.get("marked") > visited)) store.set("marked", visited); // Or the user has looked at the page meanwhile.
 }
 
 module.exports = { LOGIN, feeds, name, news, change, put, trim, remove, restore, visit, upgrade };

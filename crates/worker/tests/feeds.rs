@@ -631,6 +631,47 @@ fn the_feeds_of_the_first_version() {
     assert_eq!(titles(&open(&l)), ["Old 3", "Old 2"]);
 }
 
+/// Puts a line into the code of the plugin, behind the first `after` that follows `from`.
+fn patch(l: &Launcher, from: &str, after: &str, line: &str) {
+    let file = l.dir.join("launcher/plugins/feeds/kept.js");
+    let code = std::fs::read_to_string(&file).unwrap();
+    let start = code.find(from).unwrap();
+    let at = start + code[start..].find(after).unwrap() + after.len();
+    let (before, rest) = code.split_at(at + code[at..].find('\n').unwrap() + 1);
+    std::fs::write(&file, format!("{before}{line}\n{rest}")).unwrap();
+    l.run("plugin reload");
+}
+
+/// The timer can come at any moment, also in the middle of a visit.
+#[test]
+fn nothing_becomes_read_by_itself() {
+    let (l, websites) = launcher(5);
+    follow(&l, &websites, vec![("a.example.org", good("A", 1))]);
+    assert_eq!(titles(&open(&l)).len(), 1);
+    fetch(&l, FIRST);
+    // The next visit, which ends after its first step.
+    patch(&l, "function visit()", "  store.set(", "  if (store.get(\"stop\")) throw new Error(\"stopped\");");
+    store(&l, "stop", &json!(true));
+    assert!(l.error("feeds").contains("stopped"));
+    database(&l).execute("DELETE FROM store WHERE key = 'stop'", []).unwrap();
+    fetch(&l, FIRST);
+    let p = open(&l);
+    assert_eq!((titles(&p).len(), p.tabs[0].as_str()), (2, "New (2)"));
+}
+
+/// The timer brings over what version 1.0 has kept, and the user opens the page before it is done.
+#[test]
+fn a_visit_during_the_upgrade() {
+    let (l, websites) = launcher(5);
+    follow(&l, &websites, vec![("a.example.org", good("A", 1))]);
+    patch(&l, "function upgrade()", "  const all = ", "  visit();");
+    store(&l, "visited", &json!(1_000.5));
+    store(&l, "marked", &json!(0));
+    fetch(&l, FIRST);
+    assert!(stored(&l, "marked").as_f64() > Some(2_000.0));
+    assert_eq!(titles(&open(&l)).len(), 2);
+}
+
 /// 50 websites with 100 articles each: what the timer, the page and the search have to manage. All of it must stay below 5 MB.
 #[test]
 fn many_feeds() {
