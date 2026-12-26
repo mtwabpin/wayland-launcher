@@ -113,7 +113,7 @@ place, and so does `throw "There is no such city"` in JavaScript, where `e.messa
 | `db.query(sql, values)` | The rows of a `SELECT` in the plugin's own SQLite database: `{ { day = "2026-12-24", km = 12.5 } }`. `values` is a list, one for each `?` |
 | `db.exec(sql, values)`, `db.batch(sql, rows)`, `db.size()` | One statement that changes something: `{ changes, id }`. The same statement for each list of values in `rows`: how many rows changed. The size in bytes |
 | `db.transaction(f)` | Returns what `f` returns, and keeps all that it changed. After an error in `f` it keeps nothing of it |
-| `device.battery()`, `device.network()` | `{ level, charging }`, or `nil` without a battery, and `{ online, metered }`. What nobody knows is `nil` |
+| `device.battery()`, `device.network()` | `{ level, charging }`, or `nil` without a battery, and `{ online, metered }`. What nobody knows is `nil`, and for now that is always so for `metered`. The answer can be two seconds old |
 | `require("name")` | `name.lua` or `name.js` beside the main file. JavaScript modules set `exports` |
 
 **Keys.** `secrets.get("api-key")` never returns the key itself but a text that stands for it, another one in each run. Put it where the key belongs:

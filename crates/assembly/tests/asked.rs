@@ -46,7 +46,7 @@ fn launcher() {
     let battery = engine.request("device.battery", &Value::Null).unwrap();
     assert!(battery.is_null() || battery["level"].as_u64().is_some_and(|n| n <= 100) && battery["charging"].is_boolean());
     let network = engine.request("device.network", &Value::Null).unwrap();
-    assert!(network["online"].is_boolean() && network.get("metered").is_some());
+    assert!(network["online"].is_boolean() && network["metered"].is_null());
     assert_eq!(engine.request("reminders", &Value::Null), Ok(json!([])));
     let no = engine.request("reminders.add", &Value::Null).unwrap_err();
     assert!(!no.contains("nobody here has"), "{no}");
