@@ -217,9 +217,15 @@ impl Panel {
             Body::List { .. } => self.page_list(open, c, look, cx).into_any_element(),
             Body::Table { .. } => self.page_table(open, c, look, cx).into_any_element(),
             Body::Form { submit, fields } => {
-                let all: Vec<_> = (0..fields.len()).map(|f| self.page_field(open, c, f, look, cx)).collect();
-                let button = (!submit.is_empty()).then(|| self.page_button(open, Stop::Submit(c), submit, Tone::Accent, false, look, cx));
-                div().flex().flex_col().gap(px(12.)).children(all).children(button.map(|b| div().flex().child(b))).into_any_element()
+                let mut all: Vec<_> = (0..fields.len()).map(|f| self.page_field(open, c, f, look, cx)).collect();
+                let form = || div().flex().flex_col().gap(px(12.));
+                if !submit.is_empty() {
+                    let button = self.page_button(open, Stop::Submit(c), submit, Tone::Accent, false, look, cx);
+                    // Whoever is at the last field sees the button too, so that Enter there sends the form.
+                    let (last, whole) = (all.pop(), open.cards.mark(Spot::With(Stop::Field(c, all.len()))));
+                    all.push(form().relative().children(last).child(div().flex().child(button)).child(whole).into_any_element());
+                }
+                form().children(all).into_any_element()
             }
             Body::Buttons(all) => {
                 let one = |(i, b): (usize, &Button)| self.page_button(open, Stop::CardButton(c, i), &b.label, b.tone, true, look, cx);

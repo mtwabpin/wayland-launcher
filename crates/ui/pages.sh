@@ -146,6 +146,7 @@ tabs() {
   click 921 191; sleep 0.4; shot tabs-second; say "a click on the second one" told 'Tab(1)'
   wtype -k Down -k Down -k space; sleep 0.3; shot tabs-switch; say "space switches a row" told 'Check { card: "commands", row: "bluetooth", on: true }'
   wtype -k Down -k space; sleep 0.2; say "one that is a tick too is a switch" told 'Check { card: "commands", row: "both", on: false }'
+  start tabs-title; page title; shot tabs-title; click 1319 191; click 1415 191; sleep 0.3; say "a long title leaves the tabs their room" told 'Tab(1)' 'Tab(2)'
 }
 sight() {
   # A page opens at its beginning, and Enter and space press only what can be seen, whatever has moved it away.
@@ -191,7 +192,8 @@ buttons() {
   click 532 303; sleep 0.3; say "a click on one" told 'Button("Choice1")'
   wtype -M shift -k Tab -m shift; sleep 0.2; for i in $(seq 38); do wtype -k Right; done; sleep 0.3; shot buttons-below
   wtype -k Return; sleep 0.2; say "far too many below the page scroll by themselves" told 'Button("Button39")'
-  say "and leave the page where it is" bar buttons buttons-below
+  first() { magick "$shots/$1.png" -crop 300x28+460+250 +repage rgb:-; } # the line that the page begins with
+  say "and leave the page where it is" cmp -s <(first buttons) <(first buttons-below)
 }
 back() {
   # Escape goes one step back, and the second one in a row always to the prompt.
