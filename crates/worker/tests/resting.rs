@@ -1,7 +1,7 @@
 //! A plugin that has used what it gets of the launcher, and has to wait: when its page closes, when it starts, how it ends, and in the background.
 mod common;
 use common::{Launcher, folder, wait};
-use launcher_core::{Event, Page, PageEvent, State};
+use launcher_core::{Entry, Event, Page, PageEvent, State};
 use launcher_plugins::Http;
 use std::time::{Duration, Instant};
 
@@ -107,7 +107,12 @@ fn the_same_command_again() {
     );
     assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
     for i in [0, 1, 3, 4] {
-        let e = l.finished(ids[i]);
+        // It may have ended while this waited for another one.
+        let ended = |e: &Event| {
+            if let Event::Entry(e) = e { Some(Entry::clone(e)).filter(|e| e.id == ids[i] && e.state != State::Running) } else { None }
+        };
+        let before = l.others.lock().unwrap().iter().find_map(ended);
+        let e = before.unwrap_or_else(|| l.finished(ids[i]));
         assert!(e.state == State::Done && e.text().ends_with("done"), "{i}: {:?} {}", e.state, e.text());
         assert!(l.plugins.busy() <= 1);
     }
