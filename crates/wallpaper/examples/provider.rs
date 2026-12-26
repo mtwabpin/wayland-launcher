@@ -1,6 +1,6 @@
 //! The launcher without its window, for tests/nested.sh: runs lines from standard input and prints what comes of them. Besides commands
 //! there are "?text" for a search, "search text" for one that says so when there are other results, "open" and "close" for the window,
-//! "colours" for those of the theme now, "give weather.rain 0.5" as a plugin does it ("give weather.rain" takes it back) and "wait 0.5". On the
+//! "colours" for those of the theme now, "desktop light" and "desktop dark" for what the desktop says it wants, "give weather.rain 0.5" as a plugin does it ("give weather.rain" takes it back) and "wait 0.5". On the
 //! page there are "select 3", "enter koi", "button use" and "change 0/koi/speed 0.5". Ends with its input, or after a minute.
 use launcher_core::page::{Body, Card, Page};
 use launcher_core::{Commands, Database, Engine, Event, Icon, PageEvent, Provider, Query, State};
@@ -89,6 +89,8 @@ fn main() {
         } else if line == "colours" {
             let t = &engine.config().theme;
             println!("{} {} {:06x} {:06x}", t.name, if t.light { "light" } else { "dark" }, t.bg, t.accent);
+        } else if let Some(wish) = line.strip_prefix("desktop ") {
+            engine.surround(|around| (around.light, around.known) = (wish == "light", true));
         } else if let Some(id) = engine.submit(&line) {
             while engine.running().contains(&id) {
                 std::thread::sleep(Duration::from_millis(5));

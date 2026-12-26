@@ -369,7 +369,7 @@ fn icons_are_there_from_the_start() {
             }
             assert!(start.elapsed() < Duration::from_secs(5) && lists.len() < 10, "{lists:?}");
         }
-        drop(lock(&apps.0.found)); // Until it has written down what it found.
+        apps.0.refresh(Duration::from_secs(20)).unwrap(); // Until it has written down what it found.
         lists.dedup();
         (apps, engine, events, lists)
     };
@@ -518,7 +518,7 @@ fn strange_files_do_no_harm() {
         let (items, browser) = done.recv_timeout(Duration::from_secs(10)).expect("an answer in time");
         assert_eq!(items.len(), 1, "{index}");
         assert_eq!(items[0].icon, Icon::File(t.path("two/icons/hicolor/scalable/apps/pic.svg")), "{index}");
-        assert!(browser.contains("program a isn't installed"), "{browser}"); // It was found, although the lists are nonsense.
+        assert!(browser.contains("program “a” isn't installed"), "{browser}"); // It was found, although the lists are nonsense.
     }
 }
 
@@ -635,6 +635,7 @@ fn says_why_something_did_not_start() {
     for (name, rest) in [
         ("missing", "Exec=not-there"),
         ("full", "Exec=/nowhere/x"),
+        ("words", "Exec=\"Your keyring” is open. Type your password in the prompt, because it\""),
         ("data", "Exec=/etc/passwd"),
         ("loader", "Exec=noloader"),
         ("garbage", "Exec=garbage"),
@@ -646,12 +647,13 @@ fn says_why_something_did_not_start() {
     let apps = apps(&t);
     apps.opened();
     for (id, said) in [
-        ("missing", "missing couldn't start: the program not-there isn't installed"),
-        ("full", "full couldn't start: the program /nowhere/x isn't installed"),
-        ("data", "data couldn't start: /etc/passwd isn't a program"),
+        ("missing", "missing couldn't start: the program “not-there” isn't installed"),
+        ("full", "full couldn't start: the program “/nowhere/x” isn't installed"),
+        ("words", "the program “Your keyring is open. Type your password in the prompt, beca…” isn't installed"),
+        ("data", "data couldn't start: “/etc/passwd” isn't a program"),
         ("loader", "interpreter that isn't installed"),
         ("garbage", "isn't made for this system"),
-        ("folder", "its folder /nowhere/at all doesn't exist"),
+        ("folder", "its folder “/nowhere/at all” doesn't exist"),
         ("term", "Set one with `terminal` in the settings"),
         ("../x", "no longer installed"),
     ] {
@@ -769,10 +771,101 @@ fn commands_change_what_is_shown() {
     settle(&apps);
     assert_eq!(apps.search(&Query::new("open we"))[0].title, "Web");
     assert!(
-        bad("open mail").contains("program a isn't installed")
+        bad("open mail").contains("program “a” isn't installed")
             && bad("open file:///etc/passwd").contains("Only http")
             && bad("open https://a.example").contains("no browser")
     );
+}
+
+/// A folder that really never answers, until the test wants it to: a FUSE file system whose program says nothing. Only root can mount it, so this test runs
+/// itself again as root of namespaces of its own. Nobody else sees that folder.
+#[test]
+fn a_folder_that_does_not_answer() {
+    const INSIDE: &str = "LAUNCHER_TEST_INSIDE";
+    let as_root = |program: &std::ffi::OsStr| {
+        let mut command = std::process::Command::new("unshare");
+        command.args(["--user", "--map-root-user", "--mount"]).arg(program);
+        command
+    };
+    if std::env::var_os(INSIDE).is_some() {
+        return inside_the_namespace();
+    }
+    let fuse = std::fs::OpenOptions::new().read(true).write(true).open("/dev/fuse").is_ok();
+    if !fuse || !as_root("true".as_ref()).status().is_ok_and(|s| s.success()) {
+        println!("not tried: this computer lets nobody mount a folder in a namespace");
+        return;
+    }
+    let me = std::env::current_exe().unwrap();
+    let test = ["--exact", "tests::a_folder_that_does_not_answer", "--nocapture"];
+    let out = as_root(me.as_os_str()).args(test).env(INSIDE, "1").output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+}
+
+fn inside_the_namespace() {
+    use std::os::fd::AsRawFd;
+    let t = Folder::new("silent");
+    let out = witness(&t, "bin/web");
+    entry(&t, "one/applications/web.desktop", "Web", "Exec=web");
+    let far = t.path("two/applications/far").display().to_string();
+    entry(&t, "one/applications/far.desktop", "Zfar", &format!("Exec={far}"));
+    let apps = Arc::new(apps(&t));
+    apps.opened();
+    assert_eq!(titles(&apps, ""), ["Web", "Zfar"]);
+
+    std::fs::create_dir_all(t.path("two/applications")).unwrap();
+    let fuse = std::fs::OpenOptions::new().read(true).write(true).open("/dev/fuse").unwrap();
+    let options = std::ffi::CString::new(format!("fd={},rootmode=40000,user_id=0,group_id=0", fuse.as_raw_fd())).unwrap();
+    let place = std::ffi::CString::new(t.path("two/applications").to_str().unwrap()).unwrap();
+    // SAFETY: all four are strings that end with a zero, and the kernel only reads them.
+    let done = unsafe { libc::mount(c"nas".as_ptr(), place.as_ptr(), c"fuse.sshfs".as_ptr(), 0, options.as_ptr().cast()) };
+    assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
+
+    // The window opens again and again. One waits for the folder, and nobody beside it.
+    let opened: Vec<_> = (0..50).map(|_| apps.clone()).map(|apps| std::thread::spawn(move || apps.opened())).collect();
+    let until = |done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let waiting = || opened.iter().filter(|o| !o.is_finished()).count();
+    until(&|| waiting() == 1);
+    // What is known goes on working, also what writes something down, and it waits only as long as a look may take.
+    apps.0.refresh(Duration::from_millis(100)).unwrap();
+    apps.0.change(|m| m.pinned.push("web.desktop".into())).unwrap();
+    apps.0.open(&apps.0.apps()[0], None, &Activation::default()).unwrap();
+    assert!(wait(&out).contains("web"));
+    entry(&t, "one/applications/new.desktop", "New", "Exec=web");
+    apps.opened();
+    assert_eq!((waiting(), titles(&apps, "")), (1, vec!["Web".to_string(), "Zfar".into()]));
+    // Where a program is, `info` looks up for itself.
+    lock(&apps.0.looking.0).since = Instant::now().checked_sub(WAITS);
+    let info = std::thread::spawn({
+        let apps = apps.clone();
+        move || apps.details("far").unwrap().command
+    });
+    until(&|| info.is_finished());
+    assert_eq!(info.join().unwrap(), [far]);
+
+    // When nothing is known yet, nobody says that there is no such app.
+    let first = Arc::new(self::apps(&t));
+    let start = std::thread::spawn({
+        let first = first.clone();
+        move || first.opened()
+    });
+    until(&|| lock(&first.0.looking.0).since.is_some());
+    assert!(first.0.refresh(Duration::from_millis(10)).unwrap_err().contains("don't answer"));
+
+    // Now the folder answers, with an error. The one that has waited for it finds what is new meanwhile, for all the others.
+    drop(fuse);
+    opened.into_iter().chain([start]).for_each(|o| o.join().unwrap());
+    assert_eq!((titles(&apps, ""), titles(&first, "").len()), (vec!["Web".to_string(), "New".into(), "Zfar".into()], 3));
+    settle(&apps);
+    // Without that the folder of this test couldn't be deleted. It doesn't wait for an answer.
+    // SAFETY: a string that ends with a zero.
+    assert_eq!(unsafe { libc::umount2(place.as_ptr(), libc::MNT_DETACH) }, 0);
 }
 
 /// `info` and `open` never mean different apps, and everything it shows works as it is.
@@ -795,7 +888,7 @@ fn info_is_about_the_app_that_opens() {
     let web = apps.details("browser.desktop").unwrap();
     assert_eq!((web.id.as_str(), web.title.as_str(), web.about.as_str()), ("browser.desktop", "Web", "Browser"));
     assert_eq!((web.command, web.window.as_str(), web.terminal), (["web", "--name", "Web"].map(String::from).into(), "Navigator", false));
-    assert_eq!((web.program, web.file), (Some(t.path("bin/web")), t.path("one/applications/browser.desktop")));
+    assert_eq!(web.file, t.path("one/applications/browser.desktop"));
     assert_eq!(web.items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Web", "New window"]);
     assert!(web.items[0].id != web.items[1].id && web.items.iter().all(|i| i.provider == ID));
 
@@ -805,7 +898,7 @@ fn info_is_about_the_app_that_opens() {
     let (name, action) = odd.more.last().unwrap();
     assert_eq!((name.as_str(), action), ("Info", &Action::Run(r#"info "odd && \"id\".desktop""#.into())));
     let odd = apps.details("odd && \"id\".desktop").unwrap();
-    assert_eq!((odd.program, odd.terminal, odd.about.as_str()), (None, true, ""));
+    assert_eq!((odd.command, odd.terminal, odd.about.as_str()), (vec!["gone".to_string()], true, ""));
 
     // Hidden ones only by their exact name, as with `open`.
     apps.0.change(|m| _ = m.hidden.insert("mail.desktop".into())).unwrap();
@@ -866,7 +959,7 @@ fn a_backup_brings_it_back() {
         entry(t, "one/applications/b.desktop", "Beta", "Exec=true");
     }
     let (apps, new) = (apps(&t), self::apps(&other));
-    [&apps, &new].iter().for_each(|a| a.0.refresh());
+    [&apps, &new].iter().for_each(|a| a.0.refresh(WAITS).unwrap());
     apps.0.change(|m| m.names.extend([("b.desktop".into(), "Zulu".into())])).unwrap();
     apps.0.change(|m| (0..5).for_each(|_| m.opened("b.desktop", memory::now()))).unwrap();
     apps.0.change(|m| m.hidden.extend(["a.desktop".into()])).unwrap();

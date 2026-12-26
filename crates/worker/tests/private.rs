@@ -98,6 +98,35 @@ fn on_the_disk(l: &Launcher) -> Vec<String> {
     all
 }
 
+/// The “@” that makes a password of it comes last. Until then plugins would see it letter by letter.
+#[test]
+fn a_password_while_it_is_typed() {
+    let l = Launcher::bare(folder(), Web::start("ok").1);
+    let main = "search(function(text) store.add('seen', text) return { { title = text, copy = text } } end)";
+    let more = "[permissions.copy]\nwhy = 'x'\n";
+    l.install("all", &format!("[search]\nwhy = 'x'\n{more}"), &[("main.lua", main)]);
+    l.install("some", &format!("[search]\nprefix = 'look'\n{more}"), &[("main.lua", main)]);
+    ["all", "some"].iter().for_each(|id| drop(l.text(&format!("plugin allow {id}"))));
+    l.engine.opened();
+    let lines =
+        ["https://ada:plover@a.example/", "look https://ada:plover@a.example", "look made0up1made2up3made4", "http://localhost:8080/x"];
+    for line in lines {
+        for i in 1..=line.len() {
+            let n = l.engine.search(&line[..i]);
+            l.wait(|e| matches!(e, Event::Results { search, whole: true, .. } if *search == n).then_some(()));
+        }
+    }
+    let db = rusqlite::Connection::open(l.dir.join("launcher/plugins.sqlite")).unwrap();
+    let mut seen = db.prepare("SELECT value FROM store WHERE key LIKE 'seen/%'").unwrap();
+    let seen = seen.query_map([], |r| r.get::<_, String>(0)).unwrap();
+    let seen: Vec<String> = seen.map(|text| serde_json::from_str(&text.unwrap()).unwrap()).collect();
+    let has = |text: &str| seen.iter().any(|s| s == text);
+    for text in ["https://ada:", "look https://ada:", "http://localhost:8080/x", "made0up1made2up3made4"] {
+        assert!(has(text), "{text}: {seen:?}");
+    }
+    assert!(!seen.iter().any(|s| s.contains("ada:p")), "{seen:?}");
+}
+
 #[test]
 fn nothing_of_a_private_line_stays() {
     let all = kept("");

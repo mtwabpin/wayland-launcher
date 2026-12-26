@@ -210,8 +210,13 @@ Every card can have `id`, `title` and `column`. Events in `on`: `button(id)`, `r
 - A run may use 5 seconds of processor time and 64 MB of memory (its whole process 192 MB at most), and take 2 minutes in all; a timer or
   event 1 minute. A search has 150 ms and 1.5 seconds.
 - What the launcher does for a plugin (its answers, cards, database and entries) may take 5 seconds of processor time at once. After that
-  the answers wait a little, so that this stays at 4 % of one processor core for all plugins together. Nothing is lost. A page with
-  30 pictures a second never waits, and neither does a run with a thousand calls.
+  the answers wait, so that this stays at 4 % of one processor core for all plugins together: what takes the launcher a second then takes 25,
+  and longer while other plugins have used a lot too. A `grid` of 80 × 25 letters that changes 30 times a second needs less than that, and a
+  run with a thousand calls a small part of the 5 seconds. The waiting is part of the 2 minutes that a run may take, so one that wants several
+  seconds more is stopped there.
+- A command of a plugin that has used more than it gets starts later, and the log says when.
+- When the user closes a page, its plugin doesn't have to wait any more. But one that would have to is stopped 3 seconds later, and `closed` is
+  part of these. So store what matters when it changes, and not only in `closed`.
 - All plugins together: 6 commands and open pages (4 pages at most), 4 timers and events, 4 searches at the same time. One plugin runs one
   timer and one event at a time; the others wait.
 - 50 requests and 20 MB from the web and files, 5 notifications, 3 links and 100 programs in one run. An answer or file has 4 MB at most,

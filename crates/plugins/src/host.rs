@@ -8,7 +8,7 @@ use crate::outside::Shown;
 use crate::pace::Pace;
 use crate::page::Message;
 use crate::places::{For, Place, Places};
-use crate::process::{Spawner, Wake};
+use crate::process::{End, Spawner, Wake};
 use crate::run::{Limits, Run, Stop};
 use crate::{keys, kolahal, manage};
 use launcher_core::secrets::NoSecrets;
@@ -46,7 +46,7 @@ pub struct Plugin {
 
 enum Page {
     /// Leads to the worker that shows it.
-    Plugin(String, Sender<Message>),
+    Plugin(String, Sender<Message>, Arc<Wake>),
     Question(Box<Question>),
     Own(Handler),
 }
@@ -80,6 +80,12 @@ const PARTS: &str = "launcher permission keyring key password secret setting pre
 impl Plugin {
     pub fn name(&self) -> &str {
         self.manifest.as_ref().map_or(&self.id, |m| &m.name)
+    }
+    /// Its name in a question of the launcher. The author can have written a whole sentence, so the quotes are only ours, and it has an end.
+    pub fn quoted(&self) -> String {
+        let mut letters = self.name().chars().filter(|c| !"\"“”„‟″‶＂〝〞❝❞".contains(*c));
+        let start: String = letters.by_ref().take(40).collect();
+        format!("“{}{}”", start.trim(), if letters.next().is_some() { "…" } else { "" })
     }
     /// Its name where nothing else says that a plugin speaks, such as in a notification.
     pub fn signature(&self) -> String {
@@ -178,7 +184,7 @@ pub struct Host {
     pub secrets: Arc<dyn Secrets>,
     pub known: keys::Known,
     pub spawner: Spawner,
-    places: Arc<Places>,
+    pub places: Arc<Places>,
     pub pace: Pace,
     pub turns: Turns,
     pub shown: Shown,
@@ -203,6 +209,14 @@ pub struct Host {
     said: Mutex<BTreeMap<String, (String, EntryId)>>,
     /// Wakes the thread behind timers and events: something changed.
     pub bell: Arc<Wake>,
+}
+
+/// For how long somebody has to wait.
+pub fn about(time: Duration) -> String {
+    match time.as_secs() + 1 {
+        s @ 0..100 => format!("about {s} s"),
+        s => format!("about {} minutes", s.div_ceil(60)),
+    }
 }
 
 /// Does a word have letters of more than one alphabet? “Тodo” with a Russian Т looks like “Todo”. Words in Chinese, Japanese and Korean do have Latin
@@ -789,6 +803,28 @@ impl Host {
 
     // ---------- runs ----------
 
+    /// Before a plugin takes one of the few places it waits until it doesn't owe the launcher any time, see pace.rs. Others can run meanwhile.
+    /// `tell` hears how long that may take.
+    pub fn turn(&self, plugin: &Plugin, wake: &Arc<Wake>, most: Duration, tell: impl FnOnce(Duration)) -> Result<(), Stop> {
+        self.watch(&plugin.id, wake);
+        let (end, mut tell) = (Instant::now() + most, Some(tell));
+        loop {
+            let (wait, now) = (self.pace.uses(&plugin.id, Duration::ZERO), Instant::now());
+            if wait.is_zero() {
+                return Ok(());
+            }
+            if now + wait > end {
+                return Err(Stop::NoStart(format!("it has kept the launcher busy. Try again in {}", about(wait))));
+            }
+            if let Some(tell) = tell.take() {
+                tell(wait);
+            }
+            wake.sleep((now + wait).min(now + Duration::from_secs(1)));
+            if wake.stopped() || !self.current(plugin) || plugin.ready().is_err() {
+                return Err(Stop::Worker(End::Stopped));
+            }
+        }
+    }
     pub fn place(&self, what: For) -> Result<Place, Stop> {
         self.places
             .take(what)
@@ -821,7 +857,7 @@ impl Host {
         let active = self.active.lock().unwrap();
         active.iter().filter(|(id, _)| id == plugin).filter_map(|(_, w)| w.upgrade()).for_each(|w| w.stop());
         // Without its sender a page closes.
-        self.pages.lock().unwrap().retain(|_, p| !matches!(p, Page::Plugin(id, _) if id == plugin));
+        self.pages.lock().unwrap().retain(|_, p| !matches!(p, Page::Plugin(id, ..) if id == plugin));
     }
 
     // ---------- pages ----------
@@ -830,14 +866,16 @@ impl Host {
         let id = self.last_page.fetch_add(1, Ordering::Relaxed) + 1;
         let mut all = self.pages.lock().unwrap();
         while all.len() >= PAGES {
-            all.pop_first();
+            if let Some((_, Page::Plugin(.., wake))) = all.pop_first() {
+                wake.close();
+            }
         }
         all.insert(id, page);
         id
     }
-    pub fn open_page(&self, plugin: &str) -> (u64, Receiver<Message>) {
+    pub fn open_page(&self, plugin: &str, wake: &Arc<Wake>) -> (u64, Receiver<Message>) {
         let (tx, rx) = mpsc::channel();
-        (self.add_page(Page::Plugin(plugin.into(), tx)), rx)
+        (self.add_page(Page::Plugin(plugin.into(), tx, wake.clone())), rx)
     }
     pub fn ask(&self, question: Question) -> u64 {
         self.add_page(Page::Question(Box::new(question)))
@@ -852,7 +890,13 @@ impl Host {
     pub fn page_event(self: &Arc<Self>, id: u64, event: PageEvent, activation: &Activation) {
         let mut pages = self.pages.lock().unwrap();
         match pages.get(&id) {
-            Some(Page::Plugin(_, events)) => drop(events.send(Message::Event(event, activation.clone(), Instant::now()))),
+            Some(Page::Plugin(_, events, wake)) => {
+                let closed = event == PageEvent::Closed;
+                let _ = events.send(Message::Event(event, activation.clone(), Instant::now()));
+                if closed {
+                    wake.close(); // It can be busy with something else, and reads this only afterwards.
+                }
+            }
             Some(Page::Question(q)) => {
                 let question = q.clone();
                 drop(pages);
@@ -872,7 +916,7 @@ impl Host {
     /// The window is there again.
     pub fn shown(&self) {
         for page in self.pages.lock().unwrap().values() {
-            if let Page::Plugin(_, events) = page {
+            if let Page::Plugin(_, events, _) = page {
                 let _ = events.send(Message::Shown);
             }
         }

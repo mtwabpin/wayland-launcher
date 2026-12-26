@@ -1,7 +1,7 @@
 //! What websites can do to the feeds plugin, with a pretended one in place of the internet.
 mod common;
 use common::{Launcher, folder};
-use launcher_core::page::{Body, Row};
+use launcher_core::page::{Body, Card, Row};
 use launcher_core::{Event, Page, PageEvent, State};
 use launcher_plugins::Http;
 use serde_json::{Value, json};
@@ -337,6 +337,19 @@ fn press(l: &Launcher, p: &Page, card: &str, title: &str, button: &str) -> Arc<P
     let row = rows(p).into_iter().find(|r| r.title == title).unwrap_or_else(|| panic!("no {title} in {p:?}"));
     send(l, p, PageEvent::Row { card: card.into(), row: row.id, button: Some(button.into()) })
 }
+/// All lines of the first card with a text.
+fn said(p: &Page) -> Option<String> {
+    let text = |c: &Card| if let Body::Text(t) = &c.body { Some(t.iter().map(|l| l.text()).collect::<Vec<_>>().join("\n")) } else { None };
+    p.cards.iter().find_map(text)
+}
+/// Brings the list of another reader. The answer is the page after it has looked for news.
+fn import(l: &Launcher, list: &str) -> Arc<Page> {
+    let p = open(l);
+    let p = send(l, &p, PageEvent::Tab(WEBSITES));
+    let p = send(l, &p, PageEvent::Button("import".into()));
+    l.engine.page_event(&p, submit("import", &[("opml", json!(format!("<opml>{list}</opml>")))]));
+    l.wait(|e| if let Event::Page(p) = e { (said(p).is_some() && p.buttons[0].id == "fetch").then(|| p.clone()) } else { None })
+}
 fn titles(p: &Page) -> Vec<String> {
     rows(p).into_iter().map(|r| r.title).collect()
 }
@@ -577,13 +590,17 @@ fn an_address_with_a_password() {
     ];
     let list: String = list.iter().map(|a| format!(r#"<outline text="{a}" xmlUrl="{a}"/>"#)).collect();
     let good = r#"<outline text="A" xmlUrl="https://a.example.org"/><outline text="B" xmlUrl="https://b.example.org:443/@ada.rss"/>"#;
-    let p = open(&l);
-    let p = send(&l, &p, PageEvent::Tab(WEBSITES));
-    let p = send(&l, &p, PageEvent::Button("import".into()));
-    let p = send(&l, &p, submit("import", &[("opml", json!(format!("<opml>{list}{good}</opml>")))]));
-    let Body::Text(said) = &p.cards[0].body else { panic!("{p:?}") };
-    let said = said[0].text();
-    assert_eq!(said, "Added 2 websites, 2 with a name or password in the address, which has no safe place here, 2 without a right address");
+    let p = import(&l, &format!("{list}{good}"));
+    let said = said(&p).unwrap();
+    assert_eq!(
+        said.lines().take(3).collect::<Vec<_>>(),
+        [
+            "Added 2 websites",
+            "2 not added, a name or password is in the address, and every backup has this list: one without a name, one without a name",
+            "2 not added, the address isn't right: one without a name, one without a name",
+        ]
+    );
+    assert!(!said.contains(word));
     has("the list");
     assert!(!l.text("feeds export").contains(word));
     // In the settings of a website. The news of A and B may come at any moment, and draw the page again.
@@ -596,6 +613,7 @@ fn an_address_with_a_password() {
     let row = rows(&p).into_iter().find(|r| r.title == "A").unwrap().id;
     l.engine.page_event(&p, PageEvent::Row { card: "feeds".into(), row, button: Some("settings".into()) });
     let p = next(&|p| p.cards.iter().any(|c| c.id == "settings"));
+    assert_eq!(p.back.as_deref(), Some("close"), "Escape leads back to the list");
     let values = ["name", "tags"].map(|n| (n, json!(""))).into_iter().chain([
         ("url", json!("https://ada:hunter2@a.example.org")),
         ("every", json!("Every hour")),
@@ -615,6 +633,237 @@ fn an_address_with_a_password() {
     has("the next look");
     let feed = stored(&l, "feed/000000000009");
     assert_eq!((&feed["url"], feed["title"].as_str().unwrap().contains('@')), (&json!("https://a.example.org/x"), false));
+}
+
+/// The same rule as that of the launcher for a line that somebody types. Such an address isn't followed, and it is nobody's name.
+#[test]
+fn names_and_addresses_with_a_password() {
+    let (l, websites) = launcher(5);
+    // Without what it says about the news.
+    let import = |list: &str| said(&import(&l, list)).unwrap().lines().filter(|l| !l.starts_with("No news")).collect::<Vec<_>>().join("\n");
+    let written = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+    let addresses = include_str!("../../core/tests/addresses.txt");
+    let all: Vec<(bool, &str)> = addresses.lines().filter_map(|l| Some((l.starts_with('+'), l.strip_prefix(['+', '-'])?.trim()))).collect();
+    assert!(all.len() > 40 && all.iter().any(|a| a.0) && all.iter().any(|a| !a.0));
+    let site = |i: usize| format!("https://s{i}.example.org/");
+    let named: String =
+        all.iter().enumerate().map(|(i, a)| format!(r#"<outline text="{}" xmlUrl="{}"/>"#, written(a.1), site(i))).collect();
+    assert_eq!(import(&named), format!("Added {} websites", all.len()));
+    for (i, (secret, text)) in all.iter().enumerate() {
+        let title = &stored(&l, &format!("feed/{:012}", i + 1))["title"];
+        assert_eq!(title, &json!(if *secret { site(i) } else { text.to_string() }), "{text}");
+    }
+
+    let secret: Vec<&str> = all.iter().filter(|a| a.0).map(|a| a.1).collect();
+    let addressed: String = secret.iter().map(|a| format!(r#"<outline text="A" xmlUrl="{}"/>"#, written(a))).collect();
+    let said = import(&(addressed + r#"<outline text="A" xmlUrl="https://ada%3Ahunter2%40a.example.org/x"/>"#));
+    println!("{said}");
+    let reason = "not added, a name or password is in the address, and every backup has this list: “A”, “A”, “A” and";
+    assert!(said.starts_with("Added 0 websites\n") && said.contains(reason) && !said.contains("hunter2"), "{said}");
+    // Not as a tag either, from a folder or from the list of tags.
+    let address = "https://a:hunter2@b.example";
+    let said = import(&format!(
+        r#"<outline text="{address}"><outline text="Tech"><outline text="C" category="fun,{address}" xmlUrl="https://c.example.org"/>
+        <outline text="D" category="fun" xmlUrl="https://d.example.org"/></outline></outline>"#
+    ));
+    assert_eq!(said, "Added 2 websites");
+    let tags = |i: usize| stored(&l, &format!("feed/{:012}", all.len() + i))["tags"].clone();
+    assert_eq!((tags(1), tags(2)), (json!(["tech"]), json!(["tech", "fun"])));
+    for line in
+        ["feeds add https://ada%3Ahunter2%40a.example.org", "feeds add https://a.example.org/?to=https%3A%2F%2Fada%3Ahunter2%40b.example"]
+    {
+        let e = l.error(line);
+        assert!(e.contains("can't follow an address with a name or password") && !e.contains("hunter2"), "{e}");
+    }
+    // The user writes it into the settings.
+    let p = open(&l);
+    let p = send(&l, &p, PageEvent::Tab(WEBSITES));
+    let p = press(&l, &p, "feeds", "C", "settings");
+    for (name, tags) in [(address, ""), ("", address)] {
+        let values = [
+            ("name", json!(name)),
+            ("tags", json!(tags)),
+            ("url", json!("https://c.example.org")),
+            ("every", json!("Every hour")),
+            ("notify", json!(false)),
+            ("loud", json!(true)),
+        ];
+        let p = send(&l, &p, submit("settings", &values));
+        let Body::Text(said) = &p.cards[0].body else { panic!("{p:?}") };
+        assert!(said[0].text().contains("no place for a password"), "{said:?}");
+    }
+    let kept = |word: &str| {
+        let sql = "SELECT count(*) FROM store WHERE instr(value, ?1)";
+        database(&l).query_row(sql, [word], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    assert_eq!((kept("hunter2"), kept("made0up1made2up3made4@")), (0, 0));
+
+    // What an older version or a backup has kept.
+    let old = json!({ "url": "https://ada%3Ahunter2%40a.example.org/x", "title": address, "name": address, "tags": [] });
+    store(&l, "feed/000000000900", &old);
+    store(&l, "feed/000000000901", &json!({ "url": "https://e.example.org", "title": address, "tags": [] }));
+    ["a.example.org", "e.example.org"].into_iter().for_each(|host| websites.set(host, good(host, 1)));
+    l.text("fetch");
+    assert_eq!(kept("hunter2"), 0);
+    let feed = |i: usize| stored(&l, &format!("feed/{i:012}"));
+    assert_eq!((&feed(900)["url"], &feed(900)["name"]), (&json!("https://a.example.org/x"), &json!("")));
+    assert_eq!((&feed(901)["url"], &feed(901)["title"]), (&json!("https://e.example.org"), &json!("e.example.org")));
+}
+
+/// It looks for news at once, and what that brings comes below. Before, only this was left on the page.
+#[test]
+fn what_a_list_has_brought_stays_on_the_page() {
+    let (l, websites) = launcher(5);
+    websites.set("harbour.example.org", good("Harbour", 1));
+    let list = r#"<outline text="Tides" xmlUrl="https://ada:hunter2@tides.example.org"/><outline text="Harbour" xmlUrl="https://harbour.example.org"/>
+        <outline text="ada:hunter2@tides.example.org" xmlUrl="https://ada:hunter2@tides.example.org/2"/>"#;
+    let brought =
+        "Added 1 website\n2 not added, a name or password is in the address, and every backup has this list: “Tides”, one without a name";
+    let p = import(&l, list);
+    assert_eq!((said(&p).as_deref(), titles(&p)), (Some(brought), vec!["Harbour".to_string()]));
+    // Until the user does something else.
+    assert_eq!(said(&send(&l, &p, PageEvent::Tab(0))), None);
+    let p = import(&l, r#"<outline text="Bad" xmlUrl="ftp://x.example.org"/><outline text="Gone" xmlUrl="https://gone.example.org"/>"#);
+    let text = said(&p).unwrap();
+    assert!(text.starts_with("Added 1 website\n1 not added, the address isn't right: “Bad”\nNo news from Gone."), "{text}");
+    let p = send(&l, &p, PageEvent::Button("fetch".into()));
+    assert!(said(&p).is_none_or(|text| !text.contains("Added")), "{p:?}");
+    // In the log.
+    let text =
+        l.text("feeds import <outline text='Bad' xmlUrl='ftp://x.example.org'/><outline text='New' xmlUrl='https://new.example.org'/>");
+    assert_eq!(text, "Added 1 website. The next look for news reads them\n1 not added, the address isn't right: “Bad”");
+}
+
+/// Puts a line into the code of the plugin, behind the first `after` that follows `from`.
+fn patch(l: &Launcher, from: &str, after: &str, line: &str) {
+    let file = l.dir.join("launcher/plugins/feeds/kept.js");
+    let code = std::fs::read_to_string(&file).unwrap();
+    let start = code.find(from).unwrap();
+    let at = start + code[start..].find(after).unwrap() + after.len();
+    let (before, rest) = code.split_at(at + code[at..].find('\n').unwrap() + 1);
+    std::fs::write(&file, format!("{before}{line}\n{rest}")).unwrap();
+    l.run("plugin reload");
+}
+
+/// The timer can come at any moment, also in the middle of a visit.
+#[test]
+fn nothing_becomes_read_by_itself() {
+    let (l, websites) = launcher(5);
+    follow(&l, &websites, vec![("a.example.org", good("A", 1))]);
+    assert_eq!(titles(&open(&l)).len(), 1);
+    fetch(&l, FIRST);
+    // The next visit, which ends after its first step.
+    patch(&l, "function visit()", "  store.set(", "  if (store.get(\"stop\")) throw new Error(\"stopped\");");
+    store(&l, "stop", &json!(true));
+    assert!(l.error("feeds").contains("stopped"));
+    database(&l).execute("DELETE FROM store WHERE key = 'stop'", []).unwrap();
+    fetch(&l, FIRST);
+    let p = open(&l);
+    assert_eq!((titles(&p).len(), p.tabs[0].as_str()), (2, "New (2)"));
+}
+
+/// The timer brings over what version 1.0 has kept, and the user opens the page before it is done.
+#[test]
+fn a_visit_during_the_upgrade() {
+    let (l, websites) = launcher(5);
+    follow(&l, &websites, vec![("a.example.org", good("A", 1))]);
+    patch(&l, "function upgrade()", "  const all = ", "  visit();");
+    store(&l, "visited", &json!(1_000.5));
+    store(&l, "marked", &json!(0));
+    fetch(&l, FIRST);
+    assert!(stored(&l, "marked").as_f64() > Some(2_000.0));
+    assert_eq!(titles(&open(&l)).len(), 2);
+}
+
+/// The list of another reader can be of any length and broken in any way. Each case ends with a sentence, soon, and has what is good in it.
+#[test]
+fn long_and_broken_lists() {
+    let row = |i: usize, name: &str| format!("<outline text=\"{name}\" xmlUrl=\"https://s{i}.example.org/\"/>\n");
+    let rows = |n: usize| -> String { (0..n).map(|i| row(i, &format!("Site {i}"))).collect() };
+    let long = |n: usize| "a".repeat(n);
+    let good = row(0, "Good");
+    const MANY: &str = "Added 200 websites\n4800 not added, 200 websites are the most: “Site 200”, “Site 201”, “Site 202” and 4797 more\n\
+        Only the beginning of this list was read. 5000 entries and 2 million letters are the most";
+    const PART: &str = "Added 1 website\nOnly the beginning of this list was read. 5000 entries and 2 million letters are the most";
+    const LONG: &str = "Added 200 websites and more with long names";
+    let cases = [
+        ("harmless", rows(3), "Added 3 websites"),
+        ("many", rows(40_000), MANY),
+        ("many of one", good.repeat(40_000), PART),
+        ("not closed", rows(30_000).replace("/>", ">"), MANY),
+        ("deep", format!("{good}{}", "<outline text=\"Tech\">".repeat(100_000)), PART),
+        ("deep, with a feed at the end", format!("{}{good}", "<outline text=\"Tech\">".repeat(4_999)), "Added 1 website"),
+        ("a long name", row(1, &long(1_900_000)) + &good, "Added 2 websites"),
+        ("long names", (0..300).map(|i| row(i, &long(5_000))).collect(), LONG),
+        (
+            "a folder with a long name",
+            format!("<outline text=\"{}\">{}</outline>", "a b ".repeat(100_000), rows(5_000)),
+            "Added 200 websites\n4799 not added, 200 websites are the most: “Site 200”, “Site 201”, “Site 202” and 4796 more\nOnly the beginning of this list was read. 5000 entries and 2 million letters are the most",
+        ),
+        (
+            "a long address",
+            format!("<outline xmlUrl=\"https://{}\"/>{good}", long(1_900_000)),
+            "Added 1 website\n1 not added, the address is too long: one without a name",
+        ),
+        ("more letters than are read", good.clone() + &row(1, &long(3_000_000)), PART),
+        ("other letters", row(1, &"\u{1f600}".repeat(900_000)) + &good, "Added 2 websites"),
+        ("a long word", format!("<outline {}>{good}", long(1_000_000)), "Added 1 website"),
+        ("words without end", format!("{good}{}", format!("<outline {}", long(100)).repeat(10_000)), PART),
+        ("quotes without end", format!("{good}{}", "<outline \"".repeat(100_000)), PART),
+        ("both quotes without end", format!("{good}{}", "<outline \"'\"\"'".repeat(60_000)), PART),
+        (
+            "one quote too many",
+            format!(
+                "<outline text=\"6\" screen\" xmlUrl=\"https://x.example.org\"/>\n{}<outline text=\"7\" screen\" xmlUrl=\"https://y.example.org\"/>\n{good}",
+                row(1, "Between")
+            ),
+            "Added 2 websites",
+        ),
+        ("comments without end", format!("{good}{}", "<!--".repeat(400_000)), "Added 1 website"),
+        ("backslashes", row(1, &"\\".repeat(1_000_000)) + &good, "Added 2 websites"),
+        ("percents", row(1, &"%3A%2F%2F".repeat(200_000)) + &good, "Added 2 websites"),
+        (
+            "many tags",
+            format!("<outline xmlUrl=\"https://t.example.org\" category=\"{}\"/>{good}", "a b,".repeat(300_000)),
+            "Added 2 websites",
+        ),
+        // Letters that are none, or only the half of one.
+        (
+            "half letters",
+            row(1, "&#xD800;a") + &row(2, "b&#56320;") + &row(3, "&#xDE00;&#xD83D;") + &row(4, "&#0;&#x110000;&#xFFFF;") + &good,
+            "Added 5 websites",
+        ),
+        ("half a letter at the end", row(1, &format!("{}\u{1f600}\u{1f600}", long(199))) + &good, "Added 2 websites"),
+    ];
+    for (what, list, says) in cases {
+        let (l, _) = launcher(1);
+        let file = l.dir.join("feeds.opml");
+        std::fs::write(&file, format!("<opml><body>{list}</body></opml>")).unwrap();
+        let p = open(&l);
+        let p = send(&l, &p, PageEvent::Tab(WEBSITES));
+        let p = send(&l, &p, PageEvent::Button("import".into()));
+        let Body::Form { fields, .. } = &p.cards.last().unwrap().body else { panic!("{p:?}") };
+        let start = Instant::now();
+        l.engine.page_event(&p, submit("import", &[(&fields[0].id, json!(file)), ("opml", json!(""))]));
+        // The page again, or what ended the work.
+        let said = l.wait(|e| {
+            match e {
+                Event::Page(p) => said(p),
+                // The page is gone, and the log says why.
+                Event::Entry(e) if e.state != State::Running => Some(format!("{} {:?}", e.text(), e.state)),
+                _ => None,
+            }
+        });
+        let took = start.elapsed();
+        println!("{what}: {took:?} {}", said.chars().take(200).collect::<String>());
+        if std::env::var("LOOK").is_ok() {
+            continue;
+        }
+        assert!(
+            (said == says || says == LONG && said.contains("100 not added")) && said.len() < 1000 && took.as_secs() < 5,
+            "{what}: {took:?} {said}"
+        );
+    }
 }
 
 /// What version 1.0 has stored. It knew only when the user looked the last time.

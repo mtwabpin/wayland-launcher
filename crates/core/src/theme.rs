@@ -41,6 +41,8 @@ pub struct Follows {
     pub desktop: bool,
     /// The colours of the wallpaper.
     pub wallpaper: bool,
+    /// The desktop hasn't said yet what it wants, so it may have other colours in a moment.
+    pub guess: bool,
 }
 
 /// What themes can follow, as it is now. Until somebody says something else: a dark desktop without a wallpaper.
@@ -48,6 +50,8 @@ pub struct Follows {
 pub struct Around {
     /// The desktop wants light programs.
     pub light: bool,
+    /// It has said so, or nobody will.
+    pub known: bool,
     /// The dark and the light theme with the colours of the wallpaper.
     pub wallpaper: Option<Box<[Theme; 2]>>,
 }
@@ -177,7 +181,7 @@ pub fn following(themes: &mut Vec<Theme>, around: &Around) {
     for (theme, light) in pair.into_iter().zip([false, true]) {
         let name = format!("{WALLPAPER}{}", if light { LIGHT } else { "" });
         if !has(themes, &name) {
-            themes.push(Theme { name, light, follows: Follows { wallpaper: true, desktop: false }, ..theme });
+            themes.push(Theme { name, light, follows: Follows { wallpaper: true, ..Follows::default() }, ..theme });
         }
     }
     let mut all: Vec<Theme> = Vec::with_capacity(themes.len() * 3 / 2);
@@ -187,7 +191,7 @@ pub fn following(themes: &mut Vec<Theme>, around: &Around) {
         let auto = format!("{name}{AUTO}");
         if let Some(dark) = themes.iter().find(|t| t.name == name && !t.light).filter(|_| !has(themes, &auto)) {
             let one = if around.light { theme } else { dark };
-            all.push(Theme { name: auto, follows: Follows { desktop: true, ..one.follows }, ..one.clone() });
+            all.push(Theme { name: auto, follows: Follows { desktop: true, guess: !around.known, ..one.follows }, ..one.clone() });
         }
     }
     *themes = all;
@@ -237,12 +241,15 @@ mod tests {
             all
         };
         let get = |all: &[Theme], name: &str| all.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("{name}")).clone();
-        let (dark, light) = (with(&Around::default()), with(&Around { light: true, wallpaper: None }));
+        let (dark, light) = (with(&Around::default()), with(&Around { light: true, known: true, wallpaper: None }));
         let count = |all: &[Theme]| all.iter().filter(|t| t.follows.desktop).count();
         assert_eq!((count(&dark), dark.len()), (11, start().len() + 13), "nine of ours, one of the user's and the wallpaper");
         for (all, bg) in [(&dark, 0x2e3440), (&light, 0xeceff4)] {
             let t = get(all, "nord-auto");
-            assert_eq!((t.bg, t.light, t.follows), (bg, bg == 0xeceff4, Follows { desktop: true, wallpaper: false }));
+            assert_eq!(
+                (t.bg, t.light, t.follows),
+                (bg, bg == 0xeceff4, Follows { desktop: true, wallpaper: false, guess: bg == 0x2e3440 })
+            );
         }
         // One without its other half has none, and one of the user's stays as it is.
         assert!(!dark.iter().any(|t| ["sun-auto", "odd-auto"].contains(&t.name.as_str())));
@@ -256,7 +263,7 @@ mod tests {
     #[test]
     fn the_colours_of_the_wallpaper() {
         let made = |bg, light| Theme { bg, light, ..Theme::default() };
-        let mut around = Around { light: true, wallpaper: Some(Box::new([made(1, false), made(2, true)])) };
+        let mut around = Around { light: true, known: true, wallpaper: Some(Box::new([made(1, false), made(2, true)])) };
         let get = |around: &Around, name: &str| {
             let mut all = Theme::built_in();
             following(&mut all, around);

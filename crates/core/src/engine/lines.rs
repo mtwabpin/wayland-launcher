@@ -18,9 +18,14 @@ impl Engine {
         line.starts_with(' ') || self.any_private(line, &self.config().aliases, &mut MAX_COMMANDS.clone())
     }
 
-    /// Whether one of the commands of this line is private, such as `codes add …`. While it is typed, no plugin and no search in the web may get it.
+    /// Whether one of the commands of this line is private, such as `codes add …`. No plugin and no search in the web may get it.
     pub fn secret(&self, line: &str) -> bool {
         self.any_private(line.trim(), &self.config().aliases, &mut MAX_COMMANDS.clone())
+    }
+
+    /// The same for a line that somebody is still typing, which may have only the first half of a password. Whether it is kept in the end is for `keeps`.
+    pub fn secret_so_far(&self, line: &str) -> bool {
+        crate::secrets::may_become_key(line) || self.secret(line)
     }
 
     /// Whether nobody runs one of the commands of a line, by the rules of `run_text`. Such a line may be a password that was meant for another

@@ -1,5 +1,5 @@
 //! What `info` shows about an app, as far as its desktop file knows it.
-use crate::{Apps, Ready, exec};
+use crate::{Apps, Ready, WAITS, exec};
 use launcher_core::{Action, Item};
 use serde_json::json;
 use std::path::PathBuf;
@@ -15,10 +15,9 @@ pub struct Details {
     pub about: String,
     /// The desktop file as it was found. It may be a link.
     pub file: PathBuf,
-    /// The program and its arguments, with nothing to open.
+    /// The program and its arguments, with nothing to open. Whether the program is there isn't looked up here: it can be on another computer, and that is
+    /// no reason to wait for all other apps too.
     pub command: Vec<String>,
-    /// The file that would start. None: it isn't there.
-    pub program: Option<PathBuf>,
     pub terminal: bool,
     /// The app id its windows have, when the desktop file names one.
     pub window: String,
@@ -33,7 +32,7 @@ impl Apps {
         if text.is_empty() {
             return Err("name an app: info firefox".into());
         }
-        self.0.refresh();
+        self.0.refresh(WAITS)?;
         let apps = self.0.apps();
         let ready = self.0.meant(&apps, text)?;
         let app = &ready.app;
@@ -44,7 +43,6 @@ impl Apps {
             title: ready.title.clone(),
             about: if app.generic.is_empty() { &app.comment } else { &app.generic }.clone(),
             file: app.file.clone(),
-            program: exec::find(&command[0], &self.0.env.dirs("PATH", "")).ok(),
             command,
             terminal: app.terminal,
             window: app.window.clone(),

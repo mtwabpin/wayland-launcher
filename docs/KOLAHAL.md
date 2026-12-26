@@ -27,7 +27,8 @@ in Kolahal's guide. This page says what is different here.
 - **Cards** are made of the ones that this launcher has: a sky card is its times and a line, a versus card is a table. A deck shows its other side
   after Enter. A picture comes from the websites of `@connects`. A card with a web page (`web`) or a shader only shows its words.
 - **Columns** start below each other: bars and tables that a plugin writes with letters (`fmt.bars`, `fmt.table`, a share card) are tables here, on a
-  page and in the log. What it writes with `mono` has letters of one width. A subtitle stands behind a short title, and below a long one.
+  page and in the log. What it writes with `mono` has letters of one width. A text with a wide table, or with very many of them, stays a text, so that
+  nothing of it is cut off. A subtitle stands behind a short title, and below a long one.
 - **Keys** (`@secret`) are typed on a page of the launcher (`plugin secret gemini`) and stay in your keyring. The plugin gets a text that stands
   for the key, and the launcher puts the key into the request, only for the website that the header names.
 - **Your lists** (`@uses todos`, `notes`, `reminders`, `calendar`, `feeds`, `add`) are one permission here: who may read one may read all. The question
@@ -42,7 +43,7 @@ in Kolahal's guide. This page says what is different here.
   [a limit too](PLUGINS.md#limits).
 
 ## Which of them run
-All 103, as they are at `42e0448` of their repository, were tried on 26 December 2026 in the whole launcher (commit `9a57447`), one after the other.
+All 103, as they are at `42e0448` of their repository, were tried on 26 December 2026 in the whole launcher (commit `ccaf861`), one after the other.
 Each had a launcher and an empty home of its own: `plugin get`, read and agree, its main job, then its page or widget. What the main job has to
 show was written down for each before the trial, and corrected where that text was wrong and the plugin right.
 

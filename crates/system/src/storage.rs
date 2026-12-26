@@ -1,11 +1,12 @@
 //! `storage [<folder>]`: room on the disks, and what takes the most in the home folder. It only looks, nothing is deleted.
 use crate::disks::{Disk, Mount};
 use crate::folders::{self, Room};
-use crate::look::{Look, No};
-use crate::words::{count, escaped, size};
+use crate::look::{BUSY, Look, No};
+use crate::words::{count, escaped, size, time};
 use crate::world::World;
 use launcher_core::entry::clean;
 use launcher_core::{Action, Block, Choice, Icon, Item, Kind, Line, Output, Tone};
+use std::cell::Cell;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -82,65 +83,95 @@ fn largest_in(look: &Look, folder: &Path) -> Result<(), String> {
             Some(m) if m.slow() => ". It may be on another computer, or the program behind it hangs",
             _ => ". The disk may be asleep, very busy or broken",
         };
-        format!("{name}{place} doesn’t answer{why}")
+        format!("{name}{place} doesn't answer{why}")
     };
-    let busy = "too many folders are looked through at the same time. Wait for one, or stop it";
     let Some(real) = look.real(folder) else {
-        return if out.stopped() { Ok(()) } else { Err(silent(look.mounts.of(folder))) };
+        return match () {
+            () if out.stopped() => Ok(()),
+            () if look.busy() => Err(BUSY.into()),
+            () => Err(silent(look.mounts.of(folder))),
+        };
     };
     let mount = look.mounts.of(&real);
-    if mount.is_some_and(Mount::far) {
-        out.dim("This folder is on another computer, so it can take a while");
-    }
     // How much there is altogether is only known when this folder is a file system of its own.
     let all = look.mounts.at(&real).and_then(|m| m.used(look)).filter(|b| *b > 0);
     let progress = |bytes: u64, files: u64, quiet: bool| {
         let label = match files {
             _ if quiet => format!("Waiting for an answer from {name}"),
-            files => format!("Looking through {name}: {} in {files} files so far", size(bytes)),
+            files => format!("Looking through {name}: {} in {} so far", size(bytes), count(files as usize, "file", "files")),
         };
         match all {
             Some(all) => Block::Progress { value: (bytes as f32 / all as f32).min(0.99), label },
             None => Block::Text(vec![Line::toned(&label, Tone::Dim)]),
         }
     };
-    let at = out.block(progress(0, 0, false));
-    let (mut told, mut last, mut heard) = (Instant::now(), 0, Instant::now());
+    // Only what takes a while needs a line about it, and a folder that isn't there says so at once.
+    let at = Cell::new(None);
+    let show = |block: Block| match at.get() {
+        Some(at) => out.set(at, block),
+        None => at.set(Some(out.block(block))),
+    };
+    let (mut told, mut last, mut beats, mut heard) = (Instant::now(), 0, 0, Instant::now());
     let mut watch = |pulse: &crate::look::Pulse| {
         let (bytes, files) = (pulse.bytes.load(Relaxed), pulse.files.load(Relaxed));
-        if files != last {
-            (last, heard) = (files, Instant::now());
+        last = files;
+        // Folders and links aren't files, so by those alone it would seem that nothing happens.
+        if pulse.beats() != beats {
+            (beats, heard) = (pulse.beats(), Instant::now());
         }
         if told.elapsed() >= PACE {
             told = Instant::now();
-            out.set(at, progress(bytes, files, heard.elapsed() > QUIET));
+            if at.get().is_none() && mount.is_some_and(Mount::far) {
+                out.dim("This folder is on another computer, so it can take a while");
+            }
+            show(progress(bytes, files, heard.elapsed() > QUIET));
         }
     };
     let (mounted, top) = (look.mounts.below(&real), real.clone());
-    let room = match look.watched(&real, &mut watch, move |pulse| folders::room(&top, &mounted, pulse)) {
+    let failed = |why: String| {
+        // It doesn't look through anything any more.
+        if at.get().is_some() {
+            show(Block::Text(vec![]));
+        }
+        Err(why)
+    };
+    // It goes on when the window closes: the user has asked for it and finds the answer in the log, as with a `$` command. But not for ever.
+    let longest = world.longest;
+    let work = move |pulse: &crate::look::Pulse| {
+        pulse.within(longest);
+        folders::room(&top, &mounted, pulse)
+    };
+    let room = match look.watched(&real, &mut watch, work) {
         Ok(Ok(room)) => room,
         Ok(Err(e)) => {
-            return Err(match e.kind() {
+            return failed(match e.kind() {
                 ErrorKind::NotFound => "there is no such folder".into(),
-                ErrorKind::NotADirectory => "this isn’t a folder".into(),
+                ErrorKind::NotADirectory => "this isn't a folder".into(),
                 ErrorKind::PermissionDenied => "you may not look into this folder".into(),
-                _ => format!("this folder can’t be read: {e}"),
+                _ => format!("this folder can't be read: {e}"),
             });
         }
         Err(No::Stopped) => {
-            out.set(at, Block::Text(vec![Line::toned(&format!("Stopped after {last} files"), Tone::Dim)]));
+            show(Block::Text(vec![Line::toned(&format!("Stopped after {}", count(last as usize, "file", "files")), Tone::Dim)]));
             return Ok(());
         }
-        Err(No::Silent) => return Err(silent(mount)),
-        Err(No::Busy) => return Err(busy.into()),
+        Err(No::Silent) => return failed(silent(mount)),
+        Err(No::Busy) => return failed(BUSY.into()),
     };
     let files = count(room.files as usize, "file", "files");
-    out.set(at, Block::Text(vec![Line::plain(&format!("{name} takes {} with {files}", size(room.bytes)))]));
+    let more = if room.whole { "" } else { "more than " };
+    show(Block::Text(vec![Line::plain(&format!("{name} takes {more}{} with {files}", size(room.bytes)))]));
     let (all, small) = largest(look, folder, &real, &room);
     if !all.is_empty() {
         out.block(Block::List(all.iter().map(|b| b.item(world)).collect()));
     }
-    let notes = notes(&room, small);
+    let mut notes = notes(&room, small);
+    if !room.whole {
+        notes.insert(
+            0,
+            format!("After {} it ended by itself, so there is more than this. A smaller folder takes less time", time(world.longest)),
+        );
+    }
     if !notes.is_empty() {
         out.dim(&notes.join("\n"));
     }
@@ -186,7 +217,7 @@ impl Below {
         let action = match self.path.to_str().filter(|p| clean(p) == **p) {
             Some(_) => Action::Run(format!("storage {}", quoted(&title))),
             None => {
-                about += ". Its name has signs that can’t be shown. Enter copies it for a terminal";
+                about += ". Its name has signs that can't be shown. Enter copies it for a terminal";
                 Action::Copy(escaped(&self.path))
             }
         };
@@ -214,6 +245,9 @@ fn notes(room: &Room, small: (usize, u64)) -> Vec<String> {
     if room.direct >= 1_000_000 {
         notes.push(format!("{} in files that are in no folder there", size(room.direct)));
     }
+    if room.guessed {
+        notes.push("There are very many files with several names, so these sums are only about right".into());
+    }
     if room.closed > 0 {
         notes.push(format!("{} can't be read, so what is in there isn't counted", count(room.closed, "folder", "folders")));
     }
@@ -226,4 +260,19 @@ fn quoted(path: &str) -> String {
         return path.into();
     }
     format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_missing_or_a_guess_is_told() {
+        assert!(notes(&Room::default(), (0, 0)).is_empty());
+        let room = Room { closed: 1, direct: 2_000_000, guessed: true, ..Room::default() };
+        let notes = notes(&room, (2, 3000)).join("\n");
+        for part in ["2 smaller folders with 3 kB", "2 MB in files that are in no folder", "only about right", "1 folder can't be read"] {
+            assert!(notes.contains(part), "{part}: {notes}");
+        }
+    }
 }

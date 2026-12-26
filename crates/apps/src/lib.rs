@@ -38,7 +38,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 /// More than anybody looks at.
 const MAX_RESULTS: usize = 50;
@@ -51,8 +52,9 @@ struct Inner {
     apps: Mutex<Arc<Vec<Ready>>>,
     /// Apps that are never offered, but have windows like any other.
     helpers: Mutex<Arc<Vec<Ready>>>,
-    /// What the list was made from. Held while loading, so that two loads don't cross.
+    /// What the list was made from. Held while the list is made anew, so that two don't cross, but not while a folder is read.
     found: Mutex<Option<(Vec<Found>, Places)>>,
+    looking: (Mutex<Looking>, Condvar),
     /// Where the icons were the last time.
     icons: PathBuf,
     /// A copy of what is in `state`. Searches need it, so it is never held while the disk works.
@@ -65,6 +67,28 @@ struct Inner {
     /// Searches with a command of their own, by its name.
     searches: Mutex<BTreeMap<String, String>>,
     engine: OnceLock<Weak<Engine>>,
+}
+
+/// Whether somebody looks for apps now.
+#[derive(Default)]
+struct Looking {
+    since: Option<Instant>,
+    /// Somebody else wanted to look meanwhile.
+    again: bool,
+}
+
+/// When somebody else has looked for apps for so long, a command goes on without waiting for the end.
+const WAITS: Duration = Duration::from_secs(5);
+
+/// After a panic the next one may look.
+struct Ends<'a>(&'a Inner);
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            *lock(&self.0.looking.0) = Looking::default();
+            self.0.looking.1.notify_all();
+        }
+    }
 }
 
 /// An app with everything a search needs, so that a search never touches the disk.
@@ -103,6 +127,7 @@ impl Apps {
             apps: Mutex::default(),
             helpers: Mutex::default(),
             found: Mutex::default(),
+            looking: Default::default(),
             icons,
             memory: Mutex::new(memory),
             state,
@@ -141,25 +166,63 @@ fn small_id(id: &str) -> String {
 const NAMED: i32 = 1600;
 
 impl Inner {
-    /// Looks for apps, if anything changed since the last time. Takes a few milliseconds when nothing did.
-    fn refresh(&self) {
-        let mut found = lock(&self.found);
+    /// Looks for apps, if anything changed since the last time. That takes a few milliseconds when nothing did, but a folder on another computer may never
+    /// answer. So only one looks at a time, and whoever comes meanwhile goes on with the list as it is when that look has taken `most`. An error: there is no
+    /// list yet.
+    fn refresh(&self, most: Duration) -> Result<(), String> {
+        let (looking, ended) = &self.looking;
+        let mut now = lock(looking);
+        if let Some(since) = now.since {
+            // Something may have changed in a folder that it has seen already.
+            now.again = true;
+            let none = self.apps().is_empty();
+            // The first look may have to wait for a disk that sleeps.
+            let most = if none { most * 3 } else { most };
+            let wait = most.saturating_sub(since.elapsed());
+            let now = ended.wait_timeout_while(now, wait, |l| l.since.is_some()).unwrap_or_else(PoisonError::into_inner).0;
+            let none = now.since.is_some() && self.apps().is_empty();
+            return if none {
+                Err("the folders with the apps don't answer. One of them may be on another computer".into())
+            } else {
+                Ok(())
+            };
+        }
+        now.since = Some(Instant::now());
+        drop(now);
+        let _ends = Ends(self);
+        loop {
+            self.look_for_apps();
+            let mut now = lock(looking);
+            if !std::mem::take(&mut now.again) {
+                now.since = None;
+                ended.notify_all();
+                return Ok(());
+            }
+        }
+    }
+
+    /// Only for `refresh`.
+    fn look_for_apps(&self) {
         let data_dirs = desktop::data_dirs(&self.env);
         let now = Some((desktop::find(&data_dirs), Places::new(&self.env, &data_dirs)));
-        let Some((files, places)) = now.as_ref().filter(|_| *found != now) else { return };
+        let Some((files, places)) = now.as_ref().filter(|_| *lock(&self.found) != now) else { return };
         let apps = desktop::load(files, &Session::new(&self.env));
         // The apps first, with the icons known so far: from this run, or else from the last one. Looking for icons takes much longer.
         let names = || apps.iter().map(|a| a.icon.as_str()).filter(|i| !i.is_empty());
         let old = icons::remembered(&self.icons, names());
         let mut known = old.clone();
-        for r in self.apps().iter().chain(self.helpers().iter()) {
-            if let Icon::File(file) = &r.icon {
-                known.insert(r.app.icon.clone(), Some(file.clone()));
+        {
+            let _alone = lock(&self.found);
+            for r in self.apps().iter().chain(self.helpers().iter()) {
+                if let Icon::File(file) = &r.icon {
+                    known.insert(r.app.icon.clone(), Some(file.clone()));
+                }
             }
+            self.publish(apps.iter().cloned(), &known);
         }
-        self.publish(apps.iter().cloned(), &known);
         let icons = icons::resolve(names(), places);
         if names().any(|name| known.get(name) != icons.get(name)) {
+            let _alone = lock(&self.found);
             self.publish(apps.iter().cloned(), &icons);
         }
         if old != icons
@@ -167,7 +230,7 @@ impl Inner {
         {
             complain(format!("can't save where the icons are in {}: {e}", self.icons.display()));
         }
-        *found = now; // Only now: if something goes wrong before, the next look tries again.
+        *lock(&self.found) = now; // Only now: if something goes wrong before, the next look tries again.
     }
 
     /// Makes the list for searches, and tells the window that there is another one.
@@ -316,8 +379,8 @@ fn start_app(
     let mut args = exec::expand(exec, &exec::Fields { icon: &app.icon, name: &app.name, file: &file, opens })?;
     let path = ours.dirs("PATH", "");
     let mut program = exec::find(&args[0], &path).map_err(|missing| match missing {
-        exec::Missing::NotThere => format!("the program {} isn't installed", args[0]),
-        exec::Missing::NotAProgram => format!("{} isn't a program", args[0]),
+        exec::Missing::NotThere => format!("the program {} isn't installed", named(&args[0])),
+        exec::Missing::NotAProgram => format!("{} isn't a program", named(&args[0])),
     })?;
     if app.terminal {
         // The full path, so that a terminal can't take the program for one of its own options.
@@ -336,11 +399,18 @@ fn start_app(
     start::detached(&start, place).map_err(|failed| explain(failed, &program, &dir))
 }
 
+/// A word from the file of an app, in a sentence of the launcher. Such a word can be a sentence too, so the quotes are only ours.
+fn named(word: &str) -> String {
+    let mut text = word.chars().filter(|c| !"“”".contains(*c) && !c.is_control());
+    let start: String = text.by_ref().take(60).collect();
+    format!("“{start}{}”", if text.next().is_some() { "…" } else { "" })
+}
+
 fn explain(failed: start::Failed, program: &Path, dir: &Path) -> String {
-    let program = program.display();
+    let (program, dir) = (named(&program.to_string_lossy()), named(&dir.to_string_lossy()));
     match failed {
-        start::Failed::Folder(e) if e.kind() == ErrorKind::NotFound => format!("its folder {} doesn't exist", dir.display()),
-        start::Failed::Folder(e) => format!("its folder {} can't be used ({e})", dir.display()),
+        start::Failed::Folder(e) if e.kind() == ErrorKind::NotFound => format!("its folder {dir} doesn't exist"),
+        start::Failed::Folder(e) => format!("its folder {dir} can't be used ({e})"),
         // The file was there a moment ago, so this is about what it needs to run.
         start::Failed::Program(e) if e.kind() == ErrorKind::NotFound => {
             format!("{program} needs a program loader or interpreter that isn't installed")
@@ -388,8 +458,8 @@ impl Provider for Apps {
     fn start(&self, engine: Weak<Engine>) {
         let _ = self.0.engine.set(engine);
         let inner = self.0.clone();
-        if std::thread::Builder::new().spawn(move || inner.refresh()).is_err() {
-            self.0.refresh();
+        if std::thread::Builder::new().spawn(move || inner.refresh(Duration::ZERO)).is_err() {
+            let _ = self.0.refresh(Duration::ZERO);
         }
     }
 
@@ -400,7 +470,7 @@ impl Provider for Apps {
     }
 
     fn opened(&self) {
-        self.0.refresh();
+        let _ = self.0.refresh(Duration::ZERO);
     }
 
     fn search(&self, query: &Query) -> Vec<Item> {

@@ -2,7 +2,7 @@
 use super::graphic::short;
 use super::sight::Spot;
 use super::state::{Did, State, Stop};
-use super::view::{name, ring, soft};
+use super::view::{clicks, name, ring, soft};
 use super::{Field, Open};
 use crate::look::{Look, mono, px};
 use crate::panel::Panel;
@@ -22,11 +22,11 @@ impl Panel {
         let (mark, whole) = (open.cards.mark(Spot::Of(stop)), open.cards.mark(Spot::With(stop)));
         let small = |t: &str, colour: Hsla| (!t.is_empty()).then(|| div().text_size(px(13.)).text_color(colour).child(t.to_string()));
         let about = || [small(&field.help, look.dim), small(&field.warn, look.tone(Tone::Warn))].into_iter().flatten();
-        let click = |act: Act, cx: &mut Context<Self>| clicked((c, f), act, cx);
+        let click = |thing: Stateful<Div>, act: Act, cx: &mut Context<Self>| clicks(thing, stop, move |s| act(s, c, f), cx);
         let arrow = |sign: &'static str, act: Act, cx: &mut Context<Self>| {
             let arrow =
                 div().id(SharedString::from(format!("{stop:?} {sign}"))).size(px(36.)).flex().flex_none().items_center().justify_center();
-            arrow.rounded(px(8.)).cursor_pointer().hover(move |a| a.bg(hover)).on_click(click(act, cx)).child(sign)
+            click(arrow.rounded(px(8.)).cursor_pointer().hover(move |a| a.bg(hover)).child(sign), act, cx)
         };
         let arrows = |cx: &mut Context<Self>| (arrow("‹", |s, c, f| s.step(c, f, -1), cx), arrow("›", |s, c, f| s.step(c, f, 1), cx));
         let control = match &field.input {
@@ -34,7 +34,7 @@ impl Panel {
                 let label = div().flex_1().min_w_0().child(field.label.clone()).children(about());
                 let row = div().id(name(stop)).relative().flex().gap(px(12.)).py(px(4.)).cursor_pointer().child(whole);
                 let row = row.child(switch(*on, &look).child(mark).children(ring(open, stop, 12., &look))).child(label);
-                return row.on_click(click(|s, c, f| s.activate(Stop::Field(c, f)), cx)).into_any_element();
+                return click(row, |s, c, f| s.activate(Stop::Field(c, f)), cx).into_any_element();
             }
             Input::Text { .. } | Input::Secret { .. } => self.page_text(open, stop, &look),
             Input::Folder(_) | Input::File(_) => {
@@ -42,7 +42,7 @@ impl Panel {
                     div().id(SharedString::from(format!("{stop:?} choose"))).flex().flex_none().items_center().h(px(44.)).px(px(16.));
                 let choose =
                     choose.rounded(px(10.)).border_1().border_color(look.fg.opacity(0.28)).cursor_pointer().hover(move |b| b.bg(hover));
-                let choose = choose.child("Choose").on_click(click(|_, c, f| Did::Pick(c, f), cx));
+                let choose = click(choose.child("Choose"), |_, c, f| Did::Pick(c, f), cx);
                 div()
                     .flex()
                     .gap(px(8.))
@@ -54,16 +54,18 @@ impl Panel {
             Input::Choice { value, options } if options.len() <= 8 && options.iter().map(|o| o.chars().count() + 4).sum::<usize>() < 90 => {
                 let all = options.iter().enumerate().map(|(i, o)| {
                     let (on, new) = (o == value, o.clone());
-                    let option =
-                        div().id(SharedString::from(format!("{stop:?} {i}"))).h(px(36.)).px(px(12.)).flex().items_center().rounded(px(8.));
+                    let option = div()
+                        .id(SharedString::from(format!("{stop:?} {i} {o}")))
+                        .h(px(36.))
+                        .px(px(12.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(8.));
                     let option = option.cursor_pointer().child(o.clone()).map(|d| match on {
                         true => d.bg(soft(&look)).font_weight(FontWeight::MEDIUM),
                         false => d.text_color(look.dim).hover(move |d| d.bg(hover)),
                     });
-                    option.on_click(cx.listener(move |this, _, window, cx| {
-                        let new = new.clone();
-                        this.page_click(stop, move |s| s.set(c, f, new.into()), window, cx);
-                    }))
+                    clicks(option, stop, move |s| s.set(c, f, new.clone().into()), cx)
                 });
                 let all: Vec<_> = all.collect();
                 div().flex().child(boxed(open, stop, &look).p(px(3.)).flex_wrap().gap(px(2.)).children(all)).into_any_element()
@@ -124,13 +126,6 @@ impl Panel {
         let side = if open.state.typing(stop) == Some(true) { 2. } else { 12. };
         let mark = matches!(stop, Stop::Search(_)).then(|| open.cards.mark(Spot::Of(stop)));
         boxed(open, stop, look).children(mark).px(px(side)).min_h(px(44.)).items_center().w_full().children(text).into_any_element()
-    }
-}
-
-fn clicked((c, f): (usize, usize), act: Act, cx: &mut Context<Panel>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<> {
-    let panel = cx.weak_entity();
-    move |_, window, cx| {
-        let _ = panel.update(cx, |this, cx| this.page_click(Stop::Field(c, f), |s| act(s, c, f), window, cx));
     }
 }
 

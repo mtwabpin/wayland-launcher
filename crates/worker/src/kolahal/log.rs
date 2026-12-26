@@ -1,6 +1,6 @@
 //! What a run writes to the log. Kolahal's `log` adds one line, often a hundred of them, and can change each later. So they are kept here
 //! and go to the launcher together: text in one block, lines that do something in a list, tables as tables.
-use super::cards::{Action, View, What, pieces};
+use super::cards::{Action, View, What, fits, pieces};
 use super::host;
 use super::marks::{self, Line, Piece, plain};
 use serde_json::{Value, json};
@@ -86,7 +86,11 @@ impl Log {
             return Ok(());
         }
         self.flushed = Some(Instant::now());
-        let mut all = blocks(&self.entries);
+        let mut all = blocks(&self.entries, false);
+        // Columns take blocks of their own. Rather none of these than less of the text.
+        if all.len() > BLOCKS {
+            all = blocks(&self.entries, true);
+        }
         if all.len() > BLOCKS {
             let more = all.len() - BLOCKS;
             all.truncate(BLOCKS);
@@ -155,7 +159,8 @@ pub fn act(a: &Action, mut row: Value) -> Value {
     row
 }
 
-fn blocks(entries: &[Entry]) -> Vec<Block> {
+/// `flat`: bars and `mono` without columns of their own.
+fn blocks(entries: &[Entry], flat: bool) -> Vec<Block> {
     let mut all: Vec<Block> = vec![];
     let (mut text, mut rows): (Vec<Line>, Vec<Value>) = (vec![], vec![]);
     // One row for each button when there is only this one line with buttons, such as a question and its answers: nobody looks for them
@@ -171,7 +176,7 @@ fn blocks(entries: &[Entry]) -> Vec<Block> {
             all.extend(e.blocks.iter().cloned());
         } else if row.is_none() {
             take_rows(&mut rows, &mut all);
-            put(e.lines(), &mut text, &mut all);
+            put(e.lines().into_iter().map(|l| if flat { l.flat() } else { l }).collect(), &mut text, &mut all);
         }
         if doing {
             take_text(&mut text, &mut all);
@@ -249,12 +254,20 @@ fn put(lines: Vec<Line>, text: &mut Vec<Line>, all: &mut Vec<Block>) {
             all.push(("table", vec![json!(std::mem::take(head)), json!(std::mem::take(rows))]));
         }
     };
-    let (mut bars, mut even): (Vec<Vec<String>>, Vec<Line>) = (vec![], vec![]);
-    let done_bars = |bars: &mut Vec<Vec<String>>, all: &mut Vec<Block>| {
-        if !bars.is_empty() {
-            narrow(bars);
-            all.push(("table", vec![json!([]), json!(std::mem::take(bars))]));
+    let (mut bars, mut even): (Vec<Vec<Vec<Piece>>>, Vec<Line>) = (vec![], vec![]);
+    let done_bars = |bars: &mut Vec<Vec<Vec<Piece>>>, all: &mut Vec<Block>| {
+        if bars.is_empty() {
+            return;
         }
+        let lines: Vec<Line> = bars.iter().map(|b| Line::Bar(b.clone()).flat()).collect();
+        let mut rows: Vec<Vec<String>> = std::mem::take(bars).into_iter().map(words).collect();
+        narrow(&mut rows);
+        let rows = json!(rows);
+        all.push(if fits(rows.as_array().into_iter().flatten()) {
+            ("table", vec![json!([]), rows])
+        } else {
+            ("text", vec![pieces(lines)])
+        });
     };
     let done_even = |even: &mut Vec<Line>, all: &mut Vec<Block>| {
         if !even.is_empty() {
@@ -272,7 +285,7 @@ fn put(lines: Vec<Line>, text: &mut Vec<Line>, all: &mut Vec<Block>) {
             Line::Bar(cells) => {
                 take_text(text, all);
                 done(&mut head, &mut rows, all);
-                bars.push(words(cells));
+                bars.push(cells);
             }
             Line::Even(_) => {
                 take_text(text, all);
@@ -303,6 +316,24 @@ fn put(lines: Vec<Line>, text: &mut Vec<Line>, all: &mut Vec<Block>) {
 mod tests {
     use super::*;
 
+    /// Rather no columns than less of the text.
+    #[test]
+    fn many_bars() {
+        let bars = |name: &str| [name, "Bread"].map(|n| marks::meter(0.0, 0.5, "accent", n, "1")).join("\n");
+        let all = |n: usize| (0..n).map(|i| Entry::new(format!("Day {i}"), bars("Tea"))).collect::<Vec<_>>();
+        let kinds = |all: &[Block]| all.iter().map(|b| b.0).collect::<Vec<_>>();
+        assert_eq!(kinds(&blocks(&all(2), false)), ["text", "table", "text", "table"]);
+        assert!(blocks(&all(120), false).len() > BLOCKS);
+        let flat = blocks(&all(120), true);
+        assert!(
+            flat.len() <= BLOCKS
+                && kinds(&flat).iter().all(|k| *k == "text")
+                && json!(flat[flat.len() - 1].1).to_string().contains("Day 119")
+        );
+        // A name that a table would cut off.
+        assert_eq!(kinds(&blocks(&[Entry::new("Day", bars(&"long ".repeat(20)))], false)), ["text", "text"]);
+    }
+
     #[test]
     fn lines_become_few_blocks() {
         let table = marks::table(&[vec!["Day".into(), "km".into()], vec!["Mon".into(), "5".into()]], true);
@@ -324,7 +355,7 @@ mod tests {
             link("Another", ""),
             link("A long one", &"words ".repeat(100)),
         ];
-        let b = blocks(&all);
+        let b = blocks(&all, false);
         assert_eq!(b.iter().map(|b| b.0).collect::<Vec<_>>(), ["text", "table", "text", "list", "text", "list"]);
         assert_eq!(
             b[0].1[0],
@@ -340,10 +371,10 @@ mod tests {
         let run = |label: &str| Action { what: What::Run(label.into()), label: label.into(), form: None, danger: false, above: false };
         let line = |title: &str| Entry { actions: vec![run("Tin"), run("Zinc")], ..Entry::new(title, "") };
         let titles = |b: &Block| b.1[0].as_array().unwrap().iter().map(|r| r["title"].clone()).collect::<Vec<_>>();
-        let b = blocks(&[line("What is Sn?")]);
+        let b = blocks(&[line("What is Sn?")], false);
         assert_eq!((b[0].1[0][0].clone(), titles(&b[1])), (json!("What is Sn?"), vec![json!("Tin"), json!("Zinc")]));
         // In a list of lines, the others are in the menu of each.
-        let b = blocks(&[line("one"), line("two")]);
+        let b = blocks(&[line("one"), line("two")], false);
         assert_eq!((titles(&b[0]), &b[0].1[0][0]["more"][0]["title"]), (vec![json!("one"), json!("two")], &json!("Zinc")));
     }
 }

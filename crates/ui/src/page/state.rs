@@ -4,7 +4,7 @@ use super::sight::Side;
 use super::{fit, same};
 use jiff::{ToSpan, civil::Date};
 use launcher_core::Tone;
-use launcher_core::page::{Body, Button as PageButton, Card, ChartKind, Field as FormField, Input, Page, PageEvent};
+use launcher_core::page::{Body, Button as PageButton, Card, ChartKind, Field as FormField, Input, Page, PageEvent, Row as ListRow};
 use launcher_core::secrets::Secret;
 use serde_json::Value;
 use std::cmp::Ordering;
@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 /// Set by the launcher for its own question whether a plugin may do something. Nobody should say yes to that by typing on.
 pub const PERMISSIONS: &str = "Permissions";
 const GUARD: Duration = Duration::from_millis(500);
+/// What goes away so soon after it was pressed went because of that.
+const OWN: Duration = Duration::from_secs(2);
 /// Longer lists and tables scroll by themselves inside the page.
 pub const LONG: usize = 50;
 
@@ -73,15 +75,33 @@ pub enum Came {
     Back(f32),
 }
 
-/// What the user pressed on a page that is gone, to give it the focus when that page comes back.
-struct Left {
+/// What had the focus, and what is needed to find it again on the next version of the page.
+pub struct Had {
     stop: Stop,
     names: Vec<String>,
     /// Its place on the page.
     at: usize,
+    /// The row that it is or belongs to, or that Enter in a search presses.
+    row: Option<Was>,
+    /// What is on the button of a row.
+    label: String,
+}
+/// A row, and the ids of all the others in its list.
+struct Was {
+    r: usize,
+    id: String,
+    /// The title without its numbers.
+    title: String,
+    ids: Vec<String>,
+}
+
+/// What the user pressed on a page that is gone, to give it the focus when that page comes back.
+struct Left {
+    had: Had,
     /// What the rows of its list said.
     rows: Vec<u64>,
     scrolled: f32,
+    when: Instant,
 }
 /// So many pages lead back.
 const LEFT: usize = 8;
@@ -108,6 +128,8 @@ pub struct State {
     pub across: HashMap<String, usize>,
     /// When the user first saw it in this window.
     seen: Option<Instant>,
+    /// When news has taken away what the user was about to press.
+    taken: Option<Instant>,
     /// What was pressed last, and what was pressed on the pages before this one, the newest last.
     pressed: Option<Left>,
     left: Vec<Left>,
@@ -170,6 +192,7 @@ impl State {
             secrets: HashMap::new(),
             across: HashMap::new(),
             seen: None,
+            taken: None,
             pressed: None,
             left: vec![],
             tab_chosen: false,
@@ -201,6 +224,14 @@ impl State {
         if self.guarded() {
             self.seen = self.seen.map(|_| Instant::now());
         }
+    }
+
+    /// A plugin has only just taken away what had the focus. Whoever presses a key now that does something meant what was there before. Moving on is
+    /// no danger, and in a field a letter is a letter.
+    fn too_soon(&self, key: &str) -> bool {
+        let types = key != "enter" && self.focus.is_some_and(|s| self.typing(s).is_some());
+        let moves = matches!(key, "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown");
+        !types && !moves && self.taken.is_some_and(|t| t.elapsed() < GUARD)
     }
 
     /// Every key is for the page. Only somebody who has clicked on a field for typing types there.
@@ -257,18 +288,19 @@ impl State {
         }
         page.cards.iter_mut().for_each(|c| self.keep(c));
         page.tab = page.tab.min(page.tabs.len().saturating_sub(1));
-        let before = self.whereabouts();
+        let (before, own) = (self.had(), answer && self.own());
         let ours = page.by == PERMISSIONS;
         let tab = answer && std::mem::take(&mut self.tab_chosen);
         // A question that says something else is a new one, and Enter must not find an old focus on "Allow".
-        let turned = if ours { same::asks_else(&self.page, &page) } else { answer && (tab || same::turned(&self.page, &page)) };
+        let turned =
+            if ours { same::asks_else(&self.page, &page) } else { answer && (tab || same::turned(&self.page, &page, self.list())) };
         self.page = page;
         if !turned {
-            self.settle(before);
+            self.settle(before, own);
             return Came::Same;
         }
         self.lay_out();
-        let same = before.as_ref().and_then(|(stop, names, _)| self.find_stop(*stop, names));
+        let same = before.as_ref().and_then(|had| self.find_stop(had));
         let back = || (0..self.left.len()).rev().find_map(|i| Some((i, self.stop_again(&self.left[i])?)));
         if ours {
             (self.focus, self.fresh, self.seen) = (None, false, None);
@@ -289,23 +321,35 @@ impl State {
 
     /// The user has pressed something, and another page may come of it. `scrolled`: how far this one is.
     pub fn leaving(&mut self, scrolled: f32) {
-        self.pressed = self.whereabouts().map(|(stop, names, at)| {
-            let list = match stop {
+        self.pressed = self.had().map(|had| {
+            let list = match had.stop {
                 Row(c, _) | RowButton(c, ..) => self.page.cards.get(c).map(|c| &c.body),
                 _ => None,
             };
             let rows = if let Some(Body::List { rows, .. }) = list { rows.iter().map(same::said).collect() } else { vec![] };
-            Left { stop, names, at, rows, scrolled }
+            Left { had, rows, scrolled, when: Instant::now() }
         });
+    }
+
+    /// What has the focus is what the user has just pressed. If the answer to that takes it away, they know why.
+    fn own(&self) -> bool {
+        let Some((stop, names, _)) = self.whereabouts() else { return false };
+        let same = |l: &Left| std::mem::discriminant(&l.had.stop) == std::mem::discriminant(&stop) && l.had.names == names;
+        self.pressed.as_ref().is_some_and(|l| same(l) && l.when.elapsed() < OWN)
+    }
+    /// The card with the list in which the user has pressed something last.
+    fn list(&self) -> Option<&str> {
+        let had = &self.pressed.as_ref()?.had;
+        had.names.first().filter(|_| matches!(had.stop, Row(..) | RowButton(..))).map(String::as_str)
     }
 
     /// What was pressed, on this page. A row that says something else now is the one that wasn't there before, or it stands in the same place.
     fn stop_again(&self, left: &Left) -> Option<Stop> {
-        if let Some(stop) = self.find_stop(left.stop, &left.names) {
+        if let Some(stop) = self.find_stop(&left.had) {
             return Some(stop);
         }
-        let (Row(..) | RowButton(..)) = left.stop else { return None };
-        let c = self.page.cards.iter().position(|c| Some(&c.id) == left.names.first())?;
+        let (Row(..) | RowButton(..)) = left.had.stop else { return None };
+        let c = self.page.cards.iter().position(|c| Some(&c.id) == left.had.names.first())?;
         let Body::List { rows, .. } = &self.page.cards[c].body else { return None };
         let new: Vec<usize> = self.shown[c].iter().copied().filter(|r| !left.rows.contains(&same::said(&rows[*r]))).collect();
         // Another list that only has the same place on its page.
@@ -314,12 +358,13 @@ impl State {
         }
         match new[..] {
             [r] => Some(Row(c, r)),
-            _ => self.near(left.at, &left.names),
+            _ => self.near(&left.had),
         }
     }
 
-    pub fn card(&mut self, mut card: Card) {
-        let before = self.whereabouts();
+    /// A new version of one card. `answer`: the user has done nothing since they pressed something.
+    pub fn card(&mut self, mut card: Card, answer: bool) {
+        let (before, own) = (self.had(), answer && self.own());
         if let Some(at) = self.page.cards.iter().position(|c| c.id == card.id) {
             let others = self.page.cards.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, c)| c);
             if self.page.by != PERMISSIONS {
@@ -327,7 +372,7 @@ impl State {
             }
             self.keep(&mut card);
             self.page.cards[at] = card;
-            self.settle(before);
+            self.settle(before, own);
         }
     }
 
@@ -383,12 +428,70 @@ impl State {
         }
     }
 
-    /// Work out again what is where, after any change. The focus stays on the same thing, or goes to what is in its place now.
-    fn settle(&mut self, before: Option<(Stop, Vec<String>, usize)>) {
+    fn had(&self) -> Option<Had> {
+        self.had_at(self.focus?)
+    }
+    /// Everything about something on the page, to find it again after a change.
+    pub fn had_at(&self, stop: Stop) -> Option<Had> {
+        let (names, at) = (self.names(stop), self.places.iter().position(|p| p.stop == stop)?);
+        let (row, label) = match stop {
+            Row(c, r) => (self.was(c, r), None),
+            RowButton(c, r, b) => (self.was(c, r), self.list_rows(c).get(r).and_then(|r| r.buttons.get(b))),
+            Search(c) => (self.first(c).and_then(|r| self.was(c, r)), None),
+            _ => (None, None),
+        };
+        Some(Had { stop, names, at, row, label: label.map(|b| b.label.clone()).unwrap_or_default() })
+    }
+    fn was(&self, c: usize, r: usize) -> Option<Was> {
+        let (rows, row) = (self.list_rows(c), self.list_rows(c).get(r)?);
+        Some(Was { r, id: row.id.clone(), title: same::letters(&row.title), ids: rows.iter().map(|r| r.id.clone()).collect() })
+    }
+    /// Is this the same row? By its id, but some plugins make that from what the row says, such as "Tea 5 s". Then all rows are still there, and this one,
+    /// which wasn't there before, says the same but for its numbers.
+    fn is(&self, c: usize, r: usize, was: &Was) -> bool {
+        let rows = self.list_rows(c);
+        let ticked = |row: &ListRow| rows.len() == was.ids.len() && !was.ids.contains(&row.id) && same::letters(&row.title) == was.title;
+        rows.get(r).is_some_and(|row| row.id == was.id || ticked(row))
+    }
+    fn list_rows(&self, c: usize) -> &[ListRow] {
+        match self.page.cards.get(c).map(|c| &c.body) {
+            Some(Body::List { rows, .. }) => rows,
+            _ => &[],
+        }
+    }
+    /// The row that Enter in the search of this card presses.
+    fn first(&self, c: usize) -> Option<usize> {
+        self.shown.get(c)?.first().copied()
+    }
+
+    /// Work out again what is where, after any change. The focus stays on the same thing. If that is gone, it goes to what is in its place now, if the
+    /// user has done that (`own`). After news nobody has chosen what is there, so the focus goes to the row there, but never to a button.
+    fn settle(&mut self, before: Option<Had>, own: bool) {
         self.lay_out();
-        let Some((old, names, at)) = before else { return };
-        self.focus = self.find_stop(old, &names).or_else(|| self.near(at, &names));
-        self.fresh |= self.focus.is_none();
+        let Some(had) = before else { return };
+        let same = self.again(&had);
+        self.focus = same.or_else(|| self.near(&had));
+        if own {
+            // Nor does the user's own press lead to something that destroys, unless it is the same button of the next row.
+            self.focus =
+                self.focus.filter(|s| same.is_some() || !matches!(*s, CardButton(c, b) if self.card_buttons(c)[b].tone == Tone::Error));
+            self.fresh |= self.focus.is_none();
+            return;
+        }
+        if same.is_none() {
+            self.focus = match self.focus {
+                Some(Row(c, r) | RowButton(c, r, _)) => Some(Row(c, r)),
+                line => line.filter(|s| matches!(s, Line(..))),
+            };
+        }
+        let other = match (same, &had.row) {
+            (Some(Search(c)), Some(was)) => !self.first(c).is_some_and(|r| self.is(c, r, was)),
+            (Some(Search(c)), None) => self.first(c).is_some(),
+            (same, _) => same.is_none(),
+        };
+        if other {
+            self.taken = Some(Instant::now());
+        }
     }
     fn lay_out(&mut self) {
         self.shown = self.page.cards.iter().map(|c| self.rows(c)).collect();
@@ -398,18 +501,68 @@ impl State {
             self.secrets.retain(|name, _| there.contains(name));
         }
     }
+    /// The same thing on the page as it is now.
+    pub fn again(&self, had: &Had) -> Option<Stop> {
+        self.find_stop(had).or_else(|| self.ticked(had))
+    }
     /// The same thing by its names.
-    fn find_stop(&self, old: Stop, names: &[String]) -> Option<Stop> {
-        let alike = |p: &&Place| std::mem::discriminant(&p.stop) == std::mem::discriminant(&old);
+    fn find_stop(&self, had: &Had) -> Option<Stop> {
+        if let Row(..) | RowButton(..) = had.stop {
+            return self.find_row(had);
+        }
+        let alike = |p: &&Place| std::mem::discriminant(&p.stop) == std::mem::discriminant(&had.stop);
         let all = || self.places.iter().filter(alike).map(|p| p.stop);
         // A button is known by its id wherever it stands.
-        let button = || all().find(|s| matches!(s, CardButton(..)) && self.names(*s).last() == names.last());
-        all().find(|s| self.names(*s) == names).or_else(button)
+        let button = || all().find(|s| matches!(s, CardButton(..)) && self.names(*s).last() == had.names.last());
+        all().find(|s| self.names(*s) == had.names).or_else(button)
     }
-    /// What stands in this place now, if it is in the same card.
-    fn near(&self, at: usize, names: &[String]) -> Option<Stop> {
-        let near = self.places.get(at.min(self.places.len().checked_sub(1)?))?;
-        Some(near.stop).filter(|s| self.names(*s).first() == names.first())
+    /// Without an id of its own a row is called what it says, and several may say the same. Then it is the one in the same place, as long as there are as
+    /// many rows as before, and else the same one of them from the top, or the last.
+    fn find_row(&self, had: &Had) -> Option<Stop> {
+        let was = had.row.as_ref()?;
+        let c = self.page.cards.iter().position(|c| Some(&c.id) == had.names.first())?;
+        let rows = self.list_rows(c);
+        // A card of another kind, such as a table, shows rows as well, but none of these.
+        let called = |r: &usize| rows.get(*r).is_some_and(|row| row.id == was.id);
+        let all: Vec<usize> = self.shown[c].iter().copied().filter(called).collect();
+        let nth = was.ids.iter().take(was.r).filter(|id| **id == was.id).count();
+        let r = match rows.len() == was.ids.len() && all.contains(&was.r) {
+            true => was.r,
+            false => *all.get(nth).or(all.last())?,
+        };
+        let RowButton(_, _, b) = had.stop else { return Some(Row(c, r)) };
+        let button = |b: &usize| rows[r].buttons.get(*b).map(|b| &b.id) == had.names.last();
+        Some(b).filter(button).or_else(|| (0..rows[r].buttons.len()).find(button)).map(|b| RowButton(c, r, b))
+    }
+    /// The row in the same place, if it is the same one though its id has changed.
+    fn ticked(&self, had: &Had) -> Option<Stop> {
+        let (Row(..) | RowButton(..), Some(was)) = (had.stop, &had.row) else { return None };
+        let c = self.page.cards.iter().position(|c| Some(&c.id) == had.names.first())?;
+        let r = Some(was.r).filter(|r| self.shown[c].contains(r) && self.is(c, *r, was))?;
+        if let RowButton(..) = had.stop { self.same_button(c, r, had) } else { Some(Row(c, r)) }
+    }
+    /// The button of a row that is called the same as the one before.
+    fn same_button(&self, c: usize, r: usize, had: &Had) -> Option<Stop> {
+        let all = &self.list_rows(c).get(r)?.buttons;
+        let by_id = all.iter().position(|b| Some(&b.id) == had.names.last());
+        by_id.or_else(|| all.iter().position(|b| b.label == had.label)).map(|b| RowButton(c, r, b))
+    }
+    /// What stands in this place now, if it is in the same card, or else the last one before it. From a button of a row it is the same button of another
+    /// row, or that row itself.
+    fn near(&self, had: &Had) -> Option<Stop> {
+        let c = self.page.cards.iter().position(|c| !matches!(had.stop, Button(_)) && Some(&c.id) == had.names.first())?;
+        let at = if let RowButton(_, _, b) = had.stop { had.at.saturating_sub(b + 1) } else { had.at };
+        let here = |p: &Place| match p.stop {
+            Search(i) | Chart(i) | Gallery(i) | Submit(i) => i == c,
+            Row(i, _) | RowButton(i, ..) | Head(i, _) | Line(i, _) | Field(i, _) | CardButton(i, _) => i == c,
+            Button(_) => false,
+        };
+        let near = self.places.iter().enumerate().filter(|(_, p)| here(p)).min_by_key(|(i, _)| i.abs_diff(at))?.1.stop;
+        match (near, had.stop) {
+            (Row(c, r) | RowButton(c, r, _), RowButton(..)) => self.same_button(c, r, had).or(Some(Row(c, r))),
+            (RowButton(c, r, _), _) => Some(Row(c, r)),
+            _ => Some(near),
+        }
     }
 
     fn rows(&self, card: &Card) -> Vec<usize> {
@@ -575,7 +728,7 @@ impl State {
     /// The card and row of a stop in a list or table, as they are shown.
     pub fn position(&self, stop: Stop) -> Option<(usize, usize)> {
         match stop {
-            Row(c, r) | RowButton(c, r, _) => Some((c, self.shown.get(c)?.iter().position(|s| *s == r)?)),
+            Row(c, r) | RowButton(c, r, _) => Some((c, self.shown.get(c)?.binary_search(&r).ok()?)), // In their own order.
             Line(c, n) => Some((c, n)),
             _ => None,
         }
@@ -612,9 +765,9 @@ impl State {
         }
         match stop {
             Search(c) => {
-                let before = self.whereabouts();
+                let before = self.had();
                 self.search.insert(self.page.cards[c].id.clone(), text.into());
-                self.settle(before);
+                self.settle(before, true);
                 false
             }
             Field(c, f) => match self.input(c, f) {
@@ -691,8 +844,8 @@ impl State {
             Head(c, column) => {
                 let down = matches!(self.sort.get(&self.page.cards[c].id), Some((old, false)) if *old == column);
                 self.sort.insert(self.page.cards[c].id.clone(), (column, down));
-                let before = self.whereabouts();
-                self.settle(before);
+                let before = self.had();
+                self.settle(before, true);
                 Did::Nothing
             }
             Field(c, f) => match self.field(c, f).map(|f| &f.input) {
@@ -791,6 +944,7 @@ impl State {
                 return self.tab(key.parse().unwrap_or(1) - 1);
             }
             (false, _, "tab") => return self.next_group(!shift, side),
+            _ if self.too_soon(key) => return Did::Nothing,
             _ => {}
         }
         if let Some(stop) = self.focus
@@ -1212,9 +1366,9 @@ mod tests {
         s.replace(version("", false, &["new", "a", "b", "c"]), false);
         assert_eq!((s.text(Field(1, 0)).as_str(), s.focus), ("Ada", Some(Row(0, 2))), "still on b");
         assert_eq!(value(&s.field(1, 1).unwrap().input), json!(true));
-        s.card(list(&["new", "a", "c"], true));
+        s.card(list(&["new", "a", "c"], true), false);
         assert_eq!(s.focus, Some(Row(0, 2)), "b is gone, and c in its place");
-        s.card(card("unknown", 0, Body::Grid(vec![])));
+        s.card(card("unknown", 0, Body::Grid(vec![])), false);
         assert_eq!(s.page.cards.len(), 2);
 
         s.replace(version("Bob", false, &["c"]), false);
@@ -1228,6 +1382,8 @@ mod tests {
         s.replace(version("", false, &["one", "two", "three"]), false);
         s.typed(Search(0), "ROW  t");
         assert_eq!(s.shown[0], [1, 2]);
+        assert_eq!(press(&mut s, "enter"), Did::Nothing, "another first row than a moment ago");
+        s.taken = None;
         assert_eq!(press(&mut s, "enter"), Did::Send(PageEvent::Row { card: "list".into(), row: "two".into(), button: None }));
         assert_eq!((press(&mut s, "down"), s.focus), (Did::Nothing, Some(Row(0, 1))));
         s.replace(page(vec![card("other", 0, Body::Grid(vec![]))]), false);
@@ -1273,9 +1429,9 @@ mod tests {
         };
         let mut s = open(page(vec![code(5000)]));
         assert_eq!(lines(&s), 1000);
-        s.card(code(3));
+        s.card(code(3), false);
         assert_eq!(lines(&s), 3);
-        s.card(code(5000));
+        s.card(code(5000), false);
         assert_eq!(lines(&s), 1000);
         // The launcher's own question must not lose a word.
         let s = open(Page { by: PERMISSIONS.into(), ..page(vec![code(5000)]) });
@@ -1388,13 +1544,13 @@ mod tests {
         for (key, to) in [("right", 0), ("right", 1), ("down", 4), ("down", 7), ("up", 4), ("end", 7), ("left", 6), ("up", 3)] {
             assert_eq!(press(&mut s, key), select(to), "{key}");
         }
-        s.card(gallery(None));
+        s.card(gallery(None), false);
         assert_eq!(
             press(&mut s, "enter"),
             Did::Send(PageEvent::Row { card: "g".into(), row: "t3".into(), button: None }),
             "it stays chosen"
         );
-        s.card(gallery(Some(5)));
+        s.card(gallery(Some(5)), false);
         assert_eq!((press(&mut s, "down"), press(&mut s, "down"), s.focus), (select(7), Did::Nothing, Some(Field(1, 0))));
     }
 
@@ -1418,6 +1574,63 @@ mod tests {
             [of(ChartKind::Bars, &[]), of(ChartKind::Bars, &[0.]), of(ChartKind::Dots, &[3.]), of(ChartKind::Line, &[f32::NAN])],
             [(0., 1.), (0., 1.), (3., 4.), (0., 1.)]
         );
+    }
+
+    /// Cards without an id are called by their number, so the one in the same place can be of another kind, with other rows.
+    #[test]
+    fn any_card_takes_the_place_of_any_other() {
+        let words = |all: &[&str]| all.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let list = |rows: &[&str], search| list(rows, search).body;
+        let table = |n: usize| Body::Table { head: words(&["a", "b"]), rows: (0..n).map(|_| words(&["1", "2"])).collect(), sort: true };
+        let tiles = |n: usize| (0..n).map(|i| Tile { id: i.to_string(), title: "tile".into(), ..Tile::default() }).collect();
+        let series = |n: usize| vec![Series { name: "s".into(), values: vec![Some(1.); n] }];
+        let chart = |n: usize| {
+            let labels = (0..n).map(|i| i.to_string()).collect();
+            Body::Chart { kind: ChartKind::Bars, series: series(n), labels, unit: String::new(), selected: n.checked_sub(1) }
+        };
+        let all = || {
+            vec![
+                Body::Text(vec![]),
+                Body::Grid(vec![]),
+                list(&[], true),
+                list(&["a"], false),
+                list(&["a", "b", "a", "c"], true),
+                list(&["c", "b"], true),
+                table(0),
+                table(1),
+                table(5),
+                chart(0),
+                chart(4),
+                Body::Gallery { tiles: tiles(0), selected: None },
+                Body::Gallery { tiles: tiles(3), selected: Some(2) },
+                form(vec![("name", text("")), ("on", Input::Switch(false))]).body,
+                form(vec![]).body,
+                Body::Buttons(vec![button("a"), button("go")]),
+                Body::Buttons(vec![]),
+            ]
+        };
+        let one = |body| page(vec![card("1", 0, body)]);
+        let mut tried = 0;
+        for (was, now) in all().into_iter().flat_map(|was| all().into_iter().map(move |now| (was.clone(), now))) {
+            let stops: Vec<Stop> = open(one(was.clone())).stops().collect();
+            for (stop, how) in stops.into_iter().flat_map(|s| (0..3).map(move |how| (s, how))) {
+                let mut s = open(one(was.clone()));
+                s.focus = Some(stop);
+                if how == 2 {
+                    s.leaving(0.);
+                }
+                // Ahead and back again.
+                for body in [now.clone(), was.clone(), now.clone()] {
+                    s.replace(one(body), how > 0);
+                    assert!(s.focus.is_none_or(|f| s.stops().any(|s| s == f)), "{stop:?}, {how}: {:?} isn't there", s.focus);
+                    s.choose(&ALL);
+                    s.taken = None;
+                    press(&mut s, "space enter");
+                }
+                tried += 1;
+            }
+        }
+        assert!(tried > 1000, "{tried}");
     }
 
     /// Below the first cards there is a search, a row that can be ticked, a form and the buttons of the page.
@@ -1514,6 +1727,119 @@ mod tests {
         assert_eq!(s.tab_goes(&ALL), None);
     }
 
+    /// Rows, buttons and fields that go away while the focus is on them.
+    #[test]
+    fn what_news_takes_away() {
+        let own = |s: &mut State, card: Card| {
+            s.leaving(0.);
+            s.card(card, true);
+            s.focus
+        };
+        let shown = |stop| {
+            let mut s = open(page(vec![list(&["a", "b", "c"], false)]));
+            s.focus = Some(stop);
+            s
+        };
+        let go = |row: &str, button: Option<&str>| {
+            Did::Send(PageEvent::Row { card: "list".into(), row: row.into(), button: button.map(String::from) })
+        };
+        // After the user's own press the same button of the next row has the focus, or of the one before it if that was the last.
+        let mut s = shown(RowButton(0, 1, 1));
+        assert_eq!(own(&mut s, list(&["a", "c"], false)), Some(RowButton(0, 1, 1)));
+        assert_eq!(press(&mut s, "enter"), go("c", Some("remove")), "at once");
+        assert_eq!(own(&mut s, list(&["a"], false)), Some(RowButton(0, 0, 1)));
+        let mut other = list(&["x"], false);
+        let Body::List { rows, .. } = &mut other.body else { unreachable!() };
+        rows[0].buttons.remove(1);
+        assert_eq!(own(&mut s, other), Some(Row(0, 0)), "it has no such button");
+        // News never leads to a button, and for a moment nothing is pressed.
+        for answer in [false, true] {
+            let mut s = shown(RowButton(0, 1, 1));
+            s.card(list(&["a", "c"], false), answer);
+            assert_eq!((s.focus, press(&mut s, "enter"), press(&mut s, "space")), (Some(Row(0, 1)), Did::Nothing, Did::Nothing));
+            assert_eq!((press(&mut s, "up"), s.focus, press(&mut s, "enter")), (Did::Nothing, Some(Row(0, 0)), Did::Nothing));
+            s.taken = s.taken.map(|t| t - GUARD);
+            assert_eq!(press(&mut s, "enter"), go("a", None));
+        }
+        // What was pressed long ago, or something else in that row.
+        let mut s = shown(RowButton(0, 1, 1));
+        s.leaving(0.);
+        s.pressed.as_mut().unwrap().when -= OWN;
+        s.card(list(&["a", "c"], false), true);
+        assert_eq!(s.focus, Some(Row(0, 1)));
+        let mut s = shown(RowButton(0, 1, 0));
+        s.leaving(0.);
+        s.focus = Some(RowButton(0, 1, 1));
+        s.card(list(&["a", "c"], false), true);
+        assert_eq!(s.focus, Some(Row(0, 1)));
+
+        // Buttons between the cards, and fields. The page has a key of its own, which somebody may be typing.
+        let inside = |ids: &[&str]| card("inside", 0, Body::Buttons(ids.iter().map(|i| button(i)).collect()));
+        let mut p = page(vec![inside(&["a", "b"]), form(vec![("one", text("")), ("two", text(""))])]);
+        p.keys = vec![("d".into(), "Delete".into())];
+        for (stop, new) in [(CardButton(0, 0), inside(&["b"])), (Field(1, 0), form(vec![("two", text(""))]))] {
+            let mut s = open(p.clone());
+            s.focus = Some(stop);
+            s.card(new, false);
+            assert_eq!((s.focus, s.fresh, press(&mut s, "enter"), press(&mut s, "d")), (None, false, Did::Nothing, Did::Nothing));
+            press(&mut s, "tab");
+            assert!(s.focus.is_some());
+        }
+        // The user's own press, but what is there now destroys something.
+        let mut s = open(p);
+        s.focus = Some(CardButton(0, 0));
+        let empty = card("inside", 0, Body::Buttons(vec![PageButton { tone: Tone::Error, ..button("empty") }]));
+        assert_eq!((own(&mut s, empty), s.fresh), (None, true));
+    }
+
+    #[test]
+    fn rows_that_get_another_id_with_the_time() {
+        let timers = |all: &[&str]| {
+            let rows = all.iter().map(|t| ListRow { id: t.to_string(), title: t.to_string(), check: None, ..row("", None) }).collect();
+            card("list", 0, Body::List { rows, search: true, empty: String::new() })
+        };
+        let mut s = open(page(vec![timers(&["Tea 5 s", "Eggs 70 s", "Rice 90 s"])]));
+        for stop in [Search(0), Row(0, 1), RowButton(0, 1, 1)] {
+            s.focus = Some(stop);
+            s.card(timers(&["Tea 4 s", "Eggs 69 s", "Rice 89 s"]), false);
+            assert_eq!((s.focus, s.taken), (Some(stop), None));
+            s.card(timers(&["Tea 5 s", "Eggs 70 s", "Rice 90 s"]), false);
+        }
+        s.card(timers(&["Tea 4 s", "Rice 89 s"]), false);
+        assert_eq!((s.focus, s.taken.is_some()), (Some(Row(0, 1)), true));
+    }
+
+    /// Without ids of their own they are called what they say.
+    #[test]
+    fn rows_that_say_the_same() {
+        let all = |names: &[&str]| list(names, false);
+        let mut s = open(page(vec![all(&["milk", "milk", "tea"])]));
+        for (stop, new, to) in [
+            (Row(0, 1), &["milk", "milk", "tea"][..], Row(0, 1)),
+            (RowButton(0, 1, 1), &["milk", "milk", "eggs"], RowButton(0, 1, 1)),
+            (RowButton(0, 1, 1), &["bread", "milk", "milk", "tea"], RowButton(0, 2, 1)),
+            (Row(0, 0), &["bread", "milk", "milk", "tea"], Row(0, 1)),
+            (Row(0, 1), &["milk", "tea"], Row(0, 0)),
+        ] {
+            s.replace(page(vec![all(&["milk", "milk", "tea"])]), false);
+            s.focus = Some(stop);
+            s.card(all(new), false);
+            assert_eq!((s.focus, s.taken), (Some(to), None), "{stop:?} {new:?}");
+        }
+    }
+
+    /// The list changes between the two halves of a click. What lies there then isn't what was clicked.
+    #[test]
+    fn a_click_ends_on_what_it_began_on() {
+        let mut s = open(page(vec![list(&["a", "b", "c"], false), form(vec![("one", text("")), ("two", text(""))])]));
+        let down: Vec<Had> = [Row(0, 1), RowButton(0, 1, 0), Field(1, 1), Submit(1)].iter().map(|d| s.had_at(*d).unwrap()).collect();
+        let again = |s: &State| down.iter().map(|d| s.again(d)).collect::<Vec<_>>();
+        assert_eq!(again(&s), [Some(Row(0, 1)), Some(RowButton(0, 1, 0)), Some(Field(1, 1)), Some(Submit(1))]);
+        s.card(list(&["a", "c"], false), false);
+        s.card(form(vec![("two", text(""))]), false);
+        assert_eq!(again(&s), [None, None, Some(Field(1, 0)), Some(Submit(1))], "c lies in the place of b");
+    }
+
     #[test]
     fn buttons_in_the_page() {
         let inside = |ids: &[&str]| card("inside", 0, Body::Buttons(ids.iter().map(|i| button(i)).collect()));
@@ -1530,7 +1856,7 @@ mod tests {
         assert_eq!(s.focus, Some(Row(0, 0)));
         assert_eq!((press(&mut s, "tab right"), s.focus), (Did::Nothing, Some(CardButton(1, 1))));
         // The same button by its id, also when there is another one before it, or when it is in another card.
-        s.card(inside(&["new", "add", "sort"]));
+        s.card(inside(&["new", "add", "sort"]), false);
         assert_eq!(s.focus, Some(CardButton(1, 2)));
         let mut other = inside(&["sort"]);
         other.id = "other".into();
@@ -1559,6 +1885,15 @@ mod tests {
         s.replace(rename("new"), true);
         s.leaving(0.);
         assert_eq!((s.replace(shelf(&["z", "a", "new", "c"]), true), s.focus), (Came::Back(0.), Some(RowButton(0, 2, 1))));
+        // From a question that is only a title, on which nothing has the focus.
+        s.leaving(80.);
+        assert_eq!(
+            (s.replace(Page { title: "Delete new?".into(), buttons: vec![button("yes")], ..page(vec![]) }, true), s.focus),
+            (Came::Next, None)
+        );
+        s.choose(&ALL);
+        s.leaving(0.);
+        assert_eq!((s.replace(shelf(&["z", "a", "new", "c"]), true), s.focus), (Came::Back(80.), Some(RowButton(0, 2, 1))));
         // The next part, with the button that was pressed for it.
         s.focus = Some(Button(0));
         s.leaving(300.);

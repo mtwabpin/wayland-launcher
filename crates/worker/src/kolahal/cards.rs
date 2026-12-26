@@ -9,6 +9,10 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Of a page together. More than that is a mistake of the plugin, and the launcher takes no more either.
 const CARDS: usize = 45;
+/// One text of a plugin is no more cards than this. Where sentences and tables take turns more often, it stays one card without columns.
+const PARTS: usize = 16;
+/// Letters beside each other in a table of the window. It cuts off what has no room there, and a text goes on in the next line.
+const WIDE: usize = 90;
 /// Below one card, or at the end of the page.
 const BUTTONS: usize = 18;
 const ROWS: usize = 500;
@@ -37,7 +41,7 @@ pub enum What {
     Back,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct View {
     pub title: String,
     pub cards: Vec<Value>,
@@ -57,6 +61,10 @@ pub struct View {
     pub views: Vec<Action>,
     /// Something in it moves with the time: seconds until it must be drawn again.
     pub every: Option<f64>,
+    /// Every text stays one card, without columns.
+    pub flat: bool,
+    /// How many cards had no room.
+    pub lost: usize,
 }
 
 /// What the cards need from outside.
@@ -119,7 +127,12 @@ pub fn pieces(lines: Vec<Line>) -> Value {
         }
         match l {
             Line::Text(p) | Line::Even(p) => all.extend(p.iter().map(Piece::json)),
-            Line::Row { cells, .. } | Line::Bar(cells) => {
+            l @ Line::Bar(_) => {
+                if let Line::Text(p) = l.flat() {
+                    all.extend(p.iter().map(Piece::json));
+                }
+            }
+            Line::Row { cells, .. } => {
                 for (i, c) in cells.iter().enumerate() {
                     all.extend((i > 0).then(|| "  ".into()));
                     all.extend(c.iter().map(Piece::json));
@@ -128,6 +141,32 @@ pub fn pieces(lines: Vec<Line>) -> Value {
         }
     }
     if all.is_empty() { json!([""]) } else { all.into() }
+}
+/// Whether a table of the window shows all of these rows whole. The window shares its room among the columns by the number of letters in the longest
+/// cell of the first 50 rows, 3 to 40. It counts each letter once, also those that are twice as wide.
+pub fn fits<'a>(rows: impl Iterator<Item = &'a Value>) -> bool {
+    let (mut columns, mut count): (Vec<(usize, usize)>, usize) = (vec![], 0);
+    for row in rows {
+        for (i, cell) in items(row).iter().enumerate() {
+            if i == columns.len() {
+                columns.push((3, 0));
+            }
+            let (cell, (share, needs)) = (text(cell), &mut columns[i]);
+            if count < 50 {
+                *share = cell.chars().count().clamp(*share, 40);
+            }
+            *needs = (*needs).max(cell.chars().map(|c| if wide(c) { 2 } else { 1 }).sum());
+        }
+        count += 1;
+    }
+    let (room, shares) = ((WIDE + 2).saturating_sub(2 * columns.len()), columns.iter().map(|c| c.0).sum::<usize>());
+    count <= 1000 && columns.iter().all(|(share, needs)| needs * shares <= room * share)
+}
+/// Letters of Chinese, Japanese and Korean, and emoji.
+fn wide(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{115f}' | '\u{2e80}'..='\u{303e}' | '\u{3041}'..='\u{a4cf}' | '\u{ac00}'..='\u{d7a3}' | '\u{f900}'..='\u{faff}'
+        | '\u{fe30}'..='\u{fe6f}' | '\u{ff00}'..='\u{ff60}' | '\u{ffe0}'..='\u{ffe6}' | '\u{1f300}'..='\u{1f64f}' | '\u{1f680}'..='\u{1f6ff}'
+        | '\u{1f900}'..='\u{1faff}' | '\u{20000}'..='\u{3fffd}')
 }
 fn dim(text: impl Into<String>) -> Value {
     json!({ "text": text.into(), "tone": "dim" })
@@ -236,19 +275,45 @@ impl View {
         }
     }
     /// The window keeps the place, the search and what was typed for a card with the same id. So it is what kind of card it is, and the how manieth of them.
-    pub fn put(&mut self, title: &str, mut body: Value) {
+    pub fn put(&mut self, title: &str, body: Value) {
         if self.cards.len() < CARDS {
-            let kind = KINDS.iter().find(|k| !body[**k].is_null()).unwrap_or(&"card");
-            let before = self.cards.iter().filter(|c| !c[*kind].is_null()).count();
-            body["id"] = format!("{}{kind}{before}", self.under).into();
-            body["title"] = title.into();
-            self.cards.push(body);
+            self.add(title, body);
+        } else {
+            self.lost += 1;
         }
+    }
+    /// Also on a page that is full: what the launcher itself has to say. There is room for a few of these.
+    pub fn add(&mut self, title: &str, mut body: Value) {
+        let kind = KINDS.iter().find(|k| !body[**k].is_null()).unwrap_or(&"card");
+        let before = self.cards.iter().filter(|c| !c[*kind].is_null()).count();
+        body["id"] = format!("{}{kind}{before}", self.under).into();
+        body["title"] = title.into();
+        self.cards.push(body);
+    }
+    /// Columns take cards of their own. When there is no room for all of these, the texts have none, and only what doesn't fit then is left out. A line
+    /// says so.
+    fn whole(&mut self, lay: impl Fn(&mut View) -> Result<(), String>) -> Result<(), String> {
+        let empty = self.clone();
+        lay(self)?;
+        if self.lost > 0 {
+            *self = View { flat: true, ..empty };
+            lay(self)?;
+        }
+        if self.lost > 0 {
+            self.add("", json!({ "text": [dim(format!("… and {} more cards. A page has room for {CARDS}", self.lost))] }));
+        }
+        Ok(())
     }
     /// Text, with a card of its own for each table and all that must have columns in it.
     pub fn text(&mut self, title: &str, lines: Vec<Line>) {
+        let parts = if self.flat { vec![] } else { super::log::parts(lines.clone()) };
+        // A table has its head and its rows.
+        let whole = |p: &(&str, Vec<Value>)| p.0 != "table" || fits(p.1[..1].iter().chain(items(&p.1[1])));
+        if parts.is_empty() || parts.len() > PARTS || !parts.iter().all(whole) {
+            return self.put(title, json!({ "text": pieces(lines) }));
+        }
         let mut title = title;
-        for (kind, mut args) in super::log::parts(lines) {
+        for (kind, mut args) in parts {
             let first = args.first_mut().map(Value::take).unwrap_or_default();
             match kind {
                 "table" => self.put(title, json!({ "head": first, "table": args.get(1) })),
@@ -262,7 +327,9 @@ impl View {
     fn even(&mut self, title: &str, pieces: Value) {
         const COLUMNS: usize = 80;
         let mut all = items(&pieces).to_vec();
-        let long = |line: &[Value]| line.iter().map(|p| text(some(&p["text"]).unwrap_or(p)).chars().count()).sum::<usize>();
+        // The launcher makes four spaces of a tab.
+        let letters = |p: &Value| text(some(&p["text"]).unwrap_or(p)).chars().map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>();
+        let long = |line: &[Value]| line.iter().map(letters).sum::<usize>();
         let lines: Vec<usize> = all.split(|p| p == "\n").map(long).collect();
         // The launcher takes no larger ones.
         if lines.len() > 100 || lines.iter().any(|n| *n > 300) {
@@ -278,6 +345,13 @@ impl View {
 
     /// `page.show{ … }`
     pub fn page(&mut self, p: &Value, around: &Around) -> Result<(), String> {
+        self.whole(|v| v.lay_page(p, around))
+    }
+    /// `widget.show{ … }`: a page with one card. `name`: of the plugin.
+    pub fn widget(&mut self, w: &Value, kind: &str, name: &str, around: &Around) -> Result<(), String> {
+        self.whole(|v| v.lay_widget(w, kind, name, around))
+    }
+    fn lay_page(&mut self, p: &Value, around: &Around) -> Result<(), String> {
         let cards = items(&p["cards"]);
         if cards.is_empty() {
             return Err("page: cards is needed: a list of 1 to 8 cards".into());
@@ -319,8 +393,7 @@ impl View {
         Ok(())
     }
 
-    /// `widget.show{ … }`: a page with one card. `name`: of the plugin.
-    pub fn widget(&mut self, w: &Value, kind: &str, name: &str, around: &Around) -> Result<(), String> {
+    fn lay_widget(&mut self, w: &Value, kind: &str, name: &str, around: &Around) -> Result<(), String> {
         let title = line(&w["title"]);
         self.title = if title.is_empty() { name.into() } else { title };
         self.card(w["kind"].as_str().unwrap_or(kind), w, &self.title.clone(), around)?;
@@ -1107,6 +1180,21 @@ mod tests {
         view(json!({ "title": "T", "cards": [c] }))
     }
 
+    /// The window cuts off what has no room in its column.
+    #[test]
+    fn a_table_with_room_for_all_of_it() {
+        let whole = |rows: &[&[&str]]| fits(rows.iter().map(|r| json!(r)).collect::<Vec<_>>().iter());
+        let (long, chinese) = ("x".repeat(60), "\u{6f22}".repeat(60));
+        assert!(whole(&[&[&long, "10 of 12"], &["Tea", "2"]]));
+        assert!(!whole(&[&[&chinese, "10 of 12"], &["Tea", "2"]]));
+        assert!(whole(&[&[&chinese[..60], "2"]]), "20 letters");
+        // The other column gets more of the room than it needs.
+        assert!(!whole(&[&[&chinese[..60], &long[..35]]]));
+        // The window looks at the first rows for how wide a column is.
+        let late = |n: usize| (0..60).map(|i| json!([if i == n { &long[..30] } else { "Tea" }, &long[..30]])).collect::<Vec<_>>();
+        assert!(fits(late(10).iter()) && !fits(late(55).iter()));
+    }
+
     #[test]
     fn a_page() {
         let v = view(json!({
@@ -1126,6 +1214,32 @@ mod tests {
         let below = &v.cards[2]["buttons"][0];
         assert_eq!((&below["label"], &below["tone"], does(below).0.what), (&json!("Delete"), &json!("error"), What::Run("rm".into())));
         assert!(all[1].0.what == What::Run("add 5".into()) && all[1].0.above && !all[0].0.above);
+    }
+
+    /// The layout never loses anything without a word.
+    #[test]
+    fn a_page_with_many_parts() {
+        let table = |cells: &[&str]| marks::table(&[cells.iter().map(|c| c.to_string()).collect()], false);
+        let stat = json!({ "kind": "stat", "value": "the end" });
+        let words = |v: &View| json!(v.cards).to_string();
+        // Sentences and tables that take turns: one card with all of it, and the card after it is there.
+        let rooms: Vec<String> = (0..30).map(|i| format!("Room {i}.\n{}", table(&["warm", "20"]))).collect();
+        let v = view(json!({ "title": "x", "cards": [{ "kind": "text", "text": rooms.join("\n") }, stat] }));
+        assert_eq!((v.cards.len(), words(&v).contains("Room 29."), words(&v).contains("the end")), (2, true, true));
+        // A few of them have columns.
+        let v = view(json!({ "title": "x", "cards": [{ "kind": "text", "text": rooms[..3].join("\n") }, stat] }));
+        assert_eq!(v.cards.len(), 7);
+        // Many texts with one table each, and many cards.
+        let texts = |n: usize| (0..n).map(|i| json!({ "kind": "text", "text": rooms[i % 30] })).collect::<Vec<_>>();
+        let v = view(json!({ "title": "x", "cards": texts(40) }));
+        assert!(v.cards.len() == 40 && v.cards.iter().all(|c| c["text"].is_array()));
+        let v = view(json!({ "title": "x", "cards": texts(60) }));
+        assert_eq!((v.cards.len(), &v.cards[45]["text"][0]["text"]), (46, &json!("… and 15 more cards. A page has room for 45")));
+        // What a table would cut off, or not take at all.
+        let v = view(json!({ "title": "x", "cards": [{ "kind": "text", "text": table(&["long ".repeat(20).as_str(), "x"]) }] }));
+        assert!(v.cards.len() == 1 && v.cards[0]["text"].is_array(), "{}", words(&v));
+        let long = vec![table(&["a", "b"]); 1500].join("\n");
+        assert!(view(json!({ "title": "x", "cards": [{ "kind": "text", "text": long }] })).cards[0]["text"].is_array());
     }
 
     /// What stands behind a title is never what gets cut off.

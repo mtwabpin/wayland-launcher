@@ -1,0 +1,52 @@
+# Addresses with a password (+) and without one (-), all made up. The rule is in crates/core/src/secrets.rs, and once more in
+# plugins/feeds/text.js, because no plugin can ask the launcher. The tests of both read this file.
++ https://ada:hunter2@a.example/feed
++ HTTPS://ada:hunter2@a.example
++ https://:hunter2@a.example
++ https://ada%40b.example:h%75nter%3A2@a.example:8443/x?y#z
++ postgres://ada:hunter2@localhost,b.example/db
++ git+ssh://ada:hunter2@a.example
++ smb://ada:it's@a.example
++ https://ada:h@unter2@a.example
++ https://ada:h:unter2@a.example
++ https://ada:пароль@a.example
++ https://a.example/?to=ftp://ada:hunter2@b.example
++ ://://ada:hunter2@a.example
++ https://a.example/?to=https%3A%2F%2Fada%3Ahunter2%40b.example%2Fx
++ https%3a%2f%2fada%3ahunter2%40b.example
++ https%3A//:hunter2@b.example
++ {"url":"https:\/\/ada:hunter2@a.example\/x"}
++ https:\\/\\/ada:hunter2@a.example
++ https://made0up1made2up3made4@a.example/x.git
++ https://MADE_up-MADE_up-MADE_up-MADE_1@a.example
++ https://made0up1made2up3made4:@a.example
++ https%3A%2F%2Fmade0up1made2up3made4%40a.example
+- ://
+- ://@
+- ://:@
+- mailto:ada@a.example
+- mailto:ada:x@a.example
+- git@a.example:ada/x.git
+- ssh://git@a.example:22/x
+- https://ada@a.example
+- https://ada:@a.example
+- http://localhost:8080/@name
+- http://localhost:8080?mail=ada@a.example
+- http://localhost:8080#ada@a.example
+- http://[::1]:8080/@name
+- a://b c:d@e
+- {"url":"https://a.example:80","mail":"ada@a.example"}
+- <https://a.example:80>ada@a.example
+- 12:30 lunch with @ada, see https://a.example
+- https://ada.lovelace.the.first%40mail.a.example@b.example
+- ssh://a-very-long-name-of-a-program@a.example
+- https://1234567890123456789012@a.example
+- https://made0up1made2up3mad@a.example
+- https://made0up1made2up3made4.a.example/@ada
+- https://a.example/?to=https%3A%2F%2Fb.example%3A8080%2F%40ada
+- {"url":"https:\/\/a.example:8080\/@ada"}
+- C:\\a:b@c
+- 100%@
+- %
+- %3A%2F%2F%40
+- https://%zz:@a.example
