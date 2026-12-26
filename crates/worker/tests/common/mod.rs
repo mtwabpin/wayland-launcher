@@ -398,3 +398,17 @@ fn forecast() -> String {
 pub const FEED: &str = r#"<?xml version="1.0"?><rss version="2.0"><channel><title>News</title>
 <item><title>First &amp; best</title><link>https://news.example.org/1</link><pubDate>Thu, 24 Dec 2026 17:30:00 +0000</pubDate><guid>one</guid></item>
 <item><title>Second</title><link>https://news.example.org/2</link></item></channel></rss>"#;
+
+/// A program for a test, written by another process. A file that is open for writing can't be started, and a test beside this one that starts a
+/// process in that moment hands our open files on to it.
+pub fn script(at: &Path, text: &str) {
+    let write = "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\"";
+    let done = std::process::Command::new(tool("sh")).arg("-c").arg(write).arg(at).arg(text).status().unwrap();
+    assert!(done.success());
+}
+
+/// Where a program of the system is.
+pub fn tool(name: &str) -> String {
+    let path = std::env::var_os("PATH").unwrap();
+    std::env::split_paths(&path).map(|p| p.join(name)).find(|p| p.exists()).unwrap().display().to_string()
+}
