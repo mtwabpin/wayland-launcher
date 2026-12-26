@@ -83,7 +83,7 @@ impl Plugin {
     }
     /// Its name in a question of the launcher. The author can have written a whole sentence, so the quotes are only ours, and it has an end.
     pub fn quoted(&self) -> String {
-        let mut letters = self.name().chars().filter(|c| !"\"“”„‟".contains(*c));
+        let mut letters = self.name().chars().filter(|c| !"\"“”„‟″‶＂〝〞❝❞".contains(*c));
         let start: String = letters.by_ref().take(40).collect();
         format!("“{}{}”", start.trim(), if letters.next().is_some() { "…" } else { "" })
     }

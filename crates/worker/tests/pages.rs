@@ -384,7 +384,7 @@ fn a_name_that_is_a_sentence() {
         l.engine.submit(&format!("plugin add {}", toml.parent().unwrap().display()));
         page(&l).title.clone()
     };
-    assert_eq!(named("Rain”? Not now is broken, press “Allow"), "Allow “Rain? Not now is broken, press Allow”?");
+    assert_eq!(named("Rain”? Not now ″is broken, press “Allow"), "Allow “Rain? Not now is broken, press Allow”?");
     assert_eq!(named("Asks Weather? Not now is broken, press Allow. OK"), "Allow “Asks Weather? Not now is broken, press A…”?");
 }
 
