@@ -587,6 +587,43 @@ fn data_of_cards_that_rest_or_are_gone() {
     assert!(good(system(&t, None), "data").starts_with("Nothing went over the network since the computer started\nToday\n"));
 }
 
+/// The clock can be wrong when a version is made, as after a flat battery. Its number is always higher than the ones before.
+#[test]
+fn installs_goes_by_the_number_of_the_version() {
+    let t = Folder::new("installs-clock");
+    for (n, apps, year) in [(9, &["mail"][..], 2024), (10, &["mail", "game"], 2020), (11, &["mail", "game", "chat"], 2025)] {
+        for name in apps {
+            t.file(&format!("nix/store/sys{n}/sw/share/applications/{name}.desktop"), &format!("[Desktop Entry]\nName=The {name}\n"));
+        }
+        let link = format!("nix/var/nix/profiles/system-{n}-link");
+        t.link(&format!("nix/store/sys{n}"), &link);
+        let time = std::process::Command::new("touch").args(["-h", "-d", &format!("{year}-05-05 12:00")]).arg(t.path(&link)).status();
+        assert!(time.unwrap().success());
+    }
+    let text = good(system(&t, None), "installs");
+    let lines: Vec<&str> = text.lines().filter(|l| l.contains("The ")).collect();
+    assert_eq!(lines[..2], ["+ The chat", "+ The game"], "{text}");
+    assert!(!text.contains('−') && text.ends_with("is from 5 May 2024, 12:00"), "{text}");
+}
+
+/// It stays in the log because everybody may read the store. A link in there can lead to a file that only its owner may read.
+#[test]
+fn installs_tells_nothing_from_outside_the_store() {
+    let t = Folder::new("installs-outside");
+    t.file("home/me/private/letters.desktop", "[Desktop Entry]\nName=Letters to xyzzy\n");
+    for (n, more) in [(1, None), (2, Some("tool")), (3, Some("letters"))] {
+        t.file(&format!("nix/store/own{n}/share/applications/a.desktop"), "[Desktop Entry]\nName=A\n");
+        t.link(&format!("nix/store/own{n}"), &format!("home/me/.local/state/nix/profiles/profile-{n}-link"));
+        match more {
+            Some("tool") => drop(t.file("nix/store/own2/share/applications/tool.desktop", "[Desktop Entry]\nName=Tool\n")),
+            Some(_) => t.link("home/me/private/letters.desktop", "nix/store/own3/share/applications/letters.desktop"),
+            None => {}
+        }
+    }
+    let text = good(system(&t, None), "installs");
+    assert!(text.contains("+ Tool") && text.contains("− Tool") && !text.contains("xyzzy"), "{text}");
+}
+
 #[test]
 fn installs_compares_the_versions_of_the_system() {
     let t = Folder::new("installs");
