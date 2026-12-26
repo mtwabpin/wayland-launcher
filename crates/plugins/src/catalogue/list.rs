@@ -1,10 +1,11 @@
 //! The list of plugins that can be had, and getting the files of one. The list comes with the launcher, made by `tools/catalogue`: it names
 //! one commit of the repository, and each file with its size and checksum. Whatever changes there later doesn't match it and is refused.
 use launcher_core::entry::clean;
-use launcher_http::{Http, Request};
+use launcher_http::{Answer, Http, Request};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 const LIST: &str = include_str!("list.json");
@@ -195,7 +196,7 @@ impl List {
             let url = self.address(entry, file);
             // Lookups of names are counted by who asks. No plugin can have this id.
             let ask = Request { plugin: crate::manage::COMMAND.into(), method: "GET".into(), url, timeout, ..Request::default() };
-            let answer = http.fetch(&[HOST.into()], &ask)?;
+            let answer = answer(http, ask, &stopped)?;
             if answer.status != 200 {
                 return Err(format!("{HOST} has no {} any more (it answered {})", file.path, answer.status));
             }
@@ -205,6 +206,23 @@ impl List {
             files.insert(file.path.clone(), answer.body);
         }
         Ok(files)
+    }
+}
+
+/// Somebody else waits for the server, so that "stop" is heard also while it says nothing. A question that nobody waits for any more ends by itself,
+/// after its `timeout` at the latest.
+fn answer(http: &Http, ask: Request, stopped: &impl Fn() -> bool) -> Result<Answer, String> {
+    let (send, answer) = channel();
+    let http = http.clone();
+    let wait = move || _ = send.send(http.fetch(&[HOST.into()], &ask));
+    std::thread::Builder::new().name("plugin get".into()).spawn(wait).map_err(|e| format!("There is no room for one more thread: {e}"))?;
+    loop {
+        match answer.recv_timeout(Duration::from_millis(100)) {
+            Ok(answer) => return answer,
+            Err(RecvTimeoutError::Timeout) if !stopped() => {}
+            Err(RecvTimeoutError::Timeout) => return Err("stopped".into()),
+            Err(RecvTimeoutError::Disconnected) => return Err(format!("{HOST} couldn't be asked")),
+        }
     }
 }
 

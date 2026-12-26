@@ -63,12 +63,18 @@ pub fn fields(m: &Manifest, choice: &Choice) -> Vec<Field> {
     let mut fields = vec![];
     for w in m.permissions.wants() {
         let is_new = new.as_ref().is_some_and(|n| n.contains(&w.id));
-        // Programs have to be switched on by hand. What the user switched off before stays off.
-        let on = if new.is_none() || is_new { w.id != "exec" } else { choice.allowed.contains(w.id) };
+        // Programs have to be switched on by hand. What the user switched off before stays off, also when the plugin wants more of it now.
+        let asked = choice.agreed.as_ref().is_some_and(|old| old.wants().iter().any(|o| o.id == w.id));
+        let on = (!asked || choice.allowed.contains(w.id)) && !(w.id == "exec" && (!asked || is_new));
         fields.push(Field {
             id: w.id.into(),
             label: if is_new { format!("{} (new)", w.title) } else { w.title.into() },
-            help: clean(&w.text()),
+            // Said in words too, or nobody would know later why something doesn't work.
+            help: if asked && !choice.allowed.contains(w.id) {
+                format!("You switched this off. {}", clean(&w.text()))
+            } else {
+                clean(&w.text())
+            },
             warn: w.warning.unwrap_or_default(),
             input: Input::Switch(on),
         });

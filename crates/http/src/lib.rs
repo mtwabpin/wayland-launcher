@@ -36,7 +36,7 @@ pub struct Answer<Body = String> {
     pub body: Body,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Http {
     /// Stands in for the internet: every name leads to this address, and http is fine.
     #[cfg(feature = "testing")]

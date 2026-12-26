@@ -502,8 +502,11 @@ fn remove(host: &Host, p: &Plugin, args: &[&str], out: &Output) -> Result<(), St
     } else {
         // Its own folder and nothing else, even if somebody put a link there.
         let link = p.folder.is_symlink();
-        let gone = if link { std::fs::remove_file(&p.folder) } else { std::fs::remove_dir_all(&p.folder) };
-        gone.map_err(|e| format!("{}: {e}", p.folder.display())).and_then(|()| catalogue::forget(host, &p.id))
+        let gone = match link {
+            true => std::fs::remove_file(&p.folder).map_err(|e| format!("{}: {e}", p.folder.display())),
+            false => catalogue::remove(host, p),
+        };
+        gone.and_then(|()| catalogue::forget(host, &p.id))
     };
     host.reload();
     refresh(host);

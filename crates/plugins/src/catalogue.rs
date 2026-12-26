@@ -149,6 +149,7 @@ impl Step {
     fn begin(&self, host: &Host, draft: &Draft) -> Result<(), String> {
         let text = |e: serde_json::Error| e.to_string();
         host.db.set_setting(&self.note.id, COMING, &serde_json::to_value(self).map_err(text)?)?;
+        host.db.sync()?;
         draft.note(&serde_json::to_string(&self.note).map_err(text)?)
     }
 }
@@ -182,11 +183,13 @@ fn finish(host: &Host, left: Left, note: &Note) -> Result<(), String> {
         return Ok(());
     };
     if fate != Fate::Old {
+        host.db.sync()?; // As in `agree`.
         left.keep(&note.id, &note.from)?;
     }
     if let (Fate::New, Some(step)) = (fate, step) {
         save(host, &note.id, &step.saved)?;
     }
+    host.db.sync()?;
     left.delete();
     Ok(())
 }
@@ -301,8 +304,11 @@ fn install(host: &Arc<Host>, list: &List, entry: &Entry, press: u64, out: &Outpu
     ends("get noted");
     let new = draft.install(&m.id)?;
     ends("get placed");
-    let kept = if new { save(host, &m.id, &saved) } else { Err(taken(&m.id)) };
-    drop(draft);
+    let kept = if new { save(host, &m.id, &saved).and_then(|()| host.db.sync()) } else { Err(taken(&m.id)) };
+    match new && kept.is_err() {
+        true => draft.leave(),
+        false => drop(draft),
+    }
     host.reload();
     manage::refresh(host);
     kept?;
@@ -391,7 +397,11 @@ pub fn origin(host: &Host, p: &Plugin) -> Vec<Line> {
     lines
 }
 
-/// What is left of it beside its folder, when the user removes it.
+/// The user removes it: its folder, and nothing of it is left when that is interrupted.
+pub fn remove(host: &Host, p: &Plugin) -> Result<(), String> {
+    disk::remove(&host.folder, &p.folder)
+}
+/// What is left of it beside its folder.
 pub fn forget(host: &Host, id: &str) -> Result<(), String> {
     disk::forget(&host.folder, id)
 }
@@ -420,11 +430,11 @@ pub fn update(host: &Arc<Host>, args: &[&str], press: u64, out: &Output) -> Resu
     let saved = saved.ok_or_else(|| format!("{} didn't come from “plugin get”, so nobody knows where a newer one is", p.name()))?;
     let (new, base) = match more {
         [] => match newer(&list, &p, &saved.now) {
-            Ok(entry) => {
+            Ok((Some(entry), _)) => {
                 let (files, manifest) = fetch(host, &list, entry, out)?;
                 (Version { origin: Origin::new(&list, entry, &files), files, manifest }, p.choice())
             }
-            Err(why) => {
+            Ok((None, why)) | Err(why) => {
                 out.text(&format!("{}: {why}", p.name()));
                 return Ok(());
             }
@@ -440,7 +450,7 @@ pub fn update(host: &Arc<Host>, args: &[&str], press: u64, out: &Output) -> Resu
     }
     let doubt = |e| doubt(&list, e, &saved.now, &disk::read(&p.folder).ok()?);
     let doubt = list.find(&saved.now.name).filter(|_| more.is_empty()).and_then(doubt);
-    let offer = Offer::new(&p, saved, new, base, doubt, out.private())?;
+    let offer = Offer::new(&p, saved, new, (base, !more.is_empty()), doubt, out.private())?;
     out.block(Block::Text([vec![offer.title()], offer.summary(), vec![dim("Nothing changes until you agree on the page")]].concat()));
     offer.ask(host, press);
     Ok(())
@@ -460,25 +470,28 @@ fn earlier(host: &Host, p: &Plugin, saved: &Saved) -> Result<(Version, Choice), 
     Ok((Version { files, manifest, origin: before.origin }, returning(before.choice, &p.choice())))
 }
 
-/// What a version may do that comes back: what it was allowed then, and nothing that the user has switched off since.
+/// What a version may do that comes back: what it was allowed then, and nothing that the user has switched off or taken away since.
 fn returning(mut then: Choice, now: &Choice) -> Choice {
-    let since: Vec<&str> = now.agreed.iter().flat_map(|a| a.wants()).map(|w| w.id).filter(|id| !now.allowed.contains(*id)).collect();
-    then.allowed.retain(|id| !since.contains(&id.as_str()));
+    let wants: Vec<&str> = now.agreed.iter().flat_map(|a| a.wants()).map(|w| w.id).collect();
+    then.allowed.retain(|id| !wants.contains(&id.as_str()) || now.allowed.contains(id));
+    // A version that wants no files has no folders, and that says nothing about those of before. Keys stay whatever a version wants.
+    then.folders.retain(|f| !wants.contains(&"files") || now.folders.contains(f));
+    then.keys.retain(|name, site| now.keys.get(name) == Some(site));
     then
 }
 
-/// What the list has for a plugin that came from it, or why there is nothing. Only the files that really are there count, and not what is
-/// remembered about them: so nothing can pass for the newest version that isn't it.
-fn newer<'a>(list: &'a List, p: &Plugin, now: &Origin) -> Result<&'a Entry, String> {
+/// What the list has for a plugin that came from it. None with a sentence: it is that very one. An error: nobody knows, or it can't be used.
+/// Only the files that really are there count, and not what is remembered about them: so nothing can pass for the newest version that isn't it.
+fn newer<'a>(list: &'a List, p: &Plugin, now: &Origin) -> Result<(Option<&'a Entry>, String), String> {
     let entry = list.find(&now.name).ok_or("it isn't in the list any more")?;
     let tree = disk::read(&p.folder)?;
     if differs(entry, &tree).is_empty() {
         let more = if tree.others.is_empty() { String::new() } else { format!(". Not from there: {}", tree.others.join(", ")) };
-        return Err(format!("version {} is the newest one in the list{more}", entry.version));
+        return Ok((None, format!("version {} is the newest one in the list{more}", entry.version)));
     }
     match &entry.here {
         Here::No(why) => Err(format!("version {} doesn't work here: {why}", entry.version)),
-        _ => Ok(entry),
+        _ => Ok((Some(entry), String::new())),
     }
 }
 
@@ -516,7 +529,14 @@ fn news(host: &Host, list: &List, out: &Output) {
     let all = mine(host);
     let mut lines = vec![];
     for (p, saved) in all.values() {
-        let Ok(entry) = newer(list, p, &saved.now) else { continue };
+        let entry = match newer(list, p, &saved.now) {
+            Ok((Some(entry), _)) => entry,
+            Ok(_) => continue,
+            Err(why) => {
+                lines.push(Line(vec![span(format!("{}  ", p.id), Tone::Normal), span(why, Tone::Warn)]));
+                continue;
+            }
+        };
         let changed = if saved.now.listed == listed(entry) { ", changed here," } else { "," };
         lines.push(Line(vec![
             span(format!("plugin update {}", p.id), Tone::Accent),
@@ -541,6 +561,8 @@ struct Offer {
     choice: Choice,
     /// What the switches on the page show at first. That is another one only on the way back.
     base: Choice,
+    /// The new version is the one before the last update.
+    back: bool,
     old: Tree,
     saved: Saved,
     new: Version,
@@ -556,7 +578,7 @@ impl Offer {
         p: &Arc<Plugin>,
         mut saved: Saved,
         new: Version,
-        base: Choice,
+        (base, back): (Choice, bool),
         doubt: Option<String>,
         private: bool,
     ) -> Result<Arc<Offer>, String> {
@@ -571,12 +593,17 @@ impl Offer {
                 saved.now.name
             ));
         }
-        Ok(Arc::new(Offer { plugin: p.clone(), choice: p.choice(), base, old, saved, new, changes, parts, doubt, private }))
+        Ok(Arc::new(Offer { plugin: p.clone(), choice: p.choice(), base, back, old, saved, new, changes, parts, doubt, private }))
     }
 
     fn title(&self) -> Line {
         let (old, new) = (&self.saved.now.version, &self.new.origin.version);
         Line(vec![Span { bold: true, ..span(self.plugin.name(), Tone::Normal) }, span(format!("  {old} → {new}"), Tone::Dim)])
+    }
+
+    /// The button that agrees to all of it.
+    fn yes(&self) -> &'static str {
+        if self.back { "Go back" } else { "Update" }
     }
 
     /// What it changes, in a few lines.
@@ -603,11 +630,18 @@ impl Offer {
                 span(format!("{what}{} added, {} removed", count(c.added, "line"), c.removed), Tone::Dim),
             ]));
         }
+        if self.parts.len() > 1 {
+            let (parts, yes) = (self.parts.len(), self.yes());
+            let text = format!("Too much for one page. Part 1 to part {parts} have all that changes, and “{yes}” takes all of them");
+            lines.push(Line::toned(&text, Tone::Warn));
+        }
         if let Some(old) = &self.choice.agreed {
             let new = self.new.manifest.permissions.more_than(old);
             let wants = self.new.manifest.permissions.wants();
             for w in wants.iter().filter(|w| new.contains(&w.id)) {
-                lines.push(Line(vec![span(format!("New permission: {}  ", w.title), Tone::Warn), span(w.text(), Tone::Dim)]));
+                let off = old.wants().iter().any(|o| o.id == w.id) && !self.base.allowed.contains(w.id);
+                let what = if off { "It wants more, but you switched it off, and it stays off" } else { "New permission" };
+                lines.push(Line(vec![span(format!("{what}: {}  ", w.title), Tone::Warn), span(w.text(), Tone::Dim)]));
             }
             if new.is_empty() {
                 lines.push(dim("It asks for no more permissions than before"));
@@ -632,7 +666,7 @@ impl Offer {
         // Whoever hasn't agreed to anything yet is asked as for a new plugin, after the update.
         let fields = if self.choice.agreed.is_some() { ask::fields(&self.new.manifest, &self.base) } else { vec![] };
         let mut cards =
-            vec![card("about".into(), "", Body::Text(text)), card(FORM.into(), "", Body::Form { fields, submit: "Update".into() })];
+            vec![card("about".into(), "", Body::Text(text)), card(FORM.into(), "", Body::Form { fields, submit: self.yes().into() })];
         let part = self.parts.get(tab).into_iter().flatten().enumerate();
         cards.extend(part.map(|(i, (path, text))| {
             card(format!("code{i}"), path, Body::Code { text: text.clone(), language: "+ is new, - goes".into() })
@@ -643,7 +677,10 @@ impl Offer {
             press,
             // The window looks twice at a yes on such a page.
             by: ask::BY.into(),
-            title: format!("Update {} to {}?", self.plugin.name(), o.version),
+            title: match self.back {
+                true => format!("Take {} back to {}?", self.plugin.name(), o.version),
+                false => format!("Update {} to {}?", self.plugin.name(), o.version),
+            },
             tabs,
             tab,
             columns: 1,
@@ -689,32 +726,34 @@ impl Offer {
         ends("update noted");
         let mut swapped = Err(changed());
         // While nobody else can decide anything about it, also not in another session.
-        let kept = host.db.change_choice(id, |now| {
-            let same = self.choice.agreed.is_none() || now == self.choice;
-            if !same || !host.current(&self.plugin) || !self.plugin.there() || disk::read(&self.plugin.folder).as_ref() != Ok(&self.old) {
-                return None;
-            }
-            swapped = draft.check().and_then(|()| draft.exchange(id));
-            ends("update exchanged");
-            // One that the user has switched off stays off.
-            let new = agreed.filter(|_| swapped.is_ok())?;
-            Some(Choice { on: self.choice.on, folder: stamp, ..new })
-        });
-        if let Err(e) = kept {
-            if draft.swapped() {
+        let step = || {
+            let kept = host.db.change_choice(id, |now| {
+                let same = self.choice.agreed.is_none() || now == self.choice;
+                if !same || disk::read(&self.plugin.folder).as_ref() != Ok(&self.old) {
+                    return None;
+                }
+                swapped = draft.check().and_then(|()| draft.exchange(id));
+                ends("update exchanged");
+                // One that the user has switched off stays off.
+                let new = agreed.filter(|_| swapped.is_ok())?;
+                Some(Choice { on: self.choice.on, folder: stamp, ..new })
+            });
+            if kept.is_err() && draft.swapped() {
                 draft.exchange(id)?; // Or the next start of the launcher does it.
             }
-            return Err(e);
-        }
+            kept
+        };
+        host.still(&self.plugin, step).unwrap_or(Ok(()))?;
         swapped?;
         ends("update decided");
-        // From here on it is done. What fails now only costs the way back, until the launcher starts again.
-        let kept = draft.keep(id);
+        // From here on it is done. What fails now only costs the way back, until the launcher starts again. The choice has to be on the disk before
+        // the old folder leaves its place: after a power cut nobody could go back to it.
+        let kept = host.db.sync().and_then(|()| draft.keep(id));
         ends("update kept");
         if kept.is_err() {
             saved.before = None;
         }
-        let saved = save(host, id, &saved);
+        let saved = save(host, id, &saved).and_then(|()| host.db.sync());
         ends("update saved");
         if kept.is_ok() && saved.is_ok() {
             draft.done();

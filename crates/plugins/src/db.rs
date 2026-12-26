@@ -211,6 +211,21 @@ impl Db {
         Ok(done)
     }
 
+    /// Everything that was saved until now is on the disk itself, and a power cut can't take it back. Without this it is for some seconds only in the
+    /// memory of the computer, see `synchronous`. For the few things that something outside the database goes by.
+    pub fn sync(&self) -> Result<(), String> {
+        let path = self.lock().path().map(PathBuf::from).filter(|p| !p.as_os_str().is_empty());
+        let Some(path) = path else { return Ok(()) }; // Only in memory.
+        let mut log = path.clone().into_os_string();
+        log.push("-wal");
+        // It is the file that counts and not who has it open. SQLite puts no locks on this one, so closing it takes none away.
+        let sync = |p: &Path| std::fs::File::open(p).and_then(|f| f.sync_all());
+        match sync(Path::new(&log)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("the plugin database: {e}")),
+            _ => sync(path.parent().unwrap_or(&path)).map_err(|e| format!("the plugin database: {e}")),
+        }
+    }
+
     // ---------- the user's decisions ----------
 
     fn read_choice(db: &Connection, plugin: &str) -> Result<Choice, String> {

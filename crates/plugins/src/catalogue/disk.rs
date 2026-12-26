@@ -79,7 +79,7 @@ pub struct Draft<'a> {
     plugins: PathBuf,
     /// Locked as long as this lives, so that nobody takes the draft for one that a dead launcher left.
     note: File,
-    /// The folder is the old version now, with whatever the user did to it. Nobody deletes that by accident.
+    /// The folder is the old version now, with whatever the user did to it, or somebody still needs the note. Nobody deletes that by accident.
     swapped: Cell<bool>,
     /// What was checked and shown.
     files: &'a Files,
@@ -133,6 +133,11 @@ impl<'a> Draft<'a> {
     pub fn check(&self) -> Result<(), String> {
         let now = read(&self.folder)?;
         if now.others.is_empty() && now.files == *self.files { Ok(()) } else { Err("somebody else changed the new files".into()) }
+    }
+
+    /// The files have their place, but the launcher couldn't save that. The note stays for its next start.
+    pub fn leave(self) {
+        self.swapped.set(true);
     }
 
     /// Its place among the plugins, if that is free. False: something is there already, perhaps from a launcher in another session.
@@ -326,6 +331,22 @@ pub fn forget(plugins: &Path, id: &str) -> Result<(), String> {
 
 fn sync(folder: &Path) -> Result<(), String> {
     File::open(folder).and_then(|f| f.sync_all()).map_err(fail(folder))
+}
+
+/// Delete the folder of a plugin. It goes out of the way as a whole first: a launcher that ends in the middle would leave half a plugin, which
+/// looks like one. The next start finds the empty note, and deletes the rest.
+pub fn remove(plugins: &Path, folder: &Path) -> Result<(), String> {
+    let all = plugins.join(NEW);
+    if let Ok((aside, _note)) = launcher_core::paths::private(&all).map_err(fail(&all)).and_then(|()| begin(&all)) {
+        if std::fs::rename(folder, &aside).is_ok() {
+            crate::catalogue::ends("remove moved");
+            std::fs::remove_dir_all(&aside).map_err(fail(&aside))?;
+            clear(&aside);
+            return Ok(());
+        }
+        clear(&aside);
+    }
+    std::fs::remove_dir_all(folder).map_err(fail(folder))
 }
 
 /// Delete the earlier versions of plugins whose folder somebody has deleted.

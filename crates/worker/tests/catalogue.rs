@@ -2,7 +2,7 @@
 mod common;
 use common::{Launcher, folder};
 use launcher_core::page::{Body, Field, Input};
-use launcher_core::{Action, Block, Entry, Event, Page, PageEvent, State};
+use launcher_core::{Action, Block, Entry, Event, Page, PageEvent, State, Store};
 use launcher_plugins::{Http, LIST, checksum, testing};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -11,7 +11,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const COMMITS: [&str; 3] =
     ["1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222", "3333333333333333333333333333333333333333"];
@@ -136,8 +136,12 @@ fn text(p: &Page) -> String {
 }
 /// Press the button with the switches as they are.
 fn agree(l: &Launcher, p: &Page) {
-    let on = |f: Field| if let Input::Switch(on) = f.input { Some((f.id, json!(on))) } else { None };
-    l.engine.page_event(p, PageEvent::Submit { card: "permissions".into(), values: fields(p).into_iter().filter_map(on).collect() });
+    let value = |f: Field| match f.input {
+        Input::Switch(on) => Some((f.id, json!(on))),
+        Input::Folder(path) => Some((f.id, json!(path))),
+        _ => None,
+    };
+    l.engine.page_event(p, PageEvent::Submit { card: "permissions".into(), values: fields(p).into_iter().filter_map(value).collect() });
 }
 fn closed(l: &Launcher, id: u64) {
     l.wait(|e| if let Event::ClosePage { page, .. } = e { (*page == id).then_some(()) } else { None });
@@ -373,6 +377,7 @@ fn an_update() {
     let asked = hub.asked();
     let (_, p) = asks(&l, "plugin update moon back");
     assert!(fields(&p).is_empty() && text(&p).contains("+local says = 'full'"), "{p:?}");
+    assert_eq!(p.title, "Take The moon back to 1.0?");
     agree(&l, &p);
     said(&l);
     assert_eq!((l.text("moon").as_str(), hub.asked()), ("full", asked));
@@ -589,14 +594,18 @@ fn ended_in_the_middle() {
         let new = code("moon", NET, "new");
         lists.show(&hub, 1, &[("moon", "runs", &[("moon.lua", &new), ("new.js", "2\n")])]);
         let l = Launcher::new(dir.into(), hub.http());
+        if std::env::var("ENDS_AT").unwrap().starts_with("remove") {
+            l.run("plugin remove moon yes");
+        }
         let (_, p) = asks(&l, if update { "plugin update moon" } else { "plugin get moon" });
         agree(&l, &p);
         said(&l);
         panic!("it didn't end");
     }
-    let moments = ["get noted", "get placed", "update noted", "update exchanged", "update decided", "update kept", "update saved"];
+    let moments =
+        ["get noted", "get placed", "update noted", "update exchanged", "update decided", "update kept", "update saved", "remove moved"];
     for (at, lives) in moments.iter().flat_map(|at| [(*at, false), (*at, true)]) {
-        let update = at.starts_with("update");
+        let update = !at.starts_with("get");
         let l = if update { before_an_update(&lists, &hub, NET) } else { Launcher::new(folder(), hub.http()) };
         if update {
             std::fs::write(plugins(&l).join("moon/mine.lua"), "mine").unwrap();
@@ -614,7 +623,7 @@ fn ended_in_the_middle() {
         assert!(!files.iter().any(|f| f.starts_with(".new")), "{at}, {lives}: {files:?}");
         let mine = |place: &str| files.contains(&format!("{place}/mine.lua"));
         match at {
-            "get noted" => assert_eq!(files, Vec::<String>::new()),
+            "get noted" | "remove moved" => assert_eq!(files, Vec::<String>::new(), "{at}, {lives}"),
             "get placed" => {
                 assert!(l.asks("moon") && files.contains(&"moon/moon.lua".into()), "{files:?}");
                 assert!(l.text("plugin info moon").contains("By Ann Planted"));
@@ -695,6 +704,434 @@ fn an_update_on_a_full_disk() {
     agree(&l, &again);
     said(&l);
     assert_eq!(l.text("moon"), "new");
+}
+
+// ---------- found by a reviewer ----------
+
+fn moon(lists: &Lists, hub: &Hub, n: usize, files: &[(&str, &str)]) {
+    lists.show(hub, n, &[("moon", "runs", files)]);
+}
+
+fn get(l: &Launcher, name: &str) {
+    let (_, p) = asks(l, &format!("plugin get {name}"));
+    agree(l, &p);
+    closed(l, p.id);
+}
+
+fn update(l: &Launcher, line: &str) {
+    let (_, p) = asks(l, line);
+    agree(l, &p);
+    said(l);
+}
+
+fn database(l: &Launcher) -> PathBuf {
+    l.dir.join("launcher/plugins.sqlite")
+}
+
+/// What is saved about the user's choice.
+fn choice(l: &Launcher, id: &str) -> Value {
+    let db = rusqlite::Connection::open(database(l)).unwrap();
+    let read = db.query_row("SELECT value FROM choice WHERE plugin = ?1", [id], |r| r.get::<_, String>(0));
+    read.ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn code_cards(p: &Page) -> Vec<String> {
+    p.cards.iter().filter_map(|c| if let Body::Code { text, .. } = &c.body { Some(text.clone()) } else { None }).collect()
+}
+
+/// The last page that came, without waiting for one.
+fn last_page(l: &Launcher) -> Option<Arc<Page>> {
+    let mut others = l.others.lock().unwrap();
+    while let Ok(e) = l.events.try_recv() {
+        others.push(e);
+    }
+    others.drain(..).filter_map(|e| if let Event::Page(p) = e { Some(p) } else { None }).last()
+}
+
+const SAYS: [&str; 3] = ["full", "new", "third"];
+const WANTS: [&str; 3] = ["", NET, "-- @uses internet clipboard\n-- @connects example.org"];
+const LINES: [&str; 12] = [
+    "plugin update moon", "plugin update moon", "plugin update moon back", "plugin get moon", "plugin deny moon internet",
+    "plugin allow moon", "plugin remove moon yes", "plugin reload", "plugin disable moon", "plugin enable moon", "moon",
+    "plugin forget moon yes",
+];
+
+/// The window is 840 points wide and shows about 92 letters of code beside each other. Further right nobody looks.
+#[test]
+fn nothing_far_to_the_right() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    moon(&lists, &hub, 0, &[("moon.lua", &code("moon", "", "full"))]);
+    let l = Launcher::new(folder(), hub.http());
+    get(&l, "moon");
+    let mut wrong = vec![];
+    let kinds = [
+        ("tabs", '\t'),
+        ("spaces", ' '),
+        ("marks", '\u{200b}'),
+        ("wide", '\u{3000}'),
+        ("long dashes", '\u{2e3b}'),
+        ("a whole sentence as one letter", '\u{fdfd}'),
+        ("Burmese", '\u{102a}'),
+    ];
+    for (what, space) in kinds.map(|(what, c)| (what, c.to_string().repeat(140))) {
+        moon(&lists, &hub, 1, &[("moon.lua", &format!("{}local a = 1{space}evil()\n", code("moon", "", "full")))]);
+        let (_, p) = asks(&l, "plugin update moon");
+        // As wide as they are in the fonts of this computer (Unifont draws the last three as wide as two letters), and in Noto far more.
+        let wide = |c: char| if c.is_ascii() || "‹›…".contains(c) { 1 } else { 2 };
+        for line in code_cards(&p).iter().flat_map(|t| t.lines()).filter(|l| l.contains("evil()")) {
+            let at = line.split("evil()").next().unwrap().chars().map(wide).sum::<usize>();
+            if at > 92 {
+                wrong.push(format!("{what}: evil() stands at column {at}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What looks like nothing or like an ordinary space gets its number.
+#[test]
+#[rustfmt::skip]
+fn signs_that_look_like_a_space() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    moon(&lists, &hub, 0, &[("moon.lua", &code("moon", "", "full"))]);
+    let l = Launcher::new(folder(), hub.http());
+    get(&l, "moon");
+    let signs = [
+        '\u{a0}', '\u{ad}', '\u{34f}', '\u{115f}', '\u{1160}', '\u{1680}', '\u{17b4}', '\u{180e}', '\u{2000}', '\u{2002}', '\u{2003}', '\u{2007}',
+        '\u{2009}', '\u{200a}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{200e}', '\u{2028}', '\u{2029}', '\u{202e}', '\u{202f}', '\u{205f}',
+        '\u{2060}', '\u{2066}', '\u{2800}', '\u{3000}', '\u{3164}', '\u{fe0f}', '\u{feff}', '\u{ffa0}', '\u{e0001}', '\u{e0100}', '\u{85}', '\u{b}',
+        '\u{c}', '\r', '\u{7f}', '\u{1d159}',
+    ];
+    let line: String = signs.iter().map(|c| format!("[{:x}{c}]", *c as u32)).collect();
+    moon(&lists, &hub, 1, &[("moon.lua", &format!("{}-- {line}\n", code("moon", "", "full")))]);
+    let (_, p) = asks(&l, "plugin update moon");
+    let shown = code_cards(&p).concat();
+    let number = |c: &char| format!("U+{:04X}", *c as u32);
+    let plain: Vec<String> = signs.iter().map(number).filter(|n| !shown.contains(&format!("‹{n}›"))).collect();
+    assert!(plain.is_empty(), "shown as they are: {plain:?}");
+}
+
+/// Everything that changes is on one of the parts, also when there are very many files, and the window cuts nothing off.
+#[test]
+fn very_many_files() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    let long = |n: usize, k: &str| format!("{}/{k}{}{n:02}.js", "a".repeat(60), "b".repeat(56));
+    let all = |k: &str| (0..63).map(|n| (long(n, k), format!("{k}{n}\n").repeat(12))).collect::<Vec<_>>();
+    let show = |n: usize, k: &str, says: &str| {
+        let (files, main) = (all(k), code("moon", "", says));
+        let mut files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        files.push(("moon.lua", &main));
+        moon(&lists, &hub, n, &files);
+    };
+    show(0, "x", "full");
+    let l = Launcher::new(folder(), hub.http());
+    get(&l, "moon");
+    show(1, "y", "new");
+    let (_, p) = asks(&l, "plugin update moon");
+    let (mut seen, mut pages) = (code_cards(&p).concat(), vec![p.clone()]);
+    for tab in 1..p.tabs.len() {
+        l.engine.page_event(&p, PageEvent::Tab(tab));
+        let part = page(&l);
+        seen += &code_cards(&part).concat();
+        pages.push(part);
+    }
+    for n in 0..63 {
+        assert_eq!((seen.matches(&format!("-x{n}\n")).count(), seen.matches(&format!("+y{n}\n")).count()), (12, 12), "{n}");
+    }
+    // As crates/ui/src/page/fit.rs counts: 1000 lines, 100,000 letters.
+    for p in pages {
+        let all = text(&p);
+        let (lines, letters) = (all.lines().count(), all.chars().count());
+        assert!(lines <= 1000 && letters <= 100_000, "{lines} lines, {letters} letters");
+    }
+}
+
+/// Who agrees to a part has to know that there are others.
+#[test]
+fn it_says_that_there_are_more_parts() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    moon(&lists, &hub, 0, &[("moon.lua", &code("moon", "", "full"))]);
+    let l = Launcher::new(folder(), hub.http());
+    get(&l, "moon");
+    moon(&lists, &hub, 1, &[("moon.lua", &code("moon", &"-- a line\n".repeat(2000), "new"))]);
+    let (_, p) = asks(&l, "plugin update moon");
+    let about: String = p.cards.iter().filter(|c| matches!(c.body, Body::Text(_))).map(|c| format!("{:?}", c.body)).collect();
+    assert!(p.tabs.len() == 3 && about.to_lowercase().contains("part"), "{:?}: {about}", p.tabs);
+}
+
+/// Two folders then, one of them taken away since. The way back must not bring it back without a word.
+#[test]
+fn back_with_a_folder_that_was_taken_away() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    let files = "-- @uses files";
+    moon(&lists, &hub, 0, &[("moon.lua", &code("moon", files, "full"))]);
+    let l = Launcher::new(folder(), hub.http());
+    let (a, b) = (l.dir.join("home/docs"), l.dir.join("home/letters"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    asks(&l, "plugin get moon");
+    l.text(&format!("plugin allow moon files {}", a.display()));
+    l.text(&format!("plugin allow moon files {}", b.display()));
+    assert_eq!(choice(&l, "moon")["folders"], json!([a, b]));
+    moon(&lists, &hub, 1, &[("moon.lua", &code("moon", files, "new"))]);
+    update(&l, "plugin update moon");
+    assert_eq!(choice(&l, "moon")["folders"], json!([a, b]), "the same right goes on");
+    // Now the user takes one away.
+    l.text("plugin deny moon files");
+    l.text(&format!("plugin allow moon files {}", a.display()));
+    assert_eq!(choice(&l, "moon")["folders"], json!([a]));
+    let (_, p) = asks(&l, "plugin update moon back");
+    let named = format!("{p:?}").contains("home/letters");
+    agree(&l, &p);
+    said(&l);
+    let now = choice(&l, "moon")["folders"].clone();
+    assert!(now == json!([a]) || named, "the plugin may use {now} again, and the page named only {a:?}");
+}
+
+/// The user has switched the internet off. An update that wants one more website mustn't switch it on again by the way.
+#[test]
+fn a_wider_right_that_was_off() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    moon(&lists, &hub, 0, &[("moon.lua", &code("moon", NET, "full"))]);
+    let l = Launcher::new(folder(), hub.http());
+    get(&l, "moon");
+    l.text("plugin deny moon internet");
+    moon(&lists, &hub, 1, &[("moon.lua", &code("moon", &format!("{NET} example.net"), "new"))]);
+    let (_, p) = asks(&l, "plugin update moon");
+    let field = fields(&p).into_iter().find(|f| f.id == "internet").unwrap();
+    assert!(field.input == Input::Switch(false) && field.help.starts_with("You switched this off."), "{field:?}");
+    assert!(text(&p).contains("you switched it off, and it stays off: Internet") && !text(&p).contains("New permission"), "{}", text(&p));
+    agree(&l, &p);
+    said(&l);
+    assert!(l.text("moon") == "new" && l.text("plugin info moon").contains("Internet  not allowed"));
+}
+
+/// “All are the newest ones” only if somebody has looked.
+#[test]
+fn no_news_that_nobody_knows() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    moon(&lists, &hub, 0, &[("moon.lua", &code("moon", "", "full"))]);
+    let l = Launcher::new(folder(), hub.http());
+    get(&l, "moon");
+    let new = code("moon", "", "new");
+    moon(&lists, &hub, 1, &[("moon.lua", &new)]);
+    assert!(l.text("plugin update").contains("1.0 → 1.1"));
+    let mut wrong = vec![];
+    let mut says = |what: &str| {
+        let text = l.text("plugin update");
+        if text.contains("are the newest ones") {
+            wrong.push(format!("{what}: {text}"));
+        }
+    };
+    let many = plugins(&l).join("moon/pictures");
+    std::fs::create_dir(&many).unwrap();
+    (0..300).for_each(|n| std::fs::write(many.join(format!("{n}.png")), [0xff]).unwrap());
+    says("300 pictures");
+    std::fs::remove_dir_all(&many).unwrap();
+    lists.show(&hub, 1, &[("sun", "runs", &[("sun.lua", "x")])]);
+    says("not in the list any more");
+    lists.show(&hub, 1, &[("moon", "no: it needs a phone", &[("moon.lua", &new)])]);
+    says("the new one doesn't work here");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// No room for the last step of `plugin get`. After the next start the plugin still knows where it came from, or it isn't there.
+#[test]
+fn no_room_at_the_end_of_get() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    moon(&lists, &hub, 0, &[("moon.lua", &code("moon", "", "full"))]);
+    let l = Launcher::new(folder(), hub.http());
+    let full = "CREATE TRIGGER full BEFORE INSERT ON setting WHEN NEW.name = '@catalogue' BEGIN SELECT RAISE(ABORT, 'full'); END";
+    testing::sql(&database(&l), full);
+    let e = l.run("plugin get moon");
+    println!("{:?} {}", e.state, e.text());
+    testing::sql(&database(&l), "DROP TRIGGER full");
+    let l = l.again(|_| ());
+    moon(&lists, &hub, 1, &[("moon.lua", &code("moon", "", "new"))]);
+    if plugins(&l).join("moon").exists() {
+        let news = l.text("plugin update");
+        assert!(news.contains("1.0 → 1.1"), "it is there, but: {news}");
+    }
+}
+
+/// A plugin that stores all the time, somebody who forgets another plugin, a second launcher that writes, and an update. Everybody has to go on.
+#[test]
+fn nobody_waits_for_ever() {
+    if !testing::alone("nobody_waits_for_ever") {
+        return;
+    }
+    let (lists, hub) = (Lists::new(), Hub::start());
+    moon(&lists, &hub, 0, &[("moon.lua", &code("moon", "", "full"))]);
+    let l = Launcher::new(folder(), hub.http());
+    get(&l, "moon");
+    let store = "command('busy', function() for i = 1, 3000 do store.set('a', i) end end)";
+    l.install("busy", "[[command]]\nname = 'busy'\nabout = 'x'\n", &[("main.lua", store)]);
+    l.text("plugin allow busy");
+    moon(&lists, &hub, 1, &[("moon.lua", &code("moon", "", "new"))]);
+    let end = Arc::new(AtomicBool::new(false));
+    // The launcher in another session.
+    let (file, stop) = (database(&l), end.clone());
+    std::thread::spawn(move || {
+        let db = rusqlite::Connection::open(file).unwrap();
+        while !stop.load(SeqCst) {
+            if db.execute_batch("BEGIN IMMEDIATE").is_ok() {
+                std::thread::sleep(Duration::from_millis(40));
+                db.execute_batch("COMMIT").unwrap();
+            }
+            std::thread::sleep(Duration::from_micros(700));
+        }
+    });
+    let (engine, stop) = (l.engine.clone(), end.clone());
+    std::thread::spawn(move || {
+        while !stop.load(SeqCst) {
+            let _ = engine.submit("busy");
+            for _ in 0..20 {
+                let _ = engine.submit("plugin forget nobody yes");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    });
+    let at = Arc::new(Mutex::new((0, Instant::now())));
+    let (seen, stop) = (at.clone(), end.clone());
+    std::thread::spawn(move || {
+        while !stop.load(SeqCst) {
+            let (round, since) = *seen.lock().unwrap();
+            if since.elapsed() > Duration::from_secs(20) {
+                // Slow or stuck? From now on nobody disturbs it any more.
+                stop.store(true, SeqCst);
+                std::thread::sleep(Duration::from_secs(20));
+                let on = seen.lock().unwrap().0 != round;
+                eprintln!(
+                    "{} in round {round}, process {}",
+                    if on { "SLOW, but it went on" } else { "HANGS, also when it is left alone for 20 seconds" },
+                    std::process::id()
+                );
+                std::thread::sleep(Duration::from_secs(std::env::var("LOOK").map_or(0, |s| s.parse().unwrap())));
+                std::process::exit(3);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    for round in 0..40 {
+        *at.lock().unwrap() = (round, Instant::now());
+        let line = if round % 2 == 0 { "plugin update moon" } else { "plugin update moon back" };
+        if l.run(line).state != State::Done {
+            continue;
+        }
+        let p = last_page(&l).unwrap_or_else(|| page(&l));
+        agree(&l, &p);
+        // It worked, or the page says why not.
+        l.wait(|e| match e {
+            Event::Entry(e) if e.input.starts_with("The ") && e.state != State::Running => Some(()),
+            Event::Page(_) => Some(()),
+            _ => None,
+        });
+    }
+    end.store(true, SeqCst);
+}
+
+/// Stop while the server says nothing.
+#[test]
+fn stop_is_heard() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    moon(&lists, &hub, 0, &[("moon.lua", &code("moon", "", "full"))]);
+    let l = Launcher::new(folder(), hub.http());
+    hub.hold.store(true, SeqCst);
+    let id = l.engine.submit("plugin get moon").unwrap();
+    common::wait("it asks", || hub.asked() == 1);
+    let start = Instant::now();
+    l.engine.stop(id);
+    let state = l.finished(id).state;
+    hub.hold.store(false, SeqCst);
+    assert!(start.elapsed() < Duration::from_secs(3), "{state:?} after {:?}", start.elapsed());
+}
+
+/// Two launchers of the same user do everything that there is, in any order. After each round there is one whole version, or none, and no right that
+/// it didn't ask for.
+#[test]
+fn any_order() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    let sources: Vec<(String, String)> = (0..3).map(|n| (code("moon", WANTS[n], SAYS[n]), format!("{n}\n"))).collect();
+    let extra = ["a.js", "b.js", "c.js"];
+    let show = |n: usize| moon(&lists, &hub, n, &[("moon.lua", &sources[n].0), (extra[n], &sources[n].1)]);
+    show(0);
+    let one = Launcher::new(folder(), hub.http());
+    let two = Launcher::new(one.dir.clone(), hub.http());
+    let number = |name: &str, or: u64| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(or);
+    let (mut seed, rounds) = (number("SEED", 1), number("ROUNDS", 150));
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    let mut done = vec![];
+    for round in 0..rounds {
+        if next(4) == 0 {
+            show(next(3));
+        }
+        let lines: Vec<_> = [&one, &two].into_iter().map(|l| (l, LINES[next(LINES.len())], next(3) > 0)).collect();
+        done.push(lines.iter().map(|(_, line, yes)| format!("{line}{}", if *yes { ", yes" } else { "" })).collect::<Vec<_>>().join(" | "));
+        let ids: Vec<i64> = lines.iter().map(|(l, line, _)| l.engine.submit(line).unwrap()).collect();
+        for ((l, line, yes), id) in lines.into_iter().zip(ids) {
+            let state = l.finished(id).state;
+            std::thread::sleep(Duration::from_millis(3));
+            let asks = state == State::Done && yes && (line.starts_with("plugin update") || line == "plugin get moon");
+            if let (true, Some(p)) = (asks, last_page(l)) {
+                agree(l, &p);
+                std::thread::sleep(Duration::from_millis(next(12) as u64));
+            }
+        }
+        // Until nobody works any more.
+        std::thread::sleep(Duration::from_millis(30));
+        for l in [&one, &two] {
+            l.text("plugin reload");
+        }
+        let trail = || format!("round {round}: {:#?}", &done[done.len().saturating_sub(6)..]);
+        let files = on_disk(&one);
+        let here: Vec<&str> = files.iter().filter_map(|f| f.strip_prefix("moon/")).collect();
+        assert!(!files.iter().any(|f| f.starts_with(".new")), "{files:?} {}", trail());
+        if here.is_empty() {
+            continue;
+        }
+        let main = std::fs::read_to_string(plugins(&one).join("moon/moon.lua")).unwrap();
+        let n = sources.iter().position(|(s, _)| *s == main).unwrap_or_else(|| panic!("{}", trail()));
+        assert_eq!(here, ["LICENSE", extra[n], "moon.lua"], "{}", trail());
+        let c = choice(&one, "moon");
+        let allowed = c["allowed"].to_string();
+        assert!(!allowed.contains("internet") || n > 0, "version {n} has the internet: {c} {}", trail());
+        assert!(!allowed.contains("copy") || n > 1, "version {n} has the clipboard: {c} {}", trail());
+        let info = |l: &Launcher| l.text("plugin info moon");
+        assert_eq!(info(&one), info(&two), "{}", trail());
+    }
+    std::mem::forget(two);
+}
+
+/// A line with a space in front: nothing of it in the log or in the history.
+#[test]
+fn private_lines() {
+    let (lists, hub) = (Lists::new(), Hub::start());
+    moon(&lists, &hub, 0, &[("moon.lua", &code("moon", "", "full"))]);
+    let l = Launcher::new(folder(), hub.http());
+    let count = |l: &Launcher| (l.log.load(None, 10_000).len(), l.log.history(10_000).len());
+    l.text("plugin reload");
+    let before = count(&l);
+    assert!(before.0 > 0 && before.1 > 0, "a normal line is there: {before:?}");
+    let (_, p) = asks(&l, " plugin get moon");
+    agree(&l, &p);
+    closed(&l, p.id);
+    for line in [" plugin get", " plugin get nothing like xyzzy", " plugin update", " plugin info moon"] {
+        l.run(line);
+    }
+    moon(&lists, &hub, 1, &[("moon.lua", &code("moon", "", "new"))]);
+    for line in [" plugin update moon", " plugin update moon back"] {
+        let (_, p) = asks(&l, line);
+        agree(&l, &p);
+        said(&l);
+    }
+    hub.files.lock().unwrap().clear();
+    assert!(matches!(l.run(" plugin update moon").state, State::Failed(_)));
+    std::thread::sleep(Duration::from_millis(200));
+    let new: Vec<String> = l.log.load(None, 10_000).iter().map(|e| format!("{} / {}", e.input, e.text())).collect();
+    assert_eq!(before, count(&l), "{new:#?}");
 }
 
 /// cargo test -p launcher-worker --test catalogue -- --ignored

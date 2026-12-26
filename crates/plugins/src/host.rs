@@ -604,6 +604,14 @@ impl Host {
         Plugin { choice: Mutex::new(choice), id, folder, place, shipped, stamp, home, manifest, error }
     }
 
+    /// `work` while the list stays as it is, if this plugin is still in it and its folder the same. It mustn't call anything that changes the list.
+    /// Whoever changes a choice asks this first and not in the step of the database: `keep` holds the list and then waits for the database, so the
+    /// other way round both could wait for each other for ever.
+    pub fn still<T>(&self, plugin: &Plugin, work: impl FnOnce() -> T) -> Option<T> {
+        let _changing = self.changing.lock().unwrap();
+        (self.current(plugin) && plugin.there()).then(work)
+    }
+
     /// Change what the user decided about a plugin. Takes effect at once, also for runs that are under way.
     pub fn decide(&self, plugin: &Plugin, change: impl FnOnce(&mut Choice)) -> Result<(), String> {
         let _changing = self.changing.lock().unwrap();

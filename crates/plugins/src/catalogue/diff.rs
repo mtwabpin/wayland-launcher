@@ -9,8 +9,8 @@ const AROUND: usize = 3;
 /// How much fits on a page: the window draws all of it for each frame.
 const LINES: usize = 800;
 const LETTERS: usize = 80_000;
-/// A longer line goes on in the next one, so that nothing hides far to the right.
-const WIDTH: usize = 160;
+/// A longer line goes on in the next one, so that nothing hides far to the right: about 92 letters fit beside each other in the window.
+const WIDTH: usize = 80;
 /// With hostile files a perfect result could take minutes. After this time it is a longer one, but still right.
 const PATIENCE: Duration = Duration::from_millis(500);
 
@@ -74,19 +74,35 @@ fn show(sign: char, line: &str, out: &mut Vec<String>) {
     let mut seen = String::from(sign);
     let mut width = 0;
     for c in line.chars() {
-        if width >= WIDTH {
+        let shown = match c {
+            '\t' => "    ".into(),
+            ' '..='~' => c.to_string(),
+            _ if looks_empty(c) || is_huge(c) || clean(c.encode_utf8(&mut [0; 4])).is_empty() => format!("‹U+{:04X}›", c as u32),
+            _ => c.to_string(),
+        };
+        let more: usize = shown.chars().map(|c| if is_wide(c) { 2 } else { 1 }).sum();
+        if width + more > WIDTH {
             out.push(std::mem::replace(&mut seen, format!("{sign}  … ")));
             width = 0;
         }
-        width += 1;
-        match c {
-            '\t' => seen.push_str("    "),
-            ' '..='~' => seen.push(c),
-            _ if clean(c.encode_utf8(&mut [0; 4])).is_empty() => seen.push_str(&format!("‹U+{:04X}›", c as u32)),
-            _ => seen.push(c),
-        }
+        width += more;
+        seen.push_str(&shown);
     }
     out.push(seen);
+}
+
+/// Other spaces, and letters that are drawn as nothing.
+fn looks_empty(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{2800}' | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{1d159}')
+}
+/// Single signs as wide as a word: whole Arabic phrases, very long dashes, cuneiform.
+fn is_huge(c: char) -> bool {
+    matches!(c, '\u{fdf0}'..='\u{fdff}' | '\u{2e3a}' | '\u{2e3b}' | '\u{12000}'..='\u{1254f}')
+}
+/// Perhaps twice as wide as a Latin letter. Which ones are depends on the fonts, so it is everything after Latin, Greek and Cyrillic, but not our
+/// own marks. A line that goes on too early hides nothing.
+fn is_wide(c: char) -> bool {
+    c > '\u{52f}' && !matches!(c, '‹' | '›' | '…')
 }
 
 /// Cut into parts that fit on one page each: the names of files with their lines.
@@ -144,10 +160,18 @@ mod tests {
         for sign in ["‹U+202E›", "‹U+2066›", "‹U+200B›", "‹U+000D›", "os.exit()"] {
             assert!(all.contains(sign), "{sign}: {lines:?}");
         }
-        assert!(lines.iter().all(|l| l.chars().count() < WIDTH * 2) && all.starts_with("@@ line 1+"));
+        assert!(all.starts_with("@@ line 1+"));
+        // However it is written, nothing stands so far to the right that the window doesn't show it.
+        let seen = [" ", "\t", "長", "ж", "\u{102a}"];
+        let by_number = ["\u{200b}", "\u{e0041}", "\u{a0}", "\u{2800}", "\u{3000}", "\u{fdfd}", "\u{2e3b}", "\u{1242b}"];
+        for before in seen.into_iter().chain(by_number) {
+            let text = format!("{}evil()\n", before.repeat(400));
+            let lines = changes(&Files::new(), &files(&[("a.lua", &text)])).remove(0).lines;
+            let width = |l: &String| l.chars().map(|c| if c <= '\u{52f}' || "‹›…".contains(c) { 1 } else { 2 }).sum::<usize>();
+            assert!(lines.iter().map(width).max() <= Some(90) && lines.last().unwrap().contains("evil()"), "{before:?} {lines:?}");
+            assert_eq!(lines.concat().contains("‹U+"), by_number.contains(&before), "{before:?}");
+        }
     }
-
-    /// Two files that have nothing in common, as large as they can be.
     #[test]
     fn a_large_change() {
         let text = |word: &str| (0..60_000).map(|i| format!("{word}{}\n", i * 7 % 1000)).collect::<String>();
