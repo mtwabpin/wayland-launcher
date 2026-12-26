@@ -84,6 +84,8 @@ struct Run {
     /// It has the values of a form, which `form.error` can refuse.
     values: bool,
     shown: Option<Shown>,
+    /// It called `page.show`, whether a page opens or not.
+    offered: bool,
     /// By `form.error`: the field and the message.
     refused: Option<(String, String)>,
     /// Goes to the store when the run is done: see `rss.fresh`.
@@ -279,7 +281,9 @@ impl Engine {
                 e => e,
             }
         })?;
-        if let Some(said) = said.filter(|_| given.event["name"] != "widget") {
+        // Many end with `return page.show(…)`, and whether a page came is nothing to tell the user.
+        let about_page = |said: &String| s.run.offered && (said == "true" || said == "false");
+        if let Some(said) = said.filter(|said| given.event["name"] != "widget" && !about_page(said)) {
             s.log.add(Entry::new(said, ""));
         }
         // A run that nobody waits for says nothing about it. `plugin info` does.

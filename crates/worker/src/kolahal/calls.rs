@@ -274,6 +274,7 @@ impl State {
                 if name == "page.log" {
                     return self.log.page(&view).map(|_| Value::Null);
                 }
+                self.run.offered = true;
                 if self.run.page {
                     self.run.shown = Some(Shown::new(what.clone(), false));
                 }

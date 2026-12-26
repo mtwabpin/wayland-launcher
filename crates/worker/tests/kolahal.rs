@@ -364,6 +364,29 @@ fn a_word_that_is_taken() {
     assert!(l.run("plugin").text().contains("“gui” belongs to the launcher"), "{}", l.run("plugin").text());
 }
 
+/// Most of them end so, and what `page.show` says is for the plugin alone. Any other result is still for the log.
+#[test]
+fn a_page_as_the_result() {
+    let l = Launcher::new(folder(), Http::default());
+    let page_of = "{ title = 'Tides', cards = { { kind = 'text', text = 'High at six' } } }";
+    let source = format!(
+        "-- @title Tides\nif args[1] == 'high' then return true end\nif args[1] then return page.show{page_of}, 1 end\nreturn page.show{page_of}"
+    );
+    install(&l, "tides.lua", &source);
+    install(&l, "ebb.js", "// @title Ebb\nreturn page.show({ title: 'Ebb', cards: [{ kind: 'text', text: 'Low at noon' }] });");
+    l.text("plugin allow tides");
+    l.text("plugin allow ebb");
+    assert_eq!((l.text("tides"), l.text("ebb")), (String::new(), String::new()));
+    assert_eq!((l.text("tides high").as_str(), l.text("tides both").as_str()), ("true", "false    1"));
+    for (name, title) in [("tides", "Tides"), ("ebb", "Ebb")] {
+        l.engine.submit(&format!("gui {name}")).unwrap();
+        assert_eq!(words(&page(&l))[0], title);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let log: Vec<_> = l.engine.log(None, 50).iter().map(|e| e.text()).filter(|t| t.trim() == "true" || t.trim() == "false").collect();
+    assert_eq!(log, ["true"], "only what was asked for");
+}
+
 /// Hears what plugins give to shaders.
 #[derive(Default)]
 struct Listens(Mutex<BTreeMap<String, f32>>);
