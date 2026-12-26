@@ -108,7 +108,7 @@ fn page(host: &Host, p: &Plugin, id: u64, press: u64, problem: Option<&str>) {
         id,
         press,
         by: BY.into(),
-        title: format!("Allow {}?", m.name),
+        title: format!("Allow {}?", p.quoted()),
         columns: 1,
         cards: vec![card("about", Body::Text(text)), card(FORM, Body::Form { fields, submit: "Allow".into() })],
         buttons: vec![Button { id: "later".into(), label: "Not now".into(), tone: Tone::Normal }],

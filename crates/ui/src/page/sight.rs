@@ -72,10 +72,10 @@ impl Room {
 
     pub fn side(&self, thing: Bounds<Pixels>) -> Side {
         let (from, view) = (-self.scroll.offset().y, self.scroll.bounds().size);
-        // What reaches beyond the right edge can't be scrolled to. There is something of it, or it isn't in sight.
+        // Nothing scrolls to the side, so what is cut off there can't be reached.
         let wide = thing.right().min(view.width) - thing.left().max(gpui_kit::px(0.));
         match side((thing.top(), thing.bottom()), (from, from + view.height)) {
-            Side::Here if wide < thing.size.width.min(px(PART) / 2.) => Side::Below,
+            Side::Here if wide + gpui_kit::px(1.) < thing.size.width.min(view.width) => Side::Below,
             side => side,
         }
     }

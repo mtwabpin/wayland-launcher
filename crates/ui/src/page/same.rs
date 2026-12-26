@@ -2,7 +2,7 @@
 //! "Older" as after "Delete". So what is on both is compared.
 use launcher_core::Line;
 use launcher_core::page::{Body, Card, Field, Page, Row};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// What somebody reads on a page.
@@ -20,6 +20,67 @@ fn number(what: impl Hash) -> u64 {
     all.finish()
 }
 
+/// The start of a title that only counts or marks it: "[x] Tea", "✓ Tea", and "1. Tea" if `counted`.
+fn bare(title: &str, counted: bool) -> &str {
+    let mut rest = title;
+    if let Some((_, after)) = number_before(rest).filter(|_| counted) {
+        rest = after;
+    }
+    let boxed = rest.trim_start().strip_prefix(['[', '(']).and_then(|r| r.split_once([']', ')']));
+    if let Some((_, after)) = boxed.filter(|(sign, _)| sign.chars().count() < 2) {
+        rest = after;
+    }
+    let rest = rest.trim_matches(|c: char| !c.is_alphanumeric());
+    if rest.is_empty() { title } else { rest }
+}
+/// "1. Tea" and "1) Tea".
+fn number_before(title: &str) -> Option<(usize, &str)> {
+    let end = title.find(|c: char| !c.is_ascii_digit())?;
+    Some((title[..end].parse().ok()?, title[end..].strip_prefix(['.', ')'])?))
+}
+/// The titles count the rows. A date such as "3. January" doesn't.
+fn counted(rows: &[Row]) -> bool {
+    rows.iter().enumerate().all(|(i, r)| number_before(&r.title).is_some_and(|(n, _)| n == i + 1))
+}
+/// A title without its numbers: "Timer 641 s" is the same thing a second later.
+pub fn letters(title: &str) -> String {
+    let all: String = bare(title, false).chars().filter(|c| !c.is_numeric()).collect();
+    if all.chars().any(char::is_alphabetic) { all } else { title.into() }
+}
+
+/// Ids that say which row is which. Many plugins only count the rows with them, and then another list has the same ones: 1, 2, 3 or a, b, c.
+fn own_ids(old: &[Row], new: &[Row]) -> bool {
+    fn split(id: &str) -> Option<(&str, u64)> {
+        let mut letters = id.chars();
+        if let (Some(one @ ('a'..='z' | 'A'..='Z')), None) = (letters.next(), letters.next()) {
+            return Some(("", one as u64));
+        }
+        let end = id.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        Some((&id[..end], id[end..].parse().ok()?))
+    }
+    let from = |rows: &'_ [Row]| {
+        let (name, first) = split(&rows.first()?.id)?;
+        let goes_on = |(i, r): (usize, &Row)| split(&r.id).is_some_and(|(n, at)| n == name && at.checked_sub(first) == Some(i as u64));
+        rows.iter().enumerate().all(goes_on).then(|| (name.to_string(), first))
+    };
+    let (a, b) = (from(old), from(new));
+    a.is_none() || a != b
+}
+
+/// For each new row which of the old ones it is: by its id, or by its title. `loose`: numbers in the title don't count.
+fn same_rows(old: &[Row], new: &[Row], loose: bool) -> Vec<Option<usize>> {
+    let own = own_ids(old, new);
+    let title = |r: &Row, counted: bool| if loose { letters(bare(&r.title, counted)) } else { bare(&r.title, counted).to_string() };
+    // The layer for Kolahal calls a row that does nothing by its place, "-3".
+    let id = |r: &Row| own && !r.id.is_empty() && !r.id.strip_prefix('-').is_some_and(|n| n.parse::<usize>().is_ok());
+    let ids: HashMap<&str, usize> = old.iter().enumerate().filter(|(_, r)| id(r)).map(|(i, r)| (r.id.as_str(), i)).collect();
+    let mut titles: HashMap<String, Vec<usize>> = HashMap::new();
+    let (before, now) = (counted(old), counted(new));
+    old.iter().enumerate().rev().for_each(|(i, r)| titles.entry(title(r, before)).or_default().push(i));
+    let mut one = |r: &Row| ids.get(r.id.as_str()).copied().or_else(|| titles.get_mut(&title(r, now))?.pop());
+    new.iter().map(&mut one).collect()
+}
+
 /// What a row says, whatever its id is.
 pub fn said(row: &Row) -> u64 {
     number((&row.title, &row.subtitle, &row.note))
@@ -32,10 +93,27 @@ fn picture(bytes: &[u8]) -> u64 {
 }
 
 impl Read {
-    fn new(page: &Page) -> Read {
-        let mut read = Read::default();
-        page.cards.iter().for_each(|c| read.card(c));
-        read
+    /// Of two versions of a page. The rows of a list are called by the row that they were on the old one.
+    fn both(old: &Page, new: &Page) -> (Read, Read) {
+        let (mut before, mut now) = (Read::default(), Read::default());
+        for card in &old.cards {
+            before.card(card);
+            before.rows(card, |i| i);
+        }
+        for card in &new.cards {
+            now.card(card);
+            let was = same_rows(rows(old, &card.id), rows(new, &card.id), false);
+            now.rows(card, |i| was[i].unwrap_or(usize::MAX - i));
+        }
+        (before, now)
+    }
+    fn rows(&mut self, card: &Card, name: impl Fn(usize) -> usize) {
+        let Body::List { rows, .. } = &card.body else { return };
+        let counted = counted(rows);
+        for (i, r) in rows.iter().enumerate() {
+            let name = (&card.id, name(i));
+            self.add(name, (name, bare(&r.title, counted), &r.subtitle, &r.note));
+        }
     }
     fn add(&mut self, name: impl Hash, whole: impl Hash) {
         self.names.insert(number(name));
@@ -49,7 +127,6 @@ impl Read {
             Body::Image(p) => self.add(picture(&p.0), picture(&p.0)),
             Body::Gallery { tiles, .. } => tiles.iter().for_each(|t| self.add(&t.id, &t.id)),
             Body::Code { text, .. } => self.add(text, text),
-            Body::List { rows, .. } => rows.iter().for_each(|r| self.add(&r.title, said(r))),
             Body::Table { rows, .. } => rows.iter().for_each(|r| self.add(r.first(), r)),
             Body::Chart { series, labels, .. } => {
                 let names: Vec<_> = series.iter().map(|s| &s.name).collect();
@@ -57,8 +134,8 @@ impl Read {
             }
             Body::Form { fields, .. } => fields.iter().for_each(|f| self.add((&f.id, &f.label), (&f.id, &f.label))),
             Body::Shader { source, .. } => self.add(source, source),
-            // A game changes all the time. And buttons are often the same on all pages.
-            Body::Grid(_) | Body::Buttons(_) => {}
+            // A game changes all the time. Buttons are often the same on all pages. And for lists see `rows`.
+            Body::Grid(_) | Body::Buttons(_) | Body::List { .. } => {}
         }
     }
 }
@@ -68,15 +145,30 @@ fn little(old: &HashSet<u64>, new: &HashSet<u64>) -> bool {
     old.intersection(new).count() * 2 < old.len().min(new.len())
 }
 
-/// The page has turned: somebody who reads it wants to begin at its beginning.
-pub fn turned(old: &Page, new: &Page) -> bool {
+/// The rows of the list in this card, if it is one.
+fn rows<'a>(page: &'a Page, card: &str) -> &'a [Row] {
+    match page.cards.iter().find(|c| c.id == card).map(|c| &c.body) {
+        Some(Body::List { rows, .. }) => rows,
+        _ => &[],
+    }
+}
+
+/// The page has turned: somebody who reads it wants to begin at its beginning. `list`: the card with the list in which they pressed something.
+pub fn turned(old: &Page, new: &Page, list: Option<&str>) -> bool {
     let known = |c: &Card| old.cards.iter().any(|o| o.id == c.id);
-    let Some(first) = new.cards.first() else { return false };
+    // Only a title and buttons: "Delete Tools?".
+    let Some(first) = new.cards.first() else { return old.title != new.title };
     // Something new above all the rest, such as what went wrong, has to be seen as well.
     if !known(first) {
         return true;
     }
-    let (before, now) = (Read::new(old), Read::new(new));
+    // Whoever does something to a row stays there, as long as it still is that list. All its titles may be new: numbers, or how much time is left.
+    let (before, now) = list.map_or((&[][..], &[][..]), |card| (rows(old, card), rows(new, card)));
+    let still = same_rows(before, now, true).iter().flatten().count();
+    if still > 0 && still * 2 >= before.len().min(now.len()) {
+        return false;
+    }
+    let (before, now) = Read::both(old, new);
     little(&before.names, &now.names) || old.title != new.title && little(&before.whole, &now.whole)
 }
 
@@ -98,10 +190,14 @@ pub fn asks_else(old: &Page, new: &Page) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{asks_else, turned};
+    use super::{asks_else, bare, letters, own_ids};
     use launcher_core::page::{Body, Card, Field, Input, Page, Row};
     use launcher_core::{Line, Tone};
 
+    /// After a press on something that isn't in a list.
+    fn turned(old: &Page, new: &Page) -> bool {
+        super::turned(old, new, None)
+    }
     fn card(id: &str, body: Body) -> Card {
         Card { id: id.into(), title: String::new(), column: 0, body }
     }
@@ -132,6 +228,83 @@ mod tests {
         // More of the same below it.
         let long: Vec<(&str, &str)> = [("Bread", "4"), ("Tea", "5"), ("Bus", "3")].into_iter().chain([("x", ""); 1]).collect();
         assert!(!turned(&all, &spent("Spent · 12", &long)));
+    }
+
+    /// With ids and titles.
+    fn rows(rows: &[(String, String)]) -> Vec<Row> {
+        rows.iter().map(|(id, title)| Row { id: id.clone(), title: title.clone(), ..Row::default() }).collect()
+    }
+    fn named(title: &str, all: &[(String, String)]) -> Page {
+        page(title, vec![card("list", Body::List { rows: rows(all), search: false, empty: String::new() })])
+    }
+
+    #[test]
+    fn a_press_that_changes_all_titles() {
+        let timers = |left: u32, without: Option<u32>, id: fn(u32) -> String| {
+            let all: Vec<_> = (1..=60).filter(|n| Some(*n) != without).map(|n| (id(n), format!("Timer {} s", left + n))).collect();
+            named(&format!("Timers · {}", all.len()), &all)
+        };
+        let ids: [fn(u32) -> String; 3] = [|n| format!("t{n}"), |n| format!("{:x}", n * 7919), |n| n.to_string()];
+        for id in ids {
+            let old = timers(600, None, id);
+            for gone in [1, 41, 60] {
+                assert!(!super::turned(&old, &timers(599, Some(gone), id), Some("list")), "removed");
+            }
+            assert!(!super::turned(&old, &timers(599, None, id), Some("list")), "one of them stopped");
+        }
+        // The ids are made from what the rows say.
+        let fresh =
+            |left| named("Timers", &(1..=60).map(|n| (format!("x{}", left * n), format!("Timer {} s", left + n))).collect::<Vec<_>>());
+        assert!(!super::turned(&fresh(600), &fresh(599), Some("list")));
+        // Rows that lead to another list.
+        let folder =
+            |all: [&str; 3]| named("Folder", &all.iter().zip(1..).map(|(t, n)| (n.to_string(), t.to_string())).collect::<Vec<_>>());
+        assert!(super::turned(&folder(["Letters", "Pictures", "Music"]), &folder(["Anna", "Bela", "Carl"]), Some("list")));
+    }
+
+    #[test]
+    fn ids_that_only_count_the_rows() {
+        let list = |names: &[&str], id: fn(usize) -> String| {
+            named("Births", &names.iter().enumerate().map(|(i, t)| (id(i), t.to_string())).collect::<Vec<_>>())
+        };
+        let ids: [fn(usize) -> String; 5] =
+            [|i| i.to_string(), |i| format!("r{}", i + 1), |i| format!("-{i}"), |i| ((b'a' + i as u8) as char).into(), |_| String::new()];
+        for (i, id) in ids.into_iter().enumerate() {
+            assert!(turned(&list(&["Ada", "Alan", "Grace"], id), &list(&["Anna", "Bela", "Carl"], id)), "{i}");
+            assert!(!turned(&list(&["Ada", "Alan", "Grace"], id), &list(&["Alan", "Grace"], id)), "{i}");
+        }
+        // Some of the rows do something, and only those have a name (the layer for Kolahal).
+        let some = |names: [&str; 4]| {
+            let id = |i: usize, t: &str| if i == 1 { format!("a{t}") } else { format!("-{i}") };
+            named("Births", &names.iter().enumerate().map(|(i, t)| (id(i, t), t.to_string())).collect::<Vec<_>>())
+        };
+        assert!(turned(&some(["Ada", "Alan", "Grace", "Kurt"]), &some(["Anna", "Bela", "Carl", "Dora"])));
+        // Those that say which row it is.
+        let all = |ids: &[&str]| rows(&ids.iter().map(|i| (i.to_string(), String::new())).collect::<Vec<_>>());
+        assert!(own_ids(&all(&["1", "2", "3"]), &all(&["1", "3"])) && own_ids(&all(&["tea", "eggs"]), &all(&["tea"])));
+        assert!(own_ids(&all(&["1", "2"]), &all(&["3", "4"])) && !own_ids(&all(&["1", "2", "3"]), &all(&["1", "2"])));
+    }
+
+    #[test]
+    fn numbers_and_signs_before_a_title() {
+        // Without ids of its own the id is the title.
+        let list = |all: &[&str]| named("Shopping", &all.iter().map(|t| (t.to_string(), t.to_string())).collect::<Vec<_>>());
+        assert!(!turned(&list(&["1. Tea", "2. Eggs", "3. Milk"]), &list(&["1. Eggs", "2. Milk"])));
+        for ticked in ["✓ Tea", "[x] Tea", "Tea ✓", "(x) Tea", "☑ Tea"] {
+            assert!(!turned(&list(&["Tea"]), &list(&[ticked])) && !turned(&list(&["☐ Tea"]), &list(&[ticked])), "{ticked}");
+        }
+        assert!(turned(&list(&["1. January", "2. January"]), &list(&["3. January", "4. January"])), "the next days");
+        let all = [
+            ("3. Tea", false),
+            ("3. Tea", true),
+            ("[ ] Tea", false),
+            ("1) [x] Tea", true),
+            ("***", false),
+            ("", true),
+            ("(old) Tea", false),
+        ];
+        assert_eq!(all.map(|(t, counted)| bare(t, counted)), ["3. Tea", "Tea", "Tea", "Tea", "***", "", "old) Tea"]);
+        assert_eq!(["Timer 641 s", "✓ Timer 7 s", "5:00", ""].map(letters), ["Timer  s", "Timer  s", "5:00", ""]);
     }
 
     #[test]
@@ -179,5 +352,7 @@ mod tests {
         assert!(turned(&words, &wrong), "it may be far above what is seen");
         assert!(!turned(&wrong, &words));
         assert!(!turned(&words, &page("Words", vec![])));
+        let ask = page("Delete Haus?", vec![]);
+        assert!(turned(&words, &ask) && turned(&ask, &words), "a question without a text");
     }
 }
