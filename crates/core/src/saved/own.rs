@@ -37,15 +37,33 @@ struct Kept {
 
 // ---------- secrets ----------
 
-/// Web addresses in a text, as places in it.
-fn addresses(text: &str) -> Vec<std::ops::Range<usize>> {
-    let (mut all, mut from) = (vec![], 0);
-    while let Some(at) = text[from..].find("://").map(|i| from + i) {
-        let scheme = |c: char| c.is_ascii_alphanumeric() || "+.-".contains(c);
-        let start = text[from..at].char_indices().rev().take_while(|(_, c)| scheme(*c)).last().map_or(at, |(i, _)| from + i);
-        let end = |c: char| c.is_whitespace() || c.is_control() || "\"'<>`,[]".contains(c);
-        from = text[at..].find(end).map_or(text.len(), |i| at + i);
-        all.push(start..from);
+/// The strings in a TOML file without their quotes (true), the comments, and what is between them, as places in the text. The file has to be one that
+/// can be read.
+fn pieces(text: &str) -> Vec<(std::ops::Range<usize>, bool)> {
+    let (mut all, mut at) = (vec![], 0);
+    while let Some(first) = text[at..].chars().next() {
+        if let Some(quote) = ["\"\"\"", "'''", "\"", "'"].into_iter().find(|q| text[at..].starts_with(q)) {
+            let start = at + quote.len();
+            let mut escaped = false;
+            let end = text[start..].char_indices().find(|(i, c)| {
+                let ends = !escaped && text[start + i..].starts_with(quote);
+                escaped = !escaped && *c == '\\' && first == '"';
+                ends
+            });
+            let mut end = end.map_or(text.len(), |(i, _)| start + i);
+            // One or two quotes may stand directly before the three that end it.
+            while quote.len() == 3 && end < text.len() && text[end + 1..].starts_with(quote) {
+                end += 1;
+            }
+            all.push((start..end, true));
+            at = (end + quote.len()).min(text.len());
+        } else {
+            let ends = |c: char| c == '\n' || first != '#' && "\"'#".contains(c);
+            let after = at + first.len_utf8();
+            let end = text[after..].find(ends).map_or(text.len(), |i| after + i);
+            all.push((at..end, false));
+            at = end;
+        }
     }
     all
 }
@@ -59,19 +77,34 @@ fn keyish(address: &str) -> bool {
             .any(|run| run.len() >= 20 && run.contains(|c: char| c.is_ascii_digit()) && run.contains(|c: char| c.is_ascii_alphabetic()))
 }
 
-/// `config.toml` without the addresses in it, but for these. Also comments have some: an old calendar that is switched off, for example.
-/// None: something of a calendar is still there, written in a way that this doesn't know.
+/// What addresses of calendars often have in them, and other lines too.
+const WORDS: [&str; 4] = ["calendar", "calendars", "basic.ics", "remote.php"];
+
+/// `config.toml` without the addresses in it, but for these. Also comments have some: an old calendar that is switched off, for example. An address may
+/// have any character in it, so it goes with everything after it in the same string or comment.
+/// None: something of a calendar is still there, written in a way that this doesn't know. Or nobody can tell what belongs to an address.
 fn scrub(text: &str, but: &[&str], calendars: &[String]) -> Option<String> {
     let (mut out, mut at) = (String::new(), 0);
-    for range in addresses(text) {
-        out += &text[at..range.start];
-        let address = &text[range.clone()];
-        out += if but.contains(&address) { address } else { "(left out)" };
-        at = range.end;
+    if text.contains("://") {
+        toml::from_str::<toml::Table>(text).ok()?;
+        for (range, string) in pieces(text) {
+            let piece = &text[range.clone()];
+            let Some(address) = piece.find("://").filter(|_| !(string && but.contains(&piece))) else { continue };
+            out += &text[at..range.start];
+            out += piece[..address].trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+.-".contains(c));
+            out += "(left out)";
+            at = range.end;
+        }
     }
     out += &text[at..];
-    let parts = calendars.iter().filter(|c| c.contains("://")).flat_map(|c| c.split('/').skip(3)).filter(|p| p.len() >= 8);
-    parts.into_iter().all(|part| !out.contains(part)).then_some(out)
+    // Who asks, whole pieces of the path, and what these are made of.
+    let parts = calendars.iter().filter(|c| c.contains("://")).flat_map(|c| {
+        let mut parts = c.split('/');
+        let who = parts.nth(2).and_then(|host| host.rsplit_once('@')).map(|(who, _)| who);
+        who.into_iter().chain(parts)
+    });
+    let mut all = parts.flat_map(|part| part.split(|c: char| !c.is_alphanumeric() && !"-_.~%+".contains(c)).chain([part]));
+    (!all.any(|part| part.len() >= 8 && !WORDS.contains(&part) && out.contains(part))).then_some(out)
 }
 
 // ---------- saving ----------
@@ -122,7 +155,9 @@ pub fn save(settings: &Settings, engine: &Engine, folder: &Path) -> Result<Optio
             let but: Vec<&str> = but.iter().map(String::as_str).collect();
             match scrub(&config_text, &but, &config.calendar.sources) {
                 Some(clean) => write(&folder.join(settings::FILE), clean.as_bytes())?,
-                None => out.push(format!("{}, because an address of a calendar is in it. Its settings are saved", settings::FILE)),
+                None => {
+                    out.push(format!("{}, because an address may be in it that can't be taken out. Its settings are saved", settings::FILE))
+                }
             }
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {}
