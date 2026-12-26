@@ -257,7 +257,7 @@ page() { wtype "page $1"; sleep 0.2; wtype -k Return; sleep 0.7; }
 presses() {
   local remove='Row { card: "tasks", row: "call", button: Some("remove") }' said=$out/presses pid= allow='page Submit' change='page Change' again got before
   mkdir -p "$out/files"; export XCOMPOSEFILE=$out/compose LC_CTYPE=en_US.UTF-8
-  printf 'include "%%L"\n<Multi_key> <a> <space> : "two signs"\n' > "$XCOMPOSEFILE"
+  printf 'include "%%L"\n<Multi_key> <a> <space> : "two signs"\n<Multi_key> <b> <Return> : "x"\n' > "$XCOMPOSEFILE"
   type() { python3 -I "$root/crates/ui/samples/keyboard.py" "$@"; }
   heard() { grep -cF -- "$1" "$said" || true; }
   toggle() { touch "$out/files/toggle"; until_yes 5 "$@"; }
@@ -292,6 +292,10 @@ presses() {
   done
   gives 0 "Compose: a sign that ends with a space" "$remove" us::compose:ralt $(repeat 3 RALT AE11 SPCE)
   gives 0 "Compose: one of your own, held" "$remove" us::compose:ralt RALT AC01 +SPCE 1000 -SPCE
+  gives 0 "Compose: a space in the middle of a sign" "$remove" us::compose:ralt $(repeat 3 RALT SPCE AE11) RALT SPCE SPCE RALT +SPCE 900 -SPCE AE11
+  gives 0 "Compose: a key of the page in the middle, or at the end" 'Key("n")' us::compose:ralt RALT AB06 +LFSH TLDE -LFSH RALT +LFSH TLDE -LFSH AB06
+  gives 0 "Compose: one of your own that ends with Enter" "$remove" us::compose:ralt RALT AB05 RTRN
+  gives 2 "Compose: a space that fits nothing before it, and one more" "$remove" us::compose:ralt RALT AB04 SPCE SPCE SPCE
   gives 1 "Compose: then a space held down" "$remove" us::compose:ralt +SPCE 1000 -SPCE
   gives 3 "Neo: three times the Enter on P" "$remove" de:neo $(repeat 3 +LVL5 AB04 -LVL5)
   gives 1 "Neo: that Enter held down" "$remove" de:neo +LVL5 +AB04 1000 -AB04 -LVL5
@@ -317,6 +321,15 @@ presses() {
   wtype -k Down; sleep 0.2; type us +DELE 1000 -DELE; sleep 0.3; wtype -k Return; sleep 0.3; wtype -k Return; sleep 0.3
   say "Delete held down in the log removes one entry" test "$(grep -c '^ran \$ three' "$said")" = 2
 
+  # An input method passes a held key on as let go and pressed, 25 times a second. The log now has one, two, three and three.
+  wtype -k Down; sleep 0.2; type us +DELE 600 $(repeat 25 '~DELE' 40) -DELE; sleep 0.3; wtype -k Return; sleep 0.3; wtype -k Return; sleep 0.3
+  say "nor does it more often when an input method passes it on" test "$(grep -c '^ran \$ three' "$said")" = 3
+  wtype -k Down; sleep 0.2; type us DELE 400 DELE 400; sleep 0.3; wtype -k Return; sleep 0.3; wtype -k Return; sleep 0.3
+  say "and two real ones remove two" test "$(grep -c '^ran \$ two' "$said")" = 2
+  sample; wtype off; sleep 0.4; type us +RTRN 600 $(repeat 50 '~RTRN' 40) -RTRN; sleep 0.3
+  say "an Enter that an input method passes on doesn't answer the question it brought" not grep -qx 'ran off now' "$said"
+  type us RTRN; sleep 0.3; say "and the next one does" test "$(grep -cx 'ran off now' "$said")" = 1
+
   sample; page game
   gives 1 "a game: space held down" 'Key("space")' us +SPCE 1000 -SPCE
   gives 1 "and its other key" 'Key("r")' us +AD04 1000 -AD04
@@ -325,6 +338,11 @@ presses() {
 
   # Nothing that is held agrees to a question, wherever the focus goes.
   sample; wtype 'page permissions'; sleep 0.2; type de:neo +LVL5 +AB04 2500 -AB04 -LVL5; sleep 0.2; say "the Enter that brought a question doesn't agree" test "$(heard "$allow")" = 0
+  for got in 1 2 3 4; do
+    wtype -k Escape; sleep 0.3; wtype 'page permissions'; sleep 0.2; type us RTRN $(repeat 60 DOWN 15 RTRN 15)
+  done
+  say "nor does somebody who types arrows and Enter on, without a look" test "$(heard "$allow")" = 0
+  sleep 0.7
   type us +SPCE 2500 -SPCE & again=$!; sleep 0.8; click 483 313; wait $again; sleep 0.2
   say "a click on a switch while a space is held: only the click counts" test "$(heard "$change")" = 1
   gives 1 "a real one still does it" "$change" us SPCE
@@ -337,6 +355,9 @@ presses() {
     say "Enter and space from before the window is there press nothing" test "$(heard "$remove")" = "$before"
     say "but its own keys arrive: $(($(heard 'Key("n")') - got)) of 2" test "$(heard 'Key("n")')" = $((got + 2))
     gives 1 "and the next space presses" "$remove" us SPCE
+    wtype -k Escape; sleep 0.3; page form; wtype -k Tab; sleep 0.2; wtype x; sleep 0.3; toggle gone; sleep 0.3; touch "$out/files/toggle"; sleep 0.5
+    type us AC01 RTRN AB05 RTRN AB03 RTRN AC03; until_yes 8 there launcher; sleep 3
+    say "four lines typed into a field stay in their order" grep -qF 'a\nb\nc\nd' <(grep 'field: "note"' "$said" | tail -1)
   else echo "  skipped  keys from before the window is there: only a development build can be slow on purpose"; fi
   kill "$pid"; wait "$pid" 2>/dev/null || true; unset XCOMPOSEFILE LC_CTYPE
 }

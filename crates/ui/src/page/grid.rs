@@ -154,7 +154,9 @@ impl Cells {
         let at = at.map(|v| px((f32::from(v) * window.scale_factor()).round() / window.scale_factor()));
         for Whole { row, text, runs, boxes } in self.whole {
             let line = window.text_system().shape_line(text, fit.font, &runs, Some(fit.cell.width));
-            let at = point(at.x, at.y + fit.cell.height * row as f32);
+            // One that is read from the right begins on the left of its place.
+            let first = line.runs.iter().flat_map(|run| run.glyphs.iter()).fold(px(0.), |x, g| x.min(g.position.x));
+            let at = point(at.x - first, at.y + fit.cell.height * row as f32);
             let _ = line.paint(at, fit.cell.height, TextAlign::Left, None, window, cx);
             for g in line.runs.iter().flat_map(|run| run.glyphs.iter()) {
                 if let Ok(i) = boxes.binary_search_by_key(&g.index, |b| b.0) {
