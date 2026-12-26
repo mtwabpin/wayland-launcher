@@ -109,11 +109,14 @@ impl Shared {
         let Some(engine) = self.engine() else { return };
         // In this order: when they are found, the settings have them before anybody else gets the lock.
         let unknown = lock(&self.search).unknown;
+        // Locked until it is said, or an older one could come after it.
+        let mut told = lock(&self.told);
         let theme = engine.config().theme.clone();
         let unclear = theme.follows.guess || theme.follows.wallpaper && unknown;
         self.owed.store(unclear, Relaxed);
         if !unclear {
-            self.say(&Wallpaper::Theme { theme });
+            self.say(&Wallpaper::Theme { theme: theme.clone() });
+            *told = Some(theme);
         }
     }
 
