@@ -104,6 +104,8 @@ pub struct Panel {
     pub page: Option<crate::page::Open>,
     /// Another one, which came while the user was busy with the first.
     pub behind: Option<crate::page::Open>,
+    /// Escape has pressed the button of the page that leads back, and nothing was done since. The next one leads to the prompt.
+    pub page_left_once: bool,
     pub dialog: Dialog,
     loading: bool,
     #[cfg(debug_assertions)]
@@ -394,6 +396,7 @@ impl Panel {
             menu: None,
             page: None,
             behind: None,
+            page_left_once: false,
             dialog: Dialog::default(),
             loading: false,
             #[cfg(debug_assertions)]

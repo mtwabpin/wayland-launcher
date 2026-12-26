@@ -586,17 +586,25 @@ fn an_address_with_a_password() {
     assert_eq!(said, "Added 2 websites, 2 with a name or password in the address, which has no safe place here, 2 without a right address");
     has("the list");
     assert!(!l.text("feeds export").contains(word));
-    // In the settings of a website.
-    let p = open(&l);
-    let p = send(&l, &p, PageEvent::Tab(WEBSITES));
-    let p = press(&l, &p, "feeds", "A", "settings");
+    // In the settings of a website. The news of A and B may come at any moment, and draw the page again.
+    let next = |right: &dyn Fn(&Page) -> bool| l.wait(|e| if let Event::Page(p) = e { Some(p.clone()).filter(|p| right(p)) } else { None });
+    let before = p.id;
+    l.engine.submit("feeds");
+    let p = next(&|p| p.id != before);
+    l.engine.page_event(&p, PageEvent::Tab(WEBSITES));
+    let p = next(&|p| p.tab == WEBSITES);
+    let row = rows(&p).into_iter().find(|r| r.title == "A").unwrap().id;
+    l.engine.page_event(&p, PageEvent::Row { card: "feeds".into(), row, button: Some("settings".into()) });
+    let p = next(&|p| p.cards.iter().any(|c| c.id == "settings"));
+    assert_eq!(p.back.as_deref(), Some("close"), "Escape leads back to the list");
     let values = ["name", "tags"].map(|n| (n, json!(""))).into_iter().chain([
         ("url", json!("https://ada:hunter2@a.example.org")),
         ("every", json!("Every hour")),
         ("notify", json!(false)),
         ("loud", json!(true)),
     ]);
-    let p = send(&l, &p, submit("settings", &values.collect::<Vec<_>>()));
+    l.engine.page_event(&p, submit("settings", &values.collect::<Vec<_>>()));
+    let p = next(&|p| matches!(&p.cards[0].body, Body::Text(t) if !t[0].text().starts_with("No news")));
     let Body::Text(said) = &p.cards[0].body else { panic!("{p:?}") };
     refused(&said[0].text());
     has("the settings");

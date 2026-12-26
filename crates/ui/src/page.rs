@@ -7,10 +7,13 @@ mod graphic;
 mod grid;
 mod picture;
 mod press;
+mod same;
 mod shader;
+mod sight;
 mod state;
 mod view;
 
+use crate::look;
 use crate::panel::Panel;
 use ashpd::desktop::file_chooser::{FileChooserProxy, SelectedFiles};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
@@ -19,8 +22,9 @@ use launcher_core::page::{Input, Page, PageEvent};
 use launcher_core::{Activation, Event};
 use picture::Pictures;
 use shader::Shaders;
-use state::{Did, Name, State, Stop};
-use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use sight::{Room, Side, Spot};
+use state::{Came, Did, Name, State, Stop};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 /// Text is reported to the plugin when nothing was typed for this long.
 const PAUSE: Duration = Duration::from_millis(300);
@@ -29,7 +33,9 @@ pub struct Open {
     state: State,
     /// Has the keyboard when no text field has it.
     focus: FocusHandle,
-    scroll: ScrollHandle,
+    /// The cards, and the buttons of the page below them, which scroll only when there are far too many.
+    cards: Room,
+    bar: Room,
     /// The row of tabs, and the one that was brought into view last.
     tabs: (ScrollHandle, Option<usize>),
     /// Lists and tables that are long enough to scroll by themselves, by the id of their card.
@@ -39,8 +45,16 @@ pub struct Open {
     unsent: HashMap<Name, Task<()>>,
     pictures: Pictures,
     shaders: Shaders,
-    /// Bring what has the focus into view with the next frame.
-    reveal: Rc<Cell<bool>>,
+    /// Bring what has the focus into view, as soon as it is laid out.
+    reveal: bool,
+    /// What has the focus comes into sight only with the next picture. Until that is on the screen, nobody can mean it.
+    unseen: bool,
+    /// How often that was said. A picture that was on its way before doesn't count.
+    news: u64,
+    /// What the user did last (`Page::press`), and how far the page was scrolled then, or since then by us. With what they have done after it.
+    press: u64,
+    at: Pixels,
+    touched: bool,
     /// The slider or chart that follows the pointer.
     drag: Option<Stop>,
     /// It isn't the answer to what the user did last: the prompt keeps the keyboard until the user takes the page with a key or a click.
@@ -92,9 +106,99 @@ impl Open {
     fn is(&self, provider: &str, page: u64) -> bool {
         self.state.page.provider == provider && self.state.page.id == page
     }
+    /// The launcher asks something here.
+    pub fn asks(&self) -> bool {
+        self.state.page.by == state::PERMISSIONS
+    }
+
     /// The text field with the focus.
     fn text(&self) -> Option<&Text> {
         self.texts.get(&self.state.name(self.state.focus?)?)
+    }
+
+    fn room(&self, stop: Stop) -> &Room {
+        if let Stop::Button(_) = stop { &self.bar } else { &self.cards }
+    }
+    /// The rows of a long list, which scrolls by itself: the start of it, and how much of it is shown.
+    fn rows(&self, c: usize) -> Option<(ScrollHandle, Bounds<Pixels>)> {
+        let handle = self.lists.get(&self.state.page.cards.get(c)?.id)?.0.borrow().base_handle.clone();
+        Some((handle, self.cards.place(Spot::Rows(c))?))
+    }
+    /// A row in its list. All of them have the same height, so it doesn't matter whether GPUI has made an element for this one.
+    fn row(&self, stop: Stop) -> Option<(usize, (Pixels, Pixels))> {
+        let (c, at) = self.state.position(stop)?;
+        let high = look::px(if let Stop::Line(..) = stop { view::LINE } else { view::ROW });
+        Some((c, (high * at as f32, high * (at + 1) as f32)))
+    }
+    /// From the start of the cards or of the buttons.
+    fn place(&self, stop: Stop) -> Option<Bounds<Pixels>> {
+        let Some((c, (top, bottom))) = self.row(stop) else { return self.room(stop).place(Spot::Of(stop)) };
+        let all = self.cards.place(Spot::Rows(c))?;
+        let scrolled = self.rows(c).map_or(px(0.), |(handle, _)| handle.offset().y);
+        Some(Bounds { origin: point(all.left(), all.top() + top + scrolled), size: size(all.size.width, bottom - top) })
+    }
+    /// Where something is for the user right now. What isn't laid out yet hasn't been reached yet.
+    fn side(&self, stop: Stop) -> Side {
+        let Some(place) = self.place(stop) else { return Side::Below };
+        if let Some((_, list)) = self.position_in_long(stop) {
+            let side = sight::side((place.top(), place.bottom()), (list.top(), list.bottom()));
+            if side != Side::Here {
+                return side;
+            }
+        }
+        self.room(stop).side(place)
+    }
+    fn position_in_long(&self, stop: Stop) -> Option<(ScrollHandle, Bounds<Pixels>)> {
+        self.rows(self.state.position(stop)?.0)
+    }
+    fn in_sight(&self) -> bool {
+        self.state.focus.is_some_and(|stop| self.side(stop) == Side::Here)
+    }
+
+    /// Scrolls until what has the focus can be seen, first its list and then the page. True if anything moves.
+    fn show(&self) -> bool {
+        let Some(stop) = self.state.focus else { return false };
+        let mut moves = false;
+        if let (Some((_, row)), Some((handle, list))) = (self.row(stop), self.position_in_long(stop)) {
+            let from = -handle.offset().y;
+            let to = if row.0 < from { row.0 } else { from.max(row.1 - list.size.height) };
+            if to != from {
+                handle.set_offset(point(px(0.), -to));
+                moves = true;
+            }
+        }
+        // All of a field or a search if there is room for it, and in any case the part of it that the keys act on.
+        let room = self.room(stop);
+        for place in [room.place(Spot::With(stop)), self.place(stop)].into_iter().flatten() {
+            moves |= room.show(place);
+        }
+        moves
+    }
+
+    fn not_seen_yet(&mut self) {
+        (self.unseen, self.news) = (true, self.news + 1);
+    }
+
+    /// The user has done something since the last press.
+    fn touched(&self) -> bool {
+        self.touched || (self.cards.scroll.offset().y - self.at).abs() > px(1.)
+    }
+
+    /// A new version of the page. `asked`: the user has opened it again.
+    fn renew(&mut self, page: Page, asked: bool) {
+        let answer = asked || page.press != 0 && page.press == self.press && !self.touched();
+        let to = match self.state.replace(page, answer) {
+            Came::Same if asked => px(0.),
+            Came::Same => return,
+            Came::Next => px(0.),
+            Came::Back(scrolled) => px(scrolled),
+        };
+        self.reveal = self.state.focus.is_some() && !self.state.fresh;
+        self.cards.to(to);
+        self.lists.clear();
+        self.at = -to;
+        self.not_seen_yet();
+        self.state.fresh |= asked;
     }
 }
 
@@ -102,6 +206,7 @@ impl Panel {
     /// `Event::Page`, `Event::Card` and `Event::ClosePage`.
     pub fn page_changed(&mut self, event: Event, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
         let before = self.page_place();
+        let seen = self.page.as_ref().is_some_and(Open::in_sight);
         let of = |open: &Option<Open>, provider: &str, page| open.as_ref().is_some_and(|o| o.is(provider, page));
         match event {
             Event::Page(page) => {
@@ -110,7 +215,7 @@ impl Panel {
                 let asleep = self.page.as_ref().is_some_and(|o| o.asleep && o.is(&page.provider, page.id));
                 let again = window.is_some() && asleep && self.engine.takes(page.press);
                 match self.page_of(&page.provider, page.id) {
-                    Some(open) => open.state.replace(page),
+                    Some(open) => open.renew(page, again),
                     None => self.page_new(page, window.is_some(), cx),
                 }
                 if again && let Some(window) = window.as_deref_mut() {
@@ -132,9 +237,13 @@ impl Panel {
         if let Some(window) = window {
             self.page_sync(window, cx);
         }
-        // News from a plugin may come every second. It must not take back what the user has scrolled.
-        if self.page_place() != before {
-            self.page_reveal();
+        // News from a plugin may come every second. It must not take back what the user has scrolled, so the page follows the focus only if that was
+        // in sight before.
+        if self.page_place() != before
+            && let Some(open) = &mut self.page
+        {
+            open.reveal |= seen;
+            open.not_seen_yet();
         }
     }
 
@@ -145,16 +254,22 @@ impl Panel {
     fn page_new(&mut self, page: Page, window: bool, cx: &mut Context<Self>) {
         let takes = window && self.engine.takes(page.press); // Without a window, `page_focus` decides.
         let mut open = Open {
+            press: page.press,
             state: State::new(page),
             focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
+            cards: Room::default(),
+            bar: Room::default(),
             tabs: (ScrollHandle::new(), None),
             lists: HashMap::new(),
             texts: HashMap::new(),
             unsent: HashMap::new(),
             pictures: Pictures::default(),
             shaders: Shaders::default(),
-            reveal: Rc::default(),
+            reveal: false,
+            unseen: true,
+            news: 0,
+            at: px(0.),
+            touched: false,
             drag: None,
             asleep: !takes,
             aside: false,
@@ -175,7 +290,9 @@ impl Panel {
 
     /// The window hides. The text fields belong to it, and a password isn't for whoever shows the next one.
     pub fn page_hidden(&mut self) {
+        self.page_left_once = false;
         for open in [&mut self.page, &mut self.behind].into_iter().flatten() {
+            open.not_seen_yet();
             open.state.forget_secrets();
             open.texts.clear();
             open.tabs.1 = None; // The next window may be narrower.
@@ -211,27 +328,61 @@ impl Panel {
     pub fn page_wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.page else { return };
         (open.asleep, open.drag) = (false, None);
+        open.not_seen_yet();
         self.engine.typed(); // What was started before must not take this page away again.
         open.state.reopened();
         self.page_sync(window, cx);
-        self.page_reveal();
     }
 
     /// The page and what has the focus on it.
-    fn page_place(&self) -> Option<(String, u64, Option<Stop>)> {
+    fn page_place(&self) -> Option<(String, u64, impl PartialEq + use<>)> {
         let state = &self.page.as_ref()?.state;
-        Some((state.page.provider.clone(), state.page.id, state.focus))
+        Some((state.page.provider.clone(), state.page.id, state.whereabouts()))
     }
 
     /// Scroll to what has the focus.
-    fn page_reveal(&self) {
-        let Some(open) = &self.page else { return };
-        if let Some((card, at)) = open.state.focus.and_then(|s| open.state.position(s))
-            && let Some(list) = open.lists.get(&card)
-        {
-            list.scroll_to_item(at, ScrollStrategy::Nearest);
+    fn page_reveal(&mut self) {
+        self.page.iter_mut().for_each(|open| open.reveal = true);
+    }
+
+    /// The page has been laid out, and only now it is known what can be seen. This runs before the window is painted, so that a letter that is on its
+    /// way already finds the field that gets the focus.
+    fn page_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.page.as_mut().filter(|o| !o.asleep) else { return };
+        let mut again = false;
+        if open.state.fresh {
+            let sides: HashMap<Stop, Side> = open.state.stops().map(|s| (s, open.side(s))).collect();
+            again = open.state.choose(&|s| sides[&s]);
+            open.reveal = false;
+            open.not_seen_yet();
+            match open.text() {
+                Some(t) => t.input.focus(window, cx),
+                None => open.focus.focus(window, cx),
+            }
         }
-        open.reveal.set(true);
+        if std::mem::take(&mut open.reveal) {
+            let (seen, touched) = (open.in_sight(), open.touched());
+            if open.show() {
+                again = true;
+                if !seen {
+                    open.not_seen_yet();
+                }
+                if !touched {
+                    open.at = open.cards.scroll.offset().y;
+                }
+            }
+        }
+        if again || open.unseen {
+            let (me, news) = (cx.weak_entity(), open.news);
+            window.on_next_frame(move |_, cx| {
+                let _ = me.update(cx, |this, cx| {
+                    this.page.iter_mut().for_each(|open| open.unseen &= open.news != news);
+                    if again {
+                        cx.notify();
+                    }
+                });
+            });
+        }
     }
 
     /// In a new window: make its text fields, and give the page the keyboard if it had it.
@@ -247,12 +398,12 @@ impl Panel {
             open.asleep = open.asleep && !self.engine.takes(open.state.page.press);
             open.texts.clear();
             open.drag = None;
+            open.not_seen_yet();
             match open.asleep {
                 true => open.state.focus = None,
                 false => open.state.reopened(),
             }
             self.page_sync(window, cx);
-            self.page_reveal();
         }
     }
 
@@ -269,7 +420,9 @@ impl Panel {
     /// True when the key was used. All others go to the text field with the focus.
     pub fn page_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(open) = &mut self.page else { return false };
+        open.touched = true;
         if open.state.takes_all() && named(key).as_deref() != Some("escape") {
+            self.page_left_once = false;
             // None of them does anything else, also those without a name.
             named(key).into_iter().for_each(|name| self.page_tell(PageEvent::Key(name)));
             return true;
@@ -278,7 +431,11 @@ impl Panel {
         if m.alt || m.function || (m.platform && !letter) || open.text().is_some_and(|t| t.input.composing(cx)) {
             return false;
         }
-        let did = open.state.key(m.control, m.shift, &key.key);
+        let sides: HashMap<Stop, Side> = open.state.stops().map(|s| (s, open.side(s))).collect();
+        let early = open.unseen && matches!(key.key.as_str(), "enter" | "space");
+        let side = |s| sides.get(&s).copied().filter(|side| !early || *side != Side::Here).unwrap_or(Side::Below);
+        let did = open.state.key(m.control, m.shift, &key.key, &side);
+        self.page_left_once &= did == Did::Close;
         // The key that opens the launcher may still be held. We have no shortcuts with it, so a letter is a letter.
         if did == Did::Pass
             && m.platform
@@ -294,8 +451,9 @@ impl Panel {
 
     /// Something on the page was clicked.
     fn page_click(&mut self, stop: Stop, act: impl FnOnce(&mut State) -> Did, window: &mut Window, cx: &mut Context<Self>) {
+        self.page_left_once = false;
         if let Some(open) = self.page.as_mut().filter(|o| !o.state.guarded()) {
-            open.state.focus = Some(stop);
+            (open.state.focus, open.state.fresh, open.touched) = (Some(stop), false, true);
             let did = act(&mut open.state);
             self.page_did(did, window, cx);
         }
@@ -307,13 +465,17 @@ impl Panel {
             Did::Nothing => {}
             Did::Send(event) => self.page_tell(event),
             Did::Close => {
-                self.page_close(true, Some(window), cx);
+                self.page_leave(window, cx);
                 return true;
             }
             Did::Scroll(by) => {
-                if let Some(open) = &self.page {
-                    let to = open.scroll.offset().y - open.scroll.bounds().size.height * by;
-                    open.scroll.set_offset(point(px(0.), to.clamp(-open.scroll.max_offset().y.abs(), px(0.))));
+                if let Some(open) = &mut self.page {
+                    let (scroll, seen) = (&open.cards.scroll, open.in_sight());
+                    let to = scroll.bounds().size.height * by - scroll.offset().y;
+                    open.cards.to(to.min(scroll.max_offset().y.abs()));
+                    if !seen {
+                        open.not_seen_yet();
+                    }
                 }
                 cx.notify();
                 return true;
@@ -323,6 +485,19 @@ impl Panel {
         self.page_sync(window, cx);
         self.page_reveal();
         true
+    }
+
+    /// Escape, or the arrow at the top: to where the user came from, if the page has a button for that. The second time in a row it leads to the prompt,
+    /// whatever has come of the first, so that no plugin can hold the user.
+    fn page_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let back = self.page.as_ref().and_then(|o| o.state.back()).filter(|_| !self.page_left_once);
+        let Some(button) = back else {
+            self.engine.typed(); // A page that is still on its way comes too late.
+            return self.page_close(true, Some(window), cx);
+        };
+        self.page_left_once = true;
+        self.page_tell(PageEvent::Back(button)); // Never a yes to anything.
+        cx.notify();
     }
 
     /// The plugin gets what was typed before it gets anything else.
@@ -340,12 +515,18 @@ impl Panel {
         // What comes of these may be another page.
         let pressed = !matches!(event, PageEvent::Change { .. } | PageEvent::Select { .. } | PageEvent::Closed);
         let press = if pressed { self.engine.press() } else { 0 };
+        if pressed {
+            let at = open.cards.scroll.offset().y;
+            open.state.leaving(f32::from(-at));
+            (open.press, open.at, open.touched) = (press, at, false);
+        }
         self.engine.page_event_with(&open.state.page, event, Activation { press, ..Activation::default() });
     }
 
     /// Back to the prompt, or to the page that has been waiting.
     pub fn page_close(&mut self, tell: bool, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let awake = self.awake();
+        self.page_left_once = false;
         self.page_end(tell, cx);
         self.page = self.behind.take();
         self.page_pictures(cx);
@@ -406,6 +587,11 @@ impl Panel {
         self.engine.typed();
         let Some(open) = &mut self.page else { return };
         let Some(stop) = open.state.find(name) else { return };
+        if open.state.text(stop) != text {
+            // Somebody types, perhaps into a field that has been scrolled away.
+            self.page_left_once = false;
+            (open.reveal, open.touched) = (true, true);
+        }
         if open.state.typed(stop, text) {
             let own = name.clone();
             let wait = cx.spawn(async move |this, cx| {
@@ -478,7 +664,7 @@ impl Panel {
             Err(e) => {
                 launcher_core::complain(format!("no dialog for files: {e}"));
                 open.state.warn(stop, "Type the path here. No program that shows files has answered.");
-                open.reveal.set(true);
+                open.reveal = true;
             }
         }
         self.engine.send(Event::Show { token: None, text: None });
@@ -542,6 +728,7 @@ fn make(name: Name, text: String, hint: String, (many, secret): (bool, bool), wi
             InputEvent::Focus => {
                 if let Some(open) = &mut this.page {
                     open.state.focus = open.state.find(name).or(open.state.focus);
+                    open.state.fresh = false;
                     this.page_left(cx);
                 }
             }

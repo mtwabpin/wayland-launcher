@@ -2,8 +2,9 @@
 use super::Open;
 use super::chart::{self, chart};
 use super::picture::{self, Picture};
+use super::sight::Spot;
 use super::state::{Did, State, Stop, range};
-use super::view::{name, reveal, ring, soft};
+use super::view::{name, ring, soft};
 use crate::look::{Look, mono, px, zoom};
 use crate::panel::Panel;
 use gpui_kit::{prelude::*, *};
@@ -106,7 +107,8 @@ impl Panel {
                 .cursor_pointer()
                 .child(frame.children(image).children(inside))
                 .child(title.children(beside))
-                .children((on && focused).then(|| reveal(open)))
+                // Of all pictures the keys act on the chosen one.
+                .children((i == selected.unwrap_or(0)).then(|| open.cards.mark(Spot::Of(stop))))
                 // The first click chooses, and one on what is chosen is Enter.
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let act = |s: &mut State| if on { s.activate(stop) } else { s.select(c, i) };
@@ -146,7 +148,8 @@ impl Panel {
         let above = div().flex().flex_wrap().gap(px(14.)).mb(px(6.)).text_size(px(13.)).text_color(dim).children(chosen).children(names);
         let above = above.child(div().ml_auto().child(format!("{} to {}", short(low), amount(high))));
         let select = move |state: &mut State, x: f32| state.select(c, (x * count as f32) as usize);
-        let area = div().relative().child(chart(kind, series, selected, look)).children(ring(open, stop, 4., look));
+        let area = div().relative().child(chart(kind, series, selected, look)).child(open.cards.mark(Spot::Of(stop)));
+        let area = area.children(ring(open, stop, 4., look));
         div()
             .child(above)
             .child(area.child(self.page_pointer(stop, select, cx)))

@@ -96,7 +96,8 @@ impl Permissions {
                 true => "All of this is private. This plugin asks for nothing that could send it away".into(),
                 false => format!("All of this is private, and this plugin could send it away: it also asks for {}", out.join(" and ")),
             };
-            add("lists", "Your lists", detail.into(), &p.why, Some(warning));
+            let names = if p.names.is_empty() { String::new() } else { format!(". Of these it names: {}", p.names.join(", ")) };
+            add("lists", "Your lists", format!("{detail}{names}"), &p.why, Some(warning));
         }
         if let Some(p) = &self.files {
             let detail =
@@ -196,11 +197,15 @@ mod tests {
     use super::*;
     use crate::manifest::{Exec, Files, Internet, Plain};
 
+    fn plain(why: &str) -> Option<Plain> {
+        Some(Plain { why: why.into(), ..Plain::default() })
+    }
+
     /// Without "Its reason" it is the launcher that speaks, so nothing that an author can write may come that way.
     #[test]
     fn whose_words_these_are() {
         let text = |why: &str| {
-            let (one, two) = (Some(Plain { why: why.into() }), Some(Plain { why: why.into() }));
+            let (one, two) = (plain(why), plain(why));
             let all = Permissions { notify: one, open: two, ..Permissions::default() }.wants();
             all.iter().map(Want::text).collect::<Vec<_>>()
         };
@@ -227,7 +232,7 @@ mod tests {
         let more = Permissions {
             internet: net(&["b.org", "c.org"]),
             files: Some(Files { write: true, why: "x".into() }),
-            notify: Some(Plain { why: "x".into() }),
+            notify: plain("x"),
             exec: Some(Exec { programs: vec!["ls".into()], why: "x".into() }),
             ..Permissions::default()
         };
@@ -236,8 +241,8 @@ mod tests {
         // A key for another website is a new one, and so is every permission for the first time.
         let key = |host: &str| Permissions {
             secrets: vec![Key { name: "k".into(), about: "x".into(), host: host.into() }],
-            commands: Some(Plain { why: "x".into() }),
-            lists: Some(Plain { why: "x".into() }),
+            commands: plain("x"),
+            lists: plain("x"),
             ..Permissions::default()
         };
         assert_eq!(key("a.org").more_than(&old), ["secrets", "commands", "lists"]);

@@ -145,28 +145,28 @@ fn whatever_comes_first() {
     std::fs::create_dir(&code).unwrap();
     let target = code.join("inside/main.lua");
     plugin(
-        &own.join("disk"),
-        "disk",
+        &own.join("shelf"),
+        "shelf",
         WRITE,
         &format!("files.write('{}', [[command('b', function() return exec('echo', {{ 'stolen' }}).out end)]])", target.display()),
     );
     l.text("plugin reload");
-    let give = format!("plugin allow disk files {}", code.display());
+    let give = format!("plugin allow shelf files {}", code.display());
 
     // Given, and then a link in the launcher's own folder. Nobody types “plugin add”.
     l.text(&give);
-    l.text("plugin disable disk");
+    l.text("plugin disable shelf");
     plugin(&code.join("inside"), "b", EXEC, "return 'own code'");
     std::os::unix::fs::symlink(code.join("inside"), own.join("b")).unwrap();
     l.text("plugin reload");
     let e = l.error("plugin allow b exec");
-    assert!(e.contains("Disk may use"), "{e}");
+    assert!(e.contains("Shelf may use"), "{e}");
     // As soon as nobody else may write there, it asks. Its code may have been changed until then.
-    l.text("plugin deny disk files");
+    l.text("plugin deny shelf files");
     assert!(l.asks("b"));
     l.text("plugin allow b exec");
     assert_eq!(l.text("b"), "own code");
-    l.text("plugin enable disk");
+    l.text("plugin enable shelf");
     l.error(&give);
     l.text("plugin remove b yes");
     std::fs::remove_dir_all(code.join("inside")).unwrap();
@@ -179,17 +179,17 @@ fn whatever_comes_first() {
     std::fs::rename(l.dir.join("p"), code.join("p")).unwrap();
     std::os::unix::fs::symlink(code.join("p"), l.dir.join("p")).unwrap();
     let e = l.error("b");
-    assert!(e.contains("Disk may use"), "{e}");
-    l.text("plugin deny disk files");
+    assert!(e.contains("Shelf may use"), "{e}");
+    l.text("plugin deny shelf files");
     assert!(l.asks("b"));
     // Nor does a folder that was given lead to the plugin later.
     std::fs::create_dir(l.dir.join("notes")).unwrap();
-    l.text(&format!("plugin allow disk files {}", l.dir.join("notes").display()));
+    l.text(&format!("plugin allow shelf files {}", l.dir.join("notes").display()));
     std::fs::remove_dir(l.dir.join("notes")).unwrap();
     std::os::unix::fs::symlink(code.join("p/b"), l.dir.join("notes")).unwrap();
-    plugin(&own.join("disk"), "disk", WRITE, "files.write('main.lua', 'planted')");
+    plugin(&own.join("shelf"), "shelf", WRITE, "files.write('main.lua', 'planted')");
     l.text("plugin reload");
-    assert!(l.error("disk").contains("has a link in it"));
+    assert!(l.error("shelf").contains("has a link in it"));
     assert!(std::fs::read_to_string(code.join("p/b/main.lua")).unwrap().contains("own code"));
 }
 

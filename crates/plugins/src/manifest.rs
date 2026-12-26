@@ -150,10 +150,13 @@ pub struct Sees {
     pub prefix: String,
     pub why: String,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plain {
     pub why: String,
+    /// Which of the lists the header of one of Kolahal's plugins names, in our words. Never from a plugin.toml.
+    #[serde(skip)]
+    pub names: Vec<&'static str>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -367,6 +367,67 @@ fn a_locked_keyring() {
     let _: Option<Arc<dyn Provider>> = None;
 }
 
+/// A keyring that can be switched off, as when its program isn't running.
+#[derive(Default)]
+struct Off(launcher_core::secrets::InMemory, AtomicBool);
+impl Off {
+    fn on(&self) -> Result<&launcher_core::secrets::InMemory, String> {
+        if self.1.load(Ordering::SeqCst) { Err("there is no keyring to keep it in: none is running".into()) } else { Ok(&self.0) }
+    }
+}
+impl Secrets for Off {
+    fn get(&self, owner: &str, name: &str) -> Result<Option<launcher_core::Secret>, String> {
+        self.on()?.get(owner, name)
+    }
+    fn set(&self, owner: &str, name: &str, secret: &launcher_core::Secret) -> Result<(), String> {
+        self.on()?.set(owner, name, secret)
+    }
+    fn remove(&self, owner: &str, name: &str) -> Result<(), String> {
+        self.on()?.remove(owner, name)
+    }
+    fn names(&self, owner: &str) -> Result<Vec<String>, String> {
+        self.on()?.names(owner)
+    }
+    fn locked(&self, _: &str) -> Result<bool, String> {
+        self.on().map(|_| false)
+    }
+}
+
+/// One plain sentence, before the user types a key and after it, and none about tidying up.
+#[test]
+fn no_keyring_at_all() {
+    let keyring = Arc::new(Off::default());
+    let l = Launcher::with_keyring(keyring.clone(), folder(), echo().1);
+    l.install("web", &(commands(&["go"]) + TOML), &[("main.lua", "command('go', function() end)")]);
+    l.text("plugin allow web");
+    let says = |p: &Page| match &p.cards[0].body {
+        Body::Text(lines) => lines.iter().map(|l| l.text()).filter(|t| t.contains("no keyring")).collect::<Vec<_>>(),
+        _ => vec![],
+    };
+    let notices = || l.others.lock().unwrap().iter().filter(|e| matches!(e, Event::Entry(e) if e.text().contains("still in your"))).count();
+    keyring.1.store(true, Ordering::SeqCst);
+    l.engine.submit("plugin secret web");
+    let p = page(&l);
+    assert_eq!(says(&p), ["There is no keyring to keep it in: none is running"]);
+    submit(&l, &p, &[("api", json!(KEY))]);
+    assert_eq!(says(&page(&l)), ["There is no keyring to keep it in: none is running"]);
+    assert_eq!((l.text("go"), notices()), (String::new(), 0));
+    // Nothing was written down, so nothing is left to delete.
+    assert!(!l.text("plugin forget web yes").contains("keyring"));
+
+    keyring.1.store(false, Ordering::SeqCst);
+    l.text("plugin allow web");
+    l.engine.submit("plugin secret web");
+    assert!(says(&page(&l)).is_empty());
+    give(&l, "web", &[("api", json!(KEY))]);
+    keyring.1.store(true, Ordering::SeqCst);
+    let said = l.text("plugin forget web yes");
+    assert!(said.contains("its keys are still in your keyring (api@api.example.org): no keyring is running now. Nothing"), "{said}");
+    keyring.1.store(false, Ordering::SeqCst);
+    l.text("plugin forget web yes");
+    assert_eq!(keyring.0.names("plugin:web").unwrap().len(), 0);
+}
+
 /// KeePassXC asks before it deletes something, also when it is open. The window steps aside for that, and no is an answer.
 #[test]
 fn a_keyring_that_asks_before_it_removes() {

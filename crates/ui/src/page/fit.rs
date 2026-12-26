@@ -13,6 +13,9 @@ const TITLE: usize = 300;
 /// All charts of a page together. It is as much as one chart of a plugin can have, so a single one is always whole.
 const VALUES: usize = 40_000;
 
+/// Of the buttons in one card. A plugin can't send as many.
+const BUTTONS: usize = 50;
+
 /// What there is still room for.
 struct Room {
     lines: usize,
@@ -189,7 +192,12 @@ fn one(card: &mut Card, room: &mut Room) {
                 }
             }
         }
-        Body::Buttons(all) => all.iter_mut().for_each(|b| title(&mut b.label)),
+        Body::Buttons(all) => {
+            let lost = all.len().saturating_sub(BUTTONS);
+            all.truncate(BUTTONS);
+            all.iter_mut().for_each(|b| title(&mut b.label));
+            say(&mut card.title, lost, "button");
+        }
         Body::Image(_) | Body::Shader { .. } => {}
     }
 }
@@ -301,5 +309,14 @@ mod tests {
         assert!(
             matches!(&all.cards[0].body, Body::Table { head, rows, .. } if head[0].chars().count() + rows[0][0].chars().count() == 602)
         );
+    }
+
+    #[test]
+    fn far_too_many_buttons() {
+        let button = |i: usize| launcher_core::page::Button { id: i.to_string(), label: "Press ".repeat(100), tone: Tone::Normal };
+        let mut inside = Card { id: "b".into(), title: "All".into(), column: 0, body: Body::Buttons((0..60).map(button).collect()) };
+        card(&mut inside, [].into_iter());
+        let Body::Buttons(all) = &inside.body else { unreachable!() };
+        assert_eq!((all.len(), all[0].label.chars().count(), inside.title.as_str()), (50, TITLE + 1, "All  … 10 more buttons"));
     }
 }

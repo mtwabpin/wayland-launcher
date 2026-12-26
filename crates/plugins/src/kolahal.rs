@@ -128,7 +128,18 @@ fn permission(uses: &str) -> Option<&'static str> {
         "clipboard" => "copy",
         "files" => "files",
         "commands" => "commands",
-        "todos" | "notes" | "reminders" | "calendar" | "feeds" | "add" => "lists",
+        _ => return list(uses).map(|_| "lists"),
+    })
+}
+/// What a plugin does with the user's lists when it names this.
+fn list(uses: &str) -> Option<&'static str> {
+    Some(match uses {
+        "todos" => "todos",
+        "notes" => "notes",
+        "reminders" => "reminders",
+        "calendar" => "calendars",
+        "feeds" => "articles",
+        "add" => "adding to them",
         _ => return None,
     })
 }
@@ -335,15 +346,16 @@ pub fn parse(id: &str, file: &str, source: &str) -> Result<Manifest, String> {
     let why = String::new;
     let service = first("service").map(|s| short(s, 100)).filter(|s| !s.is_empty());
     let uses = |name: &str| h.uses.iter().any(|u| u == name);
-    let lists: Vec<&str> = h.uses.iter().map(String::as_str).filter(|u| permission(u) == Some("lists")).collect();
+    let lists: Vec<&'static str> = h.uses.iter().filter_map(|u| list(u)).collect();
+    let plain = || Plain { why: why(), ..Plain::default() };
     let permissions = Permissions {
         internet: (!h.hosts.is_empty())
             .then(|| Internet { hosts: h.hosts.clone(), why: service.as_ref().map_or_else(why, |s| format!("It gets its data from {s}")) }),
-        open: internet.then(|| Plain { why: why() }),
-        notify: h.notify.then(|| Plain { why: why() }),
-        copy: uses("clipboard").then(|| Plain { why: why() }),
-        commands: uses("commands").then(|| Plain { why: why() }),
-        lists: (!lists.is_empty()).then(|| Plain { why: format!("The author gives no reason. It names: {}", lists.join(", ")) }),
+        open: internet.then(plain),
+        notify: h.notify.then(plain),
+        copy: uses("clipboard").then(plain),
+        commands: uses("commands").then(plain),
+        lists: (!lists.is_empty()).then(|| Plain { names: lists, ..plain() }),
         secrets,
         files: uses("files").then(|| Files { write: true, why: why() }),
         ..Permissions::default()
@@ -545,7 +557,8 @@ local text = "-- @uses files"
         let keys: Vec<_> = m.permissions.secrets.iter().map(|k| (k.name.as_str(), k.host.as_str(), k.about.as_str())).collect();
         assert_eq!(keys, [("KEY", "api.example.org", "From your account")]);
         assert_eq!(m.kolahal.unwrap().missing, ["the key “KEY”", "the key “OTHER”", "the key “ANY”", "the key “bad”"]);
-        assert_eq!(m.permissions.lists.unwrap().why, "The author gives no reason. It names: todos, add");
+        let asks = m.permissions.wants().into_iter().find(|w| w.id == "lists").unwrap().text();
+        assert!(asks.ends_with(", and ticks todos. Of these it names: todos, adding to them. The author gives no reason"), "{asks}");
         assert!(m.permissions.commands.is_some());
         // The user says which website gets it.
         let m = parse("a", "a.lua", "-- @uses internet\n-- @secret PASSWORD *").unwrap();

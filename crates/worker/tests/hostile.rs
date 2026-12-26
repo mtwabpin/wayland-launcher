@@ -422,8 +422,7 @@ fn the_launcher_dies() {
 fn a_start_that_hangs() {
     let dir = folder();
     let worker = dir.join("worker");
-    std::fs::write(&worker, "#!/bin/sh\nread x <&3\n").unwrap();
-    std::fs::set_permissions(&worker, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    common::script(&worker, "#!/bin/sh\nread x <&3\n");
     let l = Launcher::with(dir, Http::default(), worker, Duration::from_secs(5));
     l.install("rain", "[search]\nprefix = 'r'\n[[command]]\nname = 'rain'\n", &[("main.lua", "")]);
     l.text("plugin allow rain");

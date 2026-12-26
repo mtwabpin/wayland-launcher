@@ -190,7 +190,7 @@ function edit(todo, t, problem) {
     { id: "pin", label: "Keep it at the top", switch: !!t.pin },
   ];
   page.open({
-    title: "Todo", cards: [...(problem ? [{ text: problem, tone: "error" }] : []), { id: "edit", form, submit: "Save" }],
+    title: "Todo", back: "back", cards: [...(problem ? [{ text: problem, tone: "error" }] : []), { id: "edit", form, submit: "Save" }],
     buttons: [
       { id: "tick", label: todo.done ? "Not done" : "Done" }, { id: "delete", label: "Delete", tone: "error" }, { id: "back", label: "Back" },
     ],
