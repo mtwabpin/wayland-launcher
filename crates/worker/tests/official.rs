@@ -100,6 +100,13 @@ fn todo() {
     assert_eq!((titles(&p), rows(&p)[0].check), (vec!["Pay the rent".to_string()], Some(true)));
     let p = send(&l, &p, PageEvent::Button("clear".into()));
     assert_eq!((rows(&p).len(), p.buttons.len()), (0, 1));
+    // Escape leads from the page of one todo back to the list.
+    let p = send(&l, &p, PageEvent::Tab(0));
+    assert_eq!(p.back, None);
+    let one = send(&l, &p, PageEvent::Row { card: "list".into(), row: rows(&p)[0].id.clone(), button: None });
+    assert!(matches!(&one.cards[0].body, Body::Form { .. }));
+    let list = send(&l, &one, PageEvent::Button(one.back.clone().unwrap()));
+    assert_eq!((titles(&list), &list.back), (titles(&p), &None));
     let found = l.search("cable");
     assert_eq!((found[0].title.as_str(), found[0].subtitle.as_str()), ("Buy a cable", "Tomorrow · #shop · Todo"));
     // Enter on it leads to all that can be changed, and its other actions need no page.
