@@ -257,13 +257,12 @@ Decided on 2026-12-24: our code is GPL-3.0-or-later. That also allows porting co
 2. **Window.** A centered panel that fits its content, as in the mockup the owner approved on 2026-12-24. Side and full screen stay possible later.
 
 ## 12. What is still open
-As of 2026-12-25. Nothing here stops daily use.
+As of 2026-12-26. Nothing here stops daily use.
 
 **Missing from this plan**
 - Scripts: an executable file in `~/.config/launcher/commands/` as a command.
-- Plugins: the permission `dbus`, updates, the card `web`.
-- Shaders: values from plugins (rain today, open todos). The wallpaper can take them, but the plugins have no call for it yet.
-- Milestone 6: a catalogue with checksums, and the final name.
+- Plugins: the permission `dbus`, the card `web`.
+- Milestone 6: the final name.
 
 **Speed and memory**
 - Opening takes 124 ms (median of 50, nested compositor), and the goal is 100. About 108 of them pass inside GPUI until the window is there.
@@ -294,6 +293,8 @@ As of 2026-12-25. Nothing here stops daily use.
 
 **Small things**
 - `clipboard` and Enter copies again what is copied already. The second row would be the better choice.
+- A plugin's page whose first field is far down opens scrolled to it, so its beginning is above. `Page Up` or the wheel shows it.
+- The buttons of all cards of a page from Kolahal stand together at the bottom, where nobody can tell which belongs to which card.
 - Two sessions of the same user share the file with the reminders, and each writes its whole list. So a reminder from one is lost when the other
   one sets or ends a reminder after it. One can also ring in both.
 - The buttons of a reminder's notification do nothing any more after a day, or when more than 20 of them are open.
