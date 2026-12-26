@@ -60,6 +60,8 @@ pub enum Body {
     /// Characters in a fixed grid: games, clocks, big text.
     Grid(Vec<Line>),
     Shader { source: String, params: BTreeMap<String, f32> },
+    /// Buttons that belong to what stands above them, in a row. They send `PageEvent::Button`, like those at the end of the page.
+    Buttons(Vec<Button>),
 }
 
 /// A picture file as it was read, so that nobody can swap it afterwards. The window checks what is in it.

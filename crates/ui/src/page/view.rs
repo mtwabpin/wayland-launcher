@@ -193,6 +193,7 @@ impl Panel {
                 let button = (!submit.is_empty()).then(|| self.page_button(open, Stop::Submit(c), submit, Tone::Accent, false, look, cx));
                 div().flex().flex_col().gap(px(12.)).children(all).children(button.map(|b| div().flex().child(b))).into_any_element()
             }
+            Body::Buttons(_) => div().into_any_element(),
             Body::Image(_) | Body::Gallery { .. } | Body::Chart { .. } | Body::Grid(_) | Body::Shader { .. } => {
                 self.page_graphic(open, c, width, look, window, cx)
             }

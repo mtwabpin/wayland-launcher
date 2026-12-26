@@ -189,6 +189,7 @@ fn one(card: &mut Card, room: &mut Room) {
                 }
             }
         }
+        Body::Buttons(all) => all.iter_mut().for_each(|b| title(&mut b.label)),
         Body::Image(_) | Body::Shader { .. } => {}
     }
 }
