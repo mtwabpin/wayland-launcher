@@ -167,7 +167,7 @@ pub fn save(settings: &Settings, engine: &Engine, folder: &Path) -> Result<Optio
     let before = kept.aliases.len();
     kept.aliases.retain(|_, line| !holds_key(line));
     if kept.aliases.len() < before {
-        out.push(format!("{} with a key for 2FA codes", amount(before - kept.aliases.len(), "alias", "aliases")));
+        out.push(format!("{} with a key or a password", amount(before - kept.aliases.len(), "alias", "aliases")));
     }
     write(&folder.join(SETTINGS), &text(&kept)?)?;
     let themes = theme_files(&own.join(THEMES))?;

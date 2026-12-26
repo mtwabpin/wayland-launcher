@@ -537,16 +537,17 @@ mod tests {
         let (dir, engine, _events, _commands) = start();
         for line in [
             "codes add otpauth://totp/a?secret=b", "HXDMVJECJJWSRB3H", "help | copy otpauth://totp/a",
-            "config calendar.sources https://a.example/key",
+            "config calendar.sources https://a.example/key", "feeds add https://ada:hunter2@a.example",
         ] {
             let (state, text) = run(&engine, &format!("alias x = {line}"));
             assert!(state != State::Done && text.contains("private") && !text.contains(line), "{line}: {text}");
             assert!(engine.secret(&format!("alias x = {line}")) && engine.history(9).is_empty(), "{line}");
         }
         assert!(!engine.config().aliases.contains_key("x"));
-        for line in
-            ["font.mono HXDMVJECJJWSRB3H", "files.folders + ~/HXDMVJECJJWSRB3H", "searches.x https://a.example/HXDMVJECJJWSRB3H?q=%s"]
-        {
+        for line in [
+            "font.mono HXDMVJECJJWSRB3H", "files.folders + ~/HXDMVJECJJWSRB3H", "searches.x https://a.example/HXDMVJECJJWSRB3H?q=%s",
+            "searches.x https://ada:hunter2@a.example/?q=%s",
+        ] {
             let (state, _) = run(&engine, &format!("config {line}"));
             assert!(matches!(&state, State::Failed(e) if e.contains("looks like a key")), "{line}: {state:?}");
         }
@@ -554,6 +555,10 @@ mod tests {
             !fs::read_dir(dir.0.join("state")).into_iter().flatten().flatten().any(|f| fs::read(f.path()).is_ok_and(|t| !t.is_empty()))
         );
         assert_eq!(run(&engine, "alias x = help w").0, State::Done);
+        // A line for the shell can have a password. The line that says so is private all the same.
+        let line = "alias y = $ curl https://ada:hunter2@a.example";
+        assert!(run(&engine, line).0 == State::Done && engine.config().aliases["y"].ends_with("@a.example"));
+        assert!(engine.secret(line) && !engine.keeps(line) && engine.keeps("y"));
     }
 
     #[test]

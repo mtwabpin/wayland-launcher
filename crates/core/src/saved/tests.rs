@@ -513,23 +513,34 @@ fn keys_for_codes_stay_out_of_the_log_both_ways() {
     w.engine.log(None, 1); // Until it is written.
     let db = rusqlite::Connection::open(w.dir.0.join("state/log.db")).unwrap();
     db.execute("INSERT INTO typed (line) VALUES (?1)", [format!("copy {KEY}")]).unwrap();
+    // This one is kept here, because it is for the shell.
+    const SHELL: &str = "$ git clone https://ada:hunter2@a.example/x";
+    db.execute("INSERT INTO typed (line) VALUES (?1)", [SHELL]).unwrap();
+    let out = w.engine.entry("$ git remote -v", Source::User);
+    out.text("origin https://ada:hunter2@a.example/x");
+    w.engine.finish(&out, Ok(()));
+    w.engine.log(None, 1);
     w.commands.save(&w.folder()).unwrap();
     let saved = [w.saved("log.jsonl"), w.saved("history.jsonl")].concat();
-    assert!(saved.contains("config one") && !saved.contains("ABCDEFGH"), "{saved}");
+    assert!(saved.contains("config one") && !saved.contains("ABCDEFGH") && !saved.contains("hunter2"), "{saved}");
 
     let entry = |input: &str, text: &str| {
         let blocks = vec![Block::Text(vec![Line::plain(text)])];
         let e = Entry { id: 1, at: 1, input: input.into(), source: Source::User, state: State::Done, blocks };
         format!("{}\n", serde_json::to_string(&e).unwrap())
     };
-    w.foreign("log.jsonl", &[entry("fine", "fine"), entry(KEY, ""), entry("x", "OTPauth-migration://offline?data=x")].concat());
+    w.foreign(
+        "log.jsonl",
+        &[entry("fine", "fine"), entry(KEY, ""), entry("x", "OTPauth-migration://offline?data=x"), entry("https://ada:x@a.example", "")]
+            .concat(),
+    );
     w.foreign("history.jsonl", &format!("\"fine\"\n\"{}\"\n", KEY.replace('o', "\\u006f")));
     let said = w.restore(&["log", "history"]).unwrap();
-    assert!(said.contains("1 entry of the log, 1 typed line, without 3 that can't be used"), "{said}");
+    assert!(said.contains("1 entry of the log, 1 typed line, without 4 that can't be used"), "{said}");
     // What no backup has stays here.
     assert_eq!(
         (lines(&w), w.engine.history(9)),
-        (vec!["note".to_string(), "fine".into()], vec!["fine".to_string(), format!("copy {KEY}")])
+        (vec!["$ git remote -v".to_string(), "note".into(), "fine".into()], vec!["fine".to_string(), SHELL.into(), format!("copy {KEY}")])
     );
 }
 

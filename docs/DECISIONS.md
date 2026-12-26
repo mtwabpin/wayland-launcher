@@ -9,6 +9,9 @@ Choices made while building, one line each with the reason. The big ones (langua
 - **A line with a command that nobody knows never reaches the disk**, and neither do its error and the text of a crash: it may be a password that was
   meant for another window. The open log and the Up key have it until the launcher ends, so that a typo can be corrected.
 - **What begins with `$` is always a shell line, and is kept**, even if it was a password: `$` says "run this", and a shell keeps it too.
+- **A line with an address that has a password in it is private**, `https://name:password@…` for any kind of address, like one with a key for 2FA codes:
+  it isn't saved, no plugin sees it while it is typed, and it can't become a setting or an alias. Behind a `$` it is kept, by the rule above, but no
+  backup takes it along.
 - **A private timer or reminder stays in the file of timers**, or a restart would lose it, but nothing about it goes into the saved log. While
   one is pending, listing and stopping timers isn't saved either, because the answer has its name in it.
 - **What is typed and not sent yet never reaches the disk through the launcher**, because it may be half a password: the error of a plugin's search is
