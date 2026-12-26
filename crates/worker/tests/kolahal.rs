@@ -1,11 +1,11 @@
 //! Shared plugins of Kolahal, which have a header of comments and no plugin.toml. The ones here are written for these tests.
 mod common;
 use common::{Launcher, Web, folder};
-use launcher_core::page::{Body, Field, Input};
+use launcher_core::page::{Body, Button, Field, Input};
 use launcher_core::{Action, Block, Call, CommandInfo, Due, DueKind, Entry, Event, Output, Page, PageEvent, Provider, State};
 use launcher_plugins::{Http, kolahal};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -71,6 +71,11 @@ fn page(l: &Launcher) -> Page {
         _ => None,
     })
 }
+/// All buttons: of the cards, then those of the page.
+fn buttons(p: &Page) -> Vec<&Button> {
+    let of_cards = p.cards.iter().filter_map(|c| if let Body::Buttons(all) = &c.body { Some(all) } else { None });
+    of_cards.flatten().chain(&p.buttons).collect()
+}
 /// The words on a page, line by line.
 fn words(p: &Page) -> Vec<String> {
     let mut all = vec![p.title.clone()];
@@ -90,6 +95,7 @@ fn words(p: &Page) -> Vec<String> {
                 let said = |f: &Field| format!("{}: {}", f.label, if f.warn.is_empty() { &f.help } else { &f.warn });
                 all.extend(fields.iter().map(said).chain([submit.clone()]))
             }
+            Body::Buttons(buttons) => all.extend(buttons.iter().map(|b| format!("({})", b.label))),
             Body::Chart { series, labels, .. } => all.extend(series.iter().map(|s| format!("{} {:?} {labels:?}", s.name, s.values))),
             other => all.push(format!("{other:?}")),
         }
@@ -98,7 +104,7 @@ fn words(p: &Page) -> Vec<String> {
     all
 }
 fn button(l: &Launcher, p: &Page, label: &str) {
-    let b = p.buttons.iter().find(|b| b.label == label).unwrap_or_else(|| panic!("{label}: {:?}", words(p)));
+    let b = buttons(p).into_iter().find(|b| b.label == label).unwrap_or_else(|| panic!("{label}: {:?}", words(p)));
     l.engine.page_event(p, PageEvent::Button(b.id.clone()));
 }
 fn row(l: &Launcher, p: &Page, title: &str, button: Option<&str>) {
@@ -267,6 +273,80 @@ fn a_page_is_drawn_again_by_each_tap() {
         // A run that shows nothing leaves the page, with what it wrote on top.
         button(&l, &p, "January ›");
         assert_eq!(words(&page(&l))[..3], ["Habits · December", "Nothing changed: really", "1 / habits"], "{name}");
+    }
+}
+
+/// Each card has its own buttons directly below it, on the page and in the log, also when all of them say the same.
+#[test]
+fn buttons_stand_below_their_card() {
+    let source = r#"-- @title Days
+-- @page all
+-- @uses internet
+if event then log(event.name .. ": " .. argline) return end
+local cards = {}
+for i, year in ipairs { "1903", "1969", "1989" } do
+  cards[i] = { kind = "text", title = year, text = "Something new", note = "In December",
+    button = { tap = { label = "Open the article", url = "https://example.org/" .. year } }, menu = { { label = "Keep", args = "keep" }, { label = "Hide", args = "hide " .. year } } }
+end
+local p = { title = "Days", cards = cards, buttons = { { label = "Another day", args = "other" }, { label = "Keep", args = "keep" } }, refresh = { args = "" } }
+if args[1] == "log" then page.log(p) else page.show(p) end
+"#;
+    let l = allowed("days.lua", source, Http::default());
+    l.engine.submit("gui days").unwrap();
+    let p = page(&l);
+    let of = |year: &str| [year, "Something new", "In December", "(Open the article)", "(Keep)", "(Hide)"].map(String::from);
+    let mut all = vec!["Days".to_string()];
+    all.extend(["1903", "1969", "1989"].iter().flat_map(|y| of(y)));
+    all.extend(["(Another day)", "(Keep)", "(Refresh)"].map(String::from));
+    assert_eq!(words(&p), all);
+    let named = |label: &str| buttons(&p).into_iter().filter(|b| b.label == label).map(|b| b.id.clone()).collect::<Vec<_>>();
+    let ids: BTreeSet<String> = buttons(&p).into_iter().map(|b| b.id.clone()).collect();
+    assert_eq!((ids.len(), named("Open the article").len(), named("Keep").len()), (12, 3, 4), "each has an id of its own");
+    assert_eq!(p.back, None);
+    l.engine.page_event(&p, PageEvent::Button(named("Open the article")[1].clone()));
+    let url = l.wait(|e| if let Event::Open { url, .. } = e { Some(url.clone()) } else { None });
+    assert_eq!(url, "https://example.org/1969");
+    let mut now = p.clone();
+    for (label, n, said) in [("Hide", 2, "page: hide 1989"), ("Keep", 0, "page: keep"), ("Keep", 3, "page: keep")] {
+        let id = buttons(&now).into_iter().filter(|b| b.label == label).nth(n).unwrap().id.clone();
+        l.engine.page_event(&now, PageEvent::Button(id));
+        now = page(&l);
+        assert_eq!(words(&now)[1], said, "{label} {n}");
+        assert_eq!(buttons(&now), buttons(&p), "the same names when it is drawn again");
+    }
+
+    // In the log the ones that run the plugin are rows, in the same places.
+    let e = l.run("days log");
+    let kinds: Vec<&str> = e.blocks.iter().map(|b| if let Block::List(_) = b { "list" } else { "text" }).collect();
+    let lists = e.blocks.iter().filter_map(|b| if let Block::List(rows) = b { Some(rows) } else { None });
+    let lists: Vec<Vec<&str>> = lists.map(|rows| rows.iter().map(|r| r.title.as_str()).collect()).collect();
+    assert_eq!(lists, [vec!["Keep", "Hide"], vec!["Keep", "Hide"], vec!["Keep", "Hide"], vec!["Another day", "Keep"]], "{kinds:?}");
+    assert!(kinds[0] == "text" && kinds.windows(2).filter(|k| k == &["list", "text"]).count() == 2, "{kinds:?}");
+}
+
+/// Escape goes back from a form, a question and a page over another one, as the button does. It isn't one of the plugin's own buttons.
+#[test]
+fn the_button_that_leads_back() {
+    let source = r#"-- @title Tides
+-- @page all
+if args[1] == "one" then page.show { title = "One", cards = { { kind = "text", text = "x" } }, buttons = { { label = "Back", args = "never" } } } return end
+page.show { title = "Tides", cards = { { kind = "text", text = "All" } }, buttons = {
+  { label = "One", args = "one", page = "plugin" }, { label = "Clear", args = "clear", form = { title = "All of them?" } },
+  { label = "Add", args = "add", form = { title = "New", fields = { { name = "n", kind = "text" } } } } } }
+"#;
+    let l = allowed("tides.lua", source, Http::default());
+    l.engine.submit("gui tides").unwrap();
+    let mut first = page(&l);
+    for (label, title, leads) in [("One", "One", "Back"), ("Clear", "All of them?", "Cancel"), ("Add", "New", "Cancel")] {
+        assert_eq!((first.title.as_str(), &first.back), ("Tides", &None));
+        button(&l, &first, label);
+        let p = page(&l);
+        assert_eq!(p.title, title);
+        let back = p.back.clone().unwrap();
+        let named: Vec<&str> = buttons(&p).into_iter().filter(|b| b.id == back).map(|b| b.label.as_str()).collect();
+        assert_eq!((named, &p.buttons.last().unwrap().id), (vec![leads], &back), "{:?}", words(&p));
+        l.engine.page_event(&p, PageEvent::Button(back));
+        first = page(&l);
     }
 }
 
@@ -1032,7 +1112,7 @@ fn event(p: &Page, what: &Value) -> Option<PageEvent> {
     }
     // A button, a tab, a row, or “row/button”.
     let label = what["tap"].as_str()?;
-    if let Some(b) = p.buttons.iter().find(|b| b.label == label) {
+    if let Some(b) = buttons(p).into_iter().find(|b| b.label == label) {
         return Some(PageEvent::Button(b.id.clone()));
     }
     if let Some(i) = p.tabs.iter().position(|t| t == label) {

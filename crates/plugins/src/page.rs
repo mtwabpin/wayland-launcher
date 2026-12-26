@@ -47,6 +47,8 @@ struct PageIn {
     cards: Value,
     #[serde(default)]
     buttons: Value,
+    /// The id of the button that Escape presses.
+    back: Option<String>,
     #[serde(default)]
     keys: Value,
     /// Seconds between two ticks.
@@ -80,6 +82,7 @@ struct CardIn {
     chart: Option<ChartKind>,
     form: Option<Value>,
     grid: Option<Value>,
+    buttons: Option<Value>,
     shader: Option<String>,
     // And these belong to some kinds.
     tone: Option<Value>,
@@ -278,6 +281,7 @@ fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card], web: &Pictures)
         ("chart", c.chart.is_some()),
         ("form", c.form.is_some()),
         ("grid", c.grid.is_some()),
+        ("buttons", c.buttons.is_some()),
         ("shader", c.shader.is_some()),
     ];
     let there: Vec<&str> = kinds.iter().filter(|k| k.1).map(|k| k.0).collect();
@@ -361,6 +365,7 @@ fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card], web: &Pictures)
             }
             Body::Grid(grid)
         }
+        "buttons" => Body::Buttons(all(c.buttons.as_ref().unwrap_or(&nothing), "buttons", FEW, button)?),
         _ => {
             if !plugin.shipped {
                 return Err("shader cards are only for plugins that come with the launcher".into());
@@ -383,6 +388,20 @@ fn card(v: &Value, number: usize, plugin: &Plugin, old: &[Card], web: &Pictures)
     }
     let id = if c.id.is_empty() { number.to_string() } else { c.id };
     Ok(Card { id, title: clean(&c.title), column: c.column.unwrap_or(1).clamp(1, 2) - 1, body })
+}
+
+/// All buttons that send `PageEvent::Button`.
+fn buttons(page: &Page) -> impl Iterator<Item = &Button> {
+    let of_cards = page.cards.iter().filter_map(|c| if let Body::Buttons(all) = &c.body { Some(all) } else { None });
+    page.buttons.iter().chain(of_cards.flatten())
+}
+/// The plugin only hears the id of a button, so no other one may have the id of one in a card.
+fn one_each(page: &Page) -> Result<(), String> {
+    let mut ids: BTreeSet<&str> = page.buttons.iter().map(|b| b.id.as_str()).collect();
+    match buttons(page).skip(page.buttons.len()).find(|b| !ids.insert(&b.id)) {
+        Some(twice) => Err(format!("two buttons have the id “{}”", clean(&twice.id))),
+        None => Ok(()),
+    }
 }
 
 /// The page, and the time between two ticks.
@@ -423,8 +442,13 @@ fn page(v: &Value, plugin: &Plugin, web: &Pictures) -> Result<(Page, Option<Dura
         cards,
         buttons: all(&p.buttons, "buttons", FEW, button)?,
         keys: all(&p.keys, "keys", FEW, key)?,
+        back: p.back,
         ..Page::default()
     };
+    one_each(&page)?;
+    if let Some(id) = page.back.as_ref().filter(|id| !buttons(&page).any(|b| b.id == **id)) {
+        return Err(format!("back = “{}” must be the id of one of its buttons", clean(id)));
+    }
     Ok((page, every))
 }
 
@@ -537,7 +561,11 @@ fn change(run: &mut Run, name: &str, args: &[Value]) -> Result<Value, String> {
             let size = std::slice::from_ref(&new);
             loaded(run, size)?;
             let open = run.screen.page.as_mut().expect("just seen");
-            open.page.cards[i] = new;
+            let before = std::mem::replace(&mut open.page.cards[i], new);
+            if let Err(e) = one_each(&open.page) {
+                open.page.cards[i] = before;
+                return Err(format!("page.card: {e}"));
+            }
             open.changed.insert(i);
             run.screen.soon();
         }
@@ -606,8 +634,10 @@ pub fn stay(mut run: Run) {
         run.user = None;
         let event = match waiting.pop_front().expect("not empty") {
             Message::Event(event, activation, at) => {
-                run.activation = activation;
-                run.user = Some(at).filter(|_| event != PageEvent::Closed);
+                // Escape presses the button that leads back, and nobody says yes to anything with Escape.
+                let back = matches!((&event, &page.page.back), (PageEvent::Button(id), Some(back)) if id == back);
+                run.user = Some(at).filter(|_| event != PageEvent::Closed && !back);
+                run.activation = Activation { token: activation.token.filter(|_| !back), ..activation };
                 Some(event)
             }
             Message::Shown if every.is_none() => continue,

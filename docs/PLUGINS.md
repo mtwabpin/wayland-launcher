@@ -173,9 +173,12 @@ command("todo", show)
 ```
 The plugin keeps running while its page is open, so variables stay. `page.open` again replaces the page, `page.card(id, card)` changes one card,
 `page.close()` closes it. A page opens only from a command, a result or another page. It has `title`, `tabs`, `tab`, `columns` (1 or 2), `cards`,
-`buttons = { { id = "add", label = "Add", tone = "accent" } }`, `keys = { { key = "space", label = "Pause" } }` and `every`, the seconds between ticks. New settings
+`buttons = { { id = "add", label = "Add", tone = "accent" } }`, `back`, `keys = { { key = "space", label = "Pause" } }` and `every`, the seconds between ticks. New settings
 reach it when it is opened again. With `screen = true` a page with a `grid` gets every key as `key(name)`: "a", "A", "space", "enter", "up", "ctrl-c".
 A key that is held down comes again and again, but Enter only once, and space too unless `screen = true`. Escape stays with the launcher. A grid of 80 × 25 fits well as the only card, and a click on it is `select(index)`, counted row by row.
+
+`back = "cancel"` names the button that leads back to where the user came from. Escape presses it, and a second Escape right after it goes to the
+prompt. Nobody agrees to anything with Escape, so `open`, `copy` and `run` are refused in what this button does.
 
 A page that comes more than a second after Enter, or after the user typed on, is shown without the keyboard until the user takes it. The window
 shows about 1000 lines and 100,000 letters of text, code and grids together, 2000 letters in a line, 300 in a title or cell, and 40,000 values
@@ -191,6 +194,7 @@ in all charts together, and says how much it left out. Values of fields and opti
 | `form = fields` | `submit`, the text of the button, or `false` for none: Enter in a field sends the form all the same. On a switch, choice, slider or date Enter only goes to the button. A field has `id`, `label`, `help`, `warn` and its value: `text = ""` (`hint`, `lines`), `choice = "a"` (`options = { "a", "b" }`), `switch = true`, `date = "2026-12-24"` or `slider = 5` (`min`, `max`, `step`). `file = true` lets the user choose a file: `submit` brings `{ name, text }` (4 MB, only text) or `nil`, and never where it is |
 | `code = ...` | `language` |
 | `grid = ...` | Text in fixed squares, for games and clocks |
+| `buttons = { { id = "undo", label = "Undo" } }` | Buttons for what stands above them, 20 at most. They send `button(id)` like those at the end of the page, so no two of them have the same id |
 | `image = "a.png"` | A file beside the main one, or `https://…` from one of the plugin's hosts: png, jpg, webp or gif, 4 MB at most. The page opens when they are there; one that can't be had leaves a line with the reason |
 | `shader = "a.frag"` | A file beside the main one, in GLSL with `void mainImage(out vec4 color, in vec2 p)`. It takes `params = { rain = 0.5 }`. Only for plugins that come with the launcher; this may change |
 

@@ -562,7 +562,7 @@ impl State {
                 view.put("", json!({ "text": page.lacks, "tone": "dim" }));
             }
             if self.pages.len() > 1 {
-                view.button(Action { what: What::Back, label: "Back".into(), form: None, danger: false, above: false }, "normal");
+                view.back("Back");
             }
         } else {
             return host("page.close", vec![]).map(drop).map_err(Fault::Error);
@@ -572,7 +572,7 @@ impl State {
 
     fn open(&mut self, view: View) -> Result<(), Fault> {
         let mut page = json!({
-            "title": view.title, "cards": view.cards, "buttons": view.buttons, "tabs": view.tabs, "tab": view.tab,
+            "title": view.title, "cards": view.cards, "buttons": view.buttons, "back": view.back, "tabs": view.tabs, "tab": view.tab,
         });
         if let Some(every) = view.every {
             page["every"] = every.into();

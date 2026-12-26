@@ -72,12 +72,9 @@ impl Log {
 
     /// `page.log`: a page as text, and what its buttons do as rows.
     pub fn page(&mut self, view: &View) -> Result<(), String> {
-        let actions = view
-            .buttons
-            .iter()
-            .filter_map(|b| view.action(b["id"].as_str()?))
-            .filter(|a| matches!(a.what, What::Run(_)) && a.label != "Refresh");
-        self.add(Entry { blocks: view.blocks(), actions: actions.cloned().collect(), ..Entry::default() });
+        let (mut blocks, own) = (view.blocks(), view.presses(&view.buttons));
+        blocks.extend((!own.is_empty()).then(|| ("list", vec![own.into()])));
+        self.add(Entry { blocks, ..Entry::default() });
         Ok(())
     }
 
@@ -140,7 +137,8 @@ impl Entry {
     }
 }
 
-fn act(a: &Action, mut row: Value) -> Value {
+/// A row that does this.
+pub fn act(a: &Action, mut row: Value) -> Value {
     match &a.what {
         What::Link(url) => row["open"] = url.as_str().into(),
         What::Run(args) => row["data"] = json!({ "args": args, "label": a.label, "form": a.form, "danger": a.danger }),

@@ -30,7 +30,8 @@ in Kolahal's guide. This page says what is different here.
   for the key, and the launcher puts the key into the request, only for the website that the header names.
 - **Your lists** (`@uses todos`, `notes`, `reminders`, `calendar`, `feeds`, `add`) are one permission here: who may read one may read all.
   A todo with a day that a plugin adds begins with the plugin's name, because it may end in a notification.
-- **Buttons** at the bottom of a page are known by their label, so that “+ 1” can be pressed again and again. A press that comes just when the page is
+- **Buttons** stand directly below their card, and those of the page at its end. “Back” and “Cancel” are also what Escape does. A button is known by
+  its label, so that “+ 1” can be pressed again and again. A press that comes just when the page is
   drawn again does what the button does then. So one that deletes something, or that must not count for another thing, needs `danger = true`: then such a
   press does nothing. For rows and their buttons that is always so.
 - **`tty.screen`** gets a grid of 80 × 25 characters and every key but Escape.
