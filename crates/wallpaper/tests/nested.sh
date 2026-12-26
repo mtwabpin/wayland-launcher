@@ -46,6 +46,9 @@ say() { local before; before=$(wc -l < "$HOME/said"); echo "$1" >&3; for _ in {1
 until_is() { local v; for _ in {1..100}; do v=$(get "$2" 2> /dev/null); [[ $v == true ]] && break; sleep 0.1; done; check "$1" "$([[ $v == true ]] && echo 1 || echo 0)" "$(get "$3" 2>&1 | tr -d '\n ')"; }
 # on_page NAME PATTERN: waits until the newest version of a card says this
 on_page() { local card=${2%%:*} l; for _ in {1..80}; do l=$(grep "^$card:" "$HOME/said" 2> /dev/null | tail -1); grep -q -- "$2" <<< "$l" && break; sleep 0.1; done; check "$1" "$(grep -c -- "$2" <<< "$l")" "$(cut -c1-150 <<< "$l")"; }
+# The theme with the colours of the wallpaper: as it is now, whether it becomes so, and what it has to be: of NAME.png or a SHADER, 0 for the dark one
+theme() { say colours; }; is() { local t; for _ in {1..100}; do t=$(theme); grep -q -- "$2" <<< "$t" && break; sleep 0.1; done; check "$1" "$(grep -c -- "$2" <<< "$t")" "$t"; }
+made() { "$wall" colours "{\"shader\":\"$1\"}" | jq -r ".[$2]|[.bg,.accent]|@tsv" | awk '{printf "%06x %06x\n",$1,$2}'; }; of() { made "photo:$HOME/$1.png" "$2"; }
 
 umbriel msg cheatsheet-close
 case $1 in
@@ -264,7 +267,11 @@ check "it isn't remembered" "$(jq 'if .all.shader=="color:#400000" and .unproven
 e=$("$wall" play koi 2>&1); check "one without an end" "$(grep -c 'goes on for ever' <<< "$e")" "$e"; printf '// @once 2\nvoid mainImage(out vec4 c, in vec2 p) { c = nothing; }\n' > "$shaders/bad.frag"
 e=$("$wall" play bad 2>&1); check "one with a mistake" "$(grep -c 'bad' <<< "$e")" "$(tr '\n' ' ' <<< "$e" | cut -c1-100)"; yes "harms nothing" '.screens[0]|.shader=="color:#400000" and (.instead|not)' '.screens[0].shader'
 "$wall" set earth; sleep 2; "$wall" play wave; "$wall" play wave; sleep 0.5; picture v3; check "over a heavy one, twice at once" "$(magick "$HOME/v3.png" -format '%[fx:p{99,99}.b==1]' info:)" "left $(left v3), right $(right v3)"; until_is "that ends too" '.screens[0].plays==null' '.screens[0].plays'
-"$wall" pause; e=$("$wall" play wave 2>&1); check "not with Animate off" "$(grep -c 'stands still' <<< "$e")" "$e"; stop ;;
+"$wall" pause; e=$("$wall" play wave 2>&1); check "not with Animate off" "$(grep -c 'stands still' <<< "$e")" "$e"; "$wall" resume
+sed 's/@once 1.5/@once 40/' "$shaders/wave.frag" > "$shaders/tide.frag"; "$wall" set color:#400000; sleep 1; "$wall" play tide; sleep 0.6; yes "a long one plays" '.screens[0].plays=="tide"' '.screens[0].plays'
+"$wall" pause; until_is "Animate off ends it" '.screens[0].plays==null' '.screens[0].plays'; sleep 0.3; picture v4; check "and it is gone" "$(magick "$HOME/v4.png" -format '%k' info:) == 1" "$(left v4)"; "$wall" resume; sleep 0.3; yes "for good" '.screens[0].plays==null' '.screens[0].plays'
+"$wall" pause --why locked; "$wall" play tide; yes "one that waits" '.screens[0].plays=="tide"' '.screens[0].plays'; "$wall" pause; until_is "is gone as well" '.screens[0].plays==null' '.screens[0].plays'; "$wall" resume; "$wall" resume --why locked
+"$wall" power --battery still --idle 0; "$wall" play tide; sleep 0.5; yes "on mains" '.screens[0].plays=="tide"' '.screens[0].plays'; echo 0 > "$supply/AC/online"; echo Discharging > "$supply/BAT/status"; sleep 5; until_is "still on battery ends it too" '.screens[0].plays==null' '[.screens[0].plays,.on_battery]'; stop ;;
 
 follow)
 echo "== settings that follow a value"
@@ -285,8 +292,6 @@ start; until_is "and there again at the next start" "$now==0.75" "$now"; "$wall"
 colours)
 echo "== a theme with the colours of the wallpaper"
 magick -size 800x500 gradient:'#0b1e3a-#3f7fc0' -fill '#ff9a3c' -draw 'circle 600,120 640,120' "$HOME/dark.png"; magick -size 800x500 gradient:'#f6e7d2-#f2a65e' "$HOME/bright.png"; magick -size 800x500 gradient:'#202020-#d0d0d0' "$HOME/grey.png"
-theme() { say colours; }; is() { local t; for _ in {1..100}; do t=$(theme); grep -q -- "$2" <<< "$t" && break; sleep 0.1; done; check "$1" "$(grep -c -- "$2" <<< "$t")" "$t"; }
-of() { "$wall" colours "{\"shader\":\"photo:$HOME/$1.png\"}" | jq -r ".[$2]|[.bg,.accent]|@tsv" | awk '{printf "%06x %06x\n",$1,$2}'; }
 launcher; sleep 0.5; say "theme wallpaper-light" > /dev/null; is "without a wallpaper: plain, and light" '^wallpaper-light light'; plain=$(theme); say "theme wallpaper" > /dev/null; is "or dark" '^wallpaper dark'
 say "wallpaper $HOME/dark.png" > /dev/null; is "a dark picture" "$(of dark 0)"; say "wallpaper $HOME/bright.png" > /dev/null; is "a bright one" "$(of bright 0)"
 say "theme wallpaper-light" > /dev/null; is "the light theme of the same" "^wallpaper-light light $(of bright 1)"; say "wallpaper $HOME/grey.png" > /dev/null; is "one without colour" "$(of grey 1)"

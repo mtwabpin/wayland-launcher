@@ -572,6 +572,10 @@ impl App {
     /// Puts one that is ready over the wallpaper, on all monitors.
     fn play(&mut self, key: Key, choice: Choice) -> Result<(), String> {
         let Some(compiled) = self.ready.get(&key).cloned() else { return Ok(()) };
+        // It took a moment to get ready, so that may have changed.
+        if let Some(why) = self.no_play() {
+            return Err(why.into());
+        }
         let name = compiled.source.name.clone();
         if compiled.shader.header.once.is_none() {
             return Err(format!("“{name}” doesn't play once, it goes on for ever"));
