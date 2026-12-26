@@ -112,7 +112,8 @@ form() {
   say "a long choice, a date and a slider" told 'String("Time zone number 30")' 'String("2026-12-25")' 'Number(0.35)'
   click 501 554; click 484 654; click 766 754; click 1206 846; sleep 0.3; shot form-clicks
   say "the same with clicks" told 'String("Small")' 'String("Time zone number 29")' 'String("2026-11-26")' 'Number(0.75)'
-  wtype -k Tab -k space -k Tab -k Return; sleep 1.5; shot form-end; say "without dialogs for files the page stays" mapped
+  # What Tab brings into view is pressed only when it has been on the screen.
+  wtype -k Tab; sleep 0.2; wtype -k space -k Tab; sleep 0.2; wtype -k Return; sleep 1.5; shot form-end; say "without dialogs for files the page stays" mapped
   for i in 1 2 3; do wtype -k Return; sleep 0.4; done; say "however often one asks" mapped
   wtype /tmp/x; wtype -k Return; sleep 0.3
   say "all values" told 'Submit .*"loud": Bool(true), "name": String("Ada"), .*"photo": String("/tmp/x")'

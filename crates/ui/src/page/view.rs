@@ -98,6 +98,7 @@ impl Panel {
         div()
             .relative()
             .track_focus(&open.focus)
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.page.iter_mut().for_each(|open| open.down = None)))
             .flex()
             .flex_col()
             .min_h_0()
@@ -132,7 +133,7 @@ impl Panel {
         let tabs = page.tabs.iter().enumerate().map(|(i, t)| {
             let on = i == page.tab;
             div()
-                .id(("tab", i))
+                .id(SharedString::from(format!("tab {i} {t}"))) // Another one in its place isn't the one that was clicked.
                 .h(px(44.))
                 .px(px(14.))
                 .flex()
@@ -286,12 +287,8 @@ impl Panel {
             })
             .child(div().min_w_0().truncate().child(label.to_string()))
             .child(open.room(stop).mark(Spot::Of(stop)))
-            .children(ring(open, stop, radius, look))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation(); // The row below it is something else.
-                this.page_click(stop, |s| s.activate(stop), window, cx);
-            }));
-        button.into_any_element()
+            .children(ring(open, stop, radius, look));
+        clicks(button, stop, move |s| s.activate(stop), cx).into_any_element()
     }
 
     fn page_list(&self, open: &Open, c: usize, look: &Look, cx: &mut Context<Self>) -> Div {
@@ -302,7 +299,8 @@ impl Panel {
                 let stop = Stop::Search(c);
                 // With the first rows below it, or nobody sees what is found.
                 let rows = open.cards.mark(Spot::With(stop));
-                let rows = div().absolute().top_0().left_0().w_full().h(px(52. + ROW * shown.min(3) as f32)).child(rows);
+                let high = if shown == 0 { 28. } else { ROW * shown.min(3) as f32 };
+                let rows = div().absolute().top_0().left_0().w_full().h(px(52. + high)).child(rows);
                 d.child(div().relative().mb(px(8.)).child(self.page_text(open, stop, look)).child(rows))
             })
             .when(shown == 0, |d| d.child(div().text_color(look.dim).child(nothing)))
@@ -378,16 +376,13 @@ impl Panel {
                 let bar = div().h_full().w(relative(part)).rounded(px(1.)).bg(look.accent);
                 div().absolute().left(px(10.)).right(px(10.)).bottom(px(2.)).h(px(2.)).rounded(px(1.)).bg(soft(&look)).child(bar)
             }))
-            .child(open.cards.mark(Spot::Of(stop)))
-            // On a row with a box or a switch, a click means that.
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let act = |s: &mut State| match s.check(c, r) {
-                    Did::Nothing => s.activate(stop),
-                    did => did,
-                };
-                this.page_click(stop, act, window, cx)
-            }));
-        Some(element.into_any_element())
+            .child(open.cards.mark(Spot::Of(stop)));
+        // On a row with a box or a switch, a click means that.
+        let act = move |s: &mut State| match s.check(c, r) {
+            Did::Nothing => s.activate(stop),
+            did => did,
+        };
+        Some(clicks(element, stop, act, cx).into_any_element())
     }
 
     fn page_table(&self, open: &Open, c: usize, look: &Look, cx: &mut Context<Self>) -> Div {
@@ -400,9 +395,8 @@ impl Panel {
             let stop = Stop::Head(c, n);
             let head = div().relative().child(div().truncate().child(format!("{h}{arrow}"))).child(open.cards.mark(Spot::Of(stop)));
             let head = head.children(ring(open, stop, 4., look));
-            grow(head, wide[n]).id(name(stop)).when(*sort, |d| {
-                d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.page_click(stop, |s| s.activate(stop), window, cx)))
-            })
+            let head = grow(head, wide[n]).id(name(stop));
+            if *sort { clicks(head.cursor_pointer(), stop, move |s| s.activate(stop), cx) } else { head }
         });
         let heads: Vec<_> = heads.collect();
         let lines = move |this: &mut Self, range: Range<usize>, _: &mut Window, cx: &mut Context<Self>| {
@@ -432,6 +426,18 @@ impl Panel {
                 })
             })
     }
+}
+
+/// A click on something. It counts only if the button of the mouse went down on the same thing.
+pub fn clicks(thing: Stateful<Div>, stop: Stop, act: impl Fn(&mut State) -> Did + 'static, cx: &mut Context<Panel>) -> Stateful<Div> {
+    thing.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, _| this.page_down(stop))).on_click(cx.listener(
+        move |this, _, window, cx| {
+            cx.stop_propagation(); // The row below a button is something else.
+            if this.page_same(stop) {
+                this.page_click(stop, &act, window, cx);
+            }
+        },
+    ))
 }
 
 /// What the Kit calls an element.

@@ -23,7 +23,7 @@ use launcher_core::{Activation, Event};
 use picture::Pictures;
 use shader::Shaders;
 use sight::{Room, Side, Spot};
-use state::{Came, Did, Name, State, Stop};
+use state::{Came, Did, Had, Name, State, Stop};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 /// Text is reported to the plugin when nothing was typed for this long.
@@ -57,6 +57,8 @@ pub struct Open {
     touched: bool,
     /// The slider or chart that follows the pointer.
     drag: Option<Stop>,
+    /// What the button of the mouse went down on, for the click that ends when it comes up.
+    down: Option<Had>,
     /// It isn't the answer to what the user did last: the prompt keeps the keyboard until the user takes the page with a key or a click.
     asleep: bool,
     /// The user has run something else since, so it no longer takes the room of the log.
@@ -285,6 +287,7 @@ impl Panel {
             at: px(0.),
             touched: false,
             drag: None,
+            down: None,
             asleep: !takes,
             aside: false,
         };
@@ -463,6 +466,17 @@ impl Panel {
             return true;
         }
         self.page_did(did, window, cx)
+    }
+
+    /// The button of the mouse goes down on something. A button hears of it before the row that it is in.
+    fn page_down(&mut self, stop: Stop) {
+        if let Some(open) = &mut self.page {
+            open.down = open.down.take().or_else(|| open.state.had_at(stop));
+        }
+    }
+    /// It comes up, on the same thing. Since then a list may have moved, and something else lies there.
+    fn page_same(&self, stop: Stop) -> bool {
+        self.page.as_ref().is_some_and(|open| open.down.as_ref().and_then(|had| open.state.again(had)) == Some(stop))
     }
 
     /// Something on the page was clicked.
