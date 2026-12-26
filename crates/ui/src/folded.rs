@@ -3,11 +3,11 @@
 //! the user asks for. Nothing is deleted: the Down key or a click on the line brings all of it back. All sessions of the user share the log, and so
 //! they share the mark: it goes away as soon as one of them has shown everything for a while.
 use crate::home;
-use crate::log::Log;
+use crate::log::{Log, items};
 use crate::look::{Look, px};
 use crate::panel::Panel;
 use gpui_kit::{prelude::*, *};
-use launcher_core::{Entry, Line, Source, Tone, paths};
+use launcher_core::{Block, Entry, EntryId, Line, Source, State, Tone, paths};
 use std::fs::OpenOptions;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::OpenOptionsExt;
@@ -18,6 +18,9 @@ use std::time::Duration;
 const MARK: &str = "unanswered";
 /// Somebody will do exactly what it says. The log has nothing that `clear` would leave there, except what still runs.
 const LINE: &str = "The window hung, so log, apps and pages are folded away, not deleted: ↓ brings them back, “clear” empties the log.";
+/// What the user has asked to be told, perhaps where nobody shows notifications. In our words only: the names are folded away too.
+const RINGS: &str = "An alarm rings: Ctrl+C stops it";
+const WENT_OFF: &str = "A timer or a reminder went off: ↓ shows it";
 /// The disk may be as slow as the window. The keyboard mustn't wait for it any longer.
 const PATIENCE: Duration = Duration::from_millis(500);
 /// When the window has shown everything for so many seconds, all is well.
@@ -26,8 +29,8 @@ const WELL: u32 = 3;
 pub enum Fold {
     /// As always.
     Open,
-    /// What this start has to show of its own: what the user has run since.
-    Folded(Box<Log>),
+    /// What this start has to show of its own: what the user has run since, and whether a timer or a reminder went off that isn't among it.
+    Folded { own: Box<Log>, went_off: bool },
     /// All is back, but not yet for long enough. The task looks at that while there is a window.
     Trying(Option<Task<()>>),
 }
@@ -67,23 +70,49 @@ fn take_away(folder: &Path) {
 }
 
 impl Fold {
+    fn folded() -> Fold {
+        Fold::Folded { own: Box::new(Log::new(vec![], false)), went_off: false }
+    }
     pub fn at_start() -> Fold {
-        if is_there(&paths::state()) { Fold::Folded(Box::new(Log::new(vec![], false))) } else { Fold::Open }
+        if is_there(&paths::state()) { Fold::folded() } else { Fold::Open }
     }
 
     pub fn log(&self) -> Option<&Log> {
-        if let Fold::Folded(log) = self { Some(log) } else { None }
+        if let Fold::Folded { own, .. } = self { Some(own) } else { None }
     }
     pub fn log_mut(&mut self) -> Option<&mut Log> {
-        if let Fold::Folded(log) = self { Some(log) } else { None }
+        if let Fold::Folded { own, .. } = self { Some(own) } else { None }
     }
 
-    /// Only what the user runs shows up meanwhile. The rest waits in the log, such as the entry of a reminder: it rings as a notification all the same.
-    pub fn entry(&mut self, entry: &Entry) {
-        if let Some(log) = self.log_mut().filter(|_| entry.source == Source::User) {
-            log.entry(entry.clone());
+    /// Only what the user runs shows up meanwhile. The rest waits in the log, which has the entry as it was before this.
+    pub fn entry(&mut self, entry: &Entry, log: &Log) {
+        let Fold::Folded { own, went_off } = self else { return };
+        if entry.source == Source::User {
+            own.entry(entry.clone());
         }
+        // An alarm had its line while it rang.
+        *went_off |= is_over(entry) && !log.find(entry.id).is_ok_and(|i| rings(&log.entries[i]));
     }
+
+    /// What Ctrl+C stops. Of all that is folded away, only an alarm that rings.
+    pub fn running(&self, log: &Log) -> Option<EntryId> {
+        self.log().map_or_else(|| log.running(), |own| ringing(log).or_else(|| own.running()))
+    }
+}
+
+fn ringing(log: &Log) -> Option<EntryId> {
+    log.entries.iter().find(|e| rings(e)).map(|e| e.id)
+}
+
+/// An alarm goes on until somebody stops it, with a row for that. A timer that still counts goes on too, but has none.
+fn rings(e: &Entry) -> bool {
+    e.source == Source::Timer && e.state == State::Running && items(e).any(|i| i.id.starts_with("stop:"))
+}
+
+/// Its time has come. One that the user has stopped is done too, but begins with another tone.
+fn is_over(e: &Entry) -> bool {
+    let good = |b: &Block| matches!(b, Block::Text(lines) if lines.first().and_then(|l| l.0.first()).is_some_and(|s| s.tone == Tone::Good));
+    e.source == Source::Timer && e.state == State::Done && e.blocks.first().is_some_and(good)
 }
 
 impl Panel {
@@ -123,27 +152,35 @@ impl Panel {
     }
 
     pub fn fold_line(&self, look: &Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div().px(px(18.)).py(px(12.)).child(
-            div()
-                .id("unfold")
-                .role(Role::Button)
-                .aria_label(LINE)
-                .mx(px(-10.))
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(10.))
-                .cursor_pointer()
-                .when(self.pointing(), |l| l.hover(|l| l.bg(look.hover)))
-                .child(home::text(&Line::toned(LINE, Tone::Warn), look))
-                .on_click(cx.listener(|this, _, _, cx| this.unfold(cx))),
-        )
+        let more = [
+            ringing(&self.log).map(|_| Line::toned(RINGS, Tone::Accent)),
+            matches!(self.fold, Fold::Folded { went_off: true, .. }).then(|| Line::toned(WENT_OFF, Tone::Accent)),
+        ];
+        let more = more.into_iter().flatten().map(|line| div().pt(px(4.)).child(home::text(&line, look)));
+        let line = div()
+            .id("unfold")
+            .role(Role::Button)
+            .aria_label(LINE)
+            .mx(px(-10.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(10.))
+            .cursor_pointer()
+            .when(self.pointing(), |l| l.hover(|l| l.bg(look.hover)))
+            .child(home::text(&Line::toned(LINE, Tone::Warn), look))
+            .on_click(cx.listener(|this, _, _, cx| this.unfold(cx)));
+        div().px(px(18.)).py(px(12.)).child(line).children(more)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Fold, Log, Source, is_there, put, take_away}; // Not everything: the toolkit has a `test` of its own.
-    use launcher_core::State;
+    // Not everything: the toolkit has a `test` of its own.
+    use super::{Block, Entry, Fold, Line, Log, Source, State, Tone, is_there, put, ringing, take_away};
+
+    fn entry(id: i64, source: Source, state: State) -> Entry {
+        Entry { id, at: 0, input: "x".into(), source, state, blocks: vec![] }
+    }
 
     #[test]
     fn the_mark_comes_and_goes() {
@@ -167,14 +204,44 @@ mod tests {
 
     #[test]
     fn folded_shows_only_what_the_user_runs() {
-        let entry = |id, source| Entry { id, at: 0, input: "x".into(), source, state: State::Done, blocks: vec![] };
-        let mut fold = Fold::Folded(Box::new(Log::new(vec![], false)));
-        fold.entry(&entry(1, Source::Timer));
-        fold.entry(&entry(2, Source::Plugin { id: "p".into(), why: String::new() }));
-        fold.entry(&entry(3, Source::User));
+        let (mut fold, mut all) = (Fold::folded(), Log::new(vec![], false));
+        fold.entry(&entry(1, Source::Timer, State::Done), &all);
+        fold.entry(&entry(2, Source::Plugin { id: "p".into(), why: String::new() }, State::Done), &all);
+        fold.entry(&entry(3, Source::User, State::Done), &all);
         assert_eq!(fold.log().unwrap().entries.iter().map(|e| e.id).collect::<Vec<_>>(), [3]);
         let mut open = Fold::Open;
-        open.entry(&entry(4, Source::User));
+        open.entry(&entry(4, Source::User, State::Done), &all);
         assert!(open.log().is_none());
+
+        // Ctrl+C stops nothing that nobody can see: another job, or a timer that still counts.
+        all.entry(entry(5, Source::User, State::Running));
+        all.entry(Entry { blocks: vec![Block::Big("9:59".into())], ..entry(6, Source::Timer, State::Running) });
+        assert_eq!((fold.running(&all), ringing(&all)), (None, None));
+        fold.entry(&entry(7, Source::User, State::Running), &all);
+        assert_eq!((fold.running(&all), Fold::Open.running(&all)), (Some(7), all.running()));
+    }
+
+    /// As the timers send it.
+    fn told(id: i64, state: State, title: Tone, row: &str) -> Entry {
+        let row = serde_json::json!({ "id": row, "title": "", "kind": "event", "score": 0, "action": { "run": "x" } });
+        let row = serde_json::from_value(row).unwrap();
+        Entry { blocks: vec![Block::Text(vec![Line::toned("Tea", title)]), Block::List(vec![row])], ..entry(id, Source::Timer, state) }
+    }
+
+    #[test]
+    fn an_alarm_that_rings_can_be_stopped_and_another_one_that_went_off_is_told() {
+        let (mut fold, mut all) = (Fold::folded(), Log::new(vec![], false));
+        let mut comes = |fold: &mut Fold, entry: Entry| {
+            fold.entry(&entry, &all);
+            all.entry(entry);
+            (fold.running(&all), matches!(fold, Fold::Folded { went_off: true, .. }))
+        };
+        assert_eq!(comes(&mut fold, entry(1, Source::User, State::Running)), (Some(1), false));
+        assert_eq!(comes(&mut fold, entry(2, Source::Timer, State::Running)), (Some(1), false), "nobody knows yet what it is");
+        assert_eq!(comes(&mut fold, told(2, State::Running, Tone::Good, "stop:4")), (Some(2), false), "first the alarm");
+        assert_eq!(comes(&mut fold, told(2, State::Done, Tone::Good, "again:4")), (Some(1), false), "its line was there while it rang");
+        assert_eq!(comes(&mut fold, told(3, State::Done, Tone::Normal, "again:5")), (Some(1), false), "a timer that the user has stopped");
+        assert_eq!(comes(&mut fold, entry(4, Source::Timer, State::Running)), (Some(1), false));
+        assert_eq!(comes(&mut fold, told(4, State::Done, Tone::Good, "again:6")), (Some(1), true), "a reminder");
     }
 }
