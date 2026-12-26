@@ -317,8 +317,8 @@ impl Provider for Plugins {
 
     fn search(&self, query: &Query) -> Vec<Item> {
         let engine = self.host.engine().upgrade();
-        if engine.as_ref().is_some_and(|e| e.secret(&query.text)) {
-            return vec![]; // It is for a part of the launcher that keeps it to itself, such as a key for 2FA codes.
+        if engine.as_ref().is_some_and(|e| e.secret_so_far(&query.text)) {
+            return vec![]; // It is for a part of the launcher that keeps it to itself, such as a key for 2FA codes, or it may become a password.
         }
         let private = engine.is_some_and(|e| !e.keeps(&query.text));
         let (tx, rx) = mpsc::channel();
