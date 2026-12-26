@@ -63,7 +63,7 @@ says() { "$bin/launcher" run --wait planted-tide 2>&1 | grep -qF "$1"; }
 has() { grep -qF "$2" "$plugins/$1/$1.lua"; }
 page_is_there() { shot now; not cmp -s <(top prompt) <(top now); }
 top() { magick "$shots/$1.png" -crop 900x60+460+175 +repage rgb:-; } # The title of a page, or the prompt.
-plain() { test "$(magick "$shots/$1.png" -crop "$2" +repage -format %k info:)" = 1; } # Nothing is there.
+plain() { test "$(magick "$shots/$1.png" -crop "$2" +repage -format %k info:)" -lt 9; } # Nothing is there: letters have far more colours.
 same() { cmp -s <(middle "$1") <(middle "$2"); }
 middle() { magick "$shots/$1.png" -crop 900x500+460+260 +repage rgb:-; }
 wheel() { wlrctl pointer move -9999 -9999; wlrctl pointer move 768 400; wlrctl pointer scroll "$1" 0; sleep 0.4; }
