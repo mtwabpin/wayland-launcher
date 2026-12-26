@@ -83,14 +83,17 @@ impl Launcher {
         )
     }
     /// End it and start a new one with the same files and log. The plugins in the folder “shipped” come with it.
-    pub fn again(mut self, between: impl FnOnce(&Path)) -> Launcher {
+    pub fn again(self, between: impl FnOnce(&Path)) -> Launcher {
+        self.again_with(Http::default(), between)
+    }
+    pub fn again_with(mut self, http: Http, between: impl FnOnce(&Path)) -> Launcher {
         let (dir, log, keyring) = (std::mem::take(&mut self.dir), self.log.clone(), self.keyring.clone());
         drop(self);
         between(&dir);
         let home = dir.join("home");
         let user = User::new(|name| (name == "HOME").then(|| home.clone().into()), dir.join("etc"));
         let shipped = Some(dir.join("shipped")).filter(|s| s.is_dir());
-        Launcher::start(user, shipped, dir, Http::default(), worker(), Duration::from_secs(5), log, keyring, vec![])
+        Launcher::start(user, shipped, dir, http, worker(), Duration::from_secs(5), log, keyring, vec![])
     }
     #[allow(clippy::too_many_arguments)]
     fn start(

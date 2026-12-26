@@ -116,16 +116,36 @@ place, and so does `throw "There is no such city"` in JavaScript, where `e.messa
 | `device.battery()`, `device.network()` | `{ level, charging }`, or `nil` without a battery, and `{ online, metered }`. What nobody knows is `nil` |
 | `require("name")` | `name.lua` or `name.js` beside the main file. JavaScript modules set `exports` |
 
-**Keys.** `secrets.get("api-key")` never returns the key itself but a text that stands for it, another one in each run. Put it into the value of a
-header, into `query` or into `auth`, as you would do with the key: `{ headers = { Authorization = "Bearer " .. key } }`. The launcher puts the key in
-its place when it sends the request to `host`. Such a request goes nowhere else, also not after a redirect, and a key in the path, the body or
-a request to another site is an error. What is promised is only this: the plugin doesn't get the key from the launcher, and if the site repeats it,
-the usual forms are taken out of the answer. These are the key as it is, in capital or small letters, each letter as in JSON, in an address or in HTML,
-in any mixture, and the whole key in hex or base64, also in several lines. A site that sends it back in another form, such as backwards or cut off,
-could give it to the plugin. So a key goes only to the site that it is for. Because of that a request with a key can't have headers that change the form of
-the answer (`Accept-Charset`, `Accept-Encoding`, `Range`, or `charset` in a value), and its answer has to be text in UTF-8. A key with fewer than 8
-letters is too short for all this: the plugin could find it out by trying, and answers lose whatever only looks like it. The user is told so. When `host` changes, the user has to
-agree again and type the key again. A plugin on a timer gets an error while the keyring is locked: nobody is asked for a password out of nowhere.
+**Keys.** `secrets.get("api-key")` never returns the key itself but a text that stands for it, another one in each run. Put it where the key belongs:
+- a header, as its whole value, or behind one space and one of the words `Bearer`, `Token`, `Bot`, `ApiKey`, `Api-Key`, `Key`, `OAuth`, `Client-ID`,
+  `DeepL-Auth-Key`, `GenieKey` or `SSWS`: `{ headers = { Authorization = "Bearer " .. key } }`. Nothing else can stand there;
+- `query`, as the whole value of one parameter: `{ query = { token = key } }`;
+- `auth`, as the whole user or the whole password: `{ auth = { user = "me", password = key } }`. This is what others call `Basic`. A user in front of a
+  key has 100 letters at most.
+
+The launcher puts the key in its place when it sends the request to `host`. Such a request goes nowhere else, also not after a redirect. A key in the path,
+in the body, in a part of a value or in a request to another site is an error: a site that repeats only the start of a long value could otherwise give it
+away letter by letter. A key has 4 to 2048 letters.
+
+What is promised is only this: the plugin doesn't get the key from the launcher, and if the website that the key is for sends it back, the usual forms
+are taken out of the answer. The key is taken out of the answers of that website, nowhere else. There it happens to every answer, also to a request
+without a key, after a redirect to it or from it, and for a key that was typed for this plugin before. The usual forms are the key as it is, in capital or
+small letters, each letter as in JSON, in an address or in HTML, in any mixture, and the whole key in hex or base64, also in several lines. A site that
+sends it back in another form, such as backwards or cut off, could give it to the plugin. So a key goes only to the site that it is for.
+
+This has a price, for every request to that website:
+- It can't have headers that change the form of the answer: `Accept-Charset`, `Accept-Encoding`, `Range`, or `charset` in a value.
+- The answer has to be text in UTF-8. Pictures on pages are fine.
+- Looking for the key is part of the plugin's work. If the time of the run is over before that, the run ends with an error, and the plugin doesn't get the
+  answer. Four megabytes of ordinary text take about a second, with a very long key several.
+
+While the keyring is locked, a plugin on a timer gets an error when it uses a key: nobody is asked for a password out of nowhere. Requests without a key
+work then too. But the launcher knows only the keys that were typed or used since it started, so an older one that the website still has isn't found in
+the answer. Such an answer isn't kept for `cache`. The same is true for a key that the user has taken away, after the next start of the launcher.
+
+A key with fewer than 8 letters is too short for all this: the plugin could find it out by trying, and answers lose whatever only looks like it. The user
+is told so, and also to use a key made for this plugin, not a password that they use elsewhere. When `host` changes, the user has to agree again and type
+the key again.
 
 **Rows** in `out.list` and search results: `title`, `subtitle`, and one of `run = { "command", "argument" }` (its own commands), `copy`, `open` or
 `data`, which goes to `on("activate", f)` (nothing to list in `events`). `copy` and `open` need their permissions. `more` is a list of further
