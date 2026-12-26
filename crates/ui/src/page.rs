@@ -469,9 +469,10 @@ impl Panel {
         self.page_did(did, window, cx)
     }
 
-    /// The button of the mouse goes down on something. A button hears of it before the row that it is in.
+    /// The button of the mouse goes down on something. A button hears of it before the row that it is in. On a question that came up only just now it
+    /// was meant for what was there before, also if it stays down for long.
     fn page_down(&mut self, stop: Stop) {
-        if let Some(open) = &mut self.page {
+        if let Some(open) = self.page.as_mut().filter(|o| !o.state.guarded()) {
             open.down = open.down.take().or_else(|| open.state.had_at(stop));
         }
     }
