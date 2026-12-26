@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Does every click reach the window? The surface that notices a click beside it is made by another thread, and must never lie above it. Here that
 # thread gets only what is left of a busy processor, so that the wrong order, if there is one, comes each time and not one time in twenty.
-#   crates/ui/clicks.sh [folder for screenshots]      after `tools/build`, about a minute
+#   crates/ui/clicks.sh [folder for screenshots]      after `tools/build`, about five minutes
 # The kind "again" also passes with `drop-7`, so it says nothing about the fault that `drop-7.1` repaired, a window that is replaced while it opens.
 # `ONLY=replaced crates/ui/keys.sh` is the test for that one.
 # UI_BIN: a folder with other programs to test. ROUNDS: how often each, 10 if it isn't set. KINDS: only these of "key text quick again asks page".
@@ -15,10 +15,10 @@ ALLOW=460 NOT=535 title="370,140 500x50" # Where these are in the questions for 
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true
   # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
-  wtype -s 280000 & sleep 0.2
+  wtype -s 470000 & sleep 0.2
   swaybg -c '#5a7a6a' >/dev/null 2>&1 & sleep 0.3
   cpu=$(taskset -cp $$ | sed 's/.*[-,: ]//')
-  for _ in 1 2 3; do taskset -c "$cpu" timeout 280 bash -c 'while :; do :; done' & done
+  for _ in 1 2 3; do taskset -c "$cpu" timeout 470 bash -c 'while :; do :; done' & done
 
   # The program below, which must not get what is typed here.
   foot -c /dev/null sh -c "cat > $shots/below" 2>/dev/null & until_yes 10 eval 'umbriel windows | grep -q foot'
@@ -26,7 +26,7 @@ inside() {
   mkdir -p "$XDG_DATA_HOME/applications"; export XDG_DATA_DIRS="$shots/none"
   printf '[Desktop Entry]\nType=Application\nName=Zebra test\nExec=touch %s/started\n' "$shots" > "$XDG_DATA_HOME/applications/zebra.desktop"
   local trace=(env); [[ -z ${TRACE:-} ]] || trace+=(LAUNCHER_TRACE=keys); [[ ${TRACE:-} != all ]] || trace+=(WAYLAND_DEBUG=1 WAYLAND_DEBUG_THREAD_ID=1)
-  "${trace[@]}" "$bin/launcher-ui" --seconds 250 >> "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
+  "${trace[@]}" "$bin/launcher-ui" --seconds 440 >> "$shots/log-real" 2>&1 & pid=$!; sleep 1.5
   "$bin/launcher" show; await 3 mapped; sleep 0.3; click 300 700; say "a click beside it hides it" until_yes 2 not mapped
   slow
   many key "opened by its key" row launcher toggle
@@ -100,6 +100,7 @@ asks() { # what to say about the computer
   for key in "60 Return" "150 Return" "400 Return" "150 space"; do
     forget one; ask one; wtype -k Tab; sleep 0.6; wtype -k Return -s ${key% *} -k ${key#* }; sleep 0.5; shot "enter$on-$key"
     say "Enter on a switch and ${key#* } after ${key% *} ms agree to nothing$on" not runs one
+    [[ $key = *space ]] || no
   done
   sleep 0.8; wtype -k Return; sleep 0.5; say "one Enter after a pause agrees$on" runs one; no
 
@@ -152,14 +153,14 @@ titled() { alike "$shots/title-$1.ppm" -g "$title"; }
 # Two pictures of the same can differ in a pixel.
 alike() { test "$(grim -t ppm "${@:2}" - | cmp -l - "$1" | head -60 | wc -l)" -lt 60; }
 
-# The same on a row that is cut off at the upper edge of a long list.
+# The same on the empty part of a high row, which is cut off at the upper edge of a long list. If it came into view, one of its buttons would be there.
 edge() {
-  local gap log="$shots/edge.log"; "$bin/launcher-ui" --seconds 40 --show --sample "$shots" > "$log" 2>&1 & pid=$!; await 10 mapped; sleep 0.3
-  wtype 'page timers'; sleep 0.2; wtype -k Return; sleep 0.6
+  local gap log="$shots/edge.log"; : > "$log"; "$bin/launcher-ui" --seconds 40 --show --sample "$shots" >> "$log" 2>&1 & pid=$!; await 10 mapped; sleep 0.3
+  wtype 'page wide long'; sleep 0.2; wtype -k Return; sleep 0.6
   for gap in 0.08 0.25 0.4; do
-    : > "$log"; wlrctl pointer move -9999 -9999; wlrctl pointer move 768 400; wlrctl pointer scroll 40 0; sleep 0.4; shot edge-$gap-before
-    click 700 192; sleep $gap; wlrctl pointer click left; sleep 0.4; shot edge-$gap
-    say "two clicks on a row that is cut off, $gap s apart, are for the same row" test "$(grep -c '^page Row' "$log") $(grep '^page Row' "$log" | sort -u | wc -l)" = "2 1"
+    : > "$log"; wlrctl pointer move -9999 -9999; wlrctl pointer move 768 400; wlrctl pointer scroll -999 0; wlrctl pointer scroll 120 0; sleep 0.4; shot edge-$gap-before
+    click 1095 250; sleep $gap; wlrctl pointer click left; sleep 0.4; shot edge-$gap
+    say "two clicks on a row that is cut off, $gap s apart, are both for the row" test "$(grep -c '^page Row.*None' "$log") $(grep '^page Row' "$log" | sort -u | wc -l)" = "2 1"
   done
   kill $pid; wait $pid 2>/dev/null || true
 }
@@ -181,7 +182,7 @@ fi
 
 export root shots; shots=$(realpath -m "${1:-$TMPDIR/ui-clicks}"); mkdir -p "$shots"; : > "$shots/log-real"
 printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "1920x1080@120"\nscale = 1.25\n' > "$shots/nested.toml"
-"$root/tools/nested" -t 285 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
+"$root/tools/nested" -t 480 -c "$shots/nested.toml" -- bash "$self" inside > "$shots/said" 2>&1 || true
 grep -E '^  (ok|FAIL|skipped)' "$shots/said" || true
 grep -q '^the end$' "$shots/said" || { echo "  FAIL  it stopped before the end: $shots/said"; exit 1; }
 echo "screenshots: $shots"

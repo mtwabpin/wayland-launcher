@@ -27,6 +27,8 @@ const VISIBLE: usize = 9;
 const BAR: f32 = 172.;
 /// So much of a long title is left beside many tabs.
 const TITLE: f32 = 140.;
+/// How much of its colour a button has as long as it can't be pressed.
+const PALE: f32 = 0.15;
 /// Below this width the two columns are one.
 const NARROW: f32 = 640.;
 
@@ -261,6 +263,7 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (hover, main) = (look.hover, tone == Tone::Accent && !small);
+        let waits = !open.state.counts(stop, open.state.rested());
         let radius = if small { 8. } else { 10. };
         let button = div()
             .id(name(stop))
@@ -276,8 +279,9 @@ impl Panel {
             .cursor_pointer()
             .font_weight(FontWeight::MEDIUM)
             .when(small, |b| b.text_size(px(13.)))
-            .when(!open.state.counts(stop, open.state.rested()), |b| b.opacity(0.5)) // It can't be pressed yet.
             .map(|b| match main {
+                // It can't be pressed yet. What it says can be read all the same.
+                true if waits => b.bg(look.accent.opacity(PALE)).border_color(look.accent.opacity(0.5)).text_color(look.fg),
                 true => b.bg(look.accent).border_color(look.accent).text_color(look.bg),
                 false => b.border_color(look.fg.opacity(0.28)).text_color(look.tone(tone)).hover(move |b| b.bg(hover)),
             })
@@ -599,13 +603,24 @@ fn key_name(key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{key_name, lines, widths};
+    use super::{PALE, key_name, lines, widths};
+    use launcher_core::theme::{Theme, contrast};
 
     #[test]
     fn buttons_of_a_row_stand_beside_it_or_below() {
         assert_eq!([lines(&[], 700.), lines(&[80.; 3], 700.), lines(&[80.; 5], 700.)], [0, 0, 1], "92 for each, and 280 for the title");
         assert_eq!([lines(&[80.; 8], 700.), lines(&[700.; 3], 700.), lines(&[400., 400., 100.], 700.)], [2, 3, 2]);
         assert_eq!(lines(&[338., 338.], 688.), 1, "to the last pixel");
+    }
+
+    /// Also a button that can't be pressed yet says what it does.
+    #[test]
+    fn a_pale_button_can_be_read() {
+        for t in Theme::built_in() {
+            let part = |c: u32, i: u32| (c >> (8 * i) & 255) as f32;
+            let filled = (0..3).map(|i| ((part(t.bg, i) * (1. - PALE) + part(t.accent, i) * PALE) as u32) << (8 * i)).sum();
+            assert!(contrast(t.fg, filled) >= 4.5, "{}: {}", t.name, contrast(t.fg, filled));
+        }
     }
 
     #[test]
