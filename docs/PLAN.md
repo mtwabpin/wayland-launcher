@@ -265,7 +265,8 @@ As of 2026-12-26. Nothing here stops daily use.
 - Milestone 6: the final name.
 
 **Speed and memory**
-- Opening takes 124 ms (median of 50, nested compositor), and the goal is 100. About 108 of them pass inside GPUI until the window is there.
+- Opening takes 118 ms until the first picture (`drop-9`, median of 156, nested compositor), and the goal is 100. About 112 of them pass inside GPUI
+  until the window is there.
 - One limit for the memory of all plugins together. 14 workers with 192 MB each could take 2.7 GB. That is calculated, not measured. There is none for
   the disk either: 50 plugins with a full database each would take 800 MB.
 - With a plugin in another session that stores without a pause, storing can fail after 2 seconds, with a sentence that says so.
@@ -302,8 +303,8 @@ As of 2026-12-26. Nothing here stops daily use.
 - A plugin in a folder of your own that was gone for a moment, for example while it was moved, comes back only with `plugin reload`.
 - `backup undo` knows only the last restore. Several ways back would be better. Restoring needs up to 1 GB of disk for a moment. What a plugin had
   planned comes late when the backup is old.
-- The window takes 2 MB more memory than in `drop-7.1` (79 MB instead of 77), and the first picture is there 2.5 ms later (117.0 ms instead of 114.5,
-  the median of 312 openings each, one version after the other, while other programs were running). Hidden, both take no processor time.
+- The window takes 1.3 MB more memory than in `drop-8`, measured one after the other (84.2 MB instead of 82.9), and that one took 2 MB more than
+  `drop-7.1`. The program has grown, what it keeps for itself hasn't (22.4 MB). It opens as fast as in `drop-8`, and hidden it takes no processor time.
 - The agenda leaves out tasks in calendar files, changes to "this and all later" events, a second rule for one event, and calendar servers at home or
   with a port of their own. Events that somebody declined are shown like all others. When a file describes a time zone under a name that the system
   knows, the system's rules count.
