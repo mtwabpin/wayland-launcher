@@ -590,7 +590,8 @@ fn an_address_with_a_password() {
     ];
     let list: String = list.iter().map(|a| format!(r#"<outline text="{a}" xmlUrl="{a}"/>"#)).collect();
     let good = r#"<outline text="A" xmlUrl="https://a.example.org"/><outline text="B" xmlUrl="https://b.example.org:443/@ada.rss"/>"#;
-    let said = said(&import(&l, &format!("{list}{good}"))).unwrap();
+    let p = import(&l, &format!("{list}{good}"));
+    let said = said(&p).unwrap();
     assert_eq!(
         said.lines().take(3).collect::<Vec<_>>(),
         [
