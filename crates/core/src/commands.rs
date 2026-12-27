@@ -99,6 +99,12 @@ impl Own {
         if let Some(id) = known.filter(|id| engine.log(Some(id + 1), 1).iter().any(ours)) {
             engine.remove(id);
         }
+        let trouble = match problems.len() {
+            0 => None,
+            1 => Some("There is a mistake in the settings. “config” shows it".into()),
+            n => Some(format!("There are {n} mistakes in the settings. “config” shows them")),
+        };
+        engine.trouble(SETTINGS, trouble.map(|text| Line::toned(&text, Tone::Warn)));
         let lines = || problems.iter().map(|p| Line::toned(p, Tone::Warn)).collect();
         let new = (!problems.is_empty()).then(|| engine.notice(SETTINGS, lines()));
         if new != known
@@ -1146,12 +1152,18 @@ pub mod tests {
         assert_eq!(engine.reload(), Ok(()));
         assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::Config(_))));
         fs::write(real.join("a.toml"), "theme = 'dusk'\nresults = 'x'").unwrap();
+        let troubles = || {
+            let all = std::iter::from_fn(|| events.try_recv().ok());
+            let all = all.filter_map(|e| if let Event::Status(all) = e { Some(all) } else { None });
+            all.map(|all| all.iter().map(|s| format!("{} {}", s.id, s.line.text())).collect::<Vec<_>>().join(", ")).collect::<Vec<_>>()
+        };
         let said = engine.reload().unwrap_err();
         assert!(said.contains("line 2") && said.ends_with("Everything else applies."), "{said}");
         let notices = |e: &Engine| e.log(None, 99).iter().filter(|e| e.text().contains("“results”")).count();
         engine.reload().unwrap_err();
         std::thread::sleep(Duration::from_millis(250));
         assert_eq!(notices(&engine), 1);
+        assert_eq!(troubles(), ["settings There is a mistake in the settings. “config” shows it"], "once, and as long as it is there");
         let messages = |e: &Engine| e.log(None, 99).iter().filter(|e| e.input == SETTINGS).map(Entry::text).collect::<Vec<_>>();
         assert_eq!(messages(&engine).len(), 1, "it takes the place of the first one");
         // Another run with the same log.
@@ -1162,6 +1174,7 @@ pub mod tests {
         let after = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
         after.0.apply(&engine, false);
         assert_eq!(messages(&engine), [""; 0]);
+        assert_eq!(troubles(), [""]);
         let ids: Vec<EntryId> = engine.log(None, 99).iter().map(|e| e.id).collect();
         assert!(ids.is_sorted_by(|a, b| a > b));
     }

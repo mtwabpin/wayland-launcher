@@ -91,12 +91,20 @@ fn a_plugin_that_keeps_failing_is_paused() {
     assert!(matches!(by_itself(&l).1.state, State::Failed(t) if t.contains("failed 5 times in a row and is paused")));
     l.engine.opened();
     quiet(&l);
+    // The window says it as long as it is so. In the log there may be nothing: the settings can leave it out.
+    let trouble = |l: &Launcher| {
+        l.others.lock().unwrap().iter().rev().find_map(|e| if let Event::Status(all) = e { Some(all.clone()) } else { None })
+    };
+    let all = trouble(&l).unwrap();
+    assert_eq!((all.len(), all[0].id.as_str(), all[0].trouble), (1, "plugin bad", true));
+    assert_eq!(all[0].line.text(), "The plugin bad is paused, because it failed 5 times in a row. “plugin log bad” says why");
     assert!(l.error("fine").contains("plugin enable bad"));
     failed(5);
     // Saving a better one starts it again.
     let main = l.dir.join("launcher/plugins/bad/main.lua");
     std::fs::write(&main, "on('opened', function() log('better') end) command('fine', function() return 'fine' end)").unwrap();
     until(|| !l.text("plugin").contains("paused"));
+    until(|| trouble(&l).unwrap().is_empty());
     l.engine.opened();
     assert_eq!(by_itself(&l).1.text(), "better");
     assert_eq!(l.text("fine"), "fine");

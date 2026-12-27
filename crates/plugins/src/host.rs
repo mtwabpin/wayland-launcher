@@ -10,7 +10,7 @@ use crate::page::Message;
 use crate::places::{For, Place, Places, Queue, Turn};
 use crate::process::{End, Spawner, Wake};
 use crate::run::{Limits, Run, Stop};
-use crate::{keys, kolahal, manage};
+use crate::{ID, keys, kolahal, manage};
 use launcher_core::secrets::NoSecrets;
 use launcher_core::{Activation, Engine, Entry, EntryId, Event, Line, PageEvent, Secrets, Source, Tone};
 use launcher_http::Http;
@@ -208,6 +208,8 @@ pub struct Host {
     changing: Mutex<()>,
     /// What `explain` said since the start, by plugin, and which entry that is.
     said: Mutex<BTreeMap<String, (String, EntryId)>>,
+    /// The number of `Engine::trouble` that tells of plugins now, or none.
+    trouble: Mutex<Option<String>>,
     /// Wakes the thread behind timers and events: something changed.
     pub bell: Arc<Wake>,
 }
@@ -279,6 +281,7 @@ impl Host {
             active: Mutex::default(),
             changing: Mutex::default(),
             said: Mutex::default(),
+            trouble: Mutex::default(),
             bell: Wake::new()?,
         })
     }
@@ -499,6 +502,36 @@ impl Host {
                 take_out(&id, other); // Written at the same moment by another launcher that still has this log.
             }
             said.insert(id, (why, entry));
+        }
+        drop(said);
+        self.tell_trouble(&engine);
+    }
+
+    /// One line for all plugins that were on and don't work now, also when the settings leave out the log. A broken folder would fill the window otherwise.
+    /// Only ids are in it, because a plugin chooses its name itself.
+    fn tell_trouble(&self, engine: &Engine) {
+        let paused = |p: &Plugin| matches!(p.status(), Status::Paused);
+        let all: Vec<_> = self.plugins().into_iter().filter(|p| paused(p) || self.trouble(p).is_some()).collect();
+        let new = match all.as_slice() {
+            [] => None,
+            [p] if paused(p) => {
+                let text =
+                    format!("The plugin {} is paused, because it failed {TRIES} times in a row. “plugin log {}” says why", p.id, p.id);
+                Some((format!("{} {}", manage::COMMAND, p.id), text))
+            }
+            [p] => Some((
+                format!("{} {}", manage::COMMAND, p.id),
+                format!("The plugin {} doesn't work now. “plugin info {}” says why", p.id, p.id),
+            )),
+            many => Some((ID.into(), format!("{} plugins don't work now. “plugin” says which", many.len()))),
+        };
+        let mut old = self.trouble.lock().unwrap();
+        if let Some(gone) = old.take().filter(|old| new.as_ref().is_none_or(|new| new.0 != *old)) {
+            engine.trouble(&gone, None);
+        }
+        if let Some((id, text)) = new {
+            engine.trouble(&id, Some(Line::toned(&text, Tone::Warn)));
+            *old = Some(id);
         }
     }
 
@@ -1144,9 +1177,11 @@ mod tests {
             std::thread::scope(|s| drop([&one, &two].map(|host| s.spawn(|| host.reload()))));
             assert_eq!(said(&log).len(), 1, "round {n}: {:?}", said(&log));
         }
+        assert_eq!(one.trouble.lock().unwrap().as_deref(), Some("plugin bank"));
         write_toml(&dir, "copy");
         [&one, &two].into_iter().for_each(Host::reload);
         assert!(said(&log).is_empty(), "{:?}", said(&log));
+        assert_eq!(*one.trouble.lock().unwrap(), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

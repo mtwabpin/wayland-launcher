@@ -62,6 +62,8 @@ struct Inner {
     pages: Mutex<Pages>,
     /// The log says already that something can't be taken back.
     told: AtomicBool,
+    /// Something was cut off, and can't be taken back yet.
+    half: AtomicBool,
     /// Which start of a launcher this is.
     start: u64,
 }
@@ -113,6 +115,7 @@ impl Backup {
             memory: Mutex::default(),
             pages: Mutex::default(),
             told: AtomicBool::new(false),
+            half: AtomicBool::new(false),
             start: launcher_core::saved::undo::number(),
         }))
     }
@@ -196,7 +199,23 @@ impl Inner {
             }
             _ => {}
         }
+        self.half.store(settled.is_err(), Relaxed);
+        self.trouble(engine, &record);
         Alone { record, settled, _turn: turn }
+    }
+
+    /// What the window shows as long as it is so, also when the settings leave out the log.
+    fn trouble(&self, engine: &Engine, record: &Record) {
+        let config = self.config();
+        let on = config.every != Every::Off && !config.folder.is_empty();
+        let text = if self.half.load(Relaxed) {
+            "A restore was cut off and can't be taken back yet. “backup” says why"
+        } else if on && (record.told || lock(&self.memory).told) {
+            "The last backup by itself didn't work. “backup” says why"
+        } else {
+            return engine.trouble(ID, None);
+        };
+        engine.trouble(ID, Some(Line::toned(text, Tone::Warn)));
     }
 
     /// Before the user looks at something: it has to be true. Reads nothing if there is nothing to do.
@@ -269,6 +288,7 @@ impl Inner {
         record.told = !problem.is_empty();
         record.problem = problem;
         *lock(&self.memory) = Memory { last: record.last, tried: record.tried, told: record.told };
+        self.trouble(engine, record);
         if let Err(e) = record.write(&self.place) {
             complain(e);
         }
@@ -312,6 +332,7 @@ impl Inner {
         if outcome.whole() && log == config.log {
             (record.last, record.problem, record.told) = (outcome.made.at, String::new(), false);
             *lock(&self.memory) = Memory { last: record.last, ..Memory::default() };
+            self.trouble(engine, record);
         }
         let mut lines: Vec<(String, Tone)> = alone.settled.err().map(|e| (e, Tone::Error)).into_iter().collect();
         lines.push((format!("Saved {}, {}", paths::short(&outcome.made.path()), size(outcome.made.size)), Tone::Normal));
@@ -617,7 +638,13 @@ impl Provider for Backup {
         if old.as_ref() == Some(&new) {
             return;
         }
-        let on = new.every != Every::Off && !new.folder.is_empty() || record::needs_care(&self.0.place);
+        let scheduled = new.every != Every::Off && !new.folder.is_empty();
+        // Without a schedule nothing is read for this. With one it has to be there right after the start: the alarm only rings later.
+        if let Ok(engine) = self.0.engine() {
+            let record = if scheduled { Record::read(&self.0.place) } else { Record::default() };
+            self.0.trouble(&engine, &record);
+        }
+        let on = scheduled || record::needs_care(&self.0.place);
         self.0.wake(on.then(|| if old.is_none() { now() + self.0.after_start } else { now() }));
     }
 
