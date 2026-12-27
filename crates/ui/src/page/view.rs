@@ -4,7 +4,7 @@ use super::state::{Did, LONG, PERMISSIONS, State, Stop};
 use super::{Long, Open};
 use crate::home::text;
 use crate::look::{Look, icon, mono, px, zoom};
-use crate::panel::{Panel, hints};
+use crate::panel::{Panel, all_hints, hints};
 use gpui_kit::{prelude::*, *};
 use launcher_core::Tone;
 use launcher_core::page::{Body, Button, Row};
@@ -89,7 +89,7 @@ impl Panel {
         let body = (!open.state.page.cards.is_empty()).then_some(body);
         let row = row.map(|r| if body.is_none() { r.border_t_0() } else { r });
         let foot = match open.asleep {
-            true => hints(&[("Tab", "use this page"), ("Esc", "close it")], &look),
+            true => hints(&[("Tab", "use this page"), ("Esc", "close it")], self.width(), window, &look),
             false => foot(open, !self.page_left_once, &look),
         };
         // Over everything: the click that takes the page does nothing else, whatever lies there.
@@ -181,7 +181,8 @@ impl Panel {
             false => b.text_color(look.dim),
         });
         let below = ours && !tabs.is_empty();
-        let tabs = div().id("tabs").flex().flex_auto().min_w_0().gap(px(4.)).overflow_x_scroll().track_scroll(&open.tabs.0).children(tabs);
+        let tabs = div().id("tabs").flex().gap(px(4.)).overflow_x_scroll().track_scroll(&open.tabs.0).children(tabs);
+        let tabs = div().relative().flex_auto().min_w_0().child(tabs).child(sides(open.tabs.0.clone()));
         let line = div().flex().items_center().gap(px(12.)).child(back).child(title).child(by);
         let head = div().flex_none().px(px(18.)).py(px(8.)).border_b_1().border_color(if ours { look.accent } else { look.line });
         if below { head.child(line).child(tabs.mt(px(4.))) } else { head.child(line.child(tabs)) }
@@ -303,7 +304,7 @@ impl Panel {
                 let rows = open.cards.mark(Spot::With(stop));
                 let high = if shown == 0 { 28. } else { ROW * shown.min(3) as f32 };
                 let rows = div().absolute().top_0().left_0().w_full().h(px(52. + high)).child(rows);
-                d.child(div().relative().mb(px(8.)).child(self.page_text(open, stop, look)).child(rows))
+                d.child(div().relative().mb(px(8.)).child(self.page_text(open, stop, look, cx)).child(rows))
             })
             .when(shown == 0, |d| d.child(div().text_color(look.dim).child(nothing)))
             .when(shown > 0, |d| {
@@ -512,6 +513,25 @@ fn lines(buttons: &[f32], width: f32) -> usize {
     lines
 }
 
+/// Over a row that scrolls to the side: a soft edge where it goes on.
+fn sides(scroll: ScrollHandle) -> impl IntoElement {
+    let paint = move |area: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+        let (before, hidden) = (-scroll.offset().x, scroll.max_offset().x.abs());
+        let (dark, wide) = (black().opacity(0.4), px(24.));
+        let edge = |left: Pixels, angle: f32| {
+            let soft = linear_gradient(angle, linear_color_stop(dark.opacity(0.), 0.), linear_color_stop(dark, 1.));
+            fill(Bounds::new(point(left, area.top()), size(wide, area.size.height)), soft)
+        };
+        if before > px(1.) {
+            window.paint_quad(edge(area.left(), 270.));
+        }
+        if hidden - before > px(1.) {
+            window.paint_quad(edge(area.right() - wide, 90.));
+        }
+    };
+    canvas(|_, _, _| {}, paint).absolute().inset_0()
+}
+
 /// Over something that scrolls: a bar at its side, and a soft edge where it goes on.
 fn more(scroll: ScrollHandle, look: &Look) -> impl IntoElement + use<> {
     let deep = px(12.);
@@ -581,8 +601,9 @@ fn foot(open: &Open, first: bool, look: &Look) -> Div {
     if page.tabs.len() > 1 && !all_keys {
         all.push(("Ctrl Tab", "next tab"));
     }
-    // Far too many of them mustn't take the room from the page. Those that every page has come first.
-    hints(&all, look).flex_wrap().max_h(px(84.)).overflow_hidden()
+    // Far too many of them mustn't take the room from the page: three lines, and nothing of a fourth. Those that every page has come first.
+    let (line, near) = (20., 4.);
+    all_hints(&all, look).flex_wrap().gap_y(px(near)).line_height(px(line)).max_h(px(8. + 3. * (line + near))).overflow_hidden()
 }
 
 /// "ctrl-r" as people write it.

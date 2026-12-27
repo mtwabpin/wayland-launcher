@@ -1,6 +1,6 @@
 //! How the panel looks: the prompt, the results, the last line with its keys, and the frame and shadow around it all.
 //! What an empty prompt shows is in `home.rs`, a plugin's page in `page/view.rs`.
-use super::{EDGE, HEIGHT, Panel, RADIUS, ROW, WIDTH, careful};
+use super::{Below, EDGE, HEIGHT, Panel, RADIUS, ROW, above, careful};
 use crate::icons::{Picture, Room};
 use crate::log::items;
 use crate::look::{Look, icon, mono, px, sans, zoom};
@@ -12,7 +12,7 @@ use std::time::Instant;
 
 impl Panel {
     pub fn width(&self) -> Pixels {
-        self.window.as_ref().map_or(px(WIDTH), |w| w.size.width)
+        self.room().width
     }
 
     /// How many results fit.
@@ -23,7 +23,8 @@ impl Panel {
         self.engine.config().results.clamp(1, room.max(1))
     }
 
-    fn bar(&self, input: &Entity<InputState>, look: &Look) -> impl IntoElement + use<> {
+    /// `line`: there is one below it. What comes next may bring its own.
+    fn bar(&self, input: &Entity<InputState>, line: bool, look: &Look) -> impl IntoElement + use<> {
         div()
             .flex()
             .flex_none()
@@ -31,8 +32,7 @@ impl Panel {
             .gap(px(12.))
             .px(px(18.))
             .py(px(8.))
-            .border_b_1()
-            .border_color(look.line)
+            .when(line, |b| b.border_b_1().border_color(look.line))
             .font_family(mono())
             .child(div().text_size(px(24.)).font_weight(FontWeight::MEDIUM).text_color(look.accent).child("›"))
             .child(div().flex_1().min_w_0().child(Input::new(input).appearance(false).px_0().h(px(48.)).text_size(px(21.))))
@@ -63,6 +63,9 @@ impl Panel {
         let look = Look::of(cx);
         let chosen = self.selected == Some(i);
         let web = item.kind == Kind::Web;
+        if chosen && self.answered == self.search {
+            self.marked.drawn(self.search, &item.id, Instant::now());
+        }
         if careful(&item) && self.answered == self.search && self.drawn(i).is_none() {
             if self.drawn.0 != self.search {
                 self.drawn = (self.search, vec![]);
@@ -206,7 +209,20 @@ impl Panel {
         self.items.is_empty() && self.answered == self.search && self.whole
     }
 
-    fn foot(&self, look: &Look) -> impl IntoElement + use<> {
+    /// The last line, if the user wants it: the keys, and at its right perhaps the line of a plugin.
+    fn foot(&self, window: &Window, look: &Look, cx: &mut Context<Self>) -> Option<Div> {
+        let (keys, last) = (self.engine.config().window.keys, self.status_last(look, cx));
+        if !keys && last.is_none() {
+            return None;
+        }
+        // The line of a plugin gets what the keys leave. Only the space in front of it is always there.
+        let room = self.width() - px(if last.is_some() { APART } else { 0. });
+        let foot = if keys { self.foot_keys(room, window, look) } else { all_hints(&[], look) };
+        Some(foot.children(last))
+    }
+
+    fn foot_keys(&self, room: Pixels, window: &Window, look: &Look) -> Div {
+        let hints = |keys: &[(&str, &str)], look: &Look| hints(keys, room, window, look);
         if self.menu.is_some() {
             return hints(&[("↑ ↓", "choose"), ("Enter", "do it"), ("←", "back")], look);
         }
@@ -239,22 +255,22 @@ impl Panel {
         if self.pin.is_some() {
             return hints(&[("← →", "choose"), ("Enter", "open"), ("Esc", "back")], look);
         }
-        let filtered = self.found().is_some();
-        if self.searching() || (filtered && self.text.trim().is_empty()) {
+        let (filtered, home) = (self.found().is_some(), self.below != Below::Results);
+        if self.searching() || (filtered && home) {
             let found = (filtered && !self.listed().entries.is_empty()).then_some(("↓", "what was found"));
             let back = ("Esc", if self.searching() { "clear" } else { "the whole log" });
             return hints(&found.into_iter().chain([back]).collect::<Vec<_>>(), look);
         }
-        if self.text.trim().is_empty() {
+        if home {
             let last = (!self.history.is_empty()).then_some(("↑", "last command"));
-            let help = Some(("help", "everything you can type"));
-            let (down, help) = match self.log.entries.is_empty() {
-                _ if self.folded() => (Some(("↓", "show it all")), help),
-                false => (Some(("↓", "the log")), help),
-                true if !self.examples().is_empty() => (Some(("↓", "the examples")), None), // "help" is one of them.
-                true => (None, help),
+            let down = match self.log.entries.is_empty() {
+                _ if self.folded() => Some(("↓", "show it all")),
+                false => Some(("↓", "the log")),
+                true => (!self.examples().is_empty()).then_some(("↓", "the examples")),
             };
-            let some: Vec<_> = [last, down, help, Some(("Esc", "close"))].into_iter().flatten().collect();
+            let help = Some(("help", "everything you can type"));
+            let status = self.status.waiting().then_some(("status", "lines of plugins"));
+            let some: Vec<_> = [last, down, status, help, Some(("Esc", "close"))].into_iter().flatten().collect();
             return hints(&some, look);
         }
         let chosen = self.selected.and_then(|i| self.items.get(i));
@@ -277,21 +293,63 @@ impl Panel {
     }
 }
 
-/// The last line of the panel: keys, and what they do.
-pub(crate) fn hints(keys: &[(&str, &str)], look: &Look) -> Div {
+/// The size of the letters in the last line, the room between a key and what it does, and the room between two keys and at both ends.
+const SMALL: f32 = 13.;
+const NEAR: f32 = 5.;
+const APART: f32 = 18.;
+
+/// The last line of the panel: keys, and what they do, as far as there is room for them.
+pub(crate) fn hints(keys: &[(&str, &str)], room: Pixels, window: &Window, look: &Look) -> Div {
+    let wide = |text: &str, family, weight| {
+        let mut run = window.text_style().to_run(text.len());
+        (run.font.family, run.font.weight) = (family, weight);
+        window.text_system().shape_line(text.to_string().into(), px(SMALL), &[run], None).width()
+    };
+    let wide = |(key, text): &(&str, &str)| wide(key, mono(), FontWeight::MEDIUM) + px(NEAR) + wide(text, sans(), FontWeight::NORMAL);
+    let all: Vec<_> = keys.iter().map(|k| (k.0, f32::from(wide(k).ceil()))).collect();
+    let there = fit(&all, f32::from(room - px(2. * APART)) - 2., f32::from(px(APART)));
+    all_hints(&there.into_iter().map(|i| keys[i]).collect::<Vec<_>>(), look)
+}
+
+/// Those that there is room for, by their keys and widths. The last ones leave first, but the way out stays in any case, and "help" is the last to go.
+fn fit(keys: &[(&str, f32)], room: f32, apart: f32) -> Vec<usize> {
+    let rank = |key: &str| ["Esc", "help"].iter().position(|k| *k == key).unwrap_or(2);
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by_key(|i| rank(keys[*i].0));
+    let mut left = room + apart;
+    let mut there: Vec<usize> = order
+        .into_iter()
+        .take_while(|i| {
+            left -= keys[*i].1 + apart;
+            left >= 0. || keys[*i].0 == "Esc"
+        })
+        .collect();
+    there.sort();
+    there
+}
+
+/// All of them, also when that takes several lines. One that is longer than a line ends with "…".
+pub(crate) fn all_hints(keys: &[(&str, &str)], look: &Look) -> Div {
     let hint = |(key, text): &(&str, &str)| {
-        let key = div().font_family(mono()).font_weight(FontWeight::MEDIUM).text_color(look.fg).child(key.to_string());
-        div().flex().items_baseline().gap(px(5.)).child(key).child(text.to_string())
+        let key = div().flex_none().font_family(mono()).font_weight(FontWeight::MEDIUM).text_color(look.fg).child(key.to_string());
+        div()
+            .flex()
+            .min_w_0()
+            .max_w_full()
+            .items_baseline()
+            .gap(px(NEAR))
+            .child(key)
+            .child(div().min_w_0().truncate().child(text.to_string()))
     };
     div()
         .flex()
         .flex_none()
-        .gap(px(18.))
-        .px(px(18.))
+        .gap(px(APART))
+        .px(px(APART))
         .py(px(8.))
         .border_t_1()
         .border_color(look.line)
-        .text_size(px(13.))
+        .text_size(px(SMALL))
         .text_color(look.dim)
         .children(keys.iter().map(hint))
 }
@@ -315,7 +373,8 @@ impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(open) = &self.window else { return div() };
         crate::trace("draw");
-        let (input, results, shape, most) = (open.input.clone(), open.results.clone(), open.shape.clone(), open.size);
+        let (input, results, shape) = (open.input.clone(), open.results.clone(), open.shape.clone());
+        let (most, above) = (open.size, above(open.place));
         let look = Look::of(cx);
         // What the launcher asks can be read whatever is behind the window.
         let asks = self.page.as_ref().is_some_and(|p| p.asks()) && (self.awake() || self.page_below());
@@ -334,21 +393,46 @@ impl Render for Panel {
             .border_color(look.border)
             .bg(if asks { look.solid } else { look.glass });
         let late = self.page_late(cx);
-        let content = match (self.awake(), self.text.trim().is_empty() || self.searching()) {
-            (true, _) => content.child(self.page_view(window, cx)),
-            _ if self.page_below() => content.child(self.bar(&input, &look)).child(self.page_view(window, cx)),
+        let (old, count) = (self.answered != self.search, self.items.len());
+        let what = match self.below {
+            _ if self.awake() || self.page_below() => "page",
+            _ if self.menu.is_some() => "menu",
+            Below::Nothing => "prompt",
+            Below::Home => "empty",
+            Below::Results => "results",
+        };
+        let trouble = if what == "empty" {
+            self.trouble_drawn();
+            self.trouble_line(&look, cx)
+        } else {
+            None
+        };
+        let content = match self.below {
+            _ if self.awake() => content.child(self.page_view(window, cx)),
+            _ if self.page_below() => content.child(self.bar(&input, true, &look)).child(self.page_view(window, cx)),
             _ if let Some(menu) = self.menu.take() => {
                 let view = self.menu_view(&menu, self.shown(), window, cx);
                 self.menu = Some(menu);
-                content.child(self.bar(&input, &look)).child(view).children(late).child(self.foot(&look))
+                content.child(self.bar(&input, true, &look)).child(view).children(late).children(self.foot(window, &look, cx))
             }
-            (_, true) => content
-                .child(self.bar(&input, &look))
+            Below::Results => content
+                .child(self.bar(&input, true, &look))
+                .child(self.list(&results, cx))
+                .children(late)
+                .children(self.foot(window, &look, cx)),
+            // The last line has one above it, so there is only that one when nothing is in between, and none when the prompt is alone.
+            _ if self.below == Below::Nothing || self.home_empty() => content
+                .child(self.bar(&input, trouble.is_some(), &look))
+                .children(trouble)
+                .children(late)
+                .children(self.foot(window, &look, cx)),
+            _ => content
+                .child(self.bar(&input, true, &look))
+                .children(trouble)
                 .children(self.search_title(&look))
                 .child(self.home(cx))
                 .children(late)
-                .child(self.foot(&look)),
-            (_, false) => content.child(self.bar(&input, &look)).child(self.list(&results, cx)).children(late).child(self.foot(&look)),
+                .children(self.foot(window, &look, cx)),
         };
         div()
             .capture_key_down(cx.listener(|this, event, window, cx| {
@@ -360,6 +444,7 @@ impl Render for Panel {
             .flex_col()
             .items_center()
             .p(px(EDGE))
+            .pt(above)
             .font_family(sans())
             .text_size(px(15.))
             .line_height(relative(1.45))
@@ -375,6 +460,7 @@ impl Render for Panel {
                     .child(
                         canvas(
                             move |panel, _, _| {
+                                trace_panel(panel, what, count, old);
                                 if let Some(shape) = &shape {
                                     shape.borrow_mut().set(panel, RADIUS * zoom());
                                 }
@@ -386,6 +472,16 @@ impl Render for Panel {
                     )
                     .child(content),
             )
+    }
+}
+
+/// For the tests: what each frame shows, and how large it is in the pixels of a screen with the scale 1. "old": the results are those of the text
+/// before.
+fn trace_panel(panel: Bounds<Pixels>, what: &str, results: usize, old: bool) {
+    let (width, height) = (f32::from(panel.size.width).round(), f32::from(panel.size.height).round());
+    match what {
+        "results" => crate::trace(&format!("panel {width}x{height} results {results}{}", if old { " old" } else { "" })),
+        _ => crate::trace(&format!("panel {width}x{height} {what}")),
     }
 }
 
@@ -423,5 +519,23 @@ fn shadow(panel: Bounds<Pixels>, window: &mut Window) {
             part(0., line, left + inset, line + 1.);
             part(right - inset, line, width, line + 1.);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    #[test]
+    fn hints_leave_when_there_is_no_room() {
+        let keys = [("↑", 100.), ("↓", 80.), ("help", 150.), ("Esc", 60.)];
+        let some = |room| fit(&keys, room, 10.).into_iter().map(|i| keys[i].0).collect::<Vec<_>>();
+        assert_eq!(some(420.), ["↑", "↓", "help", "Esc"]);
+        assert_eq!(some(419.), ["↑", "help", "Esc"]);
+        assert_eq!(some(329.), ["help", "Esc"]);
+        assert_eq!((some(219.), some(10.)), (vec!["Esc"], vec!["Esc"]));
+        assert_eq!(fit(&[], 100., 10.), [0; 0]);
+        // A shorter one further back doesn't take the place of one that says more.
+        assert_eq!(fit(&[("Enter", 50.), ("Tab", 300.), ("→", 20.), ("Esc", 50.)], 200., 10.), [0, 3]);
     }
 }

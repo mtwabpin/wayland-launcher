@@ -64,19 +64,19 @@ impl Panel {
     pub fn found(&self) -> Option<&Search> {
         self.searches.found[self.which() as usize].as_ref()
     }
-    /// The log as it is on the screen: all of it, or what was found.
+    /// The log as it is on the screen: all of it, a part, or what was found.
     pub fn listed(&self) -> &Log {
-        self.found().map(|s| &s.log).or(self.fold.log()).unwrap_or(&self.log)
+        self.found().map(|s| &s.log).or(self.fold.log()).or(self.short.log()).unwrap_or(&self.log)
     }
     pub fn listed_mut(&mut self) -> &mut Log {
         let which = self.which();
         let found = self.searches.found[which as usize].as_mut().map(|s| &mut s.log);
-        found.or(self.fold.log_mut()).unwrap_or(&mut self.log)
+        found.or(self.fold.log_mut()).or(self.short.log_mut()).unwrap_or(&mut self.log)
     }
     /// Every log there is, for what happens to an entry wherever it is shown.
     pub fn logs(&mut self) -> impl Iterator<Item = &mut Log> {
         let found = self.searches.found.iter_mut().flatten().map(|s| &mut s.log);
-        std::iter::once(&mut self.log).chain(self.fold.log_mut()).chain(found)
+        std::iter::once(&mut self.log).chain(self.fold.log_mut()).chain(self.short.log_mut()).chain(found)
     }
     /// Whether the log takes the place of the results, because the prompt has a search in it. What can follow after "@" is a result as any other.
     pub fn searching(&self) -> bool {
@@ -98,8 +98,9 @@ impl Panel {
     pub fn search_kept(&mut self, filter: Option<Arc<Filter>>, cx: &mut Context<Self>) {
         (self.entry, self.pin) = (None, None);
         self.searches.end(Which::Kept);
-        if let Some(filter) = filter {
-            self.look(Which::Kept, None, async move { Some(filter) }, cx);
+        match filter {
+            Some(filter) => self.look(Which::Kept, None, async move { Some(filter) }, cx),
+            None => drop(self.show_all(cx)),
         }
     }
 

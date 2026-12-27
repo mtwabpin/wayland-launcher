@@ -245,6 +245,15 @@ impl Panel {
             {
                 self.pin = None
             }
+            (false, false, "down")
+                if self.text.is_empty()
+                    && self.recalled.is_none()
+                    && self.shortened()
+                    && (!self.log.entries.is_empty() || self.troubled()) =>
+            {
+                self.show_all(cx);
+                self.choose_entry(0, cx)
+            }
             (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && !self.listed().entries.is_empty() => {
                 self.choose_entry(0, cx)
             }
@@ -278,7 +287,7 @@ impl Panel {
                 }
             }
             (true, false, "c") if !selection => {
-                if let Some(id) = self.fold.running(&self.log) {
+                if let Some(id) = self.stops() {
                     let engine = self.engine.clone();
                     cx.background_executor().spawn(async move { engine.stop(id) }).detach();
                 }
@@ -295,6 +304,11 @@ impl Panel {
         let Ok(at) = self.listed().find(id) else { return false };
         let entry = &self.listed().entries[at];
         match (m.control, m.shift, key) {
+            // The last one that is there, but not the last one of all.
+            (false, false, "down") if self.shortened() && at + 1 == self.listed().entries.len() => {
+                self.show_all(cx);
+                self.choose_entry(self.log.find(id).map_or_else(|next| next, |at| at + 1), cx)
+            }
             (false, false, "down") => self.choose_entry(at + 1, cx),
             (false, false, "up") if at > 0 => self.choose_entry(at - 1, cx),
             (false, false, "up") => {
@@ -406,7 +420,7 @@ impl Panel {
 
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.text.trim().is_empty() {
-            if let Some(item) = self.pin.and_then(|i| self.pins.get(i)).cloned() {
+            if let Some(item) = self.pin.and_then(|i| self.apps().get(i)).cloned() {
                 self.activate(item, 0, window, cx);
             }
             return;
@@ -501,7 +515,7 @@ impl Panel {
     }
 
     fn next_pin(&mut self, right: bool) {
-        let n = if self.folded() { 0 } else { self.pins.len() };
+        let n = if self.folded() { 0 } else { self.apps().len() };
         self.pin = match self.pin {
             _ if n == 0 => None,
             None => Some(if right { 0 } else { n - 1 }),
