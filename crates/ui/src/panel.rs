@@ -13,6 +13,7 @@ use crate::menu::Menu;
 use crate::search::Searches;
 use crate::short::Short;
 use crate::status::Statuses;
+use crate::steady::Steady;
 use crate::trouble::Troubles;
 use crate::untold::Untold;
 use crate::wanted::{Wanted, is_there};
@@ -23,7 +24,7 @@ use gpui_kit::{prelude::*, *};
 use launcher_core::config::{self, Apps, Config, Place, Shown};
 use launcher_core::{Action, Activation, Choice, Engine, EntryId, Event, Item, Kind, NAME, Source, State};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -106,6 +107,9 @@ pub struct Panel {
     pub short: Short,
     pub troubles: Troubles,
     pub untold: Untold,
+    /// How high the panel was in the last frame, and why it stays so for a moment.
+    pub high: Rc<Cell<Pixels>>,
+    pub steady: Option<Steady>,
     pub status: Statuses,
     pub searches: Searches,
     /// The entry of the log that the keys are about, and perhaps one of the items in it.
@@ -449,6 +453,8 @@ impl Panel {
             short: Short::default(),
             troubles: Troubles::default(),
             untold: Untold::default(),
+            high: Rc::default(),
+            steady: None,
             entry: None,
             example: None,
             copied: None,
@@ -738,6 +744,7 @@ impl Panel {
         (self.pin, self.entry, self.example, self.copied, self.menu) = (None, None, None, None, None);
         self.status.fresh();
         self.short = Short::default();
+        self.steady = None;
         self.search_end();
         self.page_hidden();
         if self.dialog.tell_hidden() {
@@ -769,9 +776,13 @@ impl Panel {
                 if ran && self.engine.config().window.log != Shown::Whole {
                     self.troubles.entry(&entry, self.engine.failed_privately(entry.id));
                 }
+                if entry.state != State::Running || !entry.blocks.is_empty() {
+                    self.steady_until(entry.id);
+                }
                 self.log.entry(Arc::unwrap_or_clone(entry))
             }
             Event::Lines { id, block, lines, dropped, replaced } => {
+                self.steady_until(id);
                 self.logs().for_each(|l| l.lines(id, block, lines.clone(), dropped, replaced))
             }
             Event::Removed(id) => {
@@ -976,6 +987,7 @@ impl Panel {
             self.history.insert(0, line);
         }
         self.recalled = None;
+        self.steady(cx);
         self.fill("", window, cx);
         if let Some(page) = &mut self.page {
             page.aside = true;

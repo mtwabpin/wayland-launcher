@@ -8,7 +8,7 @@ set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
 limit=90 # Seconds for one part.
-parts=(width place moving enter empty log trouble seen far lines status order scale1 scale125 scale15 scale2 small)
+parts=(width place moving enter empty dip log trouble seen far lines status order scale1 scale125 scale15 scale2 small)
 # The screens of a part: size and scale. All others have the first one.
 declare -A screens=([all]="1920x1080 1" [scale125]="1920x1080 1.25" [scale15]="2560x1440 1.5" [scale2]="2560x1440 2" [small]="1024x600 1")
 
@@ -164,6 +164,24 @@ steady() {
 two_kinds() { [[ $(frames | sort -u | wc -l) == 2 ]] && frames | grep -q empty && frames | grep -q 'results [1-9]' && not frames_with old; }
 once() { [[ $(frames | sort -u | wc -l) -le 2 ]] && not frames_with empty && not frames_with old && frames_with results; }
 frames_with() { frames | grep -q "$1"; }
+
+# A line empties the prompt before its page or its answer is there. The window mustn't be low in between.
+dip() {
+  export LAUNCHER_TRACE=1; local text before round low; begin 'log = "off"'
+  for text in settings status '12*7' '$ seq 9' help; do
+    low=0
+    for round in 1 2 3 4 5; do
+      wtype -- "$text"; sleep 0.4; before=$(tall); mark; wtype -k Return; sleep 0.7
+      frames | awk -v before="$before" '{ split($1, size, "x"); all[NR] = size[2] } END { end = all[NR]; for (i = 1; i < NR; i++) if (all[i] < before && all[i] < end) exit 1 }' ||
+        { low=$((low + 1)); [[ $low -gt 1 ]] || echo "        $before, then $(frames | cut -d' ' -f1,2 | uniq | tr '\n' ',')"; }
+      wtype -k Escape; sleep 0.2; hide; show; [[ $(now | cut -d' ' -f2) != page ]] || { wtype -k Escape; sleep 0.3; }
+    done
+    say "“$text”: never lower than both before and after, in 5 rounds" test $low = 0
+  done
+  # It ends by itself, also when nothing comes.
+  wtype -- '$ sleep 2'; sleep 0.4; wtype -k Return; sleep 0.4; shot runs; say "a line that says nothing yet has its own height soon" test "$(tall)" -lt 160
+  end
+}
 
 # Only the last entry, or none. The Down key brings the whole log. The entries have 3, 1 and 5 lines, so their heights tell them apart.
 log() {

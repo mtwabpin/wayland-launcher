@@ -219,7 +219,8 @@ impl Panel {
         // The line of a plugin gets what the keys leave. Only the space in front of it is always there.
         let room = self.width() - px(if last.is_some() { APART } else { 0. });
         let foot = if keys { self.foot_keys(room, window, look) } else { all_hints(&[], look) };
-        Some(foot.children(last))
+        // At the bottom also when nothing fills what is above it, see `steady.rs`.
+        Some(foot.mt_auto().children(last))
     }
 
     fn foot_keys(&self, room: Pixels, window: &Window, look: &Look) -> Div {
@@ -402,6 +403,10 @@ impl Render for Panel {
             Below::Home => "empty",
             Below::Results => "results",
         };
+        if what == "page" {
+            self.steady = None;
+        }
+        let (least, high) = (self.least(), self.high.clone());
         let trouble = if what == "empty" { self.trouble_line(&look, cx) } else { None };
         let content = match self.below {
             _ if self.awake() => content.child(self.page_view(window, cx)),
@@ -418,7 +423,7 @@ impl Render for Panel {
                 .children(self.foot(window, &look, cx)),
             // The last line has one above it, so there is only that one when nothing is in between, and none when the prompt is alone.
             _ if self.below == Below::Nothing || self.home_empty() => content
-                .child(self.bar(&input, trouble.is_some(), &look))
+                .child(self.bar(&input, trouble.is_some() || self.steady.is_some(), &look))
                 .children(trouble)
                 .children(late)
                 .children(self.foot(window, &look, cx)),
@@ -452,10 +457,12 @@ impl Render for Panel {
                     .flex_col()
                     .w(most.width)
                     .max_h(most.height)
+                    .min_h(least)
                     .when(self.page_fills(), |d| d.h(most.height))
                     .child(
                         canvas(
                             move |panel, _, _| {
+                                high.set(panel.size.height);
                                 trace_panel(panel, what, count, old);
                                 if let Some(shape) = &shape {
                                     shape.borrow_mut().set(panel, RADIUS * zoom());
