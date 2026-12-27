@@ -40,6 +40,7 @@ inside() {
   # Nine thousand new lines, in parts.
   line "plugin update $atlas"; local from; from=$(date +%s%N); await 5 page_is_there
   echo "        (a long one is there after $((($(date +%s%N) - from) / 1000000)) ms)"; sleep 0.3; shot long
+  sleep 0.6 # A page that asks hears no key in its first half second.
   wtype -M ctrl -k Tab -m ctrl; sleep 0.4; shot long-2; say "Ctrl Tab shows the next part" not same long long-2
   wtype -M ctrl -M shift -k Tab -m shift -m ctrl; sleep 0.4; say "the wheel goes to its end" bottom long-wheel
   say "it needs no processor time while nothing changes: $(cpu 2) ms in 2 s" test "$(cpu 2)" -lt 5
