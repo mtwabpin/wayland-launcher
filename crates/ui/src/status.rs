@@ -205,6 +205,7 @@ mod tests {
             line: Line::plain("x"),
             action: c.is_uppercase().then(|| Action::Run("x".into())),
             trouble: false,
+            nth: 0,
         };
         ids.chars().map(one).collect()
     }

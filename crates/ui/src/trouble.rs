@@ -217,6 +217,8 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::{Entry, EntryId, Line, Log, NAME, Source, State, Status, Troubles}; // Not everything: the toolkit has a `test` of its own.
+    use launcher_core::{Engine, Event, store::Memory};
+    use std::sync::Arc;
 
     fn entry(id: EntryId, input: &str, state: State) -> Entry {
         Entry { id, at: 0, input: input.into(), source: Source::User, state, blocks: vec![] }
@@ -226,7 +228,7 @@ mod tests {
     }
     fn status(id: &str, text: &str, trouble: bool) -> Status {
         let provider = if trouble { NAME } else { "plugins" };
-        Status { provider: provider.into(), id: id.into(), line: Line::plain(text), action: None, trouble }
+        Status { provider: provider.into(), id: id.into(), line: Line::plain(text), action: None, trouble, nth: 0 }
     }
     fn texts(t: &Troubles, log: &Log) -> Vec<String> {
         t.all(log, &Log::new(vec![], false)).iter().map(|t| t.whole()).collect()
@@ -294,6 +296,25 @@ mod tests {
         all.entry(entry(9, "$ make", failed()));
         assert_eq!(troubles.all(&all, &nothing).len(), 2);
         assert_eq!(troubles.all(&all, &Log::new(vec![entry(9, "$ make", failed())], false)).len(), 1);
+    }
+
+    /// Another mistake in the settings in place of the one that was seen. Of all that waits the window gets only the newest, see `queue.rs`.
+    #[test]
+    fn another_trouble_with_the_same_words_is_news() {
+        let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
+        let newest =
+            || std::iter::from_fn(|| events.try_recv().ok()).filter_map(|e| if let Event::Status(s) = e { Some(s) } else { None }).last();
+        let says = || engine.trouble("settings", Some(Line::plain("There is a mistake")));
+        let (mut troubles, log) = (Troubles::default(), Log::new(vec![], false));
+        says();
+        troubles.set(&newest().unwrap());
+        answer(&mut troubles, &log);
+        says();
+        assert!(newest().is_none(), "the same one");
+        engine.trouble("settings", None);
+        says();
+        troubles.set(&newest().unwrap());
+        assert_eq!(texts(&troubles, &log), ["There is a mistake"]);
     }
 
     #[test]

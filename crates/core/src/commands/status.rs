@@ -353,7 +353,7 @@ mod tests {
     fn nothing_moves_while_it_is_open() {
         let line = |id: &str, text: &str| {
             let (line, action) = says(id, text).unwrap();
-            Status { provider: PLUGINS.into(), id: id.into(), line, action, trouble: false }
+            Status { provider: PLUGINS.into(), id: id.into(), line, action, trouble: false, nth: 0 }
         };
         let trouble = |id: &str, text: &str| Status { trouble: true, line: Line::plain(text), ..line(id, "") };
         let mut open = Open::default();

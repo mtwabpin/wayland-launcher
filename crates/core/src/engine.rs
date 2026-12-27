@@ -86,6 +86,9 @@ pub struct Status {
     pub action: Option<Action>,
     /// Something of the launcher itself has failed or waits for the user, see `Engine::trouble`. Never a plugin's.
     pub trouble: bool,
+    /// Of a trouble: another number each time that it comes, so that one with the same words as the last one is still another. The window may never
+    /// see the moment in between.
+    pub nth: u64,
 }
 
 /// Where the user has changed a setting.
@@ -117,6 +120,8 @@ pub struct Engine {
     on_forgotten: Mutex<Option<Arc<Forgotten>>>,
     at_end: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     status: Mutex<Vec<Status>>,
+    /// How many troubles there have been.
+    troubles: AtomicU64,
     on_lines: Mutex<Option<Arc<Lines>>>,
     values: Mutex<BTreeMap<String, f32>>,
     around: Mutex<crate::theme::Around>,
@@ -262,6 +267,7 @@ impl Engine {
             on_forgotten: Mutex::default(),
             at_end: Mutex::default(),
             status: Mutex::default(),
+            troubles: AtomicU64::default(),
             on_lines: Mutex::default(),
             values: Mutex::default(),
             around: Mutex::default(),
@@ -625,7 +631,12 @@ impl Engine {
             (None, None) => return,
             (Some(at), None) => drop(all.remove(at)),
             (at, Some((line, action))) => {
-                let new = Status { provider: provider.into(), id: id.into(), line, action, trouble };
+                let nth = match at {
+                    Some(at) => all[at].nth,
+                    None if trouble => self.troubles.fetch_add(1, Ordering::Relaxed) + 1,
+                    None => 0,
+                };
+                let new = Status { provider: provider.into(), id: id.into(), line, action, trouble, nth };
                 match at {
                     Some(at) if all[at] == new => return,
                     Some(at) => all[at] = new,
