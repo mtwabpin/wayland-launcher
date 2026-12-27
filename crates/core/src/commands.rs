@@ -734,6 +734,36 @@ pub mod tests {
         assert!(run("config reset all").starts_with("Nothing is changed here"));
         assert_eq!(run("undo").lines().count(), changed.lines().count() - 1, "all of them are one step");
 
+        // Each setting of the window has one step back, and this is a change for all of them.
+        let ours = [
+            ("apps", "used"),
+            ("lines", "log"),
+            ("lines_off", "cricket rain"),
+            ("log", "last"),
+            ("keys", "off"),
+            ("hints", "on"),
+            ("width", "1000"),
+            ("place", "top"),
+            ("hide", "web windows"),
+            ("order", "plugins apps"),
+        ];
+        assert_eq!(ours.len(), keys::all().filter(|k| k.name.starts_with("window.")).count());
+        let first = engine.config();
+        for (name, value) in ours {
+            let before = engine.config();
+            assert!(run(&format!("config window.{name} {value}")).contains("“undo” takes it back"), "{name}");
+            assert_ne!(engine.config().window, before.window, "{name}");
+            run("undo");
+            assert_eq!(engine.config().window, before.window, "{name}");
+            run(&format!("config window.{name} {value}"));
+        }
+        assert_eq!(engine.config().window.order, ["plugins", "apps"]);
+        // They are still there after a restart.
+        let again = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
+        assert_eq!(again.config().window, engine.config().window);
+        ours.iter().for_each(|(name, _)| drop(run(&format!("config reset window.{name}"))));
+        assert_eq!(engine.config().window, first.window);
+
         // The address of a calendar may have a key in it.
         let line = "config calendar.sources https://a.example/top-secret.ics";
         let said = fails(line);
@@ -912,6 +942,10 @@ pub mod tests {
             let p = newest(&|p| p.tab == tab);
             seen.extend(keys::all().filter(|k| field(&p, k.name).is_some()).map(|k| k.name));
             assert!(p.cards.len() > 1, "{tab}");
+            if tab == 1 {
+                assert_eq!(rows(&p, "results").len(), 5);
+                seen.extend(["window.hide", "window.order"]);
+            }
         }
         seen.insert("commands_off");
         assert_eq!(seen.len(), keys::all().count());
@@ -973,6 +1007,44 @@ pub mod tests {
         press(&p, "list:calendar.sources", "~/key.ics");
         newest(&|p| rows(p, "list:calendar.sources").is_empty());
         assert!(engine.config().calendar.sources.is_empty());
+
+        // What comes up while somebody types: switches, and places.
+        run(&engine, "settings window");
+        let p = newest(&|p| p.tab == 1);
+        let said = |p: &Page| -> String {
+            let one = |r: &Row| {
+                let buttons: String = r.buttons.iter().map(|b| &b.id[..1]).collect();
+                format!("{}{}:{buttons}", if r.on == Some(true) { "" } else { "!" }, r.id)
+            };
+            rows(p, "results").iter().map(one).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(said(&p), "apps:u windows:u commands:u plugins:u web:");
+        let button = |row: &str, button: &str| {
+            engine.page_event(&p, PageEvent::Row { card: "results".into(), row: row.into(), button: Some(button.into()) });
+        };
+        let check = |row: &str, on| engine.page_event(&p, PageEvent::Check { card: "results".into(), row: row.into(), on });
+        check("web", false);
+        check("commands", false);
+        newest(&|p| said(p) == "apps:u windows:u !commands:u plugins:u !web:");
+        check("web", true);
+        button("plugins", "up");
+        button("windows", "up");
+        newest(&|p| said(p) == "plugins:n windows:un apps:u !commands:u web:");
+        button("windows", "up");
+        button("windows", "up"); // Further up than the first there is nothing.
+        let p2 = newest(&|p| said(p) == "windows:n plugins:un apps:u !commands:u web:");
+        assert_eq!(rows(&p2, "changed").iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["window.hide", "window.order"]);
+        button("plugins", "normal");
+        button("web", "up"); // The window has no such button, and nothing comes of it.
+        let p2 = newest(&|p| p.cards.iter().any(|c| c.id == "said"));
+        assert_eq!(said(&p2), "windows:n apps:u !commands:u plugins:u web:");
+        let window = engine.config().window.clone();
+        assert_eq!((window.hide, window.order), (vec!["commands".to_string()], vec!["windows".to_string()]));
+        press(&p2, "changed", "window.order");
+        press(&p2, "changed", "window.hide");
+        newest(&|p| said(p) == "apps:u windows:u commands:u plugins:u web:" && rows(p, "changed").is_empty());
+        run(&engine, "settings come first");
+        newest(&|p| rows(p, "results").len() == 5 && field(p, "window.lines_off").is_none());
 
         // Searches, commands and aliases.
         run(&engine, "settings search");
