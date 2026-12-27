@@ -8,7 +8,7 @@ set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
 limit=70 # Seconds for one part.
-parts=(width place moving empty log trouble lines status scale1 scale125 scale15 scale2 small)
+parts=(width place moving empty log trouble seen lines status scale1 scale125 scale15 scale2 small)
 # The screens of a part: size and scale. All others have the first one.
 declare -A screens=([all]="1920x1080 1" [scale125]="1920x1080 1.25" [scale15]="2560x1440 1.5" [scale2]="2560x1440 2" [small]="1024x600 1")
 
@@ -189,6 +189,31 @@ trouble() {
   end
 }
 
+# Told until the user can have seen it, and no longer.
+seen() {
+  export LAUNCHER_TRACE=1; local none told
+  begin 'log = "off"'; none=$(tall)
+  line '$ exit 5'; hide; show; is "a line that failed on the screen isn't told" "$none" "$(tall)" 0
+  line '$ sleep 1.5; exit 6' 0.3; line status; say "a page is open" test "$(now | cut -d' ' -f2)" = page; sleep 1.5; hide
+  show; wtype -k Escape; sleep 0.4; shot page; told=$(tall) # The page has stayed.
+  say "one that failed behind a page is told" near $((none + 38)) "$told" 6
+  wtype -k Down; sleep 0.3; hide; show; is "until Down" "$none" "$(tall)" 0
+  line '$ sleep 1.5; exit 7' 0.3; wtype help; sleep 1.8; hide; show; is "one that failed behind results is told as well" "$told" "$(tall)" 0
+  wtype -k Down; sleep 0.3; hide
+  local code; for code in 81 82; do
+    show; line " \$ sleep 0.6; exit $code" 0.1; hide; sleep 1; show; shot "private$code"; is "a private one is told" "$told" "$(tall)" 0
+    [[ $code == 81 ]] || say "but not which" same private81 private82-again
+    wtype -k Down; sleep 0.3; hide
+  done
+  end
+
+  # What is wrong here lasts, and `clear` takes the entry about it away.
+  mkdir -p "$XDG_STATE_HOME/launcher"; rm -f "$XDG_STATE_HOME/launcher/"log.db*; head -c 9000 /dev/zero | tr '\0' x > "$XDG_STATE_HOME/launcher/log.db"
+  begin 'log = "off"'; is "a log that can't be opened is told" "$told" "$(tall)" 0; line clear; shot cleared; is "also when the log has nothing about it" "$told" "$(tall)" 0
+  wtype -k Down; sleep 0.3; is "Down puts it away" "$none" "$(tall)" 0; hide; show; is "and it stays away" "$none" "$(tall)" 0
+  end
+}
+
 # Where the lines of plugins are. The made-up program has five of them.
 lines() {
   made_for_tests || { echo "  skipped  lines that are made up: only a development build has them"; return; }
@@ -200,9 +225,9 @@ lines() {
   line '$ window lines_off=backup'; again some; say "also when one of them is off" test "$(last_line some)" = "$(last_line page)"
   line '$ window lines=bottom'; line '$ status 5'; again bottom
   is "bottom: no space either" "$none" "$(tall)" 0; say "the first one that isn't off is at the right" test "$(colors right bottom)" -gt 1
-  say "and the keys at the left" test "$(last_line bottom left)" = "$(last_line none left)"
   wtype z; sleep 0.4; shot typed; say "also below results" test "$(colors right typed)" -gt 1; wtype -k BackSpace; sleep 0.3
   line '$ status 0'; again gone; is "without one there are only the keys" 1 "$(colors right gone)" 0
+  say "which are where they were" test "$(last_line bottom left)" = "$(last_line gone left)"
   line '$ window keys=false'; again alone; alone=$(tall)
   line '$ status 5'; again only; is "without keys the last line is there for one of them" "$none" "$(tall)" 0
   line '$ status 0'; again alone; is "and only for that" "$alone" "$(tall)" 0
@@ -211,6 +236,8 @@ lines() {
 # The same with real plugins, and the way to the page that has all lines.
 status() {
   export LAUNCHER_TRACE=1; plugin rain "Dry until 18:00"; plugin mail "4 new messages, and so much more about them that no line of any width could hold it all, not even a very wide one"
+  # They show it when the launcher starts, and may do that only from the next time on.
+  begin; local id; for id in rain mail; do "$bin/launcher" run --wait "plugin allow $id" > /dev/null; done; end
   begin 'log = "off"'; sleep 2; hide; show; local none; none=$(tall); shot page; choose lines_off "mail rain"; hide; show; shot off
   say "page: the last line has one more key, but not for those that are off" test "$(last_line page)" != "$(last_line off)"
   choose lines bottom; hide; show; shot bottom; is "bottom: nor is one of them there" 1 "$(colors right bottom)" 0

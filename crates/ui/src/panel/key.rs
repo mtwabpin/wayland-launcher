@@ -246,7 +246,10 @@ impl Panel {
                 self.pin = None
             }
             (false, false, "down")
-                if self.text.is_empty() && self.recalled.is_none() && self.shortened() && !self.log.entries.is_empty() =>
+                if self.text.is_empty()
+                    && self.recalled.is_none()
+                    && self.shortened()
+                    && (!self.log.entries.is_empty() || self.troubled()) =>
             {
                 self.show_all(cx);
                 self.choose_entry(0, cx)

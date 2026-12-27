@@ -712,9 +712,6 @@ impl Panel {
         self.waiting.clear();
         (self.pin, self.entry, self.example, self.copied, self.menu) = (None, None, None, None, None);
         self.status.fresh();
-        if !self.folded() {
-            self.troubles.seen(&self.short, &self.log);
-        }
         self.short = Short::default();
         self.search_end();
         self.page_hidden();
@@ -744,8 +741,11 @@ impl Panel {
                 self.short.entry(&entry);
                 // One that is brought back from a backup has failed long ago.
                 if self.log.find(entry.id).is_ok_and(|at| self.log.entries[at].state == State::Running) {
-                    let shown = self.window.is_some() && self.short.log().is_none_or(|own| own.find(entry.id).is_ok());
-                    self.troubles.entry(&entry, shown);
+                    // Not every line comes from this prompt.
+                    if matches!(entry.state, State::Failed(_)) && !self.engine.keeps(&entry.input) {
+                        self.troubles.private(&entry.input, true);
+                    }
+                    self.troubles.entry(&entry);
                 }
                 self.log.entry(Arc::unwrap_or_clone(entry))
             }
@@ -941,7 +941,9 @@ impl Panel {
 
     /// A line was run: the prompt is empty again and the log shows what comes of it.
     fn ran(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.engine.keeps(&line) {
+        let keeps = self.engine.keeps(&line);
+        self.troubles.private(&line, !keeps);
+        if keeps {
             self.history.retain(|l| *l != line);
             self.history.insert(0, line);
         }

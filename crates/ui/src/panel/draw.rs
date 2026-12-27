@@ -212,7 +212,8 @@ impl Panel {
         if !keys && last.is_none() {
             return None;
         }
-        let room = self.width() - px(if last.is_some() { LAST } else { 0. });
+        // The line of a plugin gets what the keys leave. Only the space in front of it is always there.
+        let room = self.width() - px(if last.is_some() { APART } else { 0. });
         let foot = if keys { self.foot_keys(room, window, look) } else { all_hints(&[], look) };
         Some(foot.children(last))
     }
@@ -293,8 +294,6 @@ impl Panel {
 const SMALL: f32 = 13.;
 const NEAR: f32 = 5.;
 const APART: f32 = 18.;
-/// Beside the keys the line of a plugin has at least this much, or nobody could read it.
-const LAST: f32 = 200.;
 
 /// The last line of the panel: keys, and what they do, as far as there is room for them.
 pub(crate) fn hints(keys: &[(&str, &str)], room: Pixels, window: &Window, look: &Look) -> Div {
@@ -391,7 +390,6 @@ impl Render for Panel {
             .border_color(look.border)
             .bg(if asks { look.solid } else { look.glass });
         let late = self.page_late(cx);
-        let trouble = if self.below == Below::Home { self.trouble_line(&look, cx) } else { None };
         let (old, count) = (self.answered != self.search, self.items.len());
         let what = match self.below {
             _ if self.awake() || self.page_below() => "page",
@@ -399,6 +397,12 @@ impl Render for Panel {
             Below::Nothing => "prompt",
             Below::Home => "empty",
             Below::Results => "results",
+        };
+        let trouble = if what == "empty" {
+            self.trouble_drawn();
+            self.trouble_line(&look, cx)
+        } else {
+            None
         };
         let content = match self.below {
             _ if self.awake() => content.child(self.page_view(window, cx)),

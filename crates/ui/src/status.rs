@@ -50,9 +50,6 @@ impl Statuses {
     pub fn waiting(&self) -> bool {
         self.waiting
     }
-    pub fn in_last_line(&self) -> bool {
-        self.last.is_some()
-    }
 
     fn shown(&self) -> &[Status] {
         &self.all[..if self.whole { self.all.len() } else { self.all.len().min(MOST) }]
@@ -225,7 +222,7 @@ mod tests {
         all.pop();
         for place in [Lines::Page, Lines::Bottom, Lines::Log] {
             lines.set(&all, &shown(place));
-            assert!(!lines.any() && !lines.waiting() && !lines.in_last_line(), "{place:?}");
+            assert!(!lines.any() && !lines.waiting() && lines.last.is_none(), "{place:?}");
         }
     }
 

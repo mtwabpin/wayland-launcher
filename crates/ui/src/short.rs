@@ -128,9 +128,11 @@ impl Part {
 impl Panel {
     /// The whole log, as far as the user can have it. False: it was there already.
     pub fn show_all(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(own) = self.short.log().filter(|_| self.shortened()) {
+            self.troubles.answered(&self.log, own);
+        }
         let new = self.short.open();
         if new {
-            self.troubles.read(&self.log);
             self.log.fresh();
             self.watch_scrolling(&self.log.list, cx);
             cx.notify();
@@ -205,7 +207,7 @@ mod tests {
         let mut short = Short::default();
         short.begin(Shown::Off, &log);
         assert!(ids(&short).is_empty());
-        assert_eq!(comes(&mut short, &mut log, entry(4, Source::User, State::Done)), []);
+        assert_eq!(comes(&mut short, &mut log, entry(4, Source::User, State::Done)), [0; 0]);
         assert_eq!(comes(&mut short, &mut log, entry(5, Source::User, State::Running)), [5]);
         assert_eq!(comes(&mut short, &mut log, entry(6, Source::User, State::Running)), [6, 5]);
         // `clear` leaves what runs, and sends it once more.
