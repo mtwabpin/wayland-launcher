@@ -20,7 +20,8 @@ wallpapers. "Launcher" is a working title.
 - **Settings:** each can be changed from the prompt (`config glass 0.2`, `font size 1.2`) or on the page `settings`, and `undo` takes it back. The launcher never writes
   `config.toml`: your change counts until that file says something else
 - **An empty window** shows the prompt, the log and one line with keys. `settings window` brings back the row of apps, the lines of plugins and the hints,
-  shortens the log, sets width and place, and says which results come up while you type and which of them come first
+  shortens the log, sets width and place, and says which results come up while you type and which of them come first. With a short log or none, one line
+  below the prompt says when something failed out of sight
 - **`status`** shows the lines of all plugins, such as the weather, and what of the launcher has failed, such as the last backup
 - **Themes:** nine, each dark and light. `theme nord-auto` follows the light or dark setting of the desktop, and `theme wallpaper` takes its colours from the
   wallpaper. Your own go into `~/.config/launcher/themes`. A colour that nobody could read there is made lighter or darker, and `config` says which

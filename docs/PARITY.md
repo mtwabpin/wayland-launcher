@@ -33,7 +33,7 @@ In Kolahal: `terminal/commands/AppCommands.kt`, `ActivityCommands.kt`, `UsageCom
 | `uninstall <app>` | Removes an app | left out | Proposed: on NixOS the configuration says what is installed. `info` can say where an app comes from | | |
 | `hide`, `unhide` | Keeps an app out of lists and search | there | `apps/commands.rs` | | |
 | `pin`, `unpin` | Favorites come first | there | `apps/commands.rs` | | |
-| `pins` | Shows only the favorites | partly | They come first in the empty prompt. No list of only those | `pin` alone lists them. Small, `apps` | (later) |
+| `pins` | Shows only the favorites | partly | `window.apps = "pinned"` shows only those below the empty prompt. No command that lists them | `pin` alone lists them. Small, `apps` | (later) |
 | `rename <app> = <name>` | Another name for an app | there | `rename` in `apps/commands.rs` | | |
 | `usage [<days>]`, `usage <app>`, `usage yesterday` | Screen time for each app | missing | | Which window has the focus, counted only here, off at first. Medium, `desktop` | later |
 | `usage week`, `month`, `year`, `summary` | The same over longer times | missing | | Sums for each day in the same database. Small after the row above | later |
@@ -242,7 +242,7 @@ In Kolahal: `widgets/`, `ui/widgets/`, `ui/tty/`, `unlock/`, and `SystemCommands
 | `settings` | The settings screen | there | `core/commands/page.rs` | | |
 | `gui <name>` | Opens a screen by its name | partly | Pages open by their command, also from a key with `launcher run --show` | Nothing, once `settings` is a command | |
 | `setup` | What is still to set up | missing | | Programs that are missing, such as `wpctl`. Small, `core`, `desktop` | later |
-| `tour` | Explains the app page by page | partly | An empty log shows lines to try, `ui/examples.rs` | | later |
+| `tour` | Explains the app page by page | partly | An empty log shows lines to try, `ui/examples.rs`, with `window.hints` | | later |
 | `source` | Opens the website of the code | missing | | One line on the settings page. Small, `core` | later |
 | `unlocks` | How often the phone was unlocked | left out | Decided | | |
 | `fetch` | The computer and the launcher in a few lines | there | `system/fetch.rs`, without the names of the user and the computer | | |
@@ -436,7 +436,7 @@ isn't finished there and is off at first.
 | Offers for a line that is no command: remind, add a todo, note, search (`terminal/SaveLine.kt`, Lab) | partly | Only the search in the web | "dentist mon 10:30" offers a reminder. Small, `tools`, `plugins/todo`, `plugins/notes` | (later) |
 | Todos, notes and contacts in the suggestions (`terminal/SavedSearch.kt`, Lab) | partly | Todos while typing, notes with `n`, feeds with `f` | | |
 | App selector, Apps page, quick actions, quick menu | left out | Proposed: made for a thumb. `apps` shows all | | |
-| Teaching: tips each day, `help learn` (`terminal/Tips.kt`, `Lessons.kt`) | partly | Lines to try in an empty log, `ui/examples.rs` | | later |
+| Teaching: tips each day, `help learn` (`terminal/Tips.kt`, `Lessons.kt`) | partly | Lines to try in an empty log, `ui/examples.rs`, with `window.hints` | | later |
 
 ### The log
 | Feature | State | Here | To do | Drop |
