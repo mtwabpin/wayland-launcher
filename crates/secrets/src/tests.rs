@@ -98,7 +98,7 @@ fn a_locked_keyring() {
             (world.locked, world.hides_attributes, world.says, world.asked, world.dismissed) = (true, hides, says, 0, 0);
         };
         lock(Says::No);
-        assert_eq!((keyring.locked("codes"), keyring.locked("assistant")), (Ok(true), Ok(true)));
+        assert_eq!((keyring.locked("codes"), keyring.locked("calendar")), (Ok(true), Ok(true)));
         assert_eq!(service.world().asked, 0, "looking asks nobody");
         assert!(text(&keyring, "codes", "mail").unwrap_err().contains("the answer was no"));
         assert!(keyring.set("codes", "new", &secret("abc")).unwrap_err().contains("the answer was no"));
@@ -119,7 +119,7 @@ fn a_locked_keyring() {
         keyring.set("codes", "mail", &secret("abc")).unwrap();
         assert_eq!((service.asked(), service.world().items.len()), ((1, 0), 1));
         lock(Says::Yes);
-        assert_eq!((text(&keyring, "assistant", "key"), service.world().asked), (Ok(None), 0), "no question about nothing");
+        assert_eq!((text(&keyring, "calendar", "key"), service.world().asked), (Ok(None), 0), "no question about nothing");
     }
 }
 
@@ -162,7 +162,7 @@ fn two_databases() {
     unseen(text(&keyring, "codes", "mail").unwrap_err());
     service.world().says = Says::Yes;
     assert_eq!(text(&keyring, "codes", "mail"), Ok(Some("abc".into())));
-    assert_eq!((keyring.locked("assistant"), text(&keyring, "assistant", "key")), (Ok(false), Ok(None)), "now it is sure");
+    assert_eq!((keyring.locked("calendar"), text(&keyring, "calendar", "key")), (Ok(false), Ok(None)), "now it is sure");
 
     // GNOME Keyring finds them, so nobody is asked about nothing.
     let bus = TestBus::start();
@@ -323,12 +323,12 @@ fn looking_while_the_user_is_asked() {
             std::thread::sleep(Duration::from_millis(5));
         }
         let began = Instant::now();
-        assert_eq!(keyring.locked("assistant"), Ok(true));
+        assert_eq!(keyring.locked("calendar"), Ok(true));
         assert!(began.elapsed() < Duration::from_millis(500));
         assert!(asked.join().unwrap().unwrap_err().contains("no answer"));
     });
     service.world().locked = false;
-    assert_eq!(keyring.locked("assistant"), Ok(false));
+    assert_eq!(keyring.locked("calendar"), Ok(false));
 }
 
 /// With a real keyring instead of ours, on the bus that `LAUNCHER_TEST_BUS` names. Never the one of the session: this writes and removes.

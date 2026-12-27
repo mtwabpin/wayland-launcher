@@ -16,8 +16,9 @@ pub const PROVIDER: &str = "core";
 const ID: u64 = 1;
 
 /// The groups of the table, and then what isn't in it.
-const TABS: [(&str, Option<Group>); 9] = [
+const TABS: [(&str, Option<Group>); 10] = [
     ("Look", Some(Group::Look)),
+    ("Window", Some(Group::Window)),
     ("Search", Some(Group::Search)),
     ("Wallpaper", Some(Group::Wallpaper)),
     ("Calendar", Some(Group::Calendar)),

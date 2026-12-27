@@ -199,7 +199,7 @@ impl Part {
     }
 }
 
-/// `owner` is the part of the launcher that a secret belongs to: "codes", "assistant", "calendar", or "plugin:weather". Nobody passes on an
+/// `owner` is the part of the launcher that a secret belongs to: "codes", "calendar", or "plugin:weather". Nobody passes on an
 /// owner that comes from a plugin or from the user. All of these may take long, because the user may have to unlock the keyring: never call
 /// them on the window's thread, or while holding a lock that others need. The question for that is a window of the keyring, and the launcher
 /// has the keyboard: `Engine::with_keyring` hides it first.
@@ -438,7 +438,7 @@ mod tests {
         assert_eq!(format!("{key:?} {:?}", all.get("codes", "mail")), "Secret(…) Ok(Some(Secret(…)))");
         assert_eq!(all.get("codes", "mail").unwrap().unwrap().reveal(), "abc123");
         assert_eq!((all.all("codes").unwrap(), all.locked("codes")), (vec![("mail".into(), key)], Ok(false)));
-        assert_eq!((all.get("plugin:codes", "mail"), all.names("assistant")), (Ok(None), Ok(vec![])));
+        assert_eq!((all.get("plugin:codes", "mail"), all.names("calendar")), (Ok(None), Ok(vec![])));
         all.remove("codes", "mail").unwrap();
         assert_eq!(all.names("codes"), Ok(vec![]));
         assert!(NoSecrets.get("codes", "mail").unwrap_err().contains("no keyring"));

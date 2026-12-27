@@ -24,6 +24,7 @@ pub struct Config {
     pub wallpaper: Power,
     pub files: Files,
     pub font: Font,
+    pub window: Window,
     /// More searches of the web, each a command: yt = "https://www.youtube.com/results?search_query=%s". Those that come with the launcher are
     /// in there from the start, and an empty address takes one away.
     pub searches: BTreeMap<String, String>,
@@ -37,9 +38,76 @@ pub struct Config {
     pub screen_time: ScreenTime,
     /// The page with 2FA codes. Off: the keyring isn't even asked.
     pub codes: bool,
-    pub speech: Speech,
-    pub assistant: Assistant,
 }
+
+/// What the window shows, and where it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Window {
+    /// The row of apps below an empty prompt.
+    pub apps: Apps,
+    /// Where the lines of plugins are.
+    pub lines: Lines,
+    /// Ids of plugins whose line is only on the page `status`, whatever `lines` says.
+    pub lines_off: Vec<String>,
+    /// How much of the log is below an empty prompt.
+    pub log: Shown,
+    /// The last line, with the keys.
+    pub keys: bool,
+    /// What helps somebody who is new: the text in an empty prompt, and in an empty log what it is for, with examples.
+    pub hints: bool,
+    /// In the pixels of a screen with the scale 1, at most what fits.
+    pub width: u32,
+    pub place: Place,
+    /// Some of `RESULTS` that never show up while something is typed. A command that was typed in full still does, because Enter runs it.
+    pub hide: Vec<String>,
+    /// Some of `RESULTS`, but for "web": these come first, in this order. Empty: whatever fits best.
+    pub order: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Apps {
+    #[default]
+    Off,
+    /// Only those of `pin`.
+    Pinned,
+    /// Those of `pin`, and then the most used ones.
+    Used,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lines {
+    /// Only on the page `status`.
+    #[default]
+    Page,
+    /// One of them in the last line of the window.
+    Bottom,
+    /// Above the log.
+    Log,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shown {
+    #[default]
+    Whole,
+    /// Only the newest entry.
+    Last,
+    /// Only what is run while the window is there.
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    #[default]
+    Middle,
+    Top,
+}
+
+/// What can show up while something is typed. "plugins" are their results and their commands. Sums, dates and reminders always show up.
+pub const RESULTS: [&str; 6] = ["apps", "windows", "commands", "plugins", "files", "web"];
 
 /// Empty names: the fonts that come with the launcher.
 #[derive(Clone, Debug, PartialEq)]
@@ -99,21 +167,6 @@ pub struct ScreenTime {
     pub limit: u32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Speech {
-    /// Empty: the one of the system.
-    pub voice: String,
-    /// 1.0 is as fast as the voice speaks by itself.
-    pub speed: f32,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Assistant {
-    pub on: bool,
-    /// Empty: what the crate `launcher-assistant` suggests.
-    pub model: String,
-}
-
 /// Where `find` looks.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Files {
@@ -171,6 +224,18 @@ impl Default for Config {
             wallpaper: Power::default(),
             files: Files::default(),
             font: Font { mono: String::new(), sans: String::new(), size: 1.0 },
+            window: Window {
+                apps: Apps::Off,
+                lines: Lines::Page,
+                lines_off: vec![],
+                log: Shown::Whole,
+                keys: true,
+                hints: false,
+                width: 840,
+                place: Place::Middle,
+                hide: vec![],
+                order: vec![],
+            },
             searches: SEARCHES.map(|(name, address)| (name.into(), address.into())).into(),
             commands_off: vec![],
             calendar: Calendar { sources: vec![], days: 3 },
@@ -179,8 +244,6 @@ impl Default for Config {
             notifications: Notifications::default(),
             screen_time: ScreenTime::default(),
             codes: false,
-            speech: Speech { voice: String::new(), speed: 1.0 },
-            assistant: Assistant::default(),
         }
     }
 }

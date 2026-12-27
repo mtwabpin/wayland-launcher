@@ -9,9 +9,9 @@ const GROUPS: [(&str, &[&str]); 7] = [
     ("Apps, windows and the web", &["apps", "windows", "system"]),
     ("Files and what you copied", &["files", "clipboard"]),
     ("Sums, dates and time", &["tools", "agenda"]),
-    ("The computer", &["desktop", "notices", "screen_time", "speech"]),
+    ("The computer", &["desktop", "notices", "screen_time"]),
     ("Wallpaper", &["shaders"]),
-    ("The launcher", &["core", "backup", "codes", "assistant"]),
+    ("The launcher", &["core", "backup", "codes"]),
     ("Plugins", &[crate::PLUGINS]),
 ];
 

@@ -277,6 +277,29 @@ fn settings_come_back_and_nothing_sensitive_is_switched_on() {
     assert_eq!(new.engine.config().results, 7);
 }
 
+/// From a launcher that still had a place for them.
+#[test]
+fn a_backup_with_settings_that_are_gone() {
+    let w = World::new("");
+    let one = |value: serde_json::Value| serde_json::json!({ "value": value, "instead_of": null });
+    let all = |more: serde_json::Value| {
+        let mut settings = serde_json::json!({ "assistant.on": true, "assistant.model": "x", "speech.voice": "anna", "speech.speed": 2 });
+        settings.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        serde_json::json!({ "settings": settings, "aliases": {} }).to_string()
+    };
+    w.foreign("settings.json", &all(serde_json::json!({ "results": 9 })));
+    let found = w.commands.look(&w.folder()).unwrap();
+    assert!(!format!("{found:?}").contains("assistant") && !format!("{found:?}").contains("speech"), "{found:?}");
+    let said = w.restore(&["settings"]).unwrap();
+    assert!(w.engine.config().results == 9 && !said.contains("assistant") && !said.contains("speech"), "{said}");
+    // What was chosen here before the update is passed over too.
+    let chosen =
+        serde_json::json!({ "settings": { "assistant.on": one(true.into()), "speech.speed": one(2.into()), "results": one(4.into()) } });
+    fs::write(w.dir.0.join("state/chosen.json"), chosen.to_string()).unwrap();
+    let loaded = w.settings().read(&Default::default());
+    assert_eq!((loaded.config.results, loaded.problems), (4, vec![]));
+}
+
 #[test]
 fn settings_of_a_stranger() {
     let w = World::new("");

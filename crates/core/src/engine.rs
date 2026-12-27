@@ -64,7 +64,7 @@ pub enum Event {
     ClosePage { provider: String, page: u64 },
     /// Show only these entries of the log, or all of them again. Comes from `log only plugins` and `log all`.
     Filter(Option<Arc<crate::find::Filter>>),
-    /// All lines that stay above the log, in their order.
+    /// All lines that stay until they are taken back, in their order.
     Status(Arc<Vec<Status>>),
     /// A desktop notification, and an http(s) address for the browser. The window hands both to `launcher_assembly::outside`.
     /// `buttons` are what is written on each, and the line that it runs: ("In 10 minutes", "remind 10m tea").
@@ -73,7 +73,7 @@ pub enum Event {
     Quit,
 }
 
-/// A line above the log that stays until it is taken back: what a plugin says with `status`.
+/// A line that stays until it is taken back: what a plugin says with `status`, or a trouble of the launcher.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
     pub provider: String,
@@ -82,6 +82,8 @@ pub struct Status {
     pub line: Line,
     /// What Enter or a click does.
     pub action: Option<Action>,
+    /// Something of the launcher itself has failed or waits for the user, see `Engine::trouble`. Never a plugin's.
+    pub trouble: bool,
 }
 
 /// Where the user has changed a setting.
@@ -569,15 +571,26 @@ impl Engine {
         self.turn.lock().unwrap().takes(press, Instant::now())
     }
 
-    /// Show this line above the log, or change it. None takes it away.
+    /// Show this line, or change it. None takes it away. The settings say where the lines are.
     pub fn status(&self, provider: &str, id: &str, line: Option<(Line, Option<Action>)>) {
+        self.line(provider, id, line, false);
+    }
+
+    /// A part of the launcher itself, `id`, has failed or can't go on without the user: "The backup of today failed". None: that is over, and whoever
+    /// said it has to say this too. The window shows it even when the settings leave out the log, where it is told as well. Not for news, not for what
+    /// the user sees anyway, and never with a text of a plugin.
+    pub fn trouble(&self, id: &str, line: Option<Line>) {
+        self.line(crate::NAME, id, line.map(|line| (line, None)), true);
+    }
+
+    fn line(&self, provider: &str, id: &str, line: Option<(Line, Option<Action>)>, trouble: bool) {
         let mut all = self.status.lock().unwrap();
         let at = all.iter().position(|s| s.provider == provider && s.id == id);
         match (at, line) {
             (None, None) => return,
             (Some(at), None) => drop(all.remove(at)),
             (at, Some((line, action))) => {
-                let new = Status { provider: provider.into(), id: id.into(), line, action };
+                let new = Status { provider: provider.into(), id: id.into(), line, action, trouble };
                 match at {
                     Some(at) if all[at] == new => return,
                     Some(at) => all[at] = new,

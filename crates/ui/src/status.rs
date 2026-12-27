@@ -168,6 +168,7 @@ mod tests {
             id: c.to_string(),
             line: Line::plain("x"),
             action: c.is_uppercase().then(|| Action::Run("x".into())),
+            trouble: false,
         };
         Arc::new(ids.chars().map(one).collect())
     }

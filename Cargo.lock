@@ -3165,7 +3165,6 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "launcher-apps",
- "launcher-assistant",
  "launcher-backup",
  "launcher-calendar",
  "launcher-codes",
@@ -3179,13 +3178,6 @@ dependencies = [
  "launcher-tools",
  "serde_json",
  "zbus 6.6.0",
-]
-
-[[package]]
-name = "launcher-assistant"
-version = "0.1.0"
-dependencies = [
- "launcher-core",
 ]
 
 [[package]]

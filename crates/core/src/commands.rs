@@ -872,7 +872,7 @@ mod tests {
 
         run(&engine, "settings");
         let p = newest(&any);
-        assert_eq!((p.provider.as_str(), p.title.as_str(), p.tab, p.tabs.len()), ("core", "Settings", 0, 9));
+        assert_eq!((p.provider.as_str(), p.title.as_str(), p.tab, p.tabs.len()), ("core", "Settings", 0, 10));
         // Every setting has a place, and no value of its own there is wrong.
         let mut seen = std::collections::BTreeSet::new();
         for tab in 0..p.tabs.len() {
@@ -926,8 +926,8 @@ mod tests {
         assert!(matches!(&field(&p, "terminal").unwrap().input, Input::Text { value, .. } if value == "foot -e \"a b\""));
 
         // Lists, without showing the key in an address.
-        engine.page_event(&p, PageEvent::Tab(3));
-        let p = newest(&|p| p.tab == 3 && field(p, "calendar.sources").is_some());
+        engine.page_event(&p, PageEvent::Tab(4));
+        let p = newest(&|p| p.tab == 4 && field(p, "calendar.sources").is_some());
         let first = field(&p, "calendar.sources").unwrap().id;
         submit(&p, "add:calendar.sources", &[("calendar.sources", "http://a.example/x")]);
         let p = newest(&|p| !field(p, "calendar.sources").unwrap().warn.is_empty());
@@ -944,27 +944,27 @@ mod tests {
 
         // Searches, commands and aliases.
         run(&engine, "settings search");
-        let p = newest(&|p| p.tab == 1);
+        let p = newest(&|p| p.tab == 2);
         submit(&p, "new search", &[("search", "gh"), ("address", "https://a.example/?q=%s")]);
         let p = newest(&|p| rows(p, "searches").iter().any(|r| r.id == "gh"));
         assert_eq!(rows(&p, "changed searches").len(), 1);
         run(&engine, "settings changed");
         newest(&|p| rows(p, "changed searches").len() == 1 && rows(p, "searches").is_empty());
         run(&engine, "settings search");
-        let p = newest(&|p| p.tab == 1 && rows(p, "searches").len() == 4);
+        let p = newest(&|p| p.tab == 2 && rows(p, "searches").len() == 4);
         press(&p, "searches", "yt");
         press(&p, "searches", "gh");
         newest(&|p| rows(p, "searches").len() == 2);
         assert!(!engine.config().searches.contains_key("yt"));
         run(&engine, "settings commands");
-        let p = newest(&|p| p.tab == 7);
+        let p = newest(&|p| p.tab == 8);
         assert!(rows(&p, "commands").iter().all(|r| r.id != "help" && r.on == Some(true)));
         engine.page_event(&p, PageEvent::Check { card: "commands".into(), row: "timer".into(), on: false });
         let p = newest(&|p| rows(p, "commands").iter().any(|r| r.id == "timer" && r.on == Some(false)));
         engine.page_event(&p, PageEvent::Check { card: "commands".into(), row: "timer".into(), on: true });
         newest(&|p| rows(p, "commands").iter().all(|r| r.on == Some(true)));
         run(&engine, "settings aliases");
-        let p = newest(&|p| p.tab == 8);
+        let p = newest(&|p| p.tab == 9);
         assert!(rows(&p, "aliases").iter().all(|r| r.buttons.is_empty()), "those are from the file");
         submit(&p, "new alias", &[("alias", "a b"), ("line", "help")]);
         newest(&|p| field(p, "line").unwrap().warn.contains("can't be the name"));
@@ -976,7 +976,7 @@ mod tests {
         // A switch that is refused goes back, and what the file says is on the page at once.
         write(&dir, "clipboard = fasle");
         run(&engine, "settings private");
-        let p = newest(&|p| p.tab == 5 && field(p, "clipboard").unwrap().help.contains("mistake"));
+        let p = newest(&|p| p.tab == 6 && field(p, "clipboard").unwrap().help.contains("mistake"));
         let switch = field(&p, "clipboard").unwrap().id;
         engine.page_event(&p, PageEvent::Change { card: "now".into(), field: switch.clone(), value: true.into() });
         let p = newest(&|p| field(p, "clipboard").unwrap().warn.contains("stays off"));

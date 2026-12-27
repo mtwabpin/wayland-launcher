@@ -77,7 +77,6 @@ pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::
     providers.push(Arc::new(launcher_calendar::Agenda::new(secrets.clone())));
     providers.push(Arc::new(backup.clone()));
     providers.push(Arc::new(launcher_codes::Codes::new(secrets.clone())));
-    providers.push(Arc::new(launcher_assistant::Assistant::new(secrets.clone())));
     providers.push(Arc::new(launcher_system::System::new(Box::new(move |app| all_apps.details(app)))));
     // Last, so that no plugin can take the name of a command of our own.
     // With `plugins = false` it reads and starts nothing, until the setting changes.

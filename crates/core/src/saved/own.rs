@@ -258,7 +258,7 @@ fn plan(settings: &Settings, engine: &Engine, folder: &Path, with_themes: bool) 
     following(&mut themes, &Around::default());
     let commands: BTreeSet<String> = engine.commands().into_iter().map(|c| c.name).chain(now.config.commands_off.iter().cloned()).collect();
     let mut config = now.config.clone();
-    for (name, value) in kept.settings {
+    for (name, value) in kept.settings.into_iter().filter(|(name, _)| !keys::gone(name)) {
         let short = crate::entry::clean(&name).chars().take(60).collect::<String>();
         let here = match name.strip_prefix("searches.") {
             Some(search) => Some(Value::from(now.config.searches.get(search).cloned().unwrap_or_default())),

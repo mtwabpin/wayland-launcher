@@ -22,7 +22,6 @@ launcher-calendar.workspace = true
 launcher-backup.workspace = true
 launcher-secrets.workspace = true
 launcher-codes.workspace = true
-launcher-assistant.workspace = true
 launcher-system.workspace = true
 async-channel.workspace = true
 

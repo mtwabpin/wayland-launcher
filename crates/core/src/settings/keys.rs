@@ -2,7 +2,7 @@
 //! the page `settings` all read this table, so a new setting is a field in config.rs and a line here.
 //!
 //! Not in it: `aliases`, which have rules of their own, and the names in `searches`, which the user makes up.
-use crate::config::{ALWAYS_ON, Config};
+use crate::config::{ALWAYS_ON, Config, RESULTS};
 use crate::parse;
 use crate::theme::{Theme, names};
 use serde::Serialize;
@@ -13,6 +13,7 @@ use serde_json::Value;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
     Look,
+    Window,
     Search,
     Wallpaper,
     Calendar,
@@ -124,7 +125,7 @@ const fn key(name: &'static str, group: Group, label: &'static str, about: &'sta
 }
 
 use Care::{Free, Off, User};
-use Group::{Calendar, Look, More, Plugins, Private, Search, Wallpaper};
+use Group::{Calendar, Look, More, Plugins, Private, Search, Wallpaper, Window};
 use Kind::{Choice, Folder, Font, List, Number, Switch, Text, Words};
 
 /// In the order of the page.
@@ -135,6 +136,24 @@ static KEYS: &[Key] = &[
     key("font.mono", Look, "Font for the prompt and the log", "One where all letters are as wide. “font” shows what there is", Font, Free, |c| &mut c.font.mono),
     key("font.sans", Look, "Font for names and texts", "“font” shows what there is", Font, Free, |c| &mut c.font.sans),
     key("font.size", Look, "Size", "1 is the ordinary size", part(0.8, 1.5, 0.05), Free, |c| &mut c.font.size),
+
+    key("window.apps", Window, "Row of apps", "Below the empty prompt. Pinned: those of “pin”. Used: the most used ones too",
+        Choice(&["off", "pinned", "used"]), Free, |c| &mut c.window.apps),
+    key("window.lines", Window, "Lines of plugins", "Page: only on the page “status”. Bottom: one in the last line. Log: above the log",
+        Choice(&["page", "bottom", "log"]), Free, |c| &mut c.window.lines),
+    key("window.log", Window, "Log below the empty prompt", "Whole, only the last entry, or off. The down key always brings all of it",
+        Choice(&["whole", "last", "off"]), Free, |c| &mut c.window.log),
+    key("window.keys", Window, "Last line with the keys", "What the keys do right now", Switch, Free, |c| &mut c.window.keys),
+    key("window.hints", Window, "Hints for the start", "A text in the empty prompt, and examples in an empty log", Switch, Free, |c| &mut c.window.hints),
+    key("window.width", Window, "Width", "Of the window, at most what fits on the screen", whole(480., 1600.).slider(600., 1200., 20.), Free, |c| &mut c.window.width),
+    key("window.place", Window, "Place", "On the screen", Choice(&["middle", "top"]), Free, |c| &mut c.window.place),
+    key("window.hide", Window, "Results that never show up", "Of apps, windows, commands, plugins, files and web. A command that you type in full always does",
+        List(rule("a list of these: apps, windows, commands, plugins, files, web", |t| RESULTS.contains(&t))), Free, |c| &mut c.window.hide),
+    key("window.order", Window, "Results that come first", "In this order, of apps, windows, commands, plugins and files. Empty: what fits best comes first",
+        List(rule("a list of these, the first one first: apps, windows, commands, plugins, files", |t| t != "web" && RESULTS.contains(&t))),
+        Free, |c| &mut c.window.order),
+    key("window.lines_off", Window, "Plugins without a line", "Their ids. The line is only on the page “status” then",
+        List(rule("a list of ids of plugins such as [\"cricket\"]", |t| plain(t, 100))), Free, |c| &mut c.window.lines_off),
 
     key("results", Search, "Results", "How many are shown at most", whole(1., 50.).slider(3., 20., 1.), Free, |c| &mut c.results),
     key("web_search", Search, "Search engine", "For “web”: duckduckgo, google, bing, brave, startpage, kagi, or an address with %s for the words. Empty: none",
@@ -177,12 +196,6 @@ static KEYS: &[Key] = &[
     key("backup.log", More, "The log in the backup", "With the lines that you typed. Private ones never are", Switch, Free, |c| &mut c.backup.log),
     key("terminal", More, "Terminal", "For programs that need one, such as “foot -e”. Empty: one that is installed",
         Words(rule("a command such as \"foot -e\" or a list of words", |t| t.len() <= 2000 && !t.contains(char::is_control))), User, |c| &mut c.terminal),
-    key("speech.voice", More, "Voice", "For reading aloud. Empty: the one of the system", Text(rule("the name of a voice, or \"\" for the one of the system", name)),
-        Free, |c| &mut c.speech.voice),
-    key("speech.speed", More, "Speed of the voice", "1 is as fast as it speaks by itself", part(0.3, 3., 0.1), Free, |c| &mut c.speech.speed),
-    key("assistant.on", More, "Assistant", "With a key of your own, which costs money. Nothing is sent before you press Enter", Switch, Off, |c| &mut c.assistant.on),
-    key("assistant.model", More, "Model of the assistant", "Empty: the one that is suggested", Text(rule("the name of a model, or \"\" for the one that is suggested", name)),
-        User, |c| &mut c.assistant.model),
 ];
 
 /// For the backup: what comes back only when the user chooses it there, because it says what runs, or where something is sent or written. The names
@@ -199,7 +212,15 @@ pub fn never_restored(name: &str) -> bool {
 
 /// What these are for isn't there yet. Until then nobody knows them, neither the page nor `config` nor the file, or somebody would switch on what
 /// does nothing. Whoever adds it takes the name out of here. The tests know them already.
-const LATER: &[&str] = if cfg!(test) { &[] } else { &["catalogues", "notifications.", "screen_time.", "codes", "speech.", "assistant."] };
+const LATER: &[&str] = if cfg!(test) { &[] } else { &["catalogues", "notifications.", "screen_time.", "codes"] };
+
+/// Tables that a config.toml from before may still have. They do nothing, and nobody has to hear about them.
+const GONE: &[&str] = &["assistant", "speech"];
+
+/// Whether this was a table once, or a setting in one.
+pub fn gone(name: &str) -> bool {
+    GONE.contains(&name.split('.').next().unwrap_or(name))
+}
 
 /// All settings that there are.
 pub fn all() -> impl Iterator<Item = &'static Key> {

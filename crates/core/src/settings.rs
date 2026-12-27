@@ -650,7 +650,7 @@ fn read_config(name: String, text: &str, out: &mut Loaded) {
                     None => file.unknown(word, &format!(" of [{name}]"), &within),
                 }
             }
-        } else {
+        } else if !keys::gone(name) {
             file.unknown(key, "", &keys::top());
         }
     }
@@ -882,6 +882,16 @@ mod tests {
             ("clipboard", "true", &["1", "'on'"]),
             ("notifications.log", "true", &["'true'", "1"]),
             ("notifications.disk", "true", &["'true'", "1"]),
+            ("window.apps", "'used'", &["'on'", "true"]),
+            ("window.lines", "'log'", &["'off'", "['log']"]),
+            ("window.lines_off", "['cricket']", &["'cricket'", "['']"]),
+            ("window.log", "'last'", &["'none'", "false"]),
+            ("window.keys", "false", &["'false'"]),
+            ("window.hints", "true", &["1"]),
+            ("window.width", "1000", &["100", "9000", "840.5", "'wide'"]),
+            ("window.place", "'top'", &["'left'"]),
+            ("window.hide", "['files', 'web']", &["['answers']", "'files'"]),
+            ("window.order", "['windows', 'apps']", &["['web']", "['x']"]),
             ("notifications.mute", "['org.a.Chat']", &["'org.a.Chat'", "['']"]),
             ("screen_time.on", "true", &["'true'", "1"]),
             ("screen_time.limit", "120", &["-1", "1441"]),
@@ -891,10 +901,6 @@ mod tests {
             ("backup.keep", "9", &["0"]),
             ("backup.log", "false", &["1"]),
             ("terminal", "'foot -e'", &["1", "'\"'", "['foot', 1]"]),
-            ("speech.voice", "'anna'", &["1"]),
-            ("speech.speed", "1.5", &["0", "9"]),
-            ("assistant.on", "true", &["'true'", "1"]),
-            ("assistant.model", "'small'", &["1"]),
         ] {
             let key = keys::find(name).unwrap();
             let l = p.read(&format!("{name} = {right}"));
@@ -976,7 +982,6 @@ mod tests {
             ("results", Value::from(500), ("b", "help"), "from 1 to 50"),
             ("nonsense", 1.into(), ("b", "help"), "no setting"),
             ("clipboard", true.into(), ("b", "help"), "only you"),
-            ("assistant.model", "big".into(), ("b", "help"), "only you"),
             ("results", 9.into(), ("b b", "help"), "can't be the name"),
             ("results", 9.into(), ("b", "help \u{1b}[2J"), "can't be seen"),
             ("glass", 0.5.into(), ("b", "help"), "twice"),
@@ -1031,10 +1036,8 @@ mod tests {
         assert_eq!(l.own_aliases, of(&[("a", "help"), ("b", "$ ls -l")]).unwrap());
         // Every setting is one of three kinds for the backup.
         let count = |f: fn(&str) -> bool| keys::all().filter(|k| f(k.name)).count();
-        assert_eq!((count(keys::careful), count(keys::never_restored)), (8, 10));
-        for name in
-            ["plugins", "clipboard", "catalogues", "notifications.mute", "screen_time.on", "codes", "assistant.model", "from the future"]
-        {
+        assert_eq!((count(keys::careful), count(keys::never_restored)), (8, 8));
+        for name in ["plugins", "clipboard", "catalogues", "notifications.mute", "screen_time.on", "codes", "from the future"] {
             assert!(keys::never_restored(name) && !keys::careful(name), "{name}");
         }
         assert!(!keys::never_restored("aliases") && !keys::never_restored("searches.x") && !keys::never_restored("theme"));
