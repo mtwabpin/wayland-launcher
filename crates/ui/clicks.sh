@@ -14,6 +14,7 @@ self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && 
 ALLOW=460 NOT=535 title="370,140 500x50" # Where these are in the questions for "one" and "two".
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true
+  "$root/tools/look-10" "$bin"
   # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
   wtype -s 470000 & sleep 0.2
   swaybg -c '#5a7a6a' >/dev/null 2>&1 & sleep 0.3

@@ -27,6 +27,7 @@ shown() { launcher status | grep -q shown; }
 hidden() { launcher status | grep -q hidden; }
 picture() { sleep 0.4; grim "$E2E_DIR/out/$1.png"; }
 wlr-randr --output "$(wlr-randr | head -1 | cut -d' ' -f1)" --custom-mode 1920x1080 --scale 1.25
+"$root/tools/look-10" "$bin"
 wtype -s 39000 & # Holds a keyboard: without one the seat loses the focus after each wtype.
 wtype -k Escape; sleep 0.3 # Closes the compositor's own welcome.
 

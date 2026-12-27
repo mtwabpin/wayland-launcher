@@ -9,6 +9,7 @@ self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && 
 
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true
+  "$root/tools/look-10" "$bin"
   # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
   wtype -s 270000 & sleep 0.2
   swaybg -i "$shots/wallpaper.png" >/dev/null 2>&1 & sleep 0.5
@@ -133,7 +134,7 @@ inside() {
   umbriel windows > "$shots/windows"
 
   # Settings, while it runs.
-  mkdir -p "$XDG_CONFIG_HOME/launcher"; printf 'theme = "gruvbox-light"\nglass = 0.3\nresults = 3\n' > "$XDG_CONFIG_HOME/launcher/config.toml"
+  mkdir -p "$XDG_CONFIG_HOME/launcher"; printf 'theme = "gruvbox-light"\nglass = 0.3\nresults = 3\n' > "$XDG_CONFIG_HOME/launcher/config.toml"; "$root/tools/look-10" "$bin"
   sleep 1; "$bin/launcher" toggle; await 3 mapped; sleep 0.4; shot light; wtype e; sleep 0.4; shot light-results
   say "a light theme, set while it runs, and it still takes keys" mapped
   "$bin/launcher" hide

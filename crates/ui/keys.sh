@@ -22,6 +22,7 @@ line() { echo "\$ echo $1-abcdefghijklmnopqrstuvwxyz >> $out/arrived"; }
 
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true
+  "$root/tools/look-10" "$bin"
   wtype -s 1800000 & # The seat needs a keyboard that stays.
   sleep 0.2; : > "$out/arrived"
   foot -c /dev/null sh -c "cat > $out/below" 2>/dev/null &
@@ -379,7 +380,7 @@ folded() (
   made_for_tests hang || { echo "  skipped  starts after a window that hung: only a development build can be told to hang"; return 0; }
   export XDG_STATE_HOME=$out/net/state XDG_DATA_HOME=$out/net/data XDG_CONFIG_HOME=$out/net/config XDG_CACHE_HOME=$out/net/cache XDG_DATA_DIRS=$out/net/none
   local mark=$XDG_STATE_HOME/launcher/unanswered plugin=$XDG_DATA_HOME/launcher/plugins/again shots=$out/net pid=0 n what
-  mkdir -p "$plugin" "$XDG_DATA_HOME/applications" "$XDG_DATA_DIRS"
+  mkdir -p "$plugin" "$XDG_DATA_HOME/applications" "$XDG_DATA_DIRS"; "$root/tools/look-10" "$bin"
   begin() { "$bin/launcher-ui" --seconds 60 --show "$@" 2>> "$out/net/said" & pid=$!; until_yes 10 there launcher || true; sleep 1.5; }
   quits() { "$bin/launcher" quit; until_yes 10 ended $pid || true; }
   enter() { wtype -- "$1"; sleep 0.4; wtype -k Return; sleep "${2:-0.8}"; }

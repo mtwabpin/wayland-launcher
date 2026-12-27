@@ -5,7 +5,7 @@ mod pages;
 use launcher_core::{
     Action, Activation, After, Block, Call, Choice, Engine, Event, Icon, Item, Kind, Line, Output, Page, PageEvent, Provider, Query,
     Source, Span, Tone,
-    config::Config,
+    config::{Apps, Config, Lines, Window},
     page::Body,
     secrets::{Secret, Secrets},
     store::Memory,
@@ -23,7 +23,9 @@ pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
     let providers: Vec<Arc<dyn Provider>> =
         vec![Arc::new(Sample(icons, OnceLock::new(), AtomicBool::new(false))), Arc::new(launcher_core::find::Find::default())];
     let glass = std::env::var("SAMPLE_GLASS").ok().and_then(|g| g.parse().ok()).unwrap_or(Config::default().glass);
-    let started = Engine::new(Config { theme, glass, ..Config::default() }, Arc::new(Memory::default()), providers);
+    // Everything that the window can show, as it was before there were settings for it.
+    let window = Window { apps: Apps::Used, lines: Lines::Log, hints: true, ..Config::default().window };
+    let started = Engine::new(Config { theme, glass, window, ..Config::default() }, Arc::new(Memory::default()), providers);
     // There is no socket. Whoever makes this file presses the launcher's key.
     let engine = Arc::downgrade(&started.0);
     std::thread::spawn(move || {
