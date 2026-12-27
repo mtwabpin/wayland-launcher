@@ -13,7 +13,7 @@ launcher. The rows about plugins were gone through again on 2026-12-26 for `drop
   guesses, made before anybody looked into the work itself.
 - **Drop:** the version it is planned for. In brackets: nobody asked for it by name, this is a proposal. *later*: useful, but in no drop yet.
 
-In all 327 rows: 154 are there, 61 partly, 65 are missing, and 47 are left out. The rows differ much in size, so this says little about the work left.
+In all 327 rows: 157 are there, 58 partly, 61 are missing, and 51 are left out. The rows differ much in size, so this says little about the work left.
 
 Places in Kolahal are below `app/src/main/java/com/mtwabpin/kolahal/`. Its commands are declared in `commands/CommandCatalog.kt` and
 `commands/ControlSpecs.kt`, and run in the files named above each table.
@@ -35,9 +35,9 @@ In Kolahal: `terminal/commands/AppCommands.kt`, `ActivityCommands.kt`, `UsageCom
 | `pin`, `unpin` | Favorites come first | there | `apps/commands.rs` | | |
 | `pins` | Shows only the favorites | partly | They come first in the empty prompt. No list of only those | `pin` alone lists them. Small, `apps` | (later) |
 | `rename <app> = <name>` | Another name for an app | there | `rename` in `apps/commands.rs` | | |
-| `usage [<days>]`, `usage <app>`, `usage yesterday` | Screen time for each app | missing | | Which window has the focus, counted only here, off at first. Medium, `desktop` | 11 |
-| `usage week`, `month`, `year`, `summary` | The same over longer times | missing | | Sums for each day in the same database. Small after the row above | 11 |
-| `gui usage` | A page with charts of it | missing | Cards for charts are there, `ui/page/chart.rs` | A page. Small after the rows above | 11 |
+| `usage [<days>]`, `usage <app>`, `usage yesterday` | Screen time for each app | missing | | Which window has the focus, counted only here, off at first. Medium, `desktop` | later |
+| `usage week`, `month`, `year`, `summary` | The same over longer times | missing | | Sums for each day in the same database. Small after the row above | later |
+| `gui usage` | A page with charts of it | missing | Cards for charts are there, `ui/page/chart.rs` | A page. Small after the rows above | later |
 | `storage` | Free space, the largest apps, apps not used for long | partly | `storage`, `storage <folder>` in `system/storage.rs`: free space of each disk, and the largest folders. It deletes nothing. How much one app takes is in `info` | Apps not opened for long, from `apps/memory.rs`. Small, `apps`, `system` | later |
 | `installs` | Apps that were added or removed lately | partly | `installs` in `system/installs.rs`: what came, went and changed between the versions of a NixOS system or profile that are still there | Other distributions, and what Flatpak installed. Medium, `system` | later |
 
@@ -89,9 +89,9 @@ In Kolahal: `terminal/commands/FeedCommands.kt` and `notifications/`.
 
 | Command | What it does there | State | Here | To do | Drop |
 |---|---|---|---|---|---|
-| `notifs`, `notifs all` | The notifications, also past ones | missing | | Listen on D-Bus beside Noctalia, off at first, only in memory. Large, `desktop`, `core` | 11 |
-| `notifs mute`, `unmute`, `muted`, `mute <app> 1h` | Keeps an app out of the log, for a while or for good | missing | | Small after the row above | 11 |
-| `notifs log on` | Whether they are kept | missing | | A setting, off at first: their text isn't written to the disk. Small | 11 |
+| `notifs`, `notifs all` | The notifications, also past ones | missing | | Listen on D-Bus beside Noctalia, off at first, only in memory. Large, `desktop`, `core` | later |
+| `notifs mute`, `unmute`, `muted`, `mute <app> 1h` | Keeps an app out of the log, for a while or for good | missing | | Small after the row above | later |
+| `notifs log on` | Whether they are kept | missing | | A setting, off at first: their text isn't written to the disk. Small | later |
 | `notifs clear` | Dismisses all | left out | Proposed: they belong to Noctalia, which has its own button | | |
 
 ### Control
@@ -105,7 +105,7 @@ In Kolahal: `terminal/commands/ControlCommands.kt` and `control/`.
 | `torch` | The flashlight | left out | Decided | | |
 | `volume` | How loud, also `+10`, mute | there | `volume`, `mute`, `mic`, `output`, `input` in `desktop/sound.rs` | | |
 | `ring` | Ringer, vibrate, silent | left out | Decided | | |
-| `dnd` | Do not disturb | missing | | Only if Noctalia lets another program switch it. Small, `desktop` | 11 |
+| `dnd` | Do not disturb | missing | | Only if Noctalia lets another program switch it. Small, `desktop` | later |
 | `brightness` | How bright, also `+10` | there | `brightness` in `desktop/session.rs`. `auto` needs a sensor that few computers have | | |
 | `rotate` | Turns the picture with the phone | left out | Decided | | |
 | `screen-timeout` | When the screen goes off | left out | Proposed: the compositor or the shell decides that, each in its own settings | | |
@@ -141,7 +141,7 @@ notes are plugins.
 | `agenda [<days>]`, `agenda <day>` | The events of the calendar | there | `calendar/commands.rs`: files, folders and https or webcal addresses that the user adds with `agenda add`. Only read, never written | Tasks (VTODO), changes to "this and all later" events, a second rule for one event | 8 |
 | `agenda` with todos and reminders | Everything with a day in one list | there | `calendar/show.rs`, through `Provider::due` | | 8 |
 | `gui agenda` | The next 14 days as a page | there | `calendar/page.rs`, two weeks | | 8 |
-| `gui totp` | Codes for signing in, import from Aegis | missing | | Keys only in the Secret Service. Medium, a new crate | 11 |
+| `gui totp` | Codes for signing in, import from Aegis | missing | | Keys only in the Secret Service. Medium, a new crate | later |
 
 ### Plugins
 In Kolahal: `terminal/commands/ScriptCommands.kt` and `script/`. Here `plugin` in `plugins/manage.rs`, unless the row says otherwise.
@@ -153,7 +153,7 @@ In Kolahal: `terminal/commands/ScriptCommands.kt` and `script/`. Here `plugin` i
 | `lua <code>`, `js <code>` | Runs one line | missing | | A run of the worker without permissions. Small, `plugins` | later |
 | `api [lua\|js]` | The functions, to read and copy | missing | [PLUGINS.md](PLUGINS.md) | Show it as a page. Small, `plugins` | later |
 | `= <sum>` | Calculator, units, currency | there | `tools/calc.rs`, `units.rs`, and the plugin `currency` | | |
-| `status`, `status clear` | The status lines of plugins | partly | The lines show above the log, `ui/status.rs`. The plugin takes its own away, or ends | A command that lists them and takes one away. Small, `plugins` | later |
+| `status`, `status clear` | The status lines of plugins | there | The page `status`, `core/commands/status.rs`: all of them, each by its plugin, and a button that takes one out | | |
 | `skill.md` | A guide for an assistant that writes plugins | missing | | [PLUGINS.md](PLUGINS.md) on the clipboard. Small, `plugins` | later |
 | `plugin get` | The catalogue: list, install, update | there | `get`, `get all`, `get <words>`, `update`, in `plugins/catalogue.rs`: the 103 of Kolahal from one fixed commit, each file checked by its checksum. Each says what runs here | The list comes with the launcher, so a newer one needs a newer launcher | |
 | `plugin sources`, `source add`, `rm` | Catalogues of others | missing | | Nobody checked those plugins. Better after the first catalogue works | later |
@@ -167,7 +167,7 @@ In Kolahal: `terminal/commands/ScriptCommands.kt` and `script/`. Here `plugin` i
 | `plugin widget`, `plugin page` | Switches for its widget and page | left out | Decided for widgets. A page here opens only when the user asks | | |
 | `plugin on`, `off` | Switches it on or off | there | `enable`, `disable` | | |
 | `plugin triggers` | Which events run which plugin | partly | `info` shows timers, and which events of Kolahal's don't exist here. Not the events that a plugin listens to | Small, `plugins` | later |
-| `plugin pin`, `unpin` | Its status line at the top of home | partly | No choice: the status lines of all plugins are above the log while the prompt is empty, three of them and the rest after a click, `ui/status.rs` | Only those that the user wants. Small, `plugins` | later |
+| `plugin pin`, `unpin` | Its status line at the top of home | there | `window.lines`: only on the page `status`, one in the last line of the window, or above the log. `window.lines_off` leaves out those of some plugins | | |
 | `plugin secret` | Sets a key, such as one for a weather service | there | `secret` in `plugins/keys.rs`: typed on a page into a field that shows dots, kept in the keyring | | |
 | `plugin set` | Its settings | there | `set`: text, number, switch, choice. Days, times and apps are typed as text | Check those too. Small, `plugins` | later |
 | `plugin data`, `data clear` | What it has stored | partly | `forget` deletes everything, also permissions | Show it, and empty only the data. Small, `plugins` | later |
@@ -201,7 +201,7 @@ In Kolahal: `terminal/commands/SystemCommands.kt`, `LogCommands.kt`, `HelpComman
 | `undo` | Takes back the last change of a setting, app or alias | partly | Settings and aliases, `core/commands/change.rs` | Pins and names of apps. Small, `apps` | later |
 | `config`, `config set`, `get`, `reset` | Shows and changes each setting | there | `config glass 0.2`, `config reset glass`. A change stays beside `config.toml`, which nobody else writes | | |
 | `echo` | Prints text | left out | Proposed: `$ echo` does it | | |
-| `tts <text>`, `stop`, `voices`, `voice`, `speed` | Reads a text aloud | missing | | With a voice that is installed and works offline. Medium, a new crate or `desktop` | 11 |
+| `tts <text>`, `stop`, `voices`, `voice`, `speed` | Reads a text aloud | left out | Decided on 2026-12-27 | | |
 | `date`, `date <place>`, `date <day>` | The time here, elsewhere, or how far away a day is | there | `date`, `time` in `tools/dates.rs`, `zones.rs` | | |
 | `cal [<month>]` | A month as a calendar | there | `calendar/show.rs` | | 8 |
 | `t <command>` | Runs a line in Termux | there | `$` in `tools/shell.rs`, without another app | | |
@@ -334,17 +334,17 @@ uses `agenda`, `code` (a QR code), `terminal`, `choice` or `trip`.
 | `device.battery` | 4 | Level, charging | there | `device.battery`, in `system/device.rs`. An answer is kept for two seconds | | |
 | `device.network` | 3 | Kind of network | partly | `device.network`: only whether there is one, in `system/device.rs` | Whether it costs by amount: a question to NetworkManager, with a limit around all of it. Small, `system` | later |
 | `device.vpn` | 0 | Whether a VPN is on | missing | | Small, `system` | later |
-| `device.dnd`, `setDnd` | 2 | Do not disturb | missing | | With `dnd` | 11 |
+| `device.dnd`, `setDnd` | 2 | Do not disturb | missing | | With `dnd` | later |
 | `device.unlocks`, `unlockLimit` | 6 | Unlock counts | left out | Decided. The call says so in a clear message | | |
 | `device.work`, `setWork` | 2 | The work profile | left out | Decided, the same | | |
 | `apps.list` | 1 | The installed apps | missing | `apps/lib.rs`. A plugin of Kolahal's gets an empty list and a line about it | A permission: apps can tell much about somebody. Small | (11) |
-| `notifications.recent` | 1 | Notifications of all apps | missing | | After notifications are there, with a permission. Small | 11 |
+| `notifications.recent` | 1 | Notifications of all apps | missing | | After notifications are there, with a permission. Small | later |
 | `todos.list`, `setDone`, `add` | 3 | The user's todos | there | `lists.todos`, `add`, `done`, with a permission, `plugins/lists.rs` | | |
 | `notes.list`, `add` | 2 | Notes | there | `lists.notes`, the same | | |
 | `reminders.list`, `add` | 2 | Reminders | there | `lists.reminders`, the same | | |
 | `calendar.events` | 1 | The calendar | there | `lists.events`, the same | | |
 | `feeds.unread` | 2 | Unread articles | there | `lists.unread`, the same | | |
-| `usage.*` | 8 | Screen time, data use, unused apps | missing | | After screen time is there, with a permission. Medium | 11 |
+| `usage.*` | 8 | Screen time, data use, unused apps | missing | | After screen time is there, with a permission. Medium | later |
 | `launcher.run` | 0 | Runs a command | missing | A row can run commands of its own plugin only, `run` | No shared plugin uses it, and it is a way around permissions. Better not | later |
 | `termux.run` | 0 | Runs a line in Termux | there | `exec`, with named programs and a warning | | |
 | `wallpaper.set` | 3 | Sets a picture as the wallpaper | missing | | A permission. Small, `plugins`, `shader` | (later) |
@@ -383,12 +383,12 @@ In Kolahal: `script/EventTable.kt`, `script/TriggerDispatcher.kt`. Here: `plugin
 | `power-saver`, `airplane`, `theme` | 1 | missing | The same | Power profile, all radios off, the portal's dark mode. Small, `desktop` | later |
 | `alarm`, `reminder` | 1 | missing | The same | From `tools/timers.rs`. Small | later |
 | `todo` | 0 | there | `changed` | | |
-| `notification`, `do-not-disturb` | 1 | missing | | After notifications | 11 |
+| `notification`, `do-not-disturb` | 1 | missing | | After notifications | later |
 | `headset`, `ringer` | 1 | left out | Decided for the ringer, proposed for the other | | |
 
 ## Settings
-In Kolahal: `data/Keys.kt`, shown by `ui/settings/SettingsScreen.kt`, described in the guide under `reference/config`. Here: `core/config.rs` and
-`core/settings.rs`, with ten keys: `theme`, `glass`, `results`, `terminal`, `web_search`, `clipboard`, `plugins`, `aliases`, `wallpaper` and `files`.
+In Kolahal: `data/Keys.kt`, shown by `ui/settings/SettingsScreen.kt`, described in the guide under `reference/config`. Here: `core/config.rs`, and
+the table of all of them in `core/settings/keys.rs`.
 
 | Group | What is in it | State | Here | To do | Drop |
 |---|---|---|---|---|---|
@@ -403,9 +403,9 @@ In Kolahal: `data/Keys.kt`, shown by `ui/settings/SettingsScreen.kt`, described 
 | Log (`log.*`, `chips.*`) | Times, spacing, folding, how long lines are kept, clean screen, swipes | partly | 180 days and 100 MB, fixed, `LIMITS` in `core/database.rs` | How long, and times on lines. Small, `core`, `ui` | (later) |
 | Feeds (`feeds.*`) | Whether new articles show in the log, only on Wi-Fi | missing | | With the feeds | later |
 | Data plan (`data.*`) | How much of a plan is used | left out | Proposed: a plan with a limit is rare on a computer | | |
-| Daily limits (`usage.*`) | Marks a day with much screen time | missing | | With screen time. Small | 11 |
+| Daily limits (`usage.*`) | Marks a day with much screen time | missing | | With screen time. Small | later |
 | Launching (`launch.*`) | Runs without Enter when one app is left | missing | Enter always decides | Off at first: whoever types ahead would type into the app. Small, `ui` | later |
-| Suggestions (`suggestions.*`) | How many, icons, chips or a list | partly | `results` | Icons off isn't worth a setting | |
+| Suggestions (`suggestions.*`) | How many, icons, chips or a list | there | `results`, `window.hide` and `window.order`: how many, which kinds, and which come first. Icons off isn't worth a setting | | |
 | App selector (`selector.*`), Apps page (`apps.*`) | Slide a thumb along the edge | left out | Proposed: made for a touch screen | | |
 | Web search (`search.*`) | Six engines or your own | there | `web_search`, `searches` | | |
 | Commands (`commands.off`) | Switches commands off | there | `commands_off` | | |
@@ -414,9 +414,9 @@ In Kolahal: `data/Keys.kt`, shown by `ui/settings/SettingsScreen.kt`, described 
 | Notifications (`notifs.dismiss-on-delete`) | Deleting a line dismisses the notification | left out | Proposed: Noctalia owns the notifications | | |
 | Your name (`user.name`) | The name that `fetch` shows | left out | Proposed: the system knows it | | |
 | Widgets (`widgets.*`, `home.pages`) | | left out | Decided | | |
-| Assistant (`assistant.*`) | Service, model, instructions, history | missing | | With the assistant | 11 |
+| Assistant (`assistant.*`) | Service, model, instructions, history | left out | Decided, with the page itself | | |
 | Keyboard and key bar (`keybar.*`, `keyboard.*`, `prompt.*`) | | left out | Decided | | |
-| Text to speech (`tts.*`) | Voice, speed | missing | | With `tts` | 11 |
+| Text to speech (`tts.*`) | Voice, speed | left out | Decided, with `tts` | | |
 | Plugins (`plugins.auto-update`) | New versions by themselves | missing | `plugin update` by hand. A change of the code is shown before it runs | By themselves only if somebody wants that, off at first. Small, `plugins` | later |
 | Backups (`backup.*`) | How often, how many are kept | there | The page `backup`: day or week, how many, where, with or without the log | | |
 | Lab (`data/Lab.kt`) | Switches for unfinished features | left out | Proposed: a drop is tested as a whole here | | |
@@ -478,7 +478,7 @@ isn't finished there and is off at first.
 |---|---|---|---|---|
 | Header lines `@param`, `@image`, `@follow`, `@fps`, `@once` (`shader/ShaderMeta.kt`) | there | `shader/header.rs`, `shader/agsl.rs` for Android's shaders | | |
 | Values to follow: battery, charging, day, night, todos (`shader/ShaderValues.kt`) | there | Those, the network, and what plugins give, `shader/follow.rs`. Changes are smooth, `wallpaper/numbers.rs` | | |
-| Values from unlock counts and screen time (`shader/UsageValues.kt`) | left out | Decided for unlocks. Screen time with its part | | 11 |
+| Values from unlock counts and screen time (`shader/UsageValues.kt`) | left out | Decided for unlocks. Screen time with its part | | later |
 | Touch and tilt | partly | The mouse on an empty part of the desktop, no tilt | | |
 | 142 shared shaders | partly | 14 come along, others as files | With `shader get`. How many of them run after the translation has to be tried | (later) |
 | Preview while typing `theme` or a slider (`terminal/LivePreview.kt`) | partly | `wallpaper` has previews, a theme changes at once | Try a theme while choosing it. Small, `core`, `ui` | (later) |
@@ -493,7 +493,7 @@ isn't finished there and is off at first.
 | Backup to a server by a plugin (`backup.*`) | missing | | A question for the owner | later |
 | Crash reports stay on the device (`CrashReports.kt`) | missing | | See `crashes` | later |
 | Screen readers | partly | Rows have names and roles, `ui/`. Not tried with a screen reader here | | |
-| Assistant (`assistant/`) | missing | | A page with a chat, your own key, off at first. Shows what is sent. Medium, a plugin with a permission may be enough | 11 |
+| Assistant (`assistant/`) | left out | Decided on 2026-12-27: that page was made for the phone, to try A2UI there. Plugins can ask a service with a key of your own | | |
 | Termux (`termux/`) | there | `$` | | |
 | Work profile, private space, dialer (`contacts/`, `calls/`) | left out | Decided for the work profile, calls and contacts | | |
 
@@ -502,9 +502,9 @@ To be settled before the work spreads out, because otherwise two helpers build i
 
 | What | Who needs it | Proposal |
 |---|---|---|
-| Changing a setting from the launcher | Settings page, `config set`, `font`, `commands.off`, all switches of `drop-11` | Beside the file, as the theme is kept now: `Chosen` in `core/settings.rs` for every key. The file counts again when it changes |
+| Changing a setting from the launcher | Settings page, `config set`, `font`, `commands.off`, all switches of the sensitive parts | Beside the file, as the theme is kept now: `Chosen` in `core/settings.rs` for every key. The file counts again when it changes |
 | Fields of a form | Settings page, reminders, `plugin secret`, `form` of Kolahal's plugins | In `core/page.rs`: a time, a number, an app, a secret that shows dots, and an error beside a field |
-| Secrets | `plugin secret`, 2FA codes, the assistant | One small module for the Secret Service in `desktop`, handed in by `assembly`. Never in the log, the history or a backup |
+| Secrets | `plugin secret`, 2FA codes | One small module for the Secret Service in `desktop`, handed in by `assembly`. Never in the log, the history or a backup |
 | What is due, and when | `agenda`, its page, `todos.*`, `reminders.*`, `calendar.events` | A method of `Provider` that answers with everything between two days. The plugins `todo` and `notes` say in `plugin.toml` which list they share |
 | Buttons on a notification | Snooze, `notify` with buttons | `Event::Notify` gets a list of buttons, and the answer comes back as a line or an event |
 | What belongs in a backup | `backup`, and every part that keeps something | A method of `Provider` that hands over its files and takes them back. So `backup` knows no places, and nobody forgets a new one |
@@ -523,7 +523,7 @@ What helps most for the least work comes first. The drops are the order of relea
    other 34 need screen time, unlock counts, web pages, lists of the user, the wallpaper or something else from the tables above. That was counted in
    the code before the work. Tried afterwards, 68 run and 12 more without a part. Last the catalogue, because it should offer what runs.
 6. **Todos, notes, feeds, themes, wallpapers that follow a value or play once.** They touch nothing of the above.
-7. **The sensitive ones:** screen time, notifications, 2FA codes, reading aloud, the assistant. Each needs its own review.
+7. **The sensitive ones:** screen time, notifications, 2FA codes. Each needs its own review.
 
 **Side by side,** without touching the same files:
 
@@ -541,13 +541,13 @@ What helps most for the least work comes first. The drops are the order of relea
 | Todos, notes, feeds, one each | `plugins/todo`, `plugins/notes`, `plugins/feeds` | |
 | Themes | `core/theme.rs`, one file in `desktop` | |
 | Wallpapers | `shader/`, `wallpaper/` | |
-| Screen time; notifications; 2FA codes; reading aloud; assistant | A crate or a file of its own each | Changing a setting, secrets |
+| Screen time; notifications; 2FA codes | A crate or a file of its own each | Changing a setting, secrets |
 
 Everybody meets in `core/commands.rs`, `core/provider.rs`, `assembly/lib.rs` and `Cargo.lock`, so new commands go into files of their own.
 
 ## Questions for the owner
-1. **Status lines of plugins**, such as a score or the rain: where? Proposal: above the log, only while the prompt is empty, and only for plugins that
-   you pin.
+1. **Status lines of plugins**, such as a score or the rain: where? Answered on 2026-12-27: not where results show up. They are on the page `status`,
+   and settings put them elsewhere.
 2. **Alarm:** should `alarm 7:00` ring until somebody stops it? Now a reminder shows one notification. A computer that sleeps doesn't ring.
 3. **Reading the clipboard:** may a plugin ask for that? Now none can. 3 of the 103 use it (flash cards, snippets, text tools).
 4. **Games and lessons with web pages** (8 of the 103, such as Sudoku and the math lessons): leave them out? They would need a browser inside the

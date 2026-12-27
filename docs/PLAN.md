@@ -42,7 +42,8 @@ Alternative considered: a Noctalia plugin. Much less work, but Luau only, no per
 | Termux | Replaced by running real shell commands |
 | Widgets | Dropped. Their content fits pages or the log |
 | Calls, SMS, contacts, unlock counts, work profile, torch, tilt, key bar, gestures | Dropped: phone features |
-| Screen time, 2FA codes, AI assistant, text to speech | Not in version 1 |
+| Screen time, 2FA codes | Not in version 1 |
+| AI assistant, text to speech | Dropped. The assistant's page was for the phone |
 | Two home styles | Dropped. One style; two meant testing every screen twice |
 
 What the 115 shared Kolahal plugins use tells us what to build first: 64 have pages, 51 use the internet and
@@ -231,7 +232,8 @@ control, Nix. All start at once, whatever milestone they belong to. The interfac
 | `drop-8` | Daily use: searching the log, backup, agenda, repeating reminders, a settings page, fonts, more web searches |
 | `drop-9` | Kolahal's plugins run here, and a catalogue to get them from |
 | `drop-10` | Depth: nine themes and the wallpaper's colors, shaders that follow a value, app details, disk space, data use, checklists, pages that open at their beginning |
-| `drop-11` | Sensitive things, each off until the user switches it on: notifications, screen time, 2FA codes, speech, an assistant |
+| `drop-11` | Settings for what the window shows: the row of apps, the lines of plugins, the log, hints, which results and in which order, width and place. With the defaults an empty launcher is the prompt, the log and one line with keys |
+| later | Sensitive things, each off until the user switches it on: notifications, screen time, 2FA codes |
 
 **Update to `drop-8` if others have an account on your computer:** up to `drop-7.1` they could read what your plugins had stored (`plugins.sqlite`), unless
 your home folder was closed to them. Since `drop-8` only you can, and it closes a file that is there already.

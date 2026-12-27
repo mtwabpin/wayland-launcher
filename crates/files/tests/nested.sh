@@ -23,6 +23,7 @@ until_() { for _ in {1..60}; do eval "$1" > /dev/null 2>&1 && return; sleep 0.05
 picture() { sleep 0.4; grim "$FIND_OUT/$1.png"; }
 again() { launcher quit; sleep 0.3; launcher toggle; until_ 'launcher status | grep -q shown'; sleep 0.5; }
 wlr-randr --output "$(wlr-randr | head -1 | cut -d' ' -f1)" --custom-mode 1920x1080 --scale 1.25
+"$root/tools/look-10" "$bin"
 wtype -s 39000 & # Holds a keyboard, see tools/e2e.
 wtype -k Escape; sleep 0.3 # Closes the compositor's own welcome.
 
