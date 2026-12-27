@@ -1,5 +1,5 @@
 # Learning Rust from this code
-A path through the launcher in 11 stops, from small to hard. Each stop is one file or a few functions, with the idea they show, why they are written
+A path through the launcher in 13 stops, from small to hard. Each stop is one file or a few functions, with the idea they show, why they are written
 that way, and one exercise. It is for people who can program, but not in Rust yet. What the parts are for is in [ARCHITECTURE.md](ARCHITECTURE.md),
 and [PLAN.md](PLAN.md) says what the program is.
 
@@ -12,10 +12,10 @@ and [PLAN.md](PLAN.md) says what the program is.
 **A place for the exercises:** a second checkout on a branch of its own, so that the real one stays as it is. `.worktrees/` is ignored by Git.
 ```sh
 git worktree add -b learn .worktrees/learn && cd .worktrees/learn
-git diff                                    # what you have changed
-git restore .                               # throw all of it away. New files stay: delete those yourself
-cd ../.. && git worktree remove --force .worktrees/learn && git branch -D learn   # at the very end
 ```
+`git add -A && git commit -m "stop 1"` keeps what you have done after a stop, on your own branch and only on this computer. `git diff` shows what is
+new since then, and `git restore .` throws that away. When you are through with everything, go back to the first checkout and remove yours:
+`git worktree remove --force .worktrees/learn && git branch -D learn`. Questions without an answer in a stop have one [at the end](#answers).
 
 **Never call `cargo` directly, always `tools/build`**, with the same words behind it. All checkouts share one folder for what is compiled, and cargo
 could take what another checkout has built for yours. The script lets one build run at a time, and compiles our own crates again when the last build
@@ -49,13 +49,16 @@ GPUI the first time, which takes many minutes, and so does `tools/build` without
 | `impl Turn { … }` | The methods of the type `Turn` |
 | `struct Place(Arc<Places>, For)` | A struct whose fields have no names. They are called `self.0` and `self.1` |
 | `x.unwrap()` | "Give me the value. If there is none, crash (panic)." Fine in tests, and in the program only where it can't happen |
+| `if let Some(x) = …`, `while let Some(x) = …` | Only if there is a value, or as long as there is one. It is called `x` then |
+| `#[cfg(test)] mod tests { use super::*; … }` | A part that is only compiled for tests. The `use` line lets it see everything of the file around it |
+| stack, heap | Two kinds of memory: that of a function that runs, gone at its end, and that for things that grow or live longer |
 | `x.into()` | "Turn this into the type that is expected here", often a `&str` into a `String` |
 | `Default::default()` | The usual starting value of the type that is expected here: 0, an empty list, `None` |
 | `_` | Something that isn't needed, or in a `match` "everything else" |
 | `//!`, `///` | Comments about the file, and about what comes next. `tools/build doc` makes web pages from them |
 
 ## 1. Bytes for the other side: `crates/wire/src/lib.rs`
-Read the whole file, above all `frame` and `Start`. It is what the launcher and the process of a plugin have in common.
+Read `frame` and `Start`, and skip the part `pub mod pages`. This is what the launcher and the process of a plugin have in common.
 
 ```rust
 pub fn frame(kind: u8, parts: &[&[u8]], max: usize) -> Result<Vec<u8>, String>
@@ -64,6 +67,7 @@ It joins several pieces of bytes and writes the length in front.
 - `&[u8]` is a **slice**: a view of bytes that belong to somebody else, stored as an address and a length. `&[&[u8]]` is a view of a list of such
   views. The caller can hand over several pieces without joining them first.
 - `Vec<u8>` is a list that owns its bytes. `Ok(out)` hands it to the caller. The bytes on the heap stay where they are, only the owner changes.
+- The line with `sum` adds up the lengths of all pieces. How it works comes in stop 5.
 - A last line without `;` is the value of the function. `return` is only needed to leave earlier.
 - `#[derive(Serialize, Deserialize)]` above `Start` lets the library serde write the code that turns this struct into JSON and back.
 
@@ -82,9 +86,9 @@ mod tests {
     }
 }
 ```
-`nix develop -c tools/build test -p launcher-wire` says `1 passed`, or shows both lists when you were wrong. The right one is
-`4, 0, 0, 0, 68, 0, 104, 105`: the length in four bytes, the smallest first, then the letter `D`, the zero, and `hi`. Then add one for a message that
-is longer than `max`, and one that fits exactly.
+`nix develop -c tools/build test -p launcher-wire --lib` says `1 passed`, or shows both lists when you were wrong: first the length in four
+bytes, the smallest first, then the letter `D`, the zero, and `hi`. Then add one for a message that is longer than `max`,
+`assert!(frame(…).is_err())`, and one that fits exactly.
 
 **Book:** "The Slice Type", "Defining and Instantiating Structs", "How to Write Tests"
 
@@ -93,7 +97,9 @@ Open `End`, `main`, `failed`, `check`, `ask` and `unless_gone`. This is the comm
 
 ```rust
 enum End {
+    /// Say this and end with 1.
     Failed(String),
+    /// Say this and end with 2.
     Usage(String),
 }
 ```
@@ -101,8 +107,9 @@ enum End {
   or the program doesn't compile.
 - There are no exceptions. A function that can fail returns `Result<T, E>`: `Ok(value)` or `Err(error)`. What may be missing is an `Option<T>`:
   `Some(value)` or `None`. There is no null.
-- `connect()?` means: with an error, leave this function at once and return that error. Otherwise go on with the value. On the way out `?` also turns the
-  error into the type that the function returns, if Rust knows how: that is why `.ok_or("not found")?` works in a function whose error is a `String`.
+- `connect()?` means: with an error, leave this function at once and return that error. Otherwise go on with the value. On the way out `?` also turns
+  the error into the type that the function returns, if Rust knows how: that is why `.ok_or("not found")?` works in a function whose error is a
+  `String`.
 - `.map_err(failed)` turns one kind of error into another. `failed` is an ordinary function, handed over like a value.
 
 **Why like this:** The two cases exist because they end with different exit codes. `unless_gone` isn't nice, though: it recognises "it isn't running"
@@ -137,8 +144,8 @@ while let Some(w) = word(text, at)? {
 - Places in a text are counted in bytes, and "é" has two. Cutting one in half is a panic, Rust's word for a crash, so the code gets its places from
   functions such as `find` and `char_indices`.
 
-**Why like this:** Views are quick and need no memory, and a line is short-lived anyway. The test `random_text` puts 200,000 random lines through all
-of it, which finds places that nobody thinks of.
+**Why like this:** Views are quick and need no memory, and a line is short-lived anyway. The test `random_text` puts 200,000 random lines through
+`first_word`, `words` and `pipes`, which finds places that nobody thinks of.
 
 **Exercise (15 min):** Break a borrow on purpose. Put this into the tests:
 ```rust
@@ -167,7 +174,7 @@ pub fn takes(&mut self, press: u64, now: Instant) -> bool {
 }
 ```
 - `&mut self` means that the method may change the value. While it does, nobody else can even read it: the compiler sees to that. `&self` only reads
-  (stop 8 has the exception).
+  (stop 9 has the exception).
 - `take_if` asks a question about what is in the `Option`. If the answer is yes, it takes the value out and leaves `None`. So asking and using up are
   one step, and a press can't count twice.
 - `|(last, at)| …` is a **closure**, a function without a name. It gets a reference to the pair, so `last` and `at` are references too, and `*` reads
@@ -177,11 +184,11 @@ pub fn takes(&mut self, press: u64, now: Instant) -> bool {
 
 **Why like this:** `now` is an argument, although the function could look at the clock itself. So the tests can say `now + SOON` instead of waiting.
 
-**Exercise (15 min):** Write `takes` in several lines, without `take_if`. Begin with `let Some((last, at)) = self.last else { return false };`: it copies
-the pair out, or leaves the function when there is none. The pair stays in `self.last`, which is the difference to `take_if`. Then a variable for the
-comparison, and an `if` that sets `self.last = None`. Then leave out that `None` on purpose.
-`nix develop -c tools/build test -p launcher-core --lib turn::` first says `2 passed`. With the mistake, `once_in_time_and_with_nothing_typed_since` fails
-and says "closed and opened again".
+**Exercise (15 min):** Write `takes` in several lines, without `take_if`. Begin with `let Some((last, at)) = self.last else { return false };`: it
+copies the pair out, or leaves the function when there is none. The pair stays in `self.last`, which is the difference to `take_if`. Then a variable
+for the comparison, and an `if` that sets `self.last = None`. Then leave out that `None` on purpose.
+`nix develop -c tools/build test -p launcher-core --lib turn::` first says `2 passed`. With the mistake, `once_in_time_and_with_nothing_typed_since`
+fails and says "closed and opened again".
 
 **Book:** "Methods", "Concise Control Flow with `if let` and `let...else`", "Control Scope and Privacy with Modules"
 
@@ -203,8 +210,9 @@ And one statement that is too dense:
 let within =
     |name: &[u8]| finders.iter().enumerate().filter(|(_, f)| f.find(name).is_some()).fold(0u32, |all, (i, _)| all | 1 << i);
 ```
-This `fold` is the iterator's method, not the function of that name above. It starts with 0 and combines it with each value in turn. This puts one bit for
-each word that is in the name into a number, so that `find` can later ask with one comparison whether all words were there.
+This `fold` is the iterator's method, not the function of that name above. It starts with 0 and combines it with each value in turn. This puts one bit
+for each word that is in the name into a number, so that `find` can later ask with one comparison whether all words were there, in the name or in the
+folders above it.
 
 **Why like this:** The bits are for speed, because this runs for each of up to 200,000 names.
 
@@ -214,7 +222,8 @@ each word that is in the name into a number, so that `find` can later ask with o
 **Book:** "Closures", "Processing a Series of Items with Iterators", "Performance in Loops vs. Iterators"
 
 ## 6. One interface, many parts: `crates/core/src/provider.rs`
-Open the trait `Provider`, `start` in `crates/assembly/src/lib.rs`, and in `crates/desktop/src/controls.rs` the trait `Group`, `called` and `Controls`.
+Open the trait `Provider` and read it down to `run`. Then `start` in `crates/assembly/src/lib.rs`, and in `crates/desktop/src/controls.rs` the trait
+`Group`, `called` and `Controls`.
 
 ```rust
 let mut providers: Vec<Arc<dyn Provider>> = vec![Arc::new(commands), Arc::new(launcher_tools::Tools::default()), apps.clone()];
@@ -250,14 +259,40 @@ fn says_hello() {
     assert_eq!(engine.log(None, 1)[0].text(), "Hello Ada");
 }
 ```
-`nix develop -c tools/build test -p launcher-core --test hello` first gives E0046: `id` is missing. With `id` it compiles, but the test fails with "index
-out of bounds": nobody knows the command, and such a line isn't saved, because it could be a password meant for another window. So the log is empty. Copy
-the first lines of `commands` and `run` from `provider.rs`. `commands` returns a `vec![…]` with one `CommandInfo`. `run` calls `out.text(&format!("Hello
-{}", call.rest))` and ends with `Ok(())`. Then it says `1 passed`.
+`nix develop -c tools/build test -p launcher-core --test hello` first gives E0046: `id` is missing. With `id` it compiles, but the test fails with
+"index out of bounds": nobody knows the command, and such a line isn't saved, because it could be a password meant for another window. So the log is
+empty. Copy the first lines of `commands` and `run` from `provider.rs`, without the `_` in front of `call` and `out`. `commands` returns a `vec![…]`
+with one `CommandInfo`. `run` calls `out.text(&format!("Hello {}", call.rest))` and ends with `Ok(())`. Then it says `1 passed`.
 
 **Book:** "Defining Shared Behavior with Traits", "Using Trait Objects to Abstract over Shared Behavior", "Generic Data Types"
 
-## 7. Waiting, but not for ever: `crates/desktop/src/program.rs`
+## 7. A type that keeps a promise: `Secret` in `crates/core/src/secrets.rs`
+Read only the first 29 lines, to the end of `impl Drop`. A `Secret` is a key or a password.
+
+```rust
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+```
+- A struct around one value costs nothing while the program runs, but for the compiler it is another type. Nobody can put a `Secret` where a text for
+  the log is expected. And since the field has no `pub`, only this file gets at the `String`. All others have to call `reveal`, and one search for
+  `.reveal()` finds every place where a secret is laid open.
+- `derive` writes the code of a trait for this type, the usual way. For `Debug`, which `{:?}` uses in messages for programmers, the usual way would
+  print the password. So that one is written by hand and prints `Secret(…)`.
+- **`Drop`** is a trait with one function, which Rust calls at the end of a value's life. Here it overwrites the text in memory, with the library
+  zeroize: the compiler could leave out a plain write that nobody reads again. More in stop 9.
+
+**Why like this:** "Never write a password into a log" is a rule that somebody forgets one day. Here nobody has to remember it. What it can't do:
+`reveal` returns a plain `&str`, and whoever copies that has a copy that nobody wipes.
+
+**Exercise (15 min):** Add a test to the `mod tests` in this file: `format!("{:?}", Secret::new("hunter2".into()))` has to be `"Secret(…)"`.
+`nix develop -c tools/build test -p launcher-core --lib secrets::` says `5 passed`. Then delete the `impl` of `Debug`, write `Debug` into the
+`derive`, and read what your test says now. A second one fails too: `a_secret_stays_one` has guarded the same thing all along. Put it back, and try to
+let `reveal` give the text away: `pub fn reveal(self) -> String { self.0 }`. E0509 says that a type with `Drop` can't be taken apart. The compiler
+proposes `.clone()`. Why is that no good answer here?
+
+**Book:** "Type Safety and Abstraction with the Newtype Pattern", "Adding Functionality with Derived Traits"
+
+## 8. Waiting, but not for ever: `crates/desktop/src/program.rs`
 Read the whole file. `run` starts a small program and waits for its output, with a time limit.
 
 ```rust
@@ -275,15 +310,15 @@ std::thread::spawn(move || {
 was ended and its pipes are closed, the thread finds the end and ends too. It then sends into a channel that nobody reads, which is only an ignored
 error.
 
-**Exercise (20 min):** First delete the word `move`, and read E0373. It comes three times: for `out`, `err` and `send`. Put it back, and write tests at the
-end of the file, as in stop 1: `["echo", "hi"]` gives `Ok` with "hi" and a line break, a program that doesn't exist gives `Failed::Missing`, and
-`["false"]` gives `Failed::Said` with "it gives no reason". `nix develop -c tools/build test -p launcher-desktop --lib program::` runs only yours. Use
-`assert!(matches!(…))`. With `assert_eq!` the compiler tells you what `Failed` doesn't have: a way to compare it and to print it.
+**Exercise (20 min):** First delete the word `move`, and read E0373. It comes three times: for `out`, `err` and `send`. Put it back, and write tests
+at the end of the file, as in stop 1: `["echo", "hi"]` gives `Ok` with "hi" and a line break, a program that doesn't exist gives `Failed::Missing`,
+and `["false"]` gives `Failed::Said` with "it gives no reason". `nix develop -c tools/build test -p launcher-desktop --lib program::` runs only yours.
+Use `assert!(matches!(…))`. With `assert_eq!` the compiler tells you what `Failed` doesn't have: a way to compare it and to print it.
 
 **Book:** "Using Threads to Run Code Simultaneously", "Transfer Data Between Threads with Message Passing"
 
-## 8. Giving back by itself: `crates/plugins/src/places.rs`
-Read the whole file. It limits how many plugin processes run at once.
+## 9. Giving back by itself: `crates/plugins/src/places.rs`
+Read down to the end of `impl Drop for Place`, without `want` and `give_way`. This limits how many plugin processes run at once.
 
 ```rust
 let mut used = self.used.lock().unwrap();
@@ -294,31 +329,31 @@ let used = &mut used[what as usize];
 })
 ```
 - The numbers are *inside* the **`Mutex`**, so nobody can get at them without locking. `lock()` returns a guard, and the lock ends when the guard is
-  gone. There is no unlock that somebody could forget.
-  `lock()` gives an error if another thread panicked while it had the lock. With `.unwrap()` this one then panics too, instead of using what may be half changed.
+  gone: at the end of the function, or of the line if it has no name, as in `drop`. There is no unlock that somebody could forget. `lock()` gives an
+  error if another thread panicked while it had the lock. With `.unwrap()` this one then panics too, instead of using what may be half changed.
 - The second `used` hides the first one, but doesn't end it. The guard lives until the end of the function, so comparing and counting are one step for
   all others.
 - `Arc` is a pointer that several threads can own together. `self: &Arc<Self>` is there because each `Place` keeps a share: `self.clone()` copies that
   pointer.
-- **`Drop`** runs when a value goes away: at the end of a block, with an early `?`, or after a crash in a test. A `Place` counts
-  down there. The smallest example is `Folder` in `crates/core/src/testing.rs`, which removes a test's folder.
-  It doesn't run when the process is ended with `_exit`. `leave` in `crates/ui/src/main.rs` does that, so `Engine::end` cleans up by hand before.
+- **`Drop`** runs when a value goes away: at the end of a block, with an early `?`, and also when the function panics. A `Place` counts down there,
+  and the `Secret` of stop 7 wipes itself. It doesn't run when the process is ended with `_exit`. `leave` in `crates/ui/src/main.rs` does that, so
+  `Engine::end` cleans up by hand before.
 - A **`Condvar`** is a bell that goes with a lock. `wait_timeout` lets go of the lock and sleeps until somebody rings or the time is over. Then it
-  takes the lock again. It may also wake up for no reason, so whoever calls it looks again in a loop. `notify_all` in `drop` rings.
+  takes the lock again. It may also wake up for no reason, so whoever calls it looks again in a loop (in `host.rs`). `notify_all` in `drop` rings.
 
 **Why like this:** Whoever has a `Place` can't forget to give it back. The closure in `then` matters: `then_some(Place(…))` would make a place even
 when none is free and drop it at once. Its `drop` would then wait for the lock that this very function holds, for ever. Less nice: `what as usize`
 makes a number out of the case, and nothing ties the 3 in `[usize; 3]` to the enum.
 
 **Exercise (25 min):** There is no test here either. Write one: with `Arc::new(Places::default())`, take six places `For::User` into a `Vec`. The
-seventh is `None` (`assert!(….is_none())`: a `Place` can't be compared with `==`), one `For::Search` is still free, and after `pop()` on the list there is
-room again. `nix develop -c tools/build test -p launcher-plugins --lib places::` says `1 passed`. Then add `Preview` as the last case of `For`. The
-compiler leads you to `places`: give it one place there. Take one in a second test, which takes nothing else, and see what the compiler could *not* know:
-"index out of bounds: the len is 3 but the index is 3".
+seventh is `None` (`assert!(….is_none())`: a `Place` can't be compared with `==`), one `For::Search` is still free, and after `pop()` on the list
+there is room again. `nix develop -c tools/build test -p launcher-plugins --lib places::` says `1 passed`. Then add `Preview` as the last case of
+`For`. The compiler leads you to `places`: give it one place there. Take one in a second test, which takes nothing else, and see what the compiler
+could *not* know: "index out of bounds: the len is 3 but the index is 3".
 
 **Book:** "Shared-State Concurrency", "Running Code on Cleanup with the `Drop` Trait"
 
-## 9. A reader that borrows: `crates/tools/src/calc.rs`
+## 10. A reader that borrows: `crates/tools/src/calc.rs`
 Open `sum` at the top, then `Parser` with `run`, `take`, `sum`, `value` and `deeper`. Skip `number` and `function`.
 
 ```rust
@@ -334,17 +369,51 @@ struct Parser<'a> {
   before `+`.
 
 **Why like this:** The function `sum` outside owns the list. When the line isn't finished ("12 * 7 +"), it takes the last token off and tries again.
-It can do that because the result has no reference to the list in it, so the parser's borrow is over by then. `deeper` stops after 60 brackets in each other,
-because each needs room on the stack.
+It can do that because the result has no reference to the list in it, so the parser's borrow is over by then. `deeper` stops after 60 brackets in each
+other, because each needs room on the stack.
 
 **Exercise (30 min):** Add `fn next(&self) -> Option<&Token> { self.tokens.first() }` to the `impl` of `Parser`. In `value`, use it instead of
 `split_first`: get `first`, or return `Err(NotASum)`, and then write `self.tokens = &self.tokens[1..];`. Run
-`nix develop -c tools/build test -p launcher-tools --lib calc::`. E0506 says that `self.tokens` is borrowed: without a name, the compiler ties the
-result to `&self`. Now say what is true: `impl<'a> Parser<'a>` and `Option<&'a Token>`. It compiles, and says `4 passed`.
+`nix develop -c tools/build test -p launcher-tools --lib calc::`. E0506 says that `self.tokens` is borrowed, and a few more of the same kind come with
+it: without a name, the compiler ties the result to `&self`. Now say what is true: `impl<'a> Parser<'a>` and `Option<&'a Token>`. It compiles, and
+says `4 passed`.
 
 **Book:** "Validating References with Lifetimes"
 
-## 10. Where the compiler can't help: `crates/worker/src/io.rs`
+## 11. Types that say what comes next: `crates/http/src/web.rs`
+Open `Timed`, `Stream`, the end of `connect`, and `ask` down to the first `while` loop. This asks one question on the web, with a time limit for
+everything together. `Result<Duration>` has only one type here, because it is the one of `std::io`: its error is always an `io::Error`.
+
+```rust
+let mut call = call.proceed();
+```
+- `Timed(TcpStream, Instant)` is a connection with an end. It has the traits `Read` and `Write` of the standard library, so whoever can work with a
+  connection can work with it, also the library for encryption, which knows nothing about our limit. Before each read and write it allows only the
+  time that is left.
+- `trait Stream: Read + Write {}` has no function of its own. It is a name for "both", because `Box<dyn Read + Write>` isn't allowed. The line below
+  it gives the trait to every type that has both. So `connect` can return an encrypted connection or, in tests, a plain one.
+- `call` is a `Call<Prepare>` first. `proceed()` takes `self` and not `&self`: it **uses the old value up** and returns a `Call<SendRequest>`, another
+  type with other functions. The new `call` hides the old one, which nobody could use any more anyway. So the compiler makes sure that no step of the
+  conversation is left out. Whether a step is *finished* is still asked while the program runs, with `can_proceed`.
+- After the loop, `proceed()` can lead to two different steps: a question with a body has to send that first. So it returns an enum, and a `match`
+  goes on from there. You don't need the rest of the function.
+
+**Why like this:** A limit for each single read isn't enough. A server that sends one byte every ten seconds would keep us for ever.
+
+**Exercise (30 min):** Write `let mut sending = call.proceed();` instead of the line above, change nothing else, and run
+`nix develop -c tools/build test -p launcher-http --lib web::`. The first run compiles much, SQLite too. E0599 comes several times: `call` is still in
+the first step, which has other functions. Now write `sending` in the loop and in the `match` after it, and add the line `call.method();` before the
+loop. E0382 says that `call` was moved. Put it all back, and write a test with a server that never says anything:
+```rust
+let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+let mut timed = Timed(tcp, Instant::now() + Duration::from_millis(50));
+```
+What does `timed.read(&mut [0; 8]).unwrap_err().kind()` say the first time, and what the second time? One comes from Linux, the other from `left`.
+
+**Book:** "Encoding States and Behavior as Types", "Using Supertraits"
+
+## 12. Where the compiler can't help: `crates/worker/src/io.rs`
 Read the whole file. It is the plugin process's end of the socket, with the C functions `read`, `write` and `_exit`.
 
 ```rust
@@ -358,16 +427,16 @@ match unsafe { libc::write(FD, data.as_ptr().cast(), data.len()) } {
 
 **Why like this:** The sandbox ends the process at any system call that isn't on a short list (`seccomp` in `sandbox.rs`), and here one sees exactly
 which are made. That is a choice: the standard library can read and write too. The custom in Rust is a comment `// SAFETY:` above every `unsafe`,
-which says why it is right. `date` in `crates/shader/src/lib.rs` and `start` in `crates/cli/src/main.rs` have one. This file hasn't, and it should.
+which says why it is right. `sandbox.rs` beside it has many, and you can see there how they are written. This file has none, and it should.
 
 **Exercise (20 min):** Write the three comments. A checker finds what is missing:
-`nix develop -c tools/build clippy -p launcher-worker -- -W clippy::undocumented_unsafe_blocks`. The first run also compiles Lua and QuickJS. It warns
-about each block without a comment, three of them in `io.rs`, and yours are gone when you have written them. For `write` it could be: "`data` is valid
-for `data.len()` bytes, and the call only reads them". What is different for `read`? These comments are worth keeping.
+`nix develop -c tools/build clippy -p launcher-worker -- -W clippy::undocumented_unsafe_blocks`. The first run also compiles Lua, QuickJS and SQLite.
+It warns about each block without a comment, three of them in `io.rs`, and yours are gone when you have written them. For `write` it could be: "`data`
+is valid for `data.len()` bytes, and the call only reads them". What is different for `read`? These comments are worth keeping.
 
 **Book:** "Unsafe Rust"
 
-## 11. The window: `crates/ui/src/menu.rs`
+## 13. The window: `crates/ui/src/menu.rs`
 Read the whole file, and the end of `main` in `crates/ui/src/main.rs`. **Only reading here:** compiling this crate takes long.
 
 ```rust
@@ -398,3 +467,12 @@ Async Syntax" helps with the `cx.spawn(async move |cx| …)` in `main`
 - **Threads for real:** `crates/core/src/running.rs`, where a command writes, the window reads and somebody presses stop, all at once.
 - **Large files last:** `core/engine.rs`, `apps/lib.rs`, `ui/panel.rs`. Go in with a question and follow only that. "What happens when I press Enter?"
   begins in `ui/panel/key.rs` and goes on in `core/engine/lines.rs`.
+
+## Answers
+- **Stop 1:** `4, 0, 0, 0, 68, 0, 104, 105`.
+- **Stop 3:** `words` returns `String`s of its own. The one you take out borrows nothing from `line`, so `line` may go.
+- **Stop 7:** `.clone()` makes a second text without a `Secret` around it. It can be printed, and nobody wipes it.
+- **Stop 11:** first `WouldBlock`, which is how Linux says that the time for this read is over. Then `TimedOut`, because `left` finds no time any
+  more.
+- **Stop 12:** `read` writes into the memory. So the bytes must also be ours to change, and nobody else may look at them meanwhile. `&mut` promises
+  both.
