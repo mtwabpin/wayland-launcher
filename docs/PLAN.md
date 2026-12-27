@@ -270,8 +270,8 @@ As of 2026-12-27. Nothing here stops daily use.
 - Milestone 6: the final name.
 
 **Speed and memory**
-- The package opens in 63 ms until the first picture (`drop-10`, median of 156, nested compositor), and the goal was 100. About 56 of them pass
-  inside GPUI until the window is there.
+- The package opens in 62 ms until the first picture (`drop-11`, median of 156, nested compositor), and the goal was 100. About 56 of them pass
+  inside GPUI until the window is there. `drop-10` needs 63 ms, measured by turns.
 - What this plan said about opening, memory and processor time of the drops before 2026-12-27 came from development builds, which compile our own
   code with less optimisation. That shows how one drop compares with the next, not what the package does: the development build of `drop-10` needs
   119 ms to open.
@@ -310,10 +310,10 @@ As of 2026-12-27. Nothing here stops daily use.
 - A plugin in a folder of your own that was gone for a moment, for example while it was moved, comes back only with `plugin reload`.
 - `backup undo` knows only the last restore. Several ways back would be better. Restoring needs up to 1 GB of disk for a moment. What a plugin had
   planned comes late when the backup is old.
-- The window of the package takes 1.1 MB more memory than in `drop-9`, measured one after the other (94.1 MB instead of 93.0). The program has grown
-  by 1.7 MB, what it keeps for itself hasn't (21.1 MB). It opens as fast as in `drop-9`. The development build of `drop-9` takes 15 MB more
-  since the computer was started again on 26 December, and why isn't known.
-- Hidden, the package takes 0.02 % of a core (4 ms in 20 seconds), as in `drop-9`, also with a theme that follows the wallpaper. Most of that is a
+- The window of the package takes 1.3 MB less memory than in `drop-10`, measured by turns (78.8 MB instead of 80.1), and 1.0 MB more with the row of
+  apps, the lines of plugins and the hints switched on. Only numbers of the same hour can be compared: the same package of `drop-10` had 94.1 MB
+  half a day earlier, and why isn't known.
+- Hidden, the package takes 0.02 % of a core (4 ms in 20 seconds), as in `drop-10`, also with a theme that follows the wallpaper. Most of that is a
   thread of a library, `blocking-1`, which wakes every second. Who asks for that is still to be found.
 - The agenda leaves out tasks in calendar files, changes to "this and all later" events, a second rule for one event, and calendar servers at home or
   with a port of their own. Events that somebody declined are shown like all others. When a file describes a time zone under a name that the system
