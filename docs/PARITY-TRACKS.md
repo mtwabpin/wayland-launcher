@@ -11,7 +11,8 @@ Everything here is in `crates/core` and `crates/http`. Only the lead changes it:
 | `Provider::save` and `restore` | `core/provider.rs` | A provider's part of the backup: files in a folder of its own. Never a secret, never a permission |
 | `Secrets`, `Secret` | `core/secrets.rs` | Keys and passwords, only in the keyring. Tests use `InMemory` |
 | `Alarm` | `core/alarm.rs` | Something to do at a time on the clock. Costs nothing between two times |
-| `Engine::status`, `Event::Status` | `core/engine.rs` | A line above the log that stays |
+| `Engine::status`, `Event::Status` | `core/engine.rs` | A line of a plugin that stays. The settings say where it is |
+| `Engine::trouble` | `core/engine.rs` | A part of the launcher has failed or needs the user. Whoever says it takes it back when it is over |
 | `Engine::give`, `Provider::values` | `core/engine.rs` | Numbers that a shader can follow |
 | `Source::App` | `core/entry.rs` | An entry in the log that is a notification of an app |
 | `Input::Secret`, `Page::all_keys` | `core/page.rs` | A field that shows dots, and a page that gets every key |
@@ -29,7 +30,7 @@ Everything here is in `crates/core` and `crates/http`. Only the lead changes it:
 `paths::state()` or `paths::data()`, makes them with `paths::private`, writes a new file beside the old one and renames it. A command that changes
 something says in one line what it did, and how to take it back.
 
-**A plugin can't, by any way** (`run`, a page, a restored backup): change a setting, agree to a permission, ask the assistant, or read notifications,
+**A plugin can't, by any way** (`run`, a page, a restored backup): change a setting, agree to a permission, or read notifications,
 codes or screen time. **A backup never switches anything on** that is off by default.
 
 ## Formats that several tracks read
@@ -47,7 +48,7 @@ The names are fixed, so that the layer for Kolahal's plugins can be written besi
 
 | Function | Needs | |
 |---|---|---|
-| `status(text, { tone })`, `status()` | | The line above the log, one for each plugin |
+| `status(text, { tone })`, `status()` | | One line for each plugin that stays: on the page `status`, or where the settings put it |
 | `secrets.get(name)` | `[[secret]]` with `name`, `about` and `host` | Only the user sets it, on a page of the launcher. It is sent to this host only |
 | `db.query(sql, values)`, `db.exec(sql, values)`, `db.batch(sql, rows)`, `db.transaction(f)`, `db.size()` | | A SQLite database for each plugin |
 | `schedule.at(time, { name, data })`, `schedule.list()`, `schedule.cancel(id)` | | One run later, as `on("schedule", f)` |
@@ -65,17 +66,16 @@ The names are fixed, so that the layer for Kolahal's plugins can be written besi
 | backup | 8 | `crates/backup`, and `save`/`restore` of the providers that nobody else changes |
 | agenda | 8 | `crates/calendar` |
 | reminders | 8 | `tools/timers.rs`, `tools/dates.rs` |
-| window | 8 to 11 | `crates/ui`, for all tracks |
+| window | from 8 | `crates/ui`, for all tracks |
 | functions | 9 | `crates/plugins` but for the next two, `crates/wire`, `worker/prelude.*` |
 | kolahal | 9 | `plugins/kolahal.rs`, `worker/kolahal.*` (both new) |
 | catalogue | 9 | `plugins/catalogue.rs` (new), `plugins/manage.rs` |
 | lists | 10 | `plugins/todo`, `plugins/notes`, `plugins/feeds` |
 | look | 10 | `core/theme.rs`, `crates/shader`, `crates/wallpaper` |
 | system | 10 | `crates/system` |
-| codes | 11 | `crates/secrets`, `crates/codes` |
-| notifications | 11 | `desktop/notices.rs` (new) |
-| screen time, speech | 11 | `desktop/screen_time.rs`, `desktop/speech.rs` (both new) |
-| assistant | 11 | `crates/assistant` |
+| codes | later | `crates/secrets`, `crates/codes` |
+| notifications | later | `desktop/notices.rs` (new) |
+| screen time | later | `desktop/screen_time.rs` (new) |
 
 What several must touch, such as the list of providers in `desktop/lib.rs`, gets one line from each. `docs/PLUGINS.md` belongs to the functions
 track, the other documents to the lead.

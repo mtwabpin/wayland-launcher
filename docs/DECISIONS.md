@@ -137,6 +137,16 @@ Choices made while building, one line each with the reason. The big ones (langua
   be meant. A no needs no thought, so "Not now" and Escape work at once.
 - **If the window ever hangs, the next start shows the prompt and one line**, and not the log, the apps or what plugins show: what was on the screen may be
   the reason. Nothing is deleted. Down brings all of it back, and only when it has been there for 3 seconds do the starts go on as always.
+- **An empty launcher shows the prompt, the log and one line with keys, and nothing else.** No row of apps, because two or three letters are quicker than
+  the Tab key, no lines of plugins and no hints. Settings bring each of them back (`window.*`), and what is off isn't loaded either.
+- **Lines of plugins aren't shown where results are.** They have a page, `status`, and the last line names it while there are any.
+- **What failed can't be hidden together with the log.** With a short log or none, one line below the prompt says that the launcher itself failed at
+  something, a command of the user did while the window was hidden, or an alarm rings. It never has news or a text of a plugin, and it goes when the cause does.
+- **What shows while typing is two settings, not one list:** `window.hide` for kinds that never show and `window.order` for those that come first. In one
+  list, a kind that is added later would be missing without a word.
+- **No order puts anything above a name typed in full, or makes the web search the first choice:** Enter should do what it says.
+- **To change its place, the window closes and opens again,** because GPUI can't move one that is open. The page and the text stay.
+- **Settings of parts that were given up are passed over without a word** (`[assistant]`, `[speech]`): an old file or backup did nothing wrong.
 
 ## How it is built
 - **At most 14 plugin workers at once, 64 MB each for the script and 192 MB for the whole process**, with separate places for commands, searches and timers: timers that hang can't block a command.
