@@ -36,7 +36,7 @@ impl Panel {
                 let row = row.child(switch(*on, &look).child(mark).children(ring(open, stop, 12., &look))).child(label);
                 return click(row, |s, c, f| s.activate(Stop::Field(c, f)), cx).into_any_element();
             }
-            Input::Text { .. } | Input::Secret { .. } => self.page_text(open, stop, &look),
+            Input::Text { .. } | Input::Secret { .. } => self.page_text(open, stop, &look, cx),
             Input::Folder(_) | Input::File(_) => {
                 let choose =
                     div().id(SharedString::from(format!("{stop:?} choose"))).flex().flex_none().items_center().h(px(44.)).px(px(16.));
@@ -46,7 +46,7 @@ impl Panel {
                 div()
                     .flex()
                     .gap(px(8.))
-                    .child(div().flex_1().min_w_0().child(self.page_text(open, stop, &look)))
+                    .child(div().flex_1().min_w_0().child(self.page_text(open, stop, &look, cx)))
                     .child(choose)
                     .into_any_element()
             }
@@ -111,11 +111,15 @@ impl Panel {
         div().relative().child(whole).children(label).child(control).children(about()).into_any_element()
     }
 
-    pub(super) fn page_text(&self, open: &Open, stop: Stop, look: &Look) -> AnyElement {
+    pub(super) fn page_text(&self, open: &Open, stop: Stop, look: &Look, cx: &App) -> AnyElement {
         let text = open.state.name(stop).and_then(|n| open.texts.get(&n)).map(|t| match &t.input {
             Field::One(input) => {
-                let field = TextInput::new(input).appearance(false).px_0().h(px(42.)).text_size(px(16.));
-                div().w_full().child(field).children(t.secret.then(|| silent(input.clone()))).into_any_element()
+                let hint = open.state.placeholder(stop);
+                let field = TextInput::new(input).appearance(false).px_0().h(px(42.)).text_size(px(16.)).aria_label(hint.clone());
+                let hint = input.read(cx).value().is_empty().then(|| div().min_w_0().truncate().text_size(px(16.)).child(hint));
+                let hint = hint.map(|h| div().absolute().inset_0().flex().items_center().text_color(look.dim).child(h));
+                let secret = t.secret.then(|| silent(input.clone()));
+                div().relative().w_full().min_w_0().children(hint).child(field).children(secret).into_any_element()
             }
             Field::Many(input) => {
                 let height = open.state.lines(stop).clamp(2, 12) as f32 * 24. + 12.;
