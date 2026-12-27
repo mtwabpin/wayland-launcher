@@ -545,8 +545,9 @@ impl State {
         self.shown.get(c)?.first().copied()
     }
 
-    /// Work out again what is where, after any change. The focus stays on the same thing, or on the row whose button is gone, wherever that row stands now.
-    /// If that is gone too, it goes to what is in its place now, if the user has done that (`own`). After news nobody has chosen what is there, so the focus goes to the row there, but never to a button.
+    /// Work out again what is where, after any change. The focus stays on the same thing, or on the row whose button is gone, wherever that row
+    /// stands now. If that is gone too, it goes to what is in its place now, if the user has done that (`own`). After news nobody has chosen what is
+    /// there, so the focus goes to the row there, but never to a button.
     fn settle(&mut self, before: Option<Had>, own: bool) {
         self.lay_out();
         let Some(had) = before else { return };
