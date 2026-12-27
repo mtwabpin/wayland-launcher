@@ -95,9 +95,14 @@ pub fn start() -> Result<(Arc<Engine>, async_channel::Receiver<Event>), server::
     backup.settle(begin); // Before anything gets a line in the log.
     if let Some(p) = problem {
         engine.notice("log", vec![Line::toned(&p, Tone::Warn)]);
+        engine.trouble("log", Some(Line::toned("The log couldn't be opened, so this one began empty", Tone::Warn)));
     }
     if let Err(why) = plugins {
         engine.notice(launcher_core::PLUGINS, vec![Line::toned(&format!("Plugins are off: {why}"), Tone::Warn)]);
+        engine.trouble(
+            launcher_core::PLUGINS,
+            Some(Line::toned("Plugins are off, because something of theirs couldn't be opened", Tone::Warn)),
+        );
     }
     server::start(claim, &engine)?;
     Ok((engine, events))

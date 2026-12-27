@@ -890,7 +890,7 @@ mod tests {
             ("window.hints", "true", &["1"]),
             ("window.width", "1000", &["100", "9000", "840.5", "'wide'"]),
             ("window.place", "'top'", &["'left'"]),
-            ("window.hide", "['files', 'web']", &["['answers']", "'files'"]),
+            ("window.hide", "['windows', 'web']", &["['answers']", "['files']", "'windows'"]),
             ("window.order", "['windows', 'apps']", &["['web']", "['x']"]),
             ("notifications.mute", "['org.a.Chat']", &["'org.a.Chat'", "['']"]),
             ("screen_time.on", "true", &["'true'", "1"]),

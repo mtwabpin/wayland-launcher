@@ -16,7 +16,7 @@ pub const LIMIT: usize = 4 << 20;
 pub const MOST: usize = 16 << 20;
 const REDIRECTS: usize = 5;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Request {
     pub plugin: String,
     pub method: String,
@@ -26,6 +26,16 @@ pub struct Request {
     pub timeout: Duration,
     /// The longest answer in bytes. 0: `LIMIT`. Never more than `MOST`.
     pub limit: usize,
+}
+
+/// Without what may be a key or private: the headers, the body, and the address after the host.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let url = Url::parse(&self.url).ok();
+        let host = url.as_ref().and_then(|u| u.host_str()).unwrap_or("no host");
+        let (plugin, method, body) = (&self.plugin, &self.method, self.body.as_ref().map_or(0, Vec::len));
+        write!(f, "Request({plugin}: {method} {host}, {} headers, {body} bytes)", self.headers.len())
+    }
 }
 
 #[derive(Debug)]
@@ -293,6 +303,20 @@ pub fn check_link(link: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_in_a_message_holds_no_key() {
+        let r = Request {
+            plugin: "some".into(),
+            method: "POST".into(),
+            url: "https://user:made-up@api.example.org/made-up?key=made-up".into(),
+            headers: vec![("authorization".into(), "Bearer made-up".into())],
+            body: Some(b"made-up".into()),
+            ..Request::default()
+        };
+        assert_eq!(format!("{r:?}"), "Request(some: POST api.example.org, 1 headers, 7 bytes)");
+        assert_eq!(format!("{:?}", Request { url: "made-up".into(), ..r }), "Request(some: POST no host, 1 headers, 7 bytes)");
+    }
 
     #[test]
     fn addresses() {
