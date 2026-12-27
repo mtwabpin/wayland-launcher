@@ -1,5 +1,6 @@
 # Review of the architecture
-On 25 December 2026, after drop 5 (`905be79`). How the launcher is built is in [ARCHITECTURE.md](ARCHITECTURE.md).
+On 25 December 2026, after drop 5 (`905be79`). This is a record of that day and stays as it
+is, also where the code has changed since: there were 13 crates then. How the launcher is built now is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 Three reviewers read the code without knowing of each other: one looked at the **borders** between the crates, one read as somebody who wants to
 **learn** from it, one followed **state, threads and time**. They made 31 proposals. A fourth then tried to refute each one: is it true, is it really simpler
