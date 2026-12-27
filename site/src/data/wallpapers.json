@@ -1,0 +1,443 @@
+[
+ {
+  "id": "black-hole",
+  "title": "Black hole",
+  "about": "A black hole and its disc of glowing threads, bent over and under the dark. A bright knot goes round it as an hour hand, and the disc is as full as the battery",
+  "author": "Kolahal",
+  "licence": "MIT",
+  "fps": 10,
+  "still": 14,
+  "animated": true,
+  "hour": true,
+  "photo": false,
+  "params": [
+   {
+    "id": "disc",
+    "min": 0,
+    "max": 100,
+    "value": 80,
+    "whole": true,
+    "label": "Size of the disc",
+    "follows": "battery"
+   },
+   {
+    "id": "light",
+    "min": 0.4,
+    "max": 1.5,
+    "value": 1,
+    "whole": false,
+    "label": "Brightness of the disc"
+   }
+  ],
+  "small": true
+ },
+ {
+  "id": "contour",
+  "title": "Contours",
+  "about": "The contour lines of a map, slowly changing",
+  "author": "Kolahal",
+  "licence": "MIT",
+  "fps": 10,
+  "still": 14,
+  "animated": true,
+  "hour": false,
+  "photo": false,
+  "params": [
+   {
+    "id": "relief",
+    "min": 0,
+    "max": 1.5,
+    "value": 1,
+    "whole": false,
+    "label": "Hill shading"
+   }
+  ],
+  "small": true
+ },
+ {
+  "id": "dunes",
+  "title": "Dunes",
+  "about": "A long dune crest after woodblock prints, with ranges of dunes and far mesas behind it and a caravan that climbs it once an hour. It follows the hour",
+  "author": "Kolahal",
+  "licence": "MIT",
+  "fps": 0,
+  "still": 14,
+  "animated": false,
+  "hour": true,
+  "photo": false,
+  "params": [
+   {
+    "id": "camels",
+    "min": 0,
+    "max": 7,
+    "value": 5,
+    "whole": true,
+    "label": "Camels in the caravan"
+   }
+  ],
+  "small": true
+ },
+ {
+  "id": "earth",
+  "title": "Earth",
+  "about": "The Mediterranean and the Nile from space: city lights along the coasts at night, sea, sand and cloud by day",
+  "author": "Kolahal",
+  "licence": "MIT",
+  "fps": 10,
+  "still": 14,
+  "animated": true,
+  "hour": true,
+  "photo": false,
+  "params": [
+   {
+    "id": "lights",
+    "min": 0,
+    "max": 100,
+    "value": 80,
+    "whole": true,
+    "label": "City lights",
+    "follows": "battery"
+   }
+  ],
+  "small": true
+ },
+ {
+  "id": "humpback",
+  "title": "Humpbacks",
+  "about": "A humpback whale and her calf pass overhead in blue haze, under shafts of light from the surface",
+  "author": "Kolahal",
+  "licence": "MIT",
+  "fps": 12,
+  "still": 14,
+  "animated": true,
+  "hour": false,
+  "photo": false,
+  "params": [],
+  "small": true
+ },
+ {
+  "id": "jellyfish",
+  "title": "Jellyfish",
+  "about": "A sea nettle swims slowly up into the light, its frilled arms and long threads trailing into deep water",
+  "author": "Kolahal",
+  "licence": "MIT",
+  "fps": 15,
+  "still": 14,
+  "animated": true,
+  "hour": false,
+  "photo": false,
+  "params": [],
+  "small": true
+ },
+ {
+  "id": "koi",
+  "title": "Koi",
+  "about": "Koi from above in clear dark water, among lily pads and a lotus bud. It follows the hour",
+  "author": "Kolahal",
+  "licence": "MIT",
+  "fps": 20,
+  "still": 14,
+  "animated": true,
+  "hour": true,
+  "photo": false,
+  "params": [
+   {
+    "id": "koi",
+    "min": 0,
+    "max": 3,
+    "value": 3,
+    "whole": true,
+    "label": "Koi near the surface"
+   },
+   {
+    "id": "speed",
+    "min": 0,
+    "max": 2,
+    "value": 1,
+    "whole": false,
+    "label": "Speed"
+   }
+  ],
+  "small": true
+ },
+ {
+  "id": "lanterns",
+  "title": "Lanterns",
+  "about": "Paper lanterns let go into a festival night over dark water, seven of them, the last one in the accent color and still rising",
+  "author": "Kolahal",
+  "licence": "MIT",
+  "fps": 10,
+  "still": 14,
+  "animated": true,
+  "hour": true,
+  "photo": false,
+  "params": [
+   {
+    "id": "d1",
+    "min": 0,
+    "max": 1,
+    "value": 0.35,
+    "whole": false,
+    "label": "Height of lantern 1"
+   },
+   {
+    "id": "d2",
+    "min": 0,
+    "max": 1,
+    "value": 0.6,
+    "whole": false,
+    "label": "Height of lantern 2"
+   },
+   {
+    "id": "d3",
+    "min": 0,
+    "max": 1,
+    "value": 0.2,
+    "whole": false,
+    "label": "Height of lantern 3"
+   },
+   {
+    "id": "d4",
+    "min": 0,
+    "max": 1,
+    "value": 0.75,
+    "whole": false,
+    "label": "Height of lantern 4"
+   },
+   {
+    "id": "d5",
+    "min": 0,
+    "max": 1,
+    "value": 0.45,
+    "whole": false,
+    "label": "Height of lantern 5"
+   },
+   {
+    "id": "d6",
+    "min": 0,
+    "max": 1,
+    "value": 0.9,
+    "whole": false,
+    "label": "Height of lantern 6"
+   },
+   {
+    "id": "d7",
+    "min": 0,
+    "max": 1,
+    "value": 0.4,
+    "whole": false,
+    "label": "Height of lantern 7"
+   }
+  ],
+  "small": true
+ },
+ {
+  "id": "mountains",
+  "title": "Mountains",
+  "about": "Mountain ridges in mist, after woodblock prints, that breathe slowly and follow the hour. The sun or the moon is over them",
+  "author": "Kolahal",
+  "licence": "MIT",
+  "fps": 20,
+  "still": 14,
+  "animated": true,
+  "hour": true,
+  "photo": false,
+  "params": [
+   {
+    "id": "birds",
+    "min": 0,
+    "max": 7,
+    "value": 5,
+    "whole": true,
+    "label": "Birds"
+   }
+  ],
+  "small": true
+ },
+ {
+  "id": "photo",
+  "title": "Photo",
+  "about": "One of your own pictures. Where it doesn't have the shape of the screen, a soft copy of it fills the edges",
+  "licence": "GPL-3.0-or-later",
+  "fps": 0,
+  "still": 14,
+  "animated": false,
+  "hour": false,
+  "photo": true,
+  "params": [
+   {
+    "id": "soft",
+    "min": 0,
+    "max": 1,
+    "value": 0,
+    "whole": false,
+    "label": "Blur"
+   },
+   {
+    "id": "shade",
+    "min": 0,
+    "max": 1,
+    "value": 0,
+    "whole": false,
+    "label": "Darker"
+   }
+  ],
+  "small": false
+ },
+ {
+  "id": "pond",
+  "title": "Pond",
+  "about": "A still pond under far hills, after woodblock prints, with rings of rain and a path of light that follows the hour",
+  "author": "Kolahal",
+  "licence": "MIT",
+  "fps": 20,
+  "still": 41.5,
+  "animated": true,
+  "hour": true,
+  "photo": false,
+  "params": [
+   {
+    "id": "birds",
+    "min": 0,
+    "max": 7,
+    "value": 5,
+    "whole": true,
+    "label": "Birds"
+   }
+  ],
+  "small": true
+ },
+ {
+  "id": "rain-valley",
+  "title": "Valley rain",
+  "about": "Curtains of rain drift through a wooded valley, hiding its ridges and showing them again, over a small house with one lit window. It follows the hour",
+  "author": "Kolahal",
+  "licence": "MIT",
+  "fps": 60,
+  "still": 14,
+  "animated": true,
+  "hour": true,
+  "photo": false,
+  "params": [
+   {
+    "id": "amount",
+    "min": 0,
+    "max": 2,
+    "value": 1,
+    "whole": false,
+    "label": "Amount of rain"
+   },
+   {
+    "id": "speed",
+    "min": 0.5,
+    "max": 2,
+    "value": 1,
+    "whole": false,
+    "label": "Speed"
+   }
+  ],
+  "small": true
+ },
+ {
+  "id": "rain",
+  "title": "Rain",
+  "about": "A calm rain in a soft light from the upper right, with mist and small splashes along the bottom. With a photo, it rains in front of that",
+  "author": "Kolahal",
+  "licence": "MIT",
+  "fps": 60,
+  "still": 14,
+  "animated": true,
+  "hour": true,
+  "photo": false,
+  "params": [
+   {
+    "id": "amount",
+    "min": 0,
+    "max": 2,
+    "value": 1,
+    "whole": false,
+    "label": "Amount of rain"
+   },
+   {
+    "id": "speed",
+    "min": 0.5,
+    "max": 3,
+    "value": 1,
+    "whole": false,
+    "label": "Speed"
+   }
+  ],
+  "small": true
+ },
+ {
+  "id": "windows",
+  "title": "Windows",
+  "about": "An apartment block that follows the hour, with seven floors and as many windows lit on each as you say",
+  "author": "Kolahal",
+  "licence": "MIT",
+  "fps": 0,
+  "still": 14,
+  "animated": false,
+  "hour": true,
+  "photo": false,
+  "params": [
+   {
+    "id": "d1",
+    "min": 0,
+    "max": 1,
+    "value": 0.4,
+    "whole": false,
+    "label": "Lit windows on floor 1"
+   },
+   {
+    "id": "d2",
+    "min": 0,
+    "max": 1,
+    "value": 0.7,
+    "whole": false,
+    "label": "Lit windows on floor 2"
+   },
+   {
+    "id": "d3",
+    "min": 0,
+    "max": 1,
+    "value": 0.3,
+    "whole": false,
+    "label": "Lit windows on floor 3"
+   },
+   {
+    "id": "d4",
+    "min": 0,
+    "max": 1,
+    "value": 0.8,
+    "whole": false,
+    "label": "Lit windows on floor 4"
+   },
+   {
+    "id": "d5",
+    "min": 0,
+    "max": 1,
+    "value": 0.5,
+    "whole": false,
+    "label": "Lit windows on floor 5"
+   },
+   {
+    "id": "d6",
+    "min": 0,
+    "max": 1,
+    "value": 0.6,
+    "whole": false,
+    "label": "Lit windows on floor 6"
+   },
+   {
+    "id": "d7",
+    "min": 0,
+    "max": 1,
+    "value": 0.9,
+    "whole": false,
+    "label": "Lit windows on floor 7"
+   }
+  ],
+  "small": true
+ }
+]

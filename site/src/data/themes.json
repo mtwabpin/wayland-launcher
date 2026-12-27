@@ -1,0 +1,200 @@
+{
+ "gruvbox": {
+  "bg": "#1d2021",
+  "surface": "#3c3836",
+  "fg": "#fbf1c7",
+  "dim": "#bdae93",
+  "accent": "#8ec07c",
+  "good": "#b8bb26",
+  "warn": "#fabd2f",
+  "error": "#fb4934",
+  "info": "#83a598"
+ },
+ "gruvbox-light": {
+  "bg": "#fbf1c7",
+  "surface": "#ebdbb2",
+  "fg": "#3c3836",
+  "dim": "#665c54",
+  "accent": "#3a6e4d",
+  "good": "#79740e",
+  "warn": "#b57614",
+  "error": "#9d0006",
+  "info": "#076678"
+ },
+ "nord": {
+  "bg": "#2e3440",
+  "surface": "#434c5e",
+  "fg": "#eceff4",
+  "dim": "#b4bfd0",
+  "accent": "#88c0d0",
+  "good": "#a3be8c",
+  "warn": "#ebcb8b",
+  "error": "#bf616a",
+  "info": "#81a1c1"
+ },
+ "nord-light": {
+  "bg": "#eceff4",
+  "surface": "#d8dee9",
+  "fg": "#2e3440",
+  "dim": "#616e88",
+  "accent": "#357587",
+  "good": "#597442",
+  "warn": "#8d6618",
+  "error": "#b54954",
+  "info": "#4a7095"
+ },
+ "rose-pine": {
+  "bg": "#191724",
+  "surface": "#2f2b41",
+  "fg": "#e0def4",
+  "dim": "#a9a5c4",
+  "accent": "#ebbcba",
+  "good": "#9ccfd8",
+  "warn": "#f6c177",
+  "error": "#eb6f92",
+  "info": "#c4a7e7"
+ },
+ "rose-pine-light": {
+  "bg": "#faf4ed",
+  "surface": "#e9dfd9",
+  "fg": "#464261",
+  "dim": "#6f6b89",
+  "accent": "#9c5e5b",
+  "good": "#286983",
+  "warn": "#9d6110",
+  "error": "#ab526c",
+  "info": "#7d649a"
+ },
+ "gruvbox-material": {
+  "bg": "#292828",
+  "surface": "#45403d",
+  "fg": "#d4be98",
+  "dim": "#a89984",
+  "accent": "#a9b665",
+  "good": "#a9b665",
+  "warn": "#d8a657",
+  "error": "#ea6962",
+  "info": "#7daea3"
+ },
+ "gruvbox-material-light": {
+  "bg": "#fbf1c7",
+  "surface": "#ebdbb2",
+  "fg": "#654735",
+  "dim": "#7c6f64",
+  "accent": "#677329",
+  "good": "#677329",
+  "warn": "#9b6102",
+  "error": "#bc4646",
+  "info": "#45707a"
+ },
+ "dracula": {
+  "bg": "#282a36",
+  "surface": "#3f4254",
+  "fg": "#f8f8f2",
+  "dim": "#8a93c2",
+  "accent": "#50fa7b",
+  "good": "#50fa7b",
+  "warn": "#ffb86c",
+  "error": "#ff5555",
+  "info": "#8be9fd"
+ },
+ "dracula-light": {
+  "bg": "#fffbeb",
+  "surface": "#e5dfc7",
+  "fg": "#1f1f1f",
+  "dim": "#635d97",
+  "accent": "#14710a",
+  "good": "#14710a",
+  "warn": "#a34d14",
+  "error": "#cb3a2a",
+  "info": "#036a96"
+ },
+ "solarized": {
+  "bg": "#002b36",
+  "surface": "#0a3a46",
+  "fg": "#93a1a1",
+  "dim": "#7a9097",
+  "accent": "#859900",
+  "good": "#859900",
+  "warn": "#b58900",
+  "error": "#fa5149",
+  "info": "#3193db"
+ },
+ "solarized-light": {
+  "bg": "#fdf6e3",
+  "surface": "#e3dcc6",
+  "fg": "#3d525a",
+  "dim": "#657b83",
+  "accent": "#687807",
+  "good": "#687807",
+  "warn": "#8f6c00",
+  "error": "#c42d2a",
+  "info": "#1f76b5"
+ },
+ "green": {
+  "bg": "#0b0d0b",
+  "surface": "#232b23",
+  "fg": "#d7ded3",
+  "dim": "#7f8a7b",
+  "accent": "#8fd18a",
+  "good": "#8fd18a",
+  "warn": "#f2b35b",
+  "error": "#f0907d",
+  "info": "#7fb8f0"
+ },
+ "green-light": {
+  "bg": "#f3f7f1",
+  "surface": "#d6e2d2",
+  "fg": "#1e2a1d",
+  "dim": "#5b6957",
+  "accent": "#2f7d32",
+  "good": "#2f7d32",
+  "warn": "#9a5b00",
+  "error": "#b3261e",
+  "info": "#1d63a8"
+ },
+ "amber": {
+  "bg": "#0e0a05",
+  "surface": "#2e2413",
+  "fg": "#ffcc80",
+  "dim": "#a08256",
+  "accent": "#ffb000",
+  "good": "#b5d96b",
+  "warn": "#ff8f40",
+  "error": "#ff6e5a",
+  "info": "#ffe0a3"
+ },
+ "amber-light": {
+  "bg": "#fff7e8",
+  "surface": "#eddcb6",
+  "fg": "#3d2a0c",
+  "dim": "#7e6136",
+  "accent": "#a05f00",
+  "good": "#4e7a12",
+  "warn": "#b54a00",
+  "error": "#b83a26",
+  "info": "#7a4b00"
+ },
+ "mono": {
+  "bg": "#000000",
+  "surface": "#262626",
+  "fg": "#e6e6e6",
+  "dim": "#8c8c8c",
+  "accent": "#ffffff",
+  "good": "#9fd89f",
+  "warn": "#ffd27f",
+  "error": "#ff8080",
+  "info": "#cccccc"
+ },
+ "mono-light": {
+  "bg": "#ffffff",
+  "surface": "#e2e2e2",
+  "fg": "#141414",
+  "dim": "#5e5e5e",
+  "accent": "#000000",
+  "good": "#2e6b2e",
+  "warn": "#8a5600",
+  "error": "#c0392b",
+  "info": "#2b2b2b"
+ }
+}

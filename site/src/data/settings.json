@@ -1,0 +1,348 @@
+[
+ {
+  "title": "Look",
+  "settings": [
+   {
+    "name": "theme",
+    "value": "gruvbox",
+    "label": "Theme",
+    "about": "The colours. “theme” shows all of them.",
+    "more": [
+     "It can be the name of a theme. “theme” shows them."
+    ]
+   },
+   {
+    "name": "glass",
+    "value": "0.14",
+    "label": "Glass",
+    "about": "How much of the background shows through the panel.",
+    "more": [
+     "It can be a number from 0 to 1."
+    ]
+   },
+   {
+    "name": "font.mono",
+    "value": "the launcher's own",
+    "label": "Font for the prompt and the log",
+    "about": "One where all letters are as wide. “font” shows what there is.",
+    "more": [
+     "It can be the name of a font. “font” shows them."
+    ]
+   },
+   {
+    "name": "font.sans",
+    "value": "the launcher's own",
+    "label": "Font for names and texts",
+    "about": "“font” shows what there is.",
+    "more": [
+     "It can be the name of a font. “font” shows them."
+    ]
+   },
+   {
+    "name": "font.size",
+    "value": "1",
+    "label": "Size",
+    "about": "1 is the ordinary size.",
+    "more": [
+     "It can be a number from 0.8 to 1.5."
+    ]
+   }
+  ]
+ },
+ {
+  "title": "Window",
+  "settings": [
+   {
+    "name": "window.apps",
+    "value": "off",
+    "label": "Row of apps",
+    "about": "Below the empty prompt. Pinned: those of “pin”. Used: the most used ones too.",
+    "more": [
+     "It can be off, pinned or used."
+    ]
+   },
+   {
+    "name": "window.lines",
+    "value": "page",
+    "label": "Lines of plugins",
+    "about": "Page: only on the page “status”. Bottom: one in the last line. Log: above the log.",
+    "more": [
+     "It can be page, bottom or log."
+    ]
+   },
+   {
+    "name": "window.log",
+    "value": "whole",
+    "label": "Log below the empty prompt",
+    "about": "Whole, only the last entry, or off. The down key always brings all of it.",
+    "more": [
+     "It can be whole, last or off."
+    ]
+   },
+   {
+    "name": "window.keys",
+    "value": "on",
+    "label": "Last line with the keys",
+    "about": "What the keys do right now.",
+    "more": [
+     "It can be on or off."
+    ]
+   },
+   {
+    "name": "window.hints",
+    "value": "off",
+    "label": "Hints for the start",
+    "about": "A text in the empty prompt, and examples in an empty log.",
+    "more": [
+     "It can be on or off."
+    ]
+   },
+   {
+    "name": "window.width",
+    "value": "840",
+    "label": "Width",
+    "about": "Of the window, at most what fits on the screen.",
+    "more": [
+     "It can be a whole number from 480 to 1600."
+    ]
+   },
+   {
+    "name": "window.place",
+    "value": "middle",
+    "label": "Place",
+    "about": "On the screen.",
+    "more": [
+     "It can be middle or top."
+    ]
+   },
+   {
+    "name": "window.hide",
+    "value": "none",
+    "label": "Results that never show up",
+    "about": "Of apps, windows, commands, plugins and web. A command that you type in full always does.",
+    "more": [
+     "It can be a list of these: apps, windows, commands, plugins, web.",
+     "“config window.hide + web” adds one, and “-” takes one away."
+    ]
+   },
+   {
+    "name": "window.order",
+    "value": "none",
+    "label": "Results that come first",
+    "about": "In this order, of apps, windows, commands and plugins. Empty: what fits best comes first.",
+    "more": [
+     "It can be a list of these, the first one first: apps, windows, commands, plugins.",
+     "“config window.order + plugins” adds one, and “-” takes one away."
+    ]
+   },
+   {
+    "name": "window.lines_off",
+    "value": "none",
+    "label": "Plugins without a line",
+    "about": "Their ids, as “plugin” lists them. The line is only on the page “status” then.",
+    "more": [
+     "It can be a list of ids of plugins such as [\"cricket\"].",
+     "“config window.lines_off + cricket” adds one, and “-” takes one away."
+    ]
+   }
+  ]
+ },
+ {
+  "title": "Search",
+  "settings": [
+   {
+    "name": "results",
+    "value": "8",
+    "label": "Results",
+    "about": "How many are shown at most.",
+    "more": [
+     "It can be a whole number from 1 to 50."
+    ]
+   },
+   {
+    "name": "web_search",
+    "value": "duckduckgo",
+    "label": "Search engine",
+    "about": "For “web”: duckduckgo, google, bing, brave, startpage, kagi, or an address with %s for the words. Empty: none.",
+    "more": [
+     "It can be an address such as \"https://duckduckgo.com/?q=%s\" with one %s for the words, or \"\" for none."
+    ]
+   },
+   {
+    "name": "files.folders",
+    "value": "your own folders",
+    "label": "Where “find” looks",
+    "about": "Empty: your own folders, such as Documents and Downloads.",
+    "more": [
+     "It can be a list of folders such as [\"~/Documents\", \"/data/photos\"].",
+     "“config files.folders + ~/Documents” adds one, and “-” takes one away."
+    ]
+   },
+   {
+    "name": "commands_off",
+    "value": "none",
+    "label": "Commands that are off",
+    "about": "Their names, with a space between them. An app or an alias can have the name then.",
+    "more": [
+     "It can be a list of commands such as [\"maps\", \"wiki\"], without help, config, settings, plugin, backup and undo.",
+     "“config commands_off + maps” adds one, and “-” takes one away."
+    ]
+   },
+   {
+    "name": "searches.maps",
+    "value": "https://www.openstreetmap.org/search?query=%s",
+    "label": "",
+    "about": "",
+    "more": []
+   },
+   {
+    "name": "searches.wiki",
+    "value": "https://en.wikipedia.org/wiki/Special:Search?search=%s",
+    "label": "",
+    "about": "",
+    "more": []
+   },
+   {
+    "name": "searches.yt",
+    "value": "https://www.youtube.com/results?search_query=%s",
+    "label": "",
+    "about": "",
+    "more": []
+   }
+  ]
+ },
+ {
+  "title": "Wallpaper",
+  "settings": [
+   {
+    "name": "wallpaper.max_fps",
+    "value": "60",
+    "label": "Frames a second",
+    "about": "At most, for every shader.",
+    "more": [
+     "It can be a whole number from 1 to 1000."
+    ]
+   },
+   {
+    "name": "wallpaper.battery",
+    "value": "still",
+    "label": "On battery",
+    "about": "Still: a picture that doesn't move.",
+    "more": [
+     "It can be still, slow or full."
+    ]
+   },
+   {
+    "name": "wallpaper.idle",
+    "value": "300",
+    "label": "Stop when nobody is there",
+    "about": "After so many seconds without a key or the mouse. 0: never.",
+    "more": [
+     "It can be a whole number from 0 to 1000000."
+    ]
+   }
+  ]
+ },
+ {
+  "title": "Calendar",
+  "settings": [
+   {
+    "name": "calendar.sources",
+    "value": "none",
+    "label": "Calendars",
+    "about": "One in each line: .ics files, or folders with them. They are only read. For an address there is “agenda add <address>”.",
+    "more": [
+     "It can be a list of .ics files, folders and https addresses such as [\"~/Calendars\", \"https://example.org/me.ics\"].",
+     "“config calendar.sources + ~/Calendars” adds one, and “-” takes one away."
+    ]
+   },
+   {
+    "name": "calendar.days",
+    "value": "3",
+    "label": "Days",
+    "about": "How many “agenda” shows.",
+    "more": [
+     "It can be a whole number from 1 to 90."
+    ]
+   }
+  ]
+ },
+ {
+  "title": "Plugins",
+  "settings": [
+   {
+    "name": "plugins",
+    "value": "on",
+    "label": "Plugins",
+    "about": "Each one still asks before it may do anything.",
+    "more": [
+     "It can be on or off."
+    ]
+   }
+  ]
+ },
+ {
+  "title": "Private",
+  "settings": [
+   {
+    "name": "clipboard",
+    "value": "off",
+    "label": "Clipboard history",
+    "about": "Only in memory. Some password managers don't mark their passwords, and then they are in it too.",
+    "more": [
+     "It can be on or off."
+    ]
+   }
+  ]
+ },
+ {
+  "title": "More",
+  "settings": [
+   {
+    "name": "backup.folder",
+    "value": "none",
+    "label": "Folder for backups",
+    "about": "Empty: nowhere.",
+    "more": [
+     "It can be a folder such as \"~/Backups\", or \"\" for none."
+    ]
+   },
+   {
+    "name": "backup.every",
+    "value": "off",
+    "label": "Make a backup",
+    "about": "By itself, into that folder.",
+    "more": [
+     "It can be off, daily or weekly."
+    ]
+   },
+   {
+    "name": "backup.keep",
+    "value": "5",
+    "label": "Backups to keep",
+    "about": "Older ones are deleted.",
+    "more": [
+     "It can be a whole number from 1 to 100."
+    ]
+   },
+   {
+    "name": "backup.log",
+    "value": "on",
+    "label": "The log in the backup",
+    "about": "With the lines that you typed. Private ones never are.",
+    "more": [
+     "It can be on or off."
+    ]
+   },
+   {
+    "name": "terminal",
+    "value": "found by itself",
+    "label": "Terminal",
+    "about": "For programs that need one, such as “foot -e”. Empty: one that is installed.",
+    "more": [
+     "It can be a command such as \"foot -e\" or a list of words."
+    ]
+   }
+  ]
+ }
+]

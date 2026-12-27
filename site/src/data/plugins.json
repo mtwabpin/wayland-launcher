@@ -1,0 +1,1271 @@
+{
+ "own": [
+  {
+   "id": "todo",
+   "name": "Todo",
+   "version": "1.1.0",
+   "about": "A list of things to do, with days, times and tags",
+   "commands": [
+    [
+     "todo [<what>] [tomorrow | by fri 18:30 | later] [#tag]",
+     "Your list, or add something to it. “todo list” shows it here, with numbers"
+    ]
+   ],
+   "runs": "Runs daily at 09:00",
+   "permissions": [
+    {
+     "name": "Search",
+     "what": "Sees what you type in the prompt, except lines that start with $",
+     "why": "Finds your todos while you type"
+    },
+    {
+     "name": "Notifications",
+     "what": "Shows notifications",
+     "why": "Reminds you in the morning of what is due, and of a todo with a time when it comes"
+    }
+   ]
+  },
+  {
+   "id": "notes",
+   "name": "Notes",
+   "version": "1.2.0",
+   "about": "Write things down and find them again",
+   "commands": [
+    [
+     "note [<text>]",
+     "Keep a text, also from a pipe"
+    ],
+    [
+     "notes [<words> | list <words>]",
+     "Read, find, change and tick off your notes"
+    ]
+   ],
+   "runs": null,
+   "permissions": [
+    {
+     "name": "Search",
+     "what": "Sees what you type after “n ”"
+    }
+   ]
+  },
+  {
+   "id": "weather",
+   "name": "Weather",
+   "version": "1.0.0",
+   "about": "Rain and temperature, and a warning before it rains",
+   "commands": [
+    [
+     "weather [<city>]",
+     "The weather today and this week"
+    ]
+   ],
+   "runs": "Runs every 30 min",
+   "permissions": [
+    {
+     "name": "Internet",
+     "what": "Only api.open-meteo.com, geocoding-api.open-meteo.com",
+     "why": "Gets the forecast for your city from Open-Meteo"
+    },
+    {
+     "name": "Notifications",
+     "what": "Shows notifications",
+     "why": "Tells you before it rains"
+    }
+   ]
+  },
+  {
+   "id": "feeds",
+   "name": "Feeds",
+   "version": "1.2.0",
+   "about": "News from the websites you choose (RSS and Atom)",
+   "commands": [
+    [
+     "feeds [<words> | #tag | add <address> #tag | show <address> | open | read | import | export]",
+     "What is new, and the websites you follow"
+    ]
+   ],
+   "runs": "Runs every 30 min",
+   "permissions": [
+    {
+     "name": "Internet",
+     "what": "Any website",
+     "why": "Reads the websites you add",
+     "note": "It could also send what it knows to any website: what you type into it, and what it stores. It can't reach computers in your own network."
+    },
+    {
+     "name": "Search",
+     "what": "Sees what you type after “f ”"
+    },
+    {
+     "name": "Notifications",
+     "what": "Shows notifications",
+     "why": "Tells you about new articles, only for the websites where you switch that on. Nothing is sent anywhere"
+    },
+    {
+     "name": "Links",
+     "what": "Opens web pages in your browser",
+     "why": "Opens an article in your browser"
+    }
+   ]
+  },
+  {
+   "id": "currency",
+   "name": "Currency",
+   "version": "1.0.0",
+   "about": "Converts money with the reference rates of central banks",
+   "commands": [
+    [
+     "currency [[<amount>] <from> [<to>]]",
+     "Convert money: currency 20 usd to eur. Alone, it opens a page"
+    ]
+   ],
+   "runs": null,
+   "permissions": [
+    {
+     "name": "Internet",
+     "what": "Only api.frankfurter.dev",
+     "why": "Gets the rates of all currencies, twice a day at most. What you convert is only sent for the chart on its page, and never the amount"
+    },
+    {
+     "name": "Search",
+     "what": "Sees what you type in the prompt, except lines that start with $",
+     "why": "Shows the result while you type “20 usd to eur”"
+    },
+    {
+     "name": "Clipboard",
+     "what": "Puts text on the clipboard. It can't read it",
+     "why": "Enter on a result copies the amount"
+    }
+   ]
+  }
+ ],
+ "kolahal": {
+  "repository": "mtwabpin/kolahal-scripts",
+  "commit": "42e04480971e1e6a2026b389e3e48b77ebba44e1",
+  "runs": [
+   {
+    "name": "aqi",
+    "title": "Air quality",
+    "about": "Air quality: aqi [city], without one its city option (US, Indian or European index; the nearest station's with a WAQI token)",
+    "tags": [
+     "weather",
+     "air",
+     "health"
+    ]
+   },
+   {
+    "name": "birthdays",
+    "title": "Birthdays",
+    "about": "Birthdays, the next one first, with the age each person turns and a reminder on the day or some days before: a widget and a page. birthdays [add [YYYY-]MM-DD <name>|rm <n>]",
+    "tags": [
+     "birthday",
+     "reminder",
+     "age",
+     "family",
+     "friends"
+    ]
+   },
+   {
+    "name": "books",
+    "title": "Books this year",
+    "about": "Books finished this year against a goal, with the pace: a widget. books [add|undo|<n>] [<card>]",
+    "tags": [
+     "books",
+     "reading",
+     "goal"
+    ]
+   },
+   {
+    "name": "chess",
+    "title": "Live chess",
+    "about": "Live chess from Lichess broadcasts: the event option's game as its status line, to pin at the top of home; chess games lists the rounds, gui chess opens a page of every board",
+    "tags": [
+     "sport",
+     "chess",
+     "live"
+    ]
+   },
+   {
+    "name": "claude",
+    "title": "Claude",
+    "about": "Ask Claude a question with your own Anthropic API key: claude <question>",
+    "tags": [
+     "ai",
+     "assistant"
+    ]
+   },
+   {
+    "name": "coin-dice",
+    "title": "Coin and dice",
+    "about": "Flip a coin or roll a die: a widget with two buttons. coin-dice [coin|die]",
+    "tags": [
+     "coin",
+     "dice",
+     "random",
+     "decide"
+    ]
+   },
+   {
+    "name": "countdown",
+    "title": "Countdowns",
+    "about": "Days until a date, or the next birthday or anniversary: countdown YYYY-MM-DD | add [yearly] YYYY-MM-DD label | rm N | list",
+    "tags": []
+   },
+   {
+    "name": "counter",
+    "title": "Daily counter",
+    "about": "A count for each day, such as glasses of water, toward a target if you set one: a widget. gui counter opens a page of the month",
+    "tags": [
+     "counter",
+     "water",
+     "tally"
+    ]
+   },
+   {
+    "name": "cricket",
+    "title": "Live cricket",
+    "about": "Live cricket scores: the team option's live match as its status line, to pin at the top of home; cricket live lists them all, gui cricket opens a page of every match",
+    "tags": [
+     "sport",
+     "cricket",
+     "live"
+    ]
+   },
+   {
+    "name": "crypto",
+    "title": "Crypto prices",
+    "about": "Coin prices: crypto [ids…] [--vs eur] (default: its coins and currency options). gui crypto opens a page of how they moved",
+    "tags": []
+   },
+   {
+    "name": "days-since",
+    "title": "Days since",
+    "about": "The days since you last did things, such as watering the plants: a widget, and a page of them all. days-since [list|add|done|set|every|rename|rm|undo]",
+    "tags": [
+     "days since",
+     "reminder",
+     "chores",
+     "list"
+    ]
+   },
+   {
+    "name": "define",
+    "title": "Define",
+    "about": "Define an English word: define <word>",
+    "tags": [
+     "dictionary",
+     "words"
+    ]
+   },
+   {
+    "name": "element",
+    "title": "Element of the day",
+    "about": "One chemical element a day, with its symbol, number and a short fact: a widget and a page",
+    "tags": [
+     "element",
+     "chemistry",
+     "science",
+     "learning"
+    ]
+   },
+   {
+    "name": "episodes",
+    "title": "Episodes",
+    "about": "Which episode comes next in each series you watch: a tap on the card says you watched it. A page with what you watched when. episodes [<name>|add <name> [s2e5]|seen <name>]",
+    "tags": [
+     "series",
+     "tv",
+     "shows",
+     "seasons",
+     "watching",
+     "anime",
+     "podcast"
+    ]
+   },
+   {
+    "name": "exchange",
+    "title": "Currency converter",
+    "about": "Convert currency: exchange [amount] <from> [to…] (e.g. exchange 100 usd inr eur); gui exchange shows the rates",
+    "tags": []
+   },
+   {
+    "name": "focus",
+    "title": "Focus",
+    "about": "Work for 25 minutes, then a break: a widget with the time left, today's rounds and the week's, and a notification when the time is up. focus [start|stop|skip]",
+    "tags": [
+     "focus",
+     "timer",
+     "work",
+     "break",
+     "rounds"
+    ]
+   },
+   {
+    "name": "football",
+    "title": "Live football",
+    "about": "Live football scores from one league: the team option's live match as its status line, to pin at the top of home; football live lists them all, gui football opens a page of the day's matches",
+    "tags": [
+     "sport",
+     "football",
+     "soccer",
+     "live"
+    ]
+   },
+   {
+    "name": "forecast",
+    "title": "Forecast",
+    "about": "Forecast for 3 days: forecast [city] (default: its city option). gui forecast opens a page of 7 days",
+    "tags": []
+   },
+   {
+    "name": "gemini",
+    "title": "Gemini",
+    "about": "Ask Google's Gemini a question with your own Gemini API key: gemini <question>",
+    "tags": [
+     "ai",
+     "assistant"
+    ]
+   },
+   {
+    "name": "github-stars",
+    "title": "GitHub stars",
+    "about": "The stars of a GitHub repository, set by its repo option: a widget, and a page of their course",
+    "tags": [
+     "github",
+     "stars",
+     "number"
+    ]
+   },
+   {
+    "name": "gpt",
+    "title": "GPT",
+    "about": "Ask OpenAI's GPT a question with your own OpenAI API key: gpt <question>",
+    "tags": [
+     "ai",
+     "assistant"
+    ]
+   },
+   {
+    "name": "gym",
+    "title": "Gym",
+    "about": "Your exercises with the weights and reps of last time: a tap notes the same set again. The one that waited longest is on top, and each has a page with how its weight went. gym [<exercise> [<weight>x<reps> …]]",
+    "tags": [
+     "gym",
+     "workout",
+     "training",
+     "weights",
+     "sets",
+     "reps",
+     "exercise",
+     "strength",
+     "fitness"
+    ]
+   },
+   {
+    "name": "habit",
+    "title": "Habit streak",
+    "about": "A daily habit's streak, over a dot for each day, a row for each week: a widget. gui habit opens a page of the month",
+    "tags": [
+     "habit",
+     "streak",
+     "chart"
+    ]
+   },
+   {
+    "name": "habits",
+    "title": "Today's habits",
+    "about": "Today's habits as a checklist, each with its streak: a widget. gui habits opens a page of the last 30 days. habits [add <name>|rm <n>|done <n>|undo <n>|days]",
+    "tags": [
+     "habit",
+     "streak",
+     "checklist"
+    ]
+   },
+   {
+    "name": "headlines",
+    "title": "Feed headlines",
+    "about": "The newest items of one feed, set by its url option: a widget, and a page of all its items with pictures",
+    "tags": [
+     "news",
+     "feed",
+     "rss",
+     "atom"
+    ]
+   },
+   {
+    "name": "hn",
+    "title": "Hacker News",
+    "about": "Hacker News front page: new stories since the last run, and a page of the whole front page",
+    "tags": []
+   },
+   {
+    "name": "holidays",
+    "title": "Public holidays",
+    "about": "The next public holidays of a country: holidays [code], without one its country option. Its page counts down to the next one and lists the year ahead",
+    "tags": [
+     "holidays",
+     "calendar"
+    ]
+   },
+   {
+    "name": "ip",
+    "title": "Public IP",
+    "about": "Public IP address; long-press the line to copy it",
+    "tags": []
+   },
+   {
+    "name": "journal",
+    "title": "One line a day",
+    "about": "One line about each day: a widget that asks for today's, and a page of the earlier ones by month, with the same day a year ago. journal [<today's line>|month [YYYY-MM]|export]",
+    "tags": [
+     "journal",
+     "diary",
+     "memory",
+     "writing"
+    ]
+   },
+   {
+    "name": "lend",
+    "title": "Lending",
+    "about": "Who owes you what: the money you lent and what came back, each with its day and a remark, on a page and a widget. lend [<amount> <name>|back <amount> <name>|list|<name>]",
+    "tags": [
+     "lending",
+     "loans",
+     "money",
+     "people",
+     "list"
+    ]
+   },
+   {
+    "name": "lobsters",
+    "title": "Lobsters",
+    "about": "Lobsters front page: new stories since the last run, each with a link to its comments, and a page of the whole front page",
+    "tags": []
+   },
+   {
+    "name": "mood",
+    "title": "Daily mood",
+    "about": "Today's mood over a dot for each of the last 30 days, each in its mood's color: a widget, long-press it to pick a mood. gui mood opens a page of the month",
+    "tags": [
+     "mood",
+     "diary",
+     "chart"
+    ]
+   },
+   {
+    "name": "moon",
+    "title": "Moon phase",
+    "about": "Today's moon phase and how much of it is lit, also as a status line to pin",
+    "tags": [
+     "moon",
+     "sky"
+    ]
+   },
+   {
+    "name": "onthisday",
+    "title": "On this day",
+    "about": "What happened on this day in history, from Wikipedia: someone born today on a card, and a page with the day's births, events and deaths by year",
+    "tags": [
+     "history",
+     "wikipedia",
+     "daily",
+     "today"
+    ]
+   },
+   {
+    "name": "openrouter",
+    "title": "OpenRouter",
+    "about": "Ask any of OpenRouter's models a question with your own OpenRouter API key: openrouter <question>",
+    "tags": [
+     "ai",
+     "assistant"
+    ]
+   },
+   {
+    "name": "packing",
+    "title": "Packing",
+    "about": "Packing lists you use again: tick things off on a page, clear them for the next trip, and see on a card what is left before the day. packing [list|<list>|add <item>, <item>]",
+    "tags": [
+     "packing",
+     "list",
+     "travel",
+     "trip",
+     "luggage",
+     "checklist",
+     "holiday"
+    ]
+   },
+   {
+    "name": "pills",
+    "title": "Medicines",
+    "about": "Your medicines and their times: tick off today's on the card, with a reminder when one is due and how many doses are left. pills [took <name>|add <HH:MM> … <name>]",
+    "tags": [
+     "medicine",
+     "pills",
+     "tablets",
+     "vitamins",
+     "health",
+     "reminder"
+    ]
+   },
+   {
+    "name": "plants",
+    "title": "Plants",
+    "about": "Your plants and how often each wants water: a card with those to water today, late ones first, and a page of them all. plants [list|add <days> <name>|water <name>]",
+    "tags": [
+     "plants",
+     "water",
+     "watering",
+     "garden",
+     "home",
+     "routine",
+     "list"
+    ]
+   },
+   {
+    "name": "quote",
+    "title": "Quote of the day",
+    "about": "A random quote; long-press to copy it; gui quote shows the last one whole",
+    "tags": []
+   },
+   {
+    "name": "releases",
+    "title": "GitHub releases",
+    "about": "GitHub release watcher: releases [add|rm owner/repo | list | repo owner/repo], and a page of the repositories",
+    "tags": []
+   },
+   {
+    "name": "rss-digest",
+    "title": "RSS digest",
+    "about": "New items from several feeds in one run, each line named after its feed",
+    "tags": [
+     "feeds",
+     "rss",
+     "news"
+    ]
+   },
+   {
+    "name": "shopping",
+    "title": "Shopping list",
+    "about": "A shopping list in the order of the shop: tick things off on the card, and add again what you buy often. shopping [<things, with commas>|got <thing>|rm <thing>|clear]",
+    "tags": [
+     "shopping",
+     "groceries",
+     "list",
+     "supermarket",
+     "market",
+     "food"
+    ]
+   },
+   {
+    "name": "sizes",
+    "title": "Sizes",
+    "about": "Size tables: shoes, clothes and rings between countries, paper sizes and metric screws, with your own size marked. sizes [<table> [<column> <size>]]",
+    "tags": [
+     "size",
+     "shoes",
+     "clothes",
+     "ring",
+     "paper",
+     "screw",
+     "conversion"
+    ]
+   },
+   {
+    "name": "snippets",
+    "title": "Snippets",
+    "about": "Texts you use again and again, such as an address, an account number or a reply: a tap on the card copies one. snippets [<name>|add <name> <text>|rm <name>]",
+    "tags": [
+     "clipboard",
+     "copy",
+     "paste",
+     "text",
+     "address",
+     "reply",
+     "template"
+    ]
+   },
+   {
+    "name": "spent",
+    "title": "Expenses",
+    "about": "Notes what you spend: spent 250 lunch. Today, this week and this month on a card with the month by kind, a page to correct entries, and export as CSV. spent [<amount> <what for>|list|export]",
+    "tags": [
+     "expenses",
+     "spending",
+     "money",
+     "budget",
+     "diary",
+     "csv"
+    ]
+   },
+   {
+    "name": "split",
+    "title": "Split a bill",
+    "about": "Splits a bill, with a tip if you like, and settles a trip where several people paid: who pays whom, in the fewest payments. split [<amount> <people> [<percent>%]|list|<trip>]",
+    "tags": [
+     "split",
+     "bill",
+     "tip",
+     "trip",
+     "expenses",
+     "friends",
+     "settle",
+     "money"
+    ]
+   },
+   {
+    "name": "subscriptions",
+    "title": "Subscriptions",
+    "about": "Your subscriptions in renewal order, with the monthly total: a widget, and a page of them all. subscriptions [list|add|rm]",
+    "tags": [
+     "subscriptions",
+     "renewals",
+     "money",
+     "list"
+    ]
+   },
+   {
+    "name": "sun",
+    "title": "Sunrise and sunset",
+    "about": "Sunrise and sunset: sun | sun <city> | sun <lat> <lng> (city/coords are saved). gui sun opens a page with the year's day length",
+    "tags": []
+   },
+   {
+    "name": "text-tools",
+    "title": "Text tools",
+    "about": "The words and characters of a text you paste, type or share, and it in upper, lower or title case, tidied or with sorted lines, to copy. text-tools [<text>]",
+    "tags": [
+     "text",
+     "words",
+     "count",
+     "case",
+     "capitals",
+     "sort",
+     "clipboard"
+    ]
+   },
+   {
+    "name": "tty-clock",
+    "title": "Clock",
+    "about": "The time in big digits over the whole screen, as clock shows it, written as a plugin",
+    "tags": [
+     "screen",
+     "clock",
+     "time"
+    ]
+   },
+   {
+    "name": "tty-decode",
+    "title": "Decode",
+    "about": "Text that scrambles and settles in waves over the whole screen, as decode does, written as a plugin",
+    "tags": [
+     "screen",
+     "decode",
+     "text"
+    ]
+   },
+   {
+    "name": "tty-matrix",
+    "title": "Matrix rain",
+    "about": "Streams of characters fall down the whole screen, as matrix draws them, written as a plugin",
+    "tags": [
+     "screen",
+     "matrix"
+    ]
+   },
+   {
+    "name": "tty-pipes",
+    "title": "Pipes",
+    "about": "Pipes grow across the whole screen and turn at random, as pipes draws them, written as a plugin",
+    "tags": [
+     "screen",
+     "pipes"
+    ]
+   },
+   {
+    "name": "tty-sl",
+    "title": "Steam locomotive",
+    "about": "A steam locomotive crosses the whole screen, and it closes by itself, as sl draws it, written as a plugin",
+    "tags": [
+     "screen",
+     "sl",
+     "train"
+    ]
+   },
+   {
+    "name": "umbrella",
+    "title": "Umbrella",
+    "about": "When it rains in the next 24 hours: \"Rain from 16:00 to 19:00\", with the chance of each hour on a card and a page. A notification in the morning on days with rain",
+    "tags": [
+     "rain",
+     "snow",
+     "umbrella",
+     "weather",
+     "forecast"
+    ]
+   },
+   {
+    "name": "unread-feeds",
+    "title": "Unread by feed",
+    "about": "Each feed with its unread count and its oldest unread title: a widget, and a page of a feed's unread titles that open in the browser. unread-feeds [<feed>]",
+    "tags": [
+     "feeds",
+     "unread",
+     "news",
+     "list"
+    ]
+   },
+   {
+    "name": "urban",
+    "title": "Urban Dictionary",
+    "about": "Slang from Urban Dictionary, written by anyone and sometimes crude: urban <term>",
+    "tags": [
+     "dictionary",
+     "slang",
+     "words"
+    ]
+   },
+   {
+    "name": "weather",
+    "title": "Weather",
+    "about": "Current weather: weather [city] (default: its city option, or your location). weather today adds the next days; gui weather opens a page of them",
+    "tags": []
+   },
+   {
+    "name": "webnumber",
+    "title": "Web number",
+    "about": "One number from a JSON address, set by its url and path options: a widget, and a page of its last readings",
+    "tags": [
+     "json",
+     "number",
+     "api",
+     "sensor"
+    ]
+   },
+   {
+    "name": "weight",
+    "title": "Weight trend",
+    "about": "Your weight over the last 8 weeks, with the change since the first entry: a widget. gui weight opens a page of 8 weeks or a year, and every entry",
+    "tags": [
+     "weight",
+     "health",
+     "chart"
+    ]
+   },
+   {
+    "name": "wikipedia",
+    "title": "Wikipedia",
+    "about": "Wikipedia summary: wikipedia <topic> (no topic: a random article)",
+    "tags": []
+   },
+   {
+    "name": "wiktionary",
+    "title": "Wiktionary",
+    "about": "A word's meanings from Wiktionary, in any language: wiktionary <word>",
+    "tags": [
+     "dictionary",
+     "words",
+     "languages"
+    ]
+   },
+   {
+    "name": "word",
+    "title": "Word of the day",
+    "about": "The word of the day from Wiktionary, with its meanings and an example: English, or the German word of the week",
+    "tags": [
+     "dictionary",
+     "words",
+     "language",
+     "daily"
+    ]
+   },
+   {
+    "name": "work-hours",
+    "title": "Work hours",
+    "about": "Clock in and out of work with a tap: how long today and this week are, against the hours you work. A page has each day, to correct, and saves a month as a CSV file. work-hours [in|out] [<HH:MM>]",
+    "tags": [
+     "work",
+     "time",
+     "timesheet",
+     "clock in",
+     "hours",
+     "overtime",
+     "job"
+    ]
+   },
+   {
+    "name": "world-clocks",
+    "title": "World clocks",
+    "about": "The time in up to 4 places you list: a widget",
+    "tags": [
+     "clock",
+     "time",
+     "zones"
+    ]
+   },
+   {
+    "name": "xkcd",
+    "title": "xkcd",
+    "about": "xkcd comic: xkcd | xkcd <number> | xkcd random; gui xkcd opens a page with its title text",
+    "tags": []
+   },
+   {
+    "name": "your-day",
+    "title": "Your day",
+    "about": "Your next events, the next reminder, your to-dos and unread headlines, one at a time on a widget: a tap turns to the next. your-day logs them",
+    "tags": [
+     "calendar",
+     "todo",
+     "reminder",
+     "feeds",
+     "day"
+    ]
+   },
+   {
+    "name": "youtube-subscribers",
+    "title": "YouTube subscribers",
+    "about": "The subscribers of a YouTube channel, set by its channel option: a widget, and a page of their course",
+    "tags": [
+     "youtube",
+     "subscribers",
+     "number"
+    ]
+   }
+  ],
+  "partly": [
+   {
+    "name": "battery-life",
+    "title": "Battery life",
+    "about": "How long the battery still lasts at the pace of the last hours, what it loses an hour in use and not in use, and your charges: a widget, and a page with the last day and two weeks",
+    "tags": [
+     "battery",
+     "charging",
+     "drain",
+     "standby",
+     "screen on",
+     "power"
+    ],
+    "reason": "without use and charges, it looks once an hour"
+   },
+   {
+    "name": "cards",
+    "title": "Flashcards",
+    "about": "Your own flashcards, typed, pasted or shared one a line, and asked again after 1, 2, 4 days and so on up to 64. A widget and a page",
+    "tags": [
+     "flashcards",
+     "cards",
+     "learning",
+     "vocabulary",
+     "language",
+     "memory",
+     "spaced repetition",
+     "Leitner",
+     "study"
+    ],
+    "reason": "without its page for learning, the questions come in the log"
+   },
+   {
+    "name": "element-quiz",
+    "title": "Element quiz",
+    "about": "A quiz of the 118 chemical elements: symbols, names, numbers and groups, a few new ones at a time, and those you get wrong more often. A page and a widget",
+    "tags": [
+     "element",
+     "chemistry",
+     "science",
+     "learning",
+     "periodic table",
+     "quiz",
+     "symbols"
+    ],
+    "reason": "without its page with the game, the questions come in the log"
+   },
+   {
+    "name": "elements",
+    "title": "Elements",
+    "about": "All 118 chemical elements, one each day: its electron shells and its crystal lattice as moving pictures, its facts, and a wallpaper of it. A widget and a page",
+    "tags": [
+     "element",
+     "chemistry",
+     "science",
+     "learning",
+     "periodic table",
+     "atom",
+     "wallpaper"
+    ],
+    "reason": "without the moving atom"
+   },
+   {
+    "name": "morse",
+    "title": "Morse",
+    "about": "Text to Morse code and back: morse sos. A page teaches the letters a few at a time, by sight and by tapping them in, and a widget has those you are learning",
+    "tags": [
+     "morse",
+     "code",
+     "telegraph",
+     "radio",
+     "letters",
+     "learning"
+    ],
+    "reason": "without its lessons"
+   },
+   {
+    "name": "puzzle",
+    "title": "Chess puzzle",
+    "about": "The daily chess puzzle of Lichess on a board: find the best move, then see the moves one by one. puzzle logs it, puzzle solution its moves",
+    "tags": [
+     "chess",
+     "puzzle",
+     "game",
+     "daily"
+    ],
+    "reason": "without the drawn board, the pieces are named"
+   },
+   {
+    "name": "sleep",
+    "title": "Sleep",
+    "about": "How long you slept, going by when you put the phone down at night and took it up again: the last seven nights against your goal, and when to go to bed for your next alarm. A page has every night, to correct",
+    "tags": [
+     "sleep",
+     "night",
+     "bedtime",
+     "alarm",
+     "rest",
+     "health"
+    ],
+    "reason": "without noting nights by itself"
+   },
+   {
+    "name": "tonight",
+    "title": "Tonight's sky",
+    "about": "The stars, the moon and the planets over your city, hour by hour: what to look for tonight and where, a constellation a day, and a wallpaper of the sky",
+    "tags": [
+     "sky",
+     "night",
+     "stars",
+     "constellations",
+     "planets",
+     "moon",
+     "astronomy",
+     "wallpaper"
+    ],
+    "reason": "without the picture of the sky and the wallpaper"
+   },
+   {
+    "name": "tty-boot",
+    "title": "Startup sequence",
+    "about": "A startup sequence typed out over the whole screen with facts from your phone, as boot shows it, written as a plugin",
+    "tags": [
+     "screen",
+     "boot"
+    ],
+    "reason": "without the numbers of apps and unlocks"
+   },
+   {
+    "name": "tty-top",
+    "title": "Top",
+    "about": "Live facts over the whole screen: the battery, the network and today's screen time, as top shows them, written as a plugin",
+    "tags": [
+     "screen",
+     "top",
+     "battery",
+     "usage"
+    ],
+    "reason": "without screen time, which is most of it"
+   },
+   {
+    "name": "week",
+    "title": "Your week",
+    "about": "The last seven days against the seven before: screen time, unlocks, to-dos and notes, and one sentence. A widget, a page, and a line on Sunday evening if you want it",
+    "tags": [
+     "week",
+     "screen time",
+     "unlocks",
+     "summary"
+    ],
+    "reason": "without screen time and unlocks"
+   },
+   {
+    "name": "year",
+    "title": "Your year",
+    "about": "Your year on this phone, one card after another: apps, months, the busiest hour, to-dos, notes and a sentence to share. A widget shows one fact a day",
+    "tags": [
+     "year",
+     "review",
+     "screen time",
+     "usage",
+     "summary"
+    ],
+    "reason": "without screen time and unlocks"
+   }
+  ],
+  "not": [
+   {
+    "name": "2048",
+    "title": "2048",
+    "about": "2048: swipe, and two equal tiles become one of twice the number. With Undo and your best score, and it goes on where you left it",
+    "tags": [
+     "2048",
+     "game",
+     "puzzle",
+     "numbers",
+     "tiles"
+    ],
+    "reason": "the game is a web page of the plugin"
+   },
+   {
+    "name": "app-time",
+    "title": "App time",
+    "about": "Today's time in one app, beside its daily average this week, over a line of the week: a widget. Its page shows an app over Android's weeks and months",
+    "tags": [
+     "screen time",
+     "usage",
+     "app"
+    ],
+    "reason": "it needs a phone's screen time"
+   },
+   {
+    "name": "breathe",
+    "title": "Breathe",
+    "about": "A breathing exercise: a circle that grows as you breathe in and shrinks as you breathe out, in one of three patterns, for the rounds you choose",
+    "tags": [
+     "breathing",
+     "calm",
+     "rest",
+     "4-7-8",
+     "box breathing"
+    ],
+    "reason": "the exercise is a web page of the plugin"
+   },
+   {
+    "name": "charge-reminder",
+    "title": "Charge reminder",
+    "about": "Charging session summary; warns when unplugged below 30% (its low option)",
+    "tags": [],
+    "reason": "plugins don't hear when the charger comes or goes"
+   },
+   {
+    "name": "data-month",
+    "title": "Data use",
+    "about": "Mobile data since your plan's day, as a bar toward your plan: a widget. Its page shows the plan month day by day, with Wi-Fi, and the months before",
+    "tags": [
+     "data",
+     "usage",
+     "progress"
+    ],
+    "reason": "it needs a phone's data use"
+   },
+   {
+    "name": "github-backup",
+    "title": "GitHub backup",
+    "about": "Keeps your full backup in a private GitHub repository once a day, or now with github-backup: each backup is a commit. It has your notes, to-dos, reminders, the log, settings, and other plugins' data and databases",
+    "tags": [
+     "backup",
+     "github"
+    ],
+    "reason": "plugins can't read the launcher's backup"
+   },
+   {
+    "name": "left-on",
+    "title": "Left on",
+    "about": "Reminds you of what you left on: the phone on silent, Do Not Disturb, airplane mode or power saving, after the hours you choose. A card shows what is on and since when",
+    "tags": [
+     "silent",
+     "mute",
+     "ringer",
+     "do not disturb",
+     "airplane",
+     "power saving",
+     "reminder"
+    ],
+    "reason": "it needs a phone's ringer"
+   },
+   {
+    "name": "math",
+    "title": "Math",
+    "about": "Math you understand by moving it: short lessons, from the circle and Pythagoras to slope, area and chance, each with a drawing to drag and three questions",
+    "tags": [
+     "math",
+     "mathematics",
+     "formula",
+     "geometry",
+     "algebra",
+     "calculus",
+     "probability",
+     "learning",
+     "school"
+    ],
+    "reason": "the lessons are web pages of the plugin"
+   },
+   {
+    "name": "mines",
+    "title": "Mines",
+    "about": "Minesweeper in three levels: the first tap is always safe, and no board needs a guess. Tap to open, hold to flag. It goes on where you left it",
+    "tags": [
+     "mines",
+     "minesweeper",
+     "game",
+     "puzzle",
+     "logic"
+    ],
+    "reason": "the game is a web page of the plugin"
+   },
+   {
+    "name": "night-dnd",
+    "title": "Night Do Not Disturb",
+    "about": "Do Not Disturb on at its night time (11 PM) and off at its morning time (7 AM); if you turned it on yourself, it does nothing",
+    "tags": [],
+    "reason": "plugins can't change Do Not Disturb"
+   },
+   {
+    "name": "night-work",
+    "title": "Night work profile",
+    "about": "Pauses the work profile at its night time (11 PM) and resumes it at its morning time (7 AM); if you paused it yourself, it does nothing",
+    "tags": [],
+    "reason": "it needs a phone's work profile"
+   },
+   {
+    "name": "notifiers",
+    "title": "Busiest notifiers",
+    "about": "The apps that sent the most notifications today, as rings with at least how many: a widget. Its page lists every app today and the totals of 30 days",
+    "tags": [
+     "notifications",
+     "apps",
+     "rings"
+    ],
+    "reason": "plugins can't read notifications"
+   },
+   {
+    "name": "ollama",
+    "title": "Ollama",
+    "about": "Ask a model on your own Ollama server a question: ollama <question>",
+    "tags": [
+     "ai",
+     "assistant"
+    ],
+    "reason": "plugins can't reach programs on this computer"
+   },
+   {
+    "name": "quick-toggles",
+    "title": "Quick toggles",
+    "about": "Switches for Do Not Disturb and the work profile: a widget",
+    "tags": [
+     "dnd",
+     "do not disturb",
+     "work profile",
+     "switches"
+    ],
+    "reason": "plugins can't change Do Not Disturb"
+   },
+   {
+    "name": "reddit-broken",
+    "title": "Reddit top posts (broken)",
+    "about": "Doesn't work: Reddit refuses its requests. Was: top posts today, reddit-broken [subreddit]",
+    "tags": [],
+    "reason": "Reddit refuses its requests, also in Kolahal"
+   },
+   {
+    "name": "screen-time",
+    "title": "Screen time",
+    "about": "Today's screen time, over a bar for each of the last 7 days: a widget. Its page shows today's apps, 30 days and Android's weeks",
+    "tags": [
+     "screen time",
+     "usage",
+     "chart"
+    ],
+    "reason": "it needs a phone's screen time"
+   },
+   {
+    "name": "screen-time-months",
+    "title": "Screen time by month",
+    "about": "Your screen time a day, a bar for each month Android keeps: a widget. Its page shows each month's dates, unlocks and top apps, and Android's years",
+    "tags": [
+     "screen time",
+     "usage",
+     "chart"
+    ],
+    "reason": "it needs a phone's screen time"
+   },
+   {
+    "name": "sudoku",
+    "title": "Sudoku",
+    "about": "Sudoku in three levels, made on your phone, each with exactly one solution and no guessing. With notes and Undo, and it goes on where you left it",
+    "tags": [
+     "sudoku",
+     "game",
+     "puzzle",
+     "numbers",
+     "logic"
+    ],
+    "reason": "the game is a web page of the plugin"
+   },
+   {
+    "name": "unlock-chart",
+    "title": "Unlocks",
+    "about": "Today's unlocks, over a bar for each of the last 7 days: a widget. Its page shows 30 days, each named, and the last 7 days' average",
+    "tags": [
+     "unlocks",
+     "screen time",
+     "chart"
+    ],
+    "reason": "it needs a phone's count of unlocks"
+   },
+   {
+    "name": "unlock-times",
+    "title": "Unlock times",
+    "about": "When you unlock the phone: today hour by hour, each day's first unlock, or today's longest stretch without one: a widget. Its page shows all three, with 30 days of first unlocks and of unlocks a day",
+    "tags": [
+     "unlocks",
+     "screen time",
+     "chart"
+    ],
+    "reason": "it needs a phone's count of unlocks"
+   },
+   {
+    "name": "unused-apps",
+    "title": "Unused apps",
+    "about": "The apps you haven't opened for a month, to tidy up: a widget. Its page lists every one",
+    "tags": [
+     "apps",
+     "usage",
+     "storage",
+     "list"
+    ],
+    "reason": "it needs a phone's list of apps and their use"
+   },
+   {
+    "name": "wallhaven",
+    "title": "Wallhaven",
+    "about": "Sets a wallpaper from wallhaven.cc once a day, or now with wallhaven: from the top list or at random, for the words you choose. No account needed, and only pictures marked safe",
+    "tags": [
+     "wallpaper",
+     "wallhaven",
+     "pictures",
+     "lock screen"
+    ],
+    "reason": "plugins can't set the wallpaper"
+   },
+   {
+    "name": "webdav-backup",
+    "title": "WebDAV backup",
+    "about": "Sends your full backup to a WebDAV folder (Nextcloud, ownCloud, many NAS boxes) once a day, or now with webdav-backup. It has your notes, to-dos, reminders, the log, settings, and other plugins' data and databases",
+    "tags": [
+     "backup",
+     "webdav",
+     "nextcloud"
+    ],
+    "reason": "plugins can't read the launcher's backup"
+   }
+  ]
+ },
+ "hello": {
+  "lua": {
+   "toml": "id = \"hello\"\nname = \"Hello\"\nversion = \"0.1.0\"\napi = 1\nmain = \"main.lua\"\nabout = \"What it does, in a few words\"\n\n[[command]]\nname = \"hello\"\nusage = \"[<name>]\"\nabout = \"Says hello\"\n\n# Ask only for what you need. The user sees the reason and has to agree.\n# [permissions.internet]\n# hosts = [\"api.example.org\"]\n# why = \"Gets the forecast\"",
+   "code": "command(\"hello\", function(args)\n  local count = (store.get(\"count\") or 0) + 1\n  store.set(\"count\", count)\n  out.text { \"Hello \", { text = args[1] or \"you\", tone = \"accent\" }, \"!\" }\n  log(\"Run \" .. count .. \", at \" .. time.format(), \"dim\")\nend)"
+  },
+  "js": {
+   "toml": "id = \"hello-js\"\nname = \"Hello js\"\nversion = \"0.1.0\"\napi = 1\nmain = \"main.js\"\nabout = \"What it does, in a few words\"\n\n[[command]]\nname = \"hello-js\"\nusage = \"[<name>]\"\nabout = \"Says hello\"\n\n# Ask only for what you need. The user sees the reason and has to agree.\n# [permissions.internet]\n# hosts = [\"api.example.org\"]\n# why = \"Gets the forecast\"",
+   "code": "command(\"hello-js\", args => {\n  const count = (store.get(\"count\") ?? 0) + 1;\n  store.set(\"count\", count);\n  out.text([\"Hello \", { text: args[0] ?? \"you\", tone: \"accent\" }, \"!\"]);\n  log(`Run ${count}, at ${time.format()}`, \"dim\");\n});"
+  },
+  "says": "Hello Ada!"
+ }
+}

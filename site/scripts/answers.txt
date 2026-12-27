@@ -1,0 +1,109 @@
+18 * 1.21
+12 * 7.5
+2^10
+1/3
+10 % 3
+15% of 80
+20% of 150
+100 + 5%
+200 - 15%
+(3 + 4) * 2.5
+0.1 + 0.2
+2 ** 3
+7 / 0
+1000000 * 1000000
+-5 + 2
+2 + 3 * 4
+2^3^2
+-2^2
+1.5 * 1.5
+22 / 7
+1000 / 8
+3 x 4
+99 * 99 =
+5 ft 3 in to cm
+20 km to mi
+26.2 mi to km
+70 kg to lb
+150 lb to kg
+20 c to f
+72 f to c
+-40 f to c
+6 ft to m
+1.8 m to ft
+12 in to cm
+300 g to oz
+100 cm to in
+help louder
+help files
+help picture
+help timer
+help wallpaper
+help theme
+help config
+status
+theme
+theme nope
+wallpaper nope
+config glass
+config theme
+config glass 7
+font size 9
+reminders
+alias
+echo hello
+xyzzy
+history
+todo
+plugin
+next monday
+next sunday
+in 10 days
+in 1 day
+date
+next friday
+in 3 weeks
+in 2 months
+5 ft to in
+1 km to cm
+2 h to min
+0 c to f
+1 lb to oz
+1 st to kg
+help louder than
+help sound
+help wifi
+cal
+1,5 + 2
+2,5 * 2
+1,5 km to m
+1,000 + 1
+1,234.5 + 1
+1,00,000 + 1
+1,23 + 1
+0,5 * 4
+1,2,3 + 1
+1 000 + 1
+1 00 + 1
+1 000 000 / 4
+sqrt(2)
+pi * 2
+255 in hex
+1 GB in MiB
+60 mph to kmh
+2 cups to ml
+calc 3*4
+calc
+today + 3 weeks
+today - 10 days
+in 1 month
+in 3 months
+date tomorrow
+date yesterday
+Theme nord
+wallpaper koi speed=9
+wallpaper koi fish=2
+wallpaper koi speed=abc
+config reset nope
+config reset glass
+config reset

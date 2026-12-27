@@ -1,0 +1,551 @@
+{
+ "groups": [
+  {
+   "title": "Apps, windows and the web",
+   "commands": [
+    {
+     "name": "apps",
+     "usage": "apps [<text>]",
+     "about": "List the installed apps",
+     "more": []
+    },
+    {
+     "name": "close",
+     "usage": "close <window>",
+     "about": "Close a window",
+     "more": []
+    },
+    {
+     "name": "data",
+     "usage": "data [today | week | month]",
+     "about": "What went over the network",
+     "more": []
+    },
+    {
+     "name": "fetch",
+     "usage": "fetch",
+     "about": "This computer in a few lines",
+     "more": []
+    },
+    {
+     "name": "focus",
+     "usage": "focus <window>",
+     "about": "Bring a window to the front",
+     "more": []
+    },
+    {
+     "name": "hide",
+     "usage": "hide <app>",
+     "about": "Leave an app out of the results",
+     "more": []
+    },
+    {
+     "name": "info",
+     "usage": "info <app>",
+     "about": "Where an app comes from, whether it runs, and how much room it takes",
+     "more": []
+    },
+    {
+     "name": "installs",
+     "usage": "installs [<number>]",
+     "about": "Apps that came, went and changed, on NixOS",
+     "more": []
+    },
+    {
+     "name": "maps",
+     "usage": "maps <text>",
+     "about": "Search openstreetmap.org in your browser",
+     "more": []
+    },
+    {
+     "name": "open",
+     "usage": "open <app or web address>",
+     "about": "Open an app, or a link in your browser",
+     "more": []
+    },
+    {
+     "name": "pin",
+     "usage": "pin <app>",
+     "about": "Keep an app at the top of the list",
+     "more": []
+    },
+    {
+     "name": "rename",
+     "usage": "rename <app> [<new name>]",
+     "about": "Give an app another name. Without one it gets its own name back",
+     "more": []
+    },
+    {
+     "name": "storage",
+     "usage": "storage [<folder>]",
+     "about": "Room on the disks, and what takes the most in your home folder. Nothing is deleted",
+     "more": []
+    },
+    {
+     "name": "unhide",
+     "usage": "unhide [<app>]",
+     "about": "Show a hidden app again, or list the hidden ones",
+     "more": []
+    },
+    {
+     "name": "unpin",
+     "usage": "unpin <app>",
+     "about": "Undo pin",
+     "more": []
+    },
+    {
+     "name": "web",
+     "usage": "web <text>",
+     "about": "Search the web in your browser",
+     "more": []
+    },
+    {
+     "name": "wiki",
+     "usage": "wiki <text>",
+     "about": "Search en.wikipedia.org in your browser",
+     "more": []
+    },
+    {
+     "name": "windows",
+     "usage": "windows [<text>]",
+     "about": "The open windows. Enter brings one to the front",
+     "more": []
+    },
+    {
+     "name": "workspace",
+     "usage": "workspace [<name>]",
+     "about": "Go to a workspace, or list them",
+     "more": []
+    },
+    {
+     "name": "yt",
+     "usage": "yt <text>",
+     "about": "Search youtube.com in your browser",
+     "more": []
+    }
+   ]
+  },
+  {
+   "title": "Files and what you copied",
+   "commands": [
+    {
+     "name": "clipboard",
+     "usage": "clipboard [<words> | clear]",
+     "about": "What was copied before: search it and copy it again",
+     "more": [
+      "Passwords stay out only when the program they come from marks them as secret. Some password managers don't."
+     ]
+    },
+    {
+     "name": "find",
+     "usage": "find [<part of a name>]",
+     "about": "Find files and folders by their name. Alone, it says where it looks",
+     "more": []
+    }
+   ]
+  },
+  {
+   "title": "Sums, dates and time",
+   "commands": [
+    {
+     "name": "$",
+     "usage": "$ <command>",
+     "about": "Run a command in your shell. Its output goes into the log",
+     "more": []
+    },
+    {
+     "name": "agenda",
+     "usage": "agenda [<days> | <day> | next week | page | calendars | update | add <calendar> | remove <number>]",
+     "about": "What comes next: events, reminders and due todos. agenda 7, agenda fri, agenda page. “agenda add” takes an .ics file, a folder with them, or an https address",
+     "more": []
+    },
+    {
+     "name": "alarm",
+     "usage": "alarm [<when> [<name>] | stop]",
+     "about": "Rings each minute until you stop it, at most 10 minutes: alarm 7:00. A sleeping computer isn't woken",
+     "more": []
+    },
+    {
+     "name": "cal",
+     "usage": "cal [<month>]",
+     "about": "A month, with a dot at each day that has an event: cal dec, cal 2027-12",
+     "more": []
+    },
+    {
+     "name": "calc",
+     "usage": "calc <sum>",
+     "about": "Calculate. Also without the word: 18 * 1.21, 20% of 50, sqrt(2), 255 in hex",
+     "more": []
+    },
+    {
+     "name": "convert",
+     "usage": "convert <amount> to <unit>",
+     "about": "Convert units. Also without the word: 5 ft 3 in to cm, 20 c to f, 1 GB in MiB",
+     "more": []
+    },
+    {
+     "name": "date",
+     "usage": "date [<date>]",
+     "about": "A date, or a sum with dates: next friday, today + 3 weeks, days until 24 dec",
+     "more": []
+    },
+    {
+     "name": "remind",
+     "usage": "remind <when> <what>",
+     "about": "At a time: remind 15:30 call. Again and again: remind every mon 18:00 bins",
+     "more": []
+    },
+    {
+     "name": "reminders",
+     "usage": "reminders [past | change <name> <when> | remove <name> | undo]",
+     "about": "All that will come, or with “past” those that went off. Also: snooze 20m, done, past clear",
+     "more": []
+    },
+    {
+     "name": "stopwatch",
+     "usage": "stopwatch [<name>]",
+     "about": "Count up until you stop it",
+     "more": []
+    },
+    {
+     "name": "time",
+     "usage": "time [<city>]",
+     "about": "The time here or in another place: time tokyo, 15:00 london in new york",
+     "more": []
+    },
+    {
+     "name": "timer",
+     "usage": "timer [<length> [<name>] | stop [<name>]]",
+     "about": "Count down in the log: timer 10m tea. Alone, it lists all",
+     "more": []
+    }
+   ]
+  },
+  {
+   "title": "The computer",
+   "commands": [
+    {
+     "name": "battery",
+     "usage": "battery",
+     "about": "How full the battery is",
+     "more": []
+    },
+    {
+     "name": "bluetooth",
+     "usage": "bluetooth [on | off | <device>]",
+     "about": "Paired devices, connect or disconnect one, or Bluetooth on and off",
+     "more": []
+    },
+    {
+     "name": "brightness",
+     "usage": "brightness [<1 to 100, +10 or -10>]",
+     "about": "How bright the screen is, or change it",
+     "more": []
+    },
+    {
+     "name": "input",
+     "usage": "input [<name>]",
+     "about": "Which microphone to use",
+     "more": []
+    },
+    {
+     "name": "lock",
+     "usage": "lock",
+     "about": "Lock the screen",
+     "more": []
+    },
+    {
+     "name": "logout",
+     "usage": "logout",
+     "about": "Log out and close everything",
+     "more": []
+    },
+    {
+     "name": "mic",
+     "usage": "mic [<0 to 100, +5, -5 or mute>]",
+     "about": "How loud the microphone is, change it, or mute it",
+     "more": []
+    },
+    {
+     "name": "mute",
+     "usage": "mute",
+     "about": "Sound off, or on again",
+     "more": []
+    },
+    {
+     "name": "output",
+     "usage": "output [<name>]",
+     "about": "Where sound comes from: speakers, headphones",
+     "more": []
+    },
+    {
+     "name": "pause",
+     "usage": "pause [<player>]",
+     "about": "Pause everything that plays",
+     "more": []
+    },
+    {
+     "name": "play",
+     "usage": "play [<player>]",
+     "about": "Go on playing",
+     "more": []
+    },
+    {
+     "name": "playing",
+     "usage": "playing [<player>]",
+     "about": "What is playing. Enter pauses it or goes on",
+     "more": []
+    },
+    {
+     "name": "poweroff",
+     "usage": "poweroff",
+     "about": "Shut the computer down",
+     "more": []
+    },
+    {
+     "name": "previous",
+     "usage": "previous [<player>]",
+     "about": "The previous song or video",
+     "more": []
+    },
+    {
+     "name": "profile",
+     "usage": "profile [<name>]",
+     "about": "Power profile: save power, or be fast",
+     "more": []
+    },
+    {
+     "name": "reboot",
+     "usage": "reboot",
+     "about": "Restart the computer",
+     "more": []
+    },
+    {
+     "name": "skip",
+     "usage": "skip [<player>]",
+     "about": "Go on to the song or video after this one",
+     "more": []
+    },
+    {
+     "name": "suspend",
+     "usage": "suspend",
+     "about": "Let the computer sleep",
+     "more": []
+    },
+    {
+     "name": "volume",
+     "usage": "volume [<0 to 100, +5 or -5>]",
+     "about": "How loud it is, or make it louder and quieter",
+     "more": []
+    },
+    {
+     "name": "vpn",
+     "usage": "vpn [<name>]",
+     "about": "The VPNs of this computer, connect or disconnect one",
+     "more": []
+    },
+    {
+     "name": "wifi",
+     "usage": "wifi [on | off | <network>]",
+     "about": "Known networks in reach, connect to one, or Wi-Fi on and off",
+     "more": []
+    }
+   ]
+  },
+  {
+   "title": "Wallpaper",
+   "commands": [
+    {
+     "name": "shader",
+     "usage": "shader list | set <setting>=<value> | follow <setting> <value> | play <name> | export <name>",
+     "about": "Shaders: all of them, settings of the wallpaper and what they follow, one that plays once, and images made from them",
+     "more": []
+    },
+    {
+     "name": "wallpaper",
+     "usage": "wallpaper [<name>|<picture>|off] [on <monitor>]",
+     "about": "Opens the gallery, or shows a shader or picture right away: “wallpaper koi speed=0.5”",
+     "more": []
+    }
+   ]
+  },
+  {
+   "title": "The launcher",
+   "commands": [
+    {
+     "name": "alias",
+     "usage": "alias [name] [= line]",
+     "about": "Short names for longer lines",
+     "more": []
+    },
+    {
+     "name": "backup",
+     "usage": "backup [now [without log] | daily | weekly | off | restore <file> | undo]",
+     "about": "Settings, plugins and the log in one file, and back",
+     "more": []
+    },
+    {
+     "name": "clear",
+     "usage": "clear",
+     "about": "Empty the log, on the disk too",
+     "more": [
+      "The lines you typed are still in the history: “history clear” forgets them."
+     ]
+    },
+    {
+     "name": "config",
+     "usage": "config [<setting> [<value>] | reset <setting> | reload]",
+     "about": "See and change the settings: config glass 0.2",
+     "more": [
+      "config glass 0.2 · config clipboard on · config files.folders ~/Documents \"~/My files\" · config files.folders + /data",
+      "What you change here counts until config.toml says something else than it does now. “config reset glass” takes it back."
+     ]
+    },
+    {
+     "name": "echo",
+     "usage": "echo <text>",
+     "about": "Show this text, or give it to the command after a |: echo hello | speak",
+     "more": []
+    },
+    {
+     "name": "font",
+     "usage": "font [<name> | sans <name> | size <0.8 to 1.5> | reset]",
+     "about": "Which fonts there are, and which one to use",
+     "more": [
+      "font Fira Code · font sans Inter · font size 1.2 · font reset"
+     ]
+    },
+    {
+     "name": "help",
+     "usage": "help [<command> | <what it does>]",
+     "about": "Everything you can type, and what does what: help louder",
+     "more": []
+    },
+    {
+     "name": "history",
+     "usage": "history [text]",
+     "about": "Lines you typed before. “history clear” forgets them",
+     "more": [
+      "A line that starts with a space runs, but isn't kept: not here, and not in the log once the launcher has restarted.",
+      "The same goes for a line with something in it that is no command. It may be a password that was meant for another window."
+     ]
+    },
+    {
+     "name": "settings",
+     "usage": "settings [<words>]",
+     "about": "All settings on a page",
+     "more": []
+    },
+    {
+     "name": "status",
+     "usage": "status",
+     "about": "The lines of all plugins, and what has failed",
+     "more": [
+      "config window.lines log · config window.lines bottom: shows the lines all the time, above the log or one in the last line."
+     ]
+    },
+    {
+     "name": "theme",
+     "usage": "theme [name]",
+     "about": "Change the colours",
+     "more": []
+    },
+    {
+     "name": "undo",
+     "usage": "undo",
+     "about": "Take back the last change of a setting or an alias",
+     "more": [
+      "For settings and aliases, one change each time, back to when the launcher started."
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Plugins",
+   "commands": [
+    {
+     "name": "plugin",
+     "usage": "plugin [list | get | update | info | allow | deny | enable | disable | set | secret | log | new | add | remove | forget | reload] [<plugin>]",
+     "about": "Plugins: what they may do, and getting more",
+     "more": []
+    }
+   ]
+  },
+  {
+   "title": "Log",
+   "commands": [
+    {
+     "name": "log",
+     "usage": "log [only <what> | all]",
+     "about": "Show only some of the log: plugins, yesterday, links … Or search it with “/words”",
+     "more": []
+    }
+   ]
+  }
+ ],
+ "chaining": "Two commands in one line: “&&” runs the second after the first, “|” gives it the text of the first.",
+ "words": {
+  "$": "shell terminal bash program script execute",
+  "agenda": "events appointments schedule meeting birthday calendar today tomorrow",
+  "alias": "shortcut abbreviation abbreviate",
+  "apps": "programs applications software",
+  "backup": "save export restore import",
+  "battery": "power charge charging",
+  "bluetooth": "headphones headset pair wireless",
+  "brightness": "darker brighter dim display light",
+  "cal": "calendar week day",
+  "calc": "math calculator plus percent arithmetic",
+  "clear": "delete erase clean",
+  "clipboard": "paste copied history",
+  "close": "quit exit kill end",
+  "config": "settings preferences options configure setup change",
+  "convert": "units currency inches miles pounds celsius fahrenheit",
+  "data": "traffic network internet usage download upload vnstat",
+  "date": "day weekday calendar countdown",
+  "echo": "print say write",
+  "fetch": "neofetch system kernel memory processor uptime about",
+  "find": "search document picture locate",
+  "focus": "switch activate raise",
+  "font": "letters typeface size bigger smaller larger text",
+  "help": "manual commands usage how",
+  "history": "earlier",
+  "info": "version package size details running memory",
+  "input": "recording",
+  "installs": "installed removed updated new versions packages changes",
+  "lock": "away password",
+  "logout": "leave exit end session sign",
+  "maps": "directions route place address street navigate city",
+  "mic": "voice record talk unmute",
+  "mute": "silent silence quiet unmute volume",
+  "output": "audio",
+  "pause": "stop music media",
+  "pin": "favourite favorite bookmark",
+  "play": "music media resume",
+  "playing": "music song media player",
+  "plugin": "extension addon script install",
+  "poweroff": "shutdown halt turn",
+  "previous": "back track",
+  "profile": "performance energy saver",
+  "remind": "reminder alarm alert notify remember",
+  "settings": "preferences options configure setup change",
+  "shader": "effect glsl animation",
+  "skip": "next track",
+  "status": "problem trouble error failure lines bar",
+  "stopwatch": "measure lap",
+  "storage": "disk space free full folders size large du df",
+  "suspend": "standby hibernate",
+  "theme": "colors dark light appearance look style",
+  "time": "clock hour timezone world",
+  "timer": "countdown alarm egg minutes",
+  "undo": "revert mistake restore",
+  "volume": "sound audio",
+  "vpn": "tunnel private network wireguard",
+  "wallpaper": "background desktop image animation",
+  "web": "internet google duckduckgo online",
+  "wifi": "wireless internet network wlan",
+  "wiki": "encyclopedia article",
+  "windows": "switch tasks",
+  "workspace": "desktop virtual",
+  "yt": "video"
+ }
+}

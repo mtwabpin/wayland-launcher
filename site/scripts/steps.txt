@@ -1,0 +1,16 @@
+theme nord
+undo
+theme nord-auto
+config glass 0.2
+config reset glass
+undo
+undo
+config glass = 0.3
+undo
+config glass=0.3
+undo
+font size 1.2
+timer 2s tea
+wallpaper koi
+wallpaper off
+clear
