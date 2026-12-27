@@ -166,6 +166,9 @@ impl Provider for Windows {
     fn id(&self) -> &str {
         ID
     }
+    fn finds(&self) -> &'static [&'static str] {
+        &["windows"]
+    }
 
     fn start(&self, engine: Weak<Engine>) {
         let _ = self.engine.set(engine);

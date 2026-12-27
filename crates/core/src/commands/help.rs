@@ -67,6 +67,7 @@ const WORDS: &[(&str, &str)] = &[
     ("shader", "effect glsl animation"),
     ("skip", "next track"),
     ("speak", "voice tts say"),
+    ("status", "problem trouble error failure lines bar"),
     ("stopwatch", "measure lap"),
     ("storage", "disk space free full folders size large du df"),
     ("suspend", "standby hibernate"),
@@ -257,6 +258,7 @@ fn more(command: &str) -> &'static [&'static str] {
             "What you change here counts until config.toml says something else than it does now. “config reset glass” takes it back.",
         ],
         "font" => &["font Fira Code · font sans Inter · font size 1.2 · font reset"],
+        "status" => &["config window.lines log · config window.lines bottom: shows the lines all the time, above the log or one in the last line."],
         "undo" => &["For settings and aliases, one change each time, back to when the launcher started."],
         _ => &[],
     }
