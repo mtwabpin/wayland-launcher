@@ -19,6 +19,9 @@ wallpapers. "Launcher" is a working title.
   reminders. `cal` shows a month. Calendars are only read, never changed
 - **Settings:** each can be changed from the prompt (`config glass 0.2`, `font size 1.2`) or on the page `settings`, and `undo` takes it back. The launcher never writes
   `config.toml`: your change counts until that file says something else
+- **An empty window** shows the prompt, the log and one line with keys. `settings window` brings back the row of apps, the lines of plugins and the hints,
+  shortens the log, sets width and place, and says which results come up while you type and which of them come first
+- **`status`** shows the lines of all plugins, such as the weather, and what of the launcher has failed, such as the last backup
 - **Themes:** nine, each dark and light. `theme nord-auto` follows the light or dark setting of the desktop, and `theme wallpaper` takes its colours from the
   wallpaper. Your own go into `~/.config/launcher/themes`. A colour that nobody could read there is made lighter or darker, and `config` says which
 - **Backup:** `backup now` puts settings, aliases, log, reminders and plugins with their data into one file, daily or weekly if you like. `backup restore`
@@ -40,7 +43,7 @@ wallpapers. "Launcher" is a working title.
   todo, three at most. `shader play hearts` plays a file with `@once 6` in it once, over the wallpaper
 - **By keyboard:** `↓` in the empty prompt goes into the log, `→` at the end of the line lists what else can be done with a result
 - **Plugins**, still experimental, for todos, notes, the weather, news and currencies, or your own. Each runs in a sandbox, after you agreed to what
-  it asks for. They can have a database, dates in your agenda, planned runs and a line above the log. Keys for websites stay in your keyring: the
+  it asks for. They can have a database, dates in your agenda, planned runs and a line on the page `status`. Keys for websites stay in your keyring: the
   launcher puts them into requests to the one website that you agreed to, and takes their usual forms out of its answers
 - **Plugins of [Kolahal](https://github.com/mtwabpin/kolahal)** run here as they are, most of them: `plugin get` lists the 80 of the 103
   shared ones that work here, and gets one by name. `plugin get all` shows the others too, with the reason. Each file is checked against a checksum
@@ -104,7 +107,10 @@ can a letter still reach the program below: usually about 13 ms, but 60 ms were 
 still down go to the compositor's shortcuts, as in any program.
 
 A key can also open a page: `spawn launcher run --show wallpaper`. It starts the launcher too if it isn't running. Without `--show` the line runs in
-the background, the window stays as it is, and nothing is started.
+the background, the window stays as it is, and nothing is started. With `--wait` a script gets the text: `launcher run --wait status`.
+
+**Text from elsewhere needs quotes.** Without them, `launcher run note <text>` also runs what follows a `|` or `&&` in the text, as a command of its own.
+[docs/examples/add-to-notes](docs/examples/add-to-notes) does it the safe way.
 
 The module starts the launcher with your session, as the user service `launcher`, so that the key only has to show the window. It restarts it after a
 crash. With `programs.launcher.autostart = false` there is no service, and the first press starts it. This needs a session that starts
@@ -114,6 +120,7 @@ crash. With `programs.launcher.autostart = false` there is no service, and the f
 ```nix
 programs.launcher.settings = {
   results = 6;
+  window.apps = "pinned"; # "off" without it, or "used"
   aliases.gs = "$ git status";
 };
 ```

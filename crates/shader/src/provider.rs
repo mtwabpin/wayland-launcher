@@ -388,6 +388,7 @@ impl Shared {
         if let Some((text, engine)) = damaged.zip(self.engine()) {
             let then = "There is no wallpaper until you choose one on the page “wallpaper”.";
             engine.notice("wallpaper", [text.as_str(), then].map(|l| Line::toned(l, Tone::Warn)).into());
+            self.trouble(Some("There is no wallpaper until you choose one: its file couldn't be read"));
         }
         saved
     }
@@ -501,8 +502,8 @@ impl Shared {
                 _ => return self.greet(config),
             }
         }
-        if self.open_saved().any() {
-            let _ = self.ensure(config);
+        if self.open_saved().any() && self.ensure(config).is_err() {
+            self.trouble(Some("The wallpaper couldn't be started. The page “wallpaper” tries again"));
         }
     }
 
@@ -531,8 +532,21 @@ impl Shared {
         all
     }
 
+    /// What the window shows as long as there is no wallpaper although the user has chosen one.
+    fn trouble(&self, text: Option<&str>) {
+        if let Some(engine) = self.engine() {
+            engine.trouble("wallpaper", text.map(|t| Line::toned(t, Tone::Warn)));
+        }
+    }
+
     /// Starts the wallpaper process if there is none. It stays when the launcher ends.
     fn ensure(self: &Arc<Shared>, config: &Config) -> Result<(), String> {
+        self.start_process(config)?;
+        self.trouble(None);
+        Ok(())
+    }
+
+    fn start_process(self: &Arc<Shared>, config: &Config) -> Result<(), String> {
         let _one = self.starting.lock().unwrap();
         if client::running() {
             return Ok(());
@@ -570,12 +584,17 @@ impl Shared {
     /// After a crash the background would stay empty without a word. Only once, because the next crash may take less time than the start.
     fn start_again(self: &Arc<Shared>, status: ExitStatus) {
         let Some(engine) = self.engine().filter(|_| self.saved().any()) else { return };
+        const OFF: &str = "The wallpaper crashed, and there is none now. Choose one on the page “wallpaper”";
         let text = if self.crashed.swap(true, Relaxed) {
+            self.trouble(Some(OFF));
             "The wallpaper crashed again, so it stays off now. Choose one on the page “wallpaper” to start it.".into()
         } else {
             match self.ensure(&engine.config()) {
                 Ok(()) => "The wallpaper crashed and was started again.".into(),
-                Err(e) => format!("The wallpaper crashed and couldn't start again: {e}"),
+                Err(e) => {
+                    self.trouble(Some(OFF));
+                    format!("The wallpaper crashed and couldn't start again: {e}")
+                }
             }
         };
         engine.notice("wallpaper", vec![Line::toned(&text, Tone::Warn), Line::toned(&format!("How it ended: {status}"), Tone::Dim)]);

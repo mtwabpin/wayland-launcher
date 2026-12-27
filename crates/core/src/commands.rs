@@ -99,6 +99,12 @@ impl Own {
         if let Some(id) = known.filter(|id| engine.log(Some(id + 1), 1).iter().any(ours)) {
             engine.remove(id);
         }
+        let trouble = match problems.len() {
+            0 => None,
+            1 => Some("There is a mistake in the settings. “config” shows it".into()),
+            n => Some(format!("There are {n} mistakes in the settings. “config” shows them")),
+        };
+        engine.trouble(SETTINGS, trouble.map(|text| Line::toned(&text, Tone::Warn)));
         let lines = || problems.iter().map(|p| Line::toned(p, Tone::Warn)).collect();
         let new = (!problems.is_empty()).then(|| engine.notice(SETTINGS, lines()));
         if new != known
@@ -728,6 +734,36 @@ pub mod tests {
         assert!(run("config reset all").starts_with("Nothing is changed here"));
         assert_eq!(run("undo").lines().count(), changed.lines().count() - 1, "all of them are one step");
 
+        // Each setting of the window has one step back, and this is a change for all of them.
+        let ours = [
+            ("apps", "used"),
+            ("lines", "log"),
+            ("lines_off", "cricket rain"),
+            ("log", "last"),
+            ("keys", "off"),
+            ("hints", "on"),
+            ("width", "1000"),
+            ("place", "top"),
+            ("hide", "web windows"),
+            ("order", "plugins apps"),
+        ];
+        assert_eq!(ours.len(), keys::all().filter(|k| k.name.starts_with("window.")).count());
+        let first = engine.config();
+        for (name, value) in ours {
+            let before = engine.config();
+            assert!(run(&format!("config window.{name} {value}")).contains("“undo” takes it back"), "{name}");
+            assert_ne!(engine.config().window, before.window, "{name}");
+            run("undo");
+            assert_eq!(engine.config().window, before.window, "{name}");
+            run(&format!("config window.{name} {value}"));
+        }
+        assert_eq!(engine.config().window.order, ["plugins", "apps"]);
+        // They are still there after a restart.
+        let again = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
+        assert_eq!(again.config().window, engine.config().window);
+        ours.iter().for_each(|(name, _)| drop(run(&format!("config reset window.{name}"))));
+        assert_eq!(engine.config().window, first.window);
+
         // The address of a calendar may have a key in it.
         let line = "config calendar.sources https://a.example/top-secret.ics";
         let said = fails(line);
@@ -906,6 +942,10 @@ pub mod tests {
             let p = newest(&|p| p.tab == tab);
             seen.extend(keys::all().filter(|k| field(&p, k.name).is_some()).map(|k| k.name));
             assert!(p.cards.len() > 1, "{tab}");
+            if tab == 1 {
+                assert_eq!(rows(&p, "results").len(), 5);
+                seen.extend(["window.hide", "window.order"]);
+            }
         }
         seen.insert("commands_off");
         assert_eq!(seen.len(), keys::all().count());
@@ -967,6 +1007,44 @@ pub mod tests {
         press(&p, "list:calendar.sources", "~/key.ics");
         newest(&|p| rows(p, "list:calendar.sources").is_empty());
         assert!(engine.config().calendar.sources.is_empty());
+
+        // What comes up while somebody types: switches, and places.
+        run(&engine, "settings window");
+        let p = newest(&|p| p.tab == 1);
+        let said = |p: &Page| -> String {
+            let one = |r: &Row| {
+                let buttons: String = r.buttons.iter().map(|b| &b.id[..1]).collect();
+                format!("{}{}:{buttons}", if r.on == Some(true) { "" } else { "!" }, r.id)
+            };
+            rows(p, "results").iter().map(one).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(said(&p), "apps:u windows:u commands:u plugins:u web:");
+        let button = |row: &str, button: &str| {
+            engine.page_event(&p, PageEvent::Row { card: "results".into(), row: row.into(), button: Some(button.into()) });
+        };
+        let check = |row: &str, on| engine.page_event(&p, PageEvent::Check { card: "results".into(), row: row.into(), on });
+        check("web", false);
+        check("commands", false);
+        newest(&|p| said(p) == "apps:u windows:u !commands:u plugins:u !web:");
+        check("web", true);
+        button("plugins", "up");
+        button("windows", "up");
+        newest(&|p| said(p) == "plugins:n windows:un apps:u !commands:u web:");
+        button("windows", "up");
+        button("windows", "up"); // Further up than the first there is nothing.
+        let p2 = newest(&|p| said(p) == "windows:n plugins:un apps:u !commands:u web:");
+        assert_eq!(rows(&p2, "changed").iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["window.hide", "window.order"]);
+        button("plugins", "normal");
+        button("web", "up"); // The window has no such button, and nothing comes of it.
+        let p2 = newest(&|p| p.cards.iter().any(|c| c.id == "said"));
+        assert_eq!(said(&p2), "windows:n apps:u !commands:u plugins:u web:");
+        let window = engine.config().window.clone();
+        assert_eq!((window.hide, window.order), (vec!["commands".to_string()], vec!["windows".to_string()]));
+        press(&p2, "changed", "window.order");
+        press(&p2, "changed", "window.hide");
+        newest(&|p| said(p) == "apps:u windows:u commands:u plugins:u web:" && rows(p, "changed").is_empty());
+        run(&engine, "settings come first");
+        newest(&|p| rows(p, "results").len() == 5 && field(p, "window.lines_off").is_none());
 
         // Searches, commands and aliases.
         run(&engine, "settings search");
@@ -1146,12 +1224,18 @@ pub mod tests {
         assert_eq!(engine.reload(), Ok(()));
         assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::Config(_))));
         fs::write(real.join("a.toml"), "theme = 'dusk'\nresults = 'x'").unwrap();
+        let troubles = || {
+            let all = std::iter::from_fn(|| events.try_recv().ok());
+            let all = all.filter_map(|e| if let Event::Status(all) = e { Some(all) } else { None });
+            all.map(|all| all.iter().map(|s| format!("{} {}", s.id, s.line.text())).collect::<Vec<_>>().join(", ")).collect::<Vec<_>>()
+        };
         let said = engine.reload().unwrap_err();
         assert!(said.contains("line 2") && said.ends_with("Everything else applies."), "{said}");
         let notices = |e: &Engine| e.log(None, 99).iter().filter(|e| e.text().contains("“results”")).count();
         engine.reload().unwrap_err();
         std::thread::sleep(Duration::from_millis(250));
         assert_eq!(notices(&engine), 1);
+        assert_eq!(troubles(), ["settings There is a mistake in the settings. “config” shows it"], "once, and as long as it is there");
         let messages = |e: &Engine| e.log(None, 99).iter().filter(|e| e.input == SETTINGS).map(Entry::text).collect::<Vec<_>>();
         assert_eq!(messages(&engine).len(), 1, "it takes the place of the first one");
         // Another run with the same log.
@@ -1162,6 +1246,7 @@ pub mod tests {
         let after = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
         after.0.apply(&engine, false);
         assert_eq!(messages(&engine), [""; 0]);
+        assert_eq!(troubles(), [""]);
         let ids: Vec<EntryId> = engine.log(None, 99).iter().map(|e| e.id).collect();
         assert!(ids.is_sorted_by(|a, b| a > b));
     }

@@ -67,12 +67,38 @@ impl Launcher {
     fn shown(&self) -> String {
         let c = self.engine.config();
         format!(
-            "theme {}, aliases {:?}, results {}, clipboard {}",
+            "theme {}, aliases {:?}, results {}, clipboard {}{}",
             c.theme.name,
             c.aliases.keys().collect::<Vec<_>>(),
             c.results,
-            c.clipboard
+            c.clipboard,
+            // Those of the window are all as they were chosen on the old one, or all as they are at first.
+            if c.window == self::window() {
+                ", its window"
+            } else if c.window == launcher_core::config::Config::default().window {
+                ""
+            } else {
+                ", another window"
+            }
         )
+    }
+}
+
+/// What the user of the old computer chose for the window: something else for each of its settings.
+fn window() -> launcher_core::config::Window {
+    use launcher_core::config::{Apps, Lines, Place, Shown, Window};
+    let words = |all: &[&str]| all.iter().map(|w| w.to_string()).collect();
+    Window {
+        apps: Apps::Used,
+        lines: Lines::Log,
+        lines_off: words(&["cricket"]),
+        log: Shown::Last,
+        keys: false,
+        hints: true,
+        width: 1000,
+        place: Place::Top,
+        hide: words(&["web", "windows"]),
+        order: words(&["plugins", "apps"]),
     }
 }
 
@@ -92,6 +118,12 @@ fn launcher(step: &str) {
         l.engine.set_setting("clipboard", true, By::Page).unwrap();
         l.engine.set_setting("backup.folder", file, By::Page).unwrap();
         l.run("alias ll = $ ls -l");
+        for line in [
+            "apps used", "lines log", "lines_off cricket", "log last", "keys off", "hints on", "width 1000", "place top",
+            "hide web windows", "order plugins apps",
+        ] {
+            l.run(&format!("config window.{line}"));
+        }
         l.run("calc 6 * 7");
         println!("{}\n{}", l.run("backup now"), l.shown());
     } else if step == "again" {
@@ -209,7 +241,7 @@ fn to_another_computer() {
         "[x] core/settings",
         "[x] core/themes",
         "[ ] core/aliases",
-        "after: theme mine, aliases [\"ll\"], results 9, clipboard false",
+        "after: theme mine, aliases [\"ll\"], results 9, clipboard false, its window",
         "stays: 1",
         "\"alias ll = $ ls -l\"",
         "just undo: The last change was a backup that was restored. “backup undo” takes it back",
@@ -222,6 +254,8 @@ fn to_another_computer() {
     ] {
         assert!(said.contains(part), "“{part}” is missing: {said}");
     }
+    let own = |line: &&str| ["before: ", "left: ", "undone: "].iter().any(|start| line.starts_with(start));
+    assert_eq!(said.lines().filter(own).filter(|line| !line.contains("window")).count(), 3, "{said}");
     assert!(!said.contains("apps/apps"), "what is the same isn't offered: {said}");
     assert!(!new.0.join("data/launcher/plugins/hello").exists() && !said.contains("hunter2"), "{said}");
     println!("{}\n{said}", String::from_utf8_lossy(&tar("-tzvf").stdout));

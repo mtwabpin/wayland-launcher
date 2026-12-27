@@ -185,6 +185,9 @@ impl World {
             self.engine.set_setting(&format!("backup.{key}"), value, By::Page).unwrap();
         }
     }
+    fn troubles(&self) -> Vec<String> {
+        troubles(&self.events)
+    }
     fn files(&self) -> Vec<String> {
         let mut all: Vec<String> =
             fs::read_dir(self.dir.path("backups")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
@@ -368,7 +371,7 @@ fn by_itself() {
     w.backup.0.ring();
     assert_eq!(w.files().len(), 1, "one a day");
     let quiet = |w: &World| w.engine.log(None, 100).iter().filter(|e| e.text().contains("A backup didn't work")).count();
-    assert_eq!(quiet(&w), 0);
+    assert_eq!((quiet(&w), w.troubles()), (0, vec![]));
 
     // A week without the computer, and then the disk isn't there. It is said once, and the folder isn't made.
     let long_ago = |w: &World| {
@@ -384,15 +387,30 @@ fn by_itself() {
         w.backup.0.ring();
     });
     assert_eq!((quiet(&w), folder.exists()), (1, false));
+    let bad = "The last backup by itself didn't work. “backup” says why";
+    assert_eq!(w.troubles(), [bad]);
     let record = w.record();
     assert!(record.problem.contains("isn't there") && record.told && now() - record.tried < MINUTE);
     w.backup.0.ring();
     assert_eq!(w.record().tried, record.tried, "not again before an hour is over");
+    // A launcher that starts now says it as well, although it tries nothing yet. Without a schedule nobody cares any more.
+    let next = Backup::new(place.clone(), 60 * MINUTE);
+    let log = Arc::new(launcher_core::store::Memory::default());
+    let (engine, events) = Engine::new(Config::clone(&w.engine.config()), log, vec![Arc::new(next.clone())]);
+    assert_eq!((troubles(&events), w.record().tried), (vec![bad.to_string()], record.tried));
+    next.0.ring();
+    assert_eq!(troubles(&events), [""; 0], "it is still the same");
+    let mut config = Config::clone(&engine.config());
+    config.backup.every = Every::Off;
+    engine.set_config(config);
+    assert_eq!(troubles(&events), [""]);
+    assert_eq!(w.troubles(), [""; 0]);
     fs::rename(&away, &folder).unwrap();
     long_ago(&w);
     w.backup.0.ring();
     let record = w.record();
     assert_eq!((record.problem.as_str(), record.told, w.files().len(), quiet(&w)), ("", false, 2, 1));
+    assert_eq!(w.troubles(), [""], "it is over");
 
     // Another launcher is at it.
     long_ago(&w);
@@ -406,6 +424,12 @@ fn by_itself() {
     long_ago(&w);
     w.backup.0.ring();
     assert_eq!(w.files().len(), 2);
+}
+
+/// What the window heard of trouble since the last time, "" for none.
+fn troubles(events: &async_channel::Receiver<Event>) -> Vec<String> {
+    let all = std::iter::from_fn(|| events.try_recv().ok()).filter_map(|e| if let Event::Status(all) = e { Some(all) } else { None });
+    all.map(|all| all.iter().map(|s| s.line.text()).collect::<Vec<_>>().join(", ")).collect()
 }
 
 /// The lines at the top of a page.

@@ -1,5 +1,7 @@
 //! The page `settings`: all of the table in `settings/keys.rs`, the searches, the aliases, and which commands are off. It is made anew after each
 //! change, and the window keeps what the user is typing meanwhile.
+mod results;
+
 use super::Own;
 use super::change::{exists, origin, shown_as};
 use crate::config::ALWAYS_ON;
@@ -217,7 +219,11 @@ impl Open {
                 cards.push(form(id, fields, submit));
             }
         }
-        for key in keys.iter().filter(|k| matches!(k.kind, Kind::List(_)) && k.name != "commands_off") {
+        let results = |k: &Key| [results::HIDE, results::ORDER].contains(&k.name);
+        if keys.iter().any(|k| results(k)) {
+            cards.push(results::list(loaded));
+        }
+        for key in keys.iter().filter(|k| matches!(k.kind, Kind::List(_)) && k.name != "commands_off" && !results(k)) {
             cards.extend(self.list(key, loaded));
         }
         cards.extend(changed(keys.iter().map(|k| (k.name.to_string(), k.label)), loaded));
@@ -418,8 +424,10 @@ impl Own {
                     values.into_iter().filter_map(|(field, v)| Some((name_of(&field).to_string(), v.as_str()?.to_string()))).collect();
                 self.submit(&engine, &card, values);
             }
-            PageEvent::Check { row, on, .. } => {
-                let result = keys::find("commands_off").ok_or_else(String::new).and_then(|key| {
+            // Both settings have those in them that are off.
+            PageEvent::Check { card, row, on } => {
+                let name = if card == results::CARD { results::HIDE } else { "commands_off" };
+                let result = keys::find(name).ok_or_else(String::new).and_then(|key| {
                     self.set_list(&engine, key, |all| {
                         all.retain(|c| c.as_str() != Some(row.as_str()));
                         if !on {
@@ -430,8 +438,8 @@ impl Own {
                 });
                 self.on_page(|o| o.say("", result));
             }
-            PageEvent::Row { card, row, button: Some(_) } => {
-                let result = self.row(&engine, &card, &row);
+            PageEvent::Row { card, row, button: Some(button) } => {
+                let result = self.row(&engine, &card, &row, &button);
                 self.on_page(|o| o.say("", result));
             }
             _ => return,
@@ -439,12 +447,18 @@ impl Own {
         self.redraw(&engine);
     }
 
-    /// The button on a row: reset or remove.
-    fn row(&self, engine: &Engine, card: &str, row: &str) -> Result<(), String> {
+    /// The button on a row: reset or remove, or its place.
+    fn row(&self, engine: &Engine, card: &str, row: &str, button: &str) -> Result<(), String> {
         match card {
             "changed" | "changed searches" => self.set(engine, row, Value::Null, "", false),
             SEARCHES => self.set(engine, &format!("{SEARCHES}.{row}"), "".into(), "", false),
             "aliases" => self.set_alias(engine, row, None),
+            results::CARD => keys::find(results::ORDER).map_or(Ok(()), |key| {
+                self.set_list(engine, key, |all| {
+                    results::moved(all, row, button);
+                    Ok(())
+                })
+            }),
             _ => match card.strip_prefix("list:").and_then(keys::find) {
                 Some(key) => self.set_list(engine, key, |all| {
                     all.retain(|v| v.as_str() != Some(row));

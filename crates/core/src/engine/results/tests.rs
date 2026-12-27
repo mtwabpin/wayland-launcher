@@ -67,7 +67,7 @@ impl World {
                 ("core", &[], &["theme", "help"], core),
                 ("apps", &["apps", "web"], &["open"], apps),
                 ("windows", &["windows"], &["focus"], vec![item("window", Window, 780)]),
-                ("files", &["files"], &["find"], vec![item("file", File, 600), item("note", Command, 590)]),
+                ("files", &[], &["find"], vec![item("file", File, 600), item("note", Command, 590)]),
                 ("tools", &[], &["copy"], vec![item("sum", Answer, 2000), item("date", Event, 500)]),
                 (crate::PLUGINS, &["plugins"], &["rain"], vec![item("plugin", Plugin, 500)]),
             ],
@@ -127,15 +127,15 @@ fn as_before_without_settings() {
 
 #[test]
 fn hidden_ones_are_not_even_asked() {
-    let w = World::new(|c| c.window.hide = all_of(&["files", "plugins"]));
-    assert_eq!(w.found("x"), "sum, named, app, command:theme, alias:t, window, date, app 2, command:help, web");
-    assert_eq!(w.asked(), "core apps windows tools");
+    let w = World::new(|c| c.window.hide = all_of(&["windows", "plugins"]));
+    assert_eq!(w.found("x"), "sum, named, app, command:theme, alias:t, file, note, date, app 2, command:help, web");
+    assert_eq!(w.asked(), "core apps files tools");
     // Half of what the apps find is wanted.
     w.set(|c| c.window.hide = all_of(&["web", "windows"]));
     assert_eq!(w.found("x"), ALL.replace(", web", "").replace(" window,", ""));
     assert_eq!(w.asked(), "core apps files tools plugins");
     w.set(|c| c.window.hide = all_of(&RESULTS));
-    assert_eq!((w.found("x").as_str(), w.asked().as_str()), ("sum, date", "core tools"));
+    assert_eq!((w.found("x").as_str(), w.asked().as_str()), ("sum, file, date", "core files tools"));
     // Below the empty prompt is what another setting says.
     assert_eq!(w.found(" "), ALL);
 }
@@ -147,22 +147,21 @@ fn a_command_that_was_typed_in_full() {
     let w = World::of(vec![("core", &[], &["theme", "themes"], two)], |c| c.window.hide = all_of(&RESULTS));
     assert_eq!(w.found("theme"), "command:theme");
 
-    // With something behind it, also what it finds: only who wants files types “find”.
-    let w = World::new(|c| {
-        c.window.hide = all_of(&RESULTS);
-        c.aliases.insert("focus".into(), "help".into());
-    });
+    // With something behind it, also what it finds: only who wants windows types “focus”.
+    let w = World::new(|c| c.window.hide = all_of(&RESULTS));
     for (text, found, asked) in [
-        ("find", "sum, date", "core tools"),
+        ("focus", "sum, file, date", "core files tools"),
+        ("focus x", "sum, window, file, date", "core windows files tools"),
+        (" focus x", "sum, window, file, date", "core windows files tools"),
         ("find x", "sum, file, note, date", "core files tools"),
-        (" find x", "sum, file, note, date", "core files tools"),
-        ("theme x", "sum, command:theme, command:rain, alias:t, date, command:help", "core tools"),
-        ("open x", "sum, date", "core tools"),
-        ("rain x", "sum, date", "core tools"),
-        ("focus x", "sum, date", "core tools"), // An alias for something else.
+        ("theme x", "sum, command:theme, command:rain, alias:t, file, date, command:help", "core files tools"),
+        ("open x", "sum, file, date", "core files tools"),
+        ("rain x", "sum, file, date", "core files tools"),
     ] {
         assert_eq!((w.found(text).as_str(), w.asked().as_str()), (found, asked), "{text}");
     }
+    w.set(|c| drop(c.aliases.insert("focus".into(), "help".into())));
+    assert_eq!((w.found("focus x").as_str(), w.asked().as_str()), ("sum, file, date", "core files tools"), "it is something else now");
 }
 
 #[test]
@@ -172,11 +171,11 @@ fn whole_kinds_come_first() {
     // What was typed in full stays on top, and the web at the end.
     assert_eq!(first(&["windows"]), "sum, named, window, app, command:theme, command:rain, alias:t, file, note, date, plugin, app 2, command:help, web");
     // The command of a plugin comes with the plugins. Help, which has the word only in its description, isn't raised.
-    assert_eq!(first(&["files", "commands", "plugins"]),
-        "sum, named, file, note, command:theme, alias:t, command:rain, plugin, app, window, date, app 2, command:help, web");
+    assert_eq!(first(&["windows", "commands", "plugins"]),
+        "sum, named, window, command:theme, alias:t, note, command:rain, plugin, app, file, date, app 2, command:help, web");
     assert_eq!(first(&["apps"]), "sum, named, app, app 2, command:theme, command:rain, alias:t, window, file, note, date, plugin, command:help, web");
     let w = World::new(|c| (c.window.order, c.window.hide) = (all_of(&["plugins", "apps"]), all_of(&["apps", "commands"])));
-    assert_eq!(w.found("x"), "sum, command:rain, plugin, window, file, note, date, web");
+    assert_eq!(w.found("x"), "sum, command:rain, plugin, window, file, date, web");
 }
 
 /// The prompt may have a text in it while a setting changes, on a page or in a terminal.
@@ -186,7 +185,7 @@ fn a_change_counts_at_once() {
     let number = w.engine.search("x");
     assert_eq!(w.next(number), ALL);
     w.set(|c| c.window.hide = all_of(&RESULTS));
-    assert_eq!(w.next(number), "sum, date");
+    assert_eq!(w.next(number), "sum, file, date");
     w.set(|c| c.window.hide.clear());
     assert_eq!(w.next(number), ALL);
     // Nobody is asked again for another setting.
