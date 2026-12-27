@@ -208,8 +208,8 @@ pub struct Host {
     changing: Mutex<()>,
     /// What `explain` said since the start, by plugin, and which entry that is.
     said: Mutex<BTreeMap<String, (String, EntryId)>>,
-    /// The number of `Engine::trouble` that tells of plugins now, or none.
-    trouble: Mutex<Option<String>>,
+    /// The id of the `Engine::trouble` that tells of plugins now, and why each of them doesn't work.
+    trouble: Mutex<Option<(String, BTreeMap<String, Option<String>>)>>,
     /// Wakes the thread behind timers and events: something changed.
     pub bell: Arc<Wake>,
 }
@@ -526,12 +526,15 @@ impl Host {
             many => Some((ID.into(), format!("{} plugins don't work now. “plugin” says which", many.len()))),
         };
         let mut old = self.trouble.lock().unwrap();
-        if let Some(gone) = old.take().filter(|old| new.as_ref().is_none_or(|new| new.0 != *old)) {
+        let why: BTreeMap<_, _> = all.iter().map(|p| (p.id.clone(), self.trouble(p))).collect();
+        // Another one is news, or another reason, also when the words stay the same.
+        let known = |before: &BTreeMap<_, _>| why.iter().all(|(id, why)| before.get(id) == Some(why));
+        if let Some((gone, _)) = old.take().filter(|(id, before)| new.as_ref().is_none_or(|new| new.0 != *id) || !known(before)) {
             engine.trouble(&gone, None);
         }
         if let Some((id, text)) = new {
             engine.trouble(&id, Some(Line::toned(&text, Tone::Warn)));
-            *old = Some(id);
+            *old = Some((id, why));
         }
     }
 
@@ -1089,15 +1092,15 @@ mod tests {
             host
         };
         let one = open();
-        allow(&one);
+        allow(&one, "bank");
         let two = open();
         (dir, one, two)
     }
     fn bank(host: &Host) -> Arc<Plugin> {
         host.plugin("bank").unwrap()
     }
-    fn allow(host: &Host) {
-        let p = bank(host);
+    fn allow(host: &Host, id: &str) {
+        let p = host.plugin(id).unwrap();
         let agreed = p.manifest.as_ref().map(|m| m.permissions.clone());
         host.decide(&p, |c| (c.on, c.agreed, c.allowed) = (true, agreed, ["copy".to_string()].into())).unwrap();
     }
@@ -1177,11 +1180,45 @@ mod tests {
             std::thread::scope(|s| drop([&one, &two].map(|host| s.spawn(|| host.reload()))));
             assert_eq!(said(&log).len(), 1, "round {n}: {:?}", said(&log));
         }
-        assert_eq!(one.trouble.lock().unwrap().as_deref(), Some("plugin bank"));
+        assert_eq!(one.trouble.lock().unwrap().clone().map(|t| t.0).as_deref(), Some("plugin bank"));
         write_toml(&dir, "copy");
         [&one, &two].into_iter().for_each(Host::reload);
         assert!(said(&log).is_empty(), "{:?}", said(&log));
         assert_eq!(*one.trouble.lock().unwrap(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// “2 plugins don't work now” can mean others than before.
+    #[test]
+    fn another_one_that_doesnt_work_is_news() {
+        let (dir, one, _two) = two("told-anew");
+        let (engine, events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
+        one.engine.set(Arc::downgrade(&engine)).unwrap();
+        let broken = |all: &[&str], what: &str| {
+            for id in ["a", "b", "c", "d"] {
+                std::fs::create_dir_all(dir.join(id)).unwrap();
+                let what = if all.contains(&id) { what } else { "copy" };
+                let toml = format!(
+                    "id = '{id}'\nname = '{id}'\nversion = '1'\napi = 1\nmain = 'main.lua'\n[permissions]\n{what} = {{ why = 'x' }}\n"
+                );
+                std::fs::write(dir.join(id).join("plugin.toml"), toml).unwrap();
+                std::fs::write(dir.join(id).join("main.lua"), "").unwrap();
+            }
+            one.reload();
+            let all = std::iter::from_fn(|| events.try_recv().ok());
+            let all = all.filter_map(|e| if let launcher_core::Event::Status(all) = e { Some(all) } else { None });
+            all.map(|all| all.iter().map(|s| s.line.text()).collect::<String>()).collect::<Vec<_>>()
+        };
+        let says = |n: u32| format!("{n} plugins don't work now. “plugin” says which");
+        assert_eq!(broken(&[], ""), [""; 0]);
+        ["a", "b", "c", "d"].into_iter().for_each(|id| allow(&one, id));
+        assert_eq!(broken(&["a", "b"], "nonsense"), [says(2)]);
+        assert_eq!(broken(&["a", "b"], "nonsense"), [""; 0], "nothing new");
+        assert_eq!(broken(&["b", "c"], "nonsense"), [String::new(), says(2)]);
+        assert_eq!(broken(&["a", "b", "c"], "nonsense"), [String::new(), says(3)]);
+        assert_eq!(broken(&["b", "c"], "nonsense"), [says(2)], "one works again, and nobody has to read that anew");
+        assert_eq!(broken(&["b", "c"], "rubbish"), [String::new(), says(2)], "repaired, and wrong again");
+        assert_eq!(broken(&[], ""), [""]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1268,7 +1305,7 @@ mod tests {
         std::fs::create_dir(dir.join("bank")).unwrap();
         std::fs::copy(dir.join("old/plugin.toml"), dir.join("bank/plugin.toml")).unwrap();
         one.reload();
-        allow(&one);
+        allow(&one, "bank");
         assert_eq!(get(&one, &bank(&one)), Ok(None));
         set(&one, &bank(&one), 3).unwrap();
         assert!(get(&two, &old).is_err() && set(&two, &old, 4).is_err());

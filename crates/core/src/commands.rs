@@ -104,6 +104,8 @@ impl Own {
             1 => Some("There is a mistake in the settings. “config” shows it".into()),
             n => Some(format!("There are {n} mistakes in the settings. “config” shows them")),
         };
+        // Another mistake may have the same words, and whoever has seen the first one doesn't know of this one.
+        engine.trouble(SETTINGS, None);
         engine.trouble(SETTINGS, trouble.map(|text| Line::toned(&text, Tone::Warn)));
         let lines = || problems.iter().map(|p| Line::toned(p, Tone::Warn)).collect();
         let new = (!problems.is_empty()).then(|| engine.notice(SETTINGS, lines()));
@@ -1267,13 +1269,21 @@ pub mod tests {
         engine.reload().unwrap_err();
         std::thread::sleep(Duration::from_millis(250));
         assert_eq!(notices(&engine), 1);
-        assert_eq!(troubles(), ["settings There is a mistake in the settings. “config” shows it"], "once, and as long as it is there");
+        let mistake = "settings There is a mistake in the settings. “config” shows it";
+        assert_eq!(troubles(), [mistake], "once, and as long as it is there");
+        fs::write(real.join("a.toml"), "theme = 'dusk'\nresults = 'y'").unwrap();
+        engine.reload().unwrap_err();
+        assert_eq!(troubles(), ["", mistake], "another one is news, although it has the same words");
+        fs::write(real.join("a.toml"), "theme = 'dusk'\nresults = 'x'").unwrap();
+        engine.reload().unwrap_err();
+        troubles();
         let messages = |e: &Engine| e.log(None, 99).iter().filter(|e| e.input == SETTINGS).map(Entry::text).collect::<Vec<_>>();
         assert_eq!(messages(&engine).len(), 1, "it takes the place of the first one");
         // Another run with the same log.
         let again = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
         again.0.apply(&engine, false);
         assert_eq!((notices(&engine), messages(&engine).len()), (1, 1));
+        troubles();
         fs::write(real.join("a.toml"), "theme = 'dusk'").unwrap();
         let after = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
         after.0.apply(&engine, false);
