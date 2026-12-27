@@ -63,6 +63,9 @@ impl Panel {
         let look = Look::of(cx);
         let chosen = self.selected == Some(i);
         let web = item.kind == Kind::Web;
+        if chosen && self.answered == self.search {
+            self.marked.drawn(self.search, &item.id, Instant::now());
+        }
         if careful(&item) && self.answered == self.search && self.drawn(i).is_none() {
             if self.drawn.0 != self.search {
                 self.drawn = (self.search, vec![]);

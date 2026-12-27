@@ -78,6 +78,7 @@ pub struct Panel {
     selected: Option<usize>,
     /// The user has chosen it, so it stays when more results come.
     picked: bool,
+    marked: Marked,
     /// The key at hand was typed before its results could be seen.
     blind: bool,
     asked: key::Asked,
@@ -426,6 +427,7 @@ impl Panel {
             below: Below::Nothing,
             selected: None,
             picked: false,
+            marked: Marked::default(),
             blind: false,
             asked: key::Asked::default(),
             drawn: (0, vec![]),
@@ -918,13 +920,16 @@ impl Panel {
             self.answered = search;
             return;
         }
-        // More results for the same text: stay on the item that was chosen.
-        let chosen = self.selected.filter(|_| self.answered == search && self.picked).and_then(|i| self.items.get(i)).map(|i| i.id.clone());
+        // More results for the same text: stay on the item that was chosen. With an order of the user's own, slow ones may come in above the one
+        // that is marked, and Enter does what the user has seen marked.
+        let ordered = !self.engine.config().window.order.is_empty();
+        let stays = |item: &&Item| self.picked || ordered && self.marked.read(search, &item.id, Instant::now());
+        let chosen = self.selected.filter(|_| self.answered == search).and_then(|i| self.items.get(i)).filter(stays).map(|i| i.id.clone());
         let same = |i: &usize| self.items.get(*i).map(|o| &o.id) == items.get(*i).map(|n| &n.id);
         self.drawn.1.retain(|(i, _)| same(i));
         self.items = items;
         let kept = chosen.and_then(|id| self.items.iter().position(|i| i.id == id));
-        self.picked = kept.is_some();
+        self.picked &= kept.is_some(); // Never because of the order: a search of the web has to be chosen by the user.
         self.selected = kept.or_else(|| first(&self.items));
         if self.answered != search
             && let Some(open) = &self.window
@@ -1082,6 +1087,25 @@ fn first(items: &[Item]) -> Option<usize> {
     items.first().filter(|i| i.kind != Kind::Web && i.choice != Choice::ByHand).map(|_| 0)
 }
 
+/// The result that is highlighted on the screen: of which search, which one, and since when. It may move to another place meanwhile.
+#[derive(Default)]
+struct Marked(Option<(u64, String, Instant)>);
+
+impl Marked {
+    fn drawn(&mut self, search: u64, id: &str, now: Instant) {
+        if self.since(search, id).is_none() {
+            self.0 = Some((search, id.into(), now));
+        }
+    }
+    /// Whether the user can have read it.
+    fn read(&self, search: u64, id: &str, now: Instant) -> bool {
+        self.since(search, id).is_some_and(|since| now.duration_since(since) >= READ)
+    }
+    fn since(&self, search: u64, id: &str) -> Option<Instant> {
+        self.0.as_ref().filter(|m| m.0 == search && m.1 == id).map(|m| m.2)
+    }
+}
+
 /// Counts only when it can have been read: it sends something away, or does what can't be undone.
 fn careful(item: &Item) -> bool {
     item.kind == Kind::Web || item.choice == Choice::Careful
@@ -1100,8 +1124,9 @@ pub fn author(source: &Source) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Below, first}; // Not everything: the toolkit has a `test` of its own.
+    use super::{Below, Marked, READ, first}; // Not everything: the toolkit has a `test` of its own.
     use launcher_core::{Action, Choice, Icon, Item, Kind};
+    use std::time::{Duration, Instant};
 
     fn item(kind: Kind, choice: Choice) -> Item {
         Item {
@@ -1117,6 +1142,22 @@ mod tests {
             choice,
             provider: String::new(),
         }
+    }
+
+    #[test]
+    fn a_marked_result_is_read_after_a_moment_wherever_it_is() {
+        let (mut marked, start) = (Marked::default(), Instant::now());
+        let soon = start + READ - Duration::from_millis(1);
+        assert!(!marked.read(1, "firefox", start + READ), "never drawn");
+        marked.drawn(1, "firefox", start);
+        assert!(!marked.read(1, "firefox", soon));
+        marked.drawn(1, "firefox", soon);
+        assert!(marked.read(1, "firefox", start + READ), "the next frame doesn't begin anew");
+        assert!(!marked.read(1, "files", start + READ));
+        assert!(!marked.read(2, "firefox", start + READ), "another text");
+        marked.drawn(1, "files", soon);
+        marked.drawn(1, "firefox", start + READ);
+        assert!(!marked.read(1, "firefox", start + READ), "another one was marked in between");
     }
 
     #[test]

@@ -8,7 +8,7 @@ set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
 limit=70 # Seconds for one part.
-parts=(width place moving empty log trouble seen lines status scale1 scale125 scale15 scale2 small)
+parts=(width place moving empty log trouble seen lines status order scale1 scale125 scale15 scale2 small)
 # The screens of a part: size and scale. All others have the first one.
 declare -A screens=([all]="1920x1080 1" [scale125]="1920x1080 1.25" [scale15]="2560x1440 1.5" [scale2]="2560x1440 2" [small]="1024x600 1")
 
@@ -246,6 +246,19 @@ status() {
   wlrctl pointer move -9999 -9999; wlrctl pointer move $((at[0] + at[2] - 60)) $((at[1] + at[3] - 18)); wlrctl pointer click left; sleep 1; shot clicked
   say "a click on it opens the page" test "$(now | cut -d' ' -f2)" = page; wtype -k Escape; sleep 0.4; say "which closes again" test "$(now | cut -d' ' -f2)" = empty
   end
+}
+# A slow plugin finds something that comes in above the result that is marked.
+order() {
+  made_for_tests || { echo "  skipped  a slow result that is made up: only a development build has it"; return; }
+  export LAUNCHER_TRACE=1 SAMPLE_GLASS=0; mkdir -p "$shots/files"
+  late order=plugins; say "with an order Enter does what was marked" grep -q "^activated Firefox" "$shots/log-$part"
+  late log=whole; say "without one the best is marked, as before" test "$(grep -c "^activated" "$shots/log-$part")" = 1
+}
+late() {
+  SAMPLE_WINDOW="apps=off hints=false $1" "$bin/launcher-ui" --seconds 20 --show --sample "$shots/files" >> "$shots/log-$part" 2>&1 & pid=$!; await 10 mapped; sleep 0.5
+  wtype firef; sleep 0.6; shot "$1-before"; say "$1: one result at first" test "$(now | cut -d' ' -f3)" = 1
+  sleep 0.8; shot "$1-after"; say "then the one of a plugin" test "$(now | cut -d' ' -f3)" = 2
+  wtype -k Return; sleep 0.5; kill $pid; wait $pid || true; await 3 not mapped
 }
 # A plugin that is made up: its id, and the line that it shows.
 plugin() {

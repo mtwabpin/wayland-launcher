@@ -21,8 +21,11 @@ pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
     let wanted = std::env::var("SAMPLE_THEME").unwrap_or_default();
     let theme = Theme::built_in().into_iter().find(|t| t.name == wanted).unwrap_or_default();
     let key = icons.join("toggle");
-    let providers: Vec<Arc<dyn Provider>> =
-        vec![Arc::new(Sample(icons, OnceLock::new(), AtomicBool::new(false))), Arc::new(launcher_core::find::Find::default())];
+    let providers: Vec<Arc<dyn Provider>> = vec![
+        Arc::new(Sample(icons, OnceLock::new(), AtomicBool::new(false))),
+        Arc::new(launcher_core::find::Find::default()),
+        Arc::new(Late),
+    ];
     let glass = std::env::var("SAMPLE_GLASS").ok().and_then(|g| g.parse().ok()).unwrap_or(Config::default().glass);
     // Everything that the window can show, as it was before there were settings for it.
     let window = Window { apps: Apps::Used, lines: Lines::Log, hints: true, ..Config::default().window };
@@ -48,6 +51,39 @@ fn set_window(config: &mut Config, line: &str) {
     for (name, value) in line.split_whitespace().filter_map(|word| word.split_once('=')) {
         let key = keys::find(&format!("window.{name}")).expect("no such setting");
         assert!(key.put(config, &[], &key.typed(value)), "{value} doesn't fit {name}");
+    }
+}
+
+/// Finds something as a plugin does, and only after a while.
+struct Late;
+impl Provider for Late {
+    fn id(&self) -> &str {
+        "late"
+    }
+    fn finds(&self) -> &'static [&'static str] {
+        &["plugins"]
+    }
+    fn slow(&self) -> bool {
+        true
+    }
+    fn search(&self, query: &Query) -> Vec<Item> {
+        if query.text != "firef" {
+            return vec![];
+        }
+        std::thread::sleep(Duration::from_millis(900));
+        vec![Item {
+            id: "firefly".into(),
+            title: "Firefly".into(),
+            subtitle: "From a plugin".into(),
+            icon: Icon::None,
+            kind: Kind::Plugin,
+            matched: vec![],
+            score: 950, // Better than an app.
+            action: Action::Copy("firefly".into()),
+            more: vec![],
+            choice: Default::default(),
+            provider: String::new(),
+        }]
     }
 }
 
