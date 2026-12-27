@@ -776,13 +776,11 @@ impl Panel {
                 if ran && self.engine.config().window.log != Shown::Whole {
                     self.troubles.entry(&entry, self.engine.failed_privately(entry.id));
                 }
-                if entry.state != State::Running || !entry.blocks.is_empty() {
-                    self.steady_until(entry.id);
-                }
+                self.steady_until(&entry);
                 self.log.entry(Arc::unwrap_or_clone(entry))
             }
             Event::Lines { id, block, lines, dropped, replaced } => {
-                self.steady_until(id);
+                self.steady_over(id);
                 self.logs().for_each(|l| l.lines(id, block, lines.clone(), dropped, replaced))
             }
             Event::Removed(id) => {
