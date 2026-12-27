@@ -745,6 +745,7 @@ impl Panel {
         self.status.fresh();
         self.short = Short::default();
         self.steady = None;
+        self.high.set(px(0.));
         self.search_end();
         self.page_hidden();
         if self.dialog.tell_hidden() {
@@ -884,6 +885,7 @@ impl Panel {
         }
         if !text.is_empty() {
             self.engine.typed();
+            self.steady = None; // Its results need their own room.
         }
         self.ask(&text);
         self.text = text;
