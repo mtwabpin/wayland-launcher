@@ -450,7 +450,7 @@ isn't finished there and is off at first.
 | Several lines at once (`terminal/PickedLines.kt`, Lab) | missing | | Small, `ui` | later |
 | Undo after deleting (`terminal/LastChange.kt`) | partly | Plugins have it on their pages | Undo for `clear` and Delete, for some seconds. Small, `core`, `ui` | later |
 | Pictures and faces in lines (`ui/home/LogImages.kt`, `Avatars.kt`) | partly | A row can show a picture file, `core/item.rs`. None from the web, also not with `log` of Kolahal's plugins | With `log`. Medium, `plugins`, `ui` | later |
-| Pinned header: what plays, plugins one after the other (`ui/home/PinnedHeader.kt`) | partly | The status lines of plugins above the log, three at a time, `ui/status.rs`. `playing` | Nothing. What plays is in Noctalia's bar | |
+| Pinned header: what plays, plugins one after the other (`ui/home/PinnedHeader.kt`) | partly | The status lines of plugins, on the page `status` or where `window.lines` puts them. `playing` | Nothing. What plays is in Noctalia's bar | |
 | Links, a tap runs the line's action | there | Rows open, copy or run, `core/item.rs` | | |
 
 ### Todos, notes and feeds in detail

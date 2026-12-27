@@ -509,6 +509,12 @@ fn what_never_reaches_the_disk() {
         };
         assert!(matches!(&failed.state, State::Failed(why) if why.contains("can't be opened")));
     }
+    // The engine takes the space away, and still knows what it was for.
+    let failed = |line: &str| {
+        let e = done(&rx, engine.submit(line).unwrap()).0;
+        (engine.failed_privately(e.id), matches!(e.state, State::Failed(_)))
+    };
+    assert_eq!([failed(" echo && && 1"), failed(" echo")], [(true, true), (false, false)]);
     // What a provider starts later for such a line.
     let out = engine.launch(" echo", Source::User, Activation::default()).unwrap();
     assert!(out.private() && out.scratch().private() && !engine.entry("a", Source::Timer).private());
@@ -585,6 +591,7 @@ fn lines_that_nobody_knows() {
         for source in [Source::User, Source::Timer] {
             let e = done(&rx, engine.submit_from(line, source).unwrap()).0;
             assert!(e.input == line.trim() && matches!(e.state, State::Failed(_)), "the window shows it: {e:?}");
+            assert!(engine.failed_privately(e.id), "but only the log does");
         }
     }
     // Nobody can say what is in this one: it runs too many commands. So the arrow key leaves it out too.
@@ -597,7 +604,8 @@ fn lines_that_nobody_knows() {
         "weather tokyo", "say 1 && weather tokyo", "long 1", "fail xyzzy",
     ];
     for line in known {
-        done(&rx, engine.submit(line).unwrap());
+        let e = done(&rx, engine.submit(line).unwrap()).0;
+        assert!(!engine.failed_privately(e.id), "{line}");
     }
     let saved: Vec<String> = engine.log(None, 99).into_iter().rev().map(|e| e.input).collect();
     assert_eq!(saved, known);
