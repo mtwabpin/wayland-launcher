@@ -77,7 +77,7 @@ moving() {
 }
 
 # Moved is not hidden. Enter starts what was typed before it, and once: also when it is pressed twice, before the results are there, and while the window
-# moves again and again. And what is typed after it was hidden never reaches the next window, wherever that one opens.
+# moves again and again. What was typed before it was hidden never reaches the next window, wherever that one opens.
 enter() {
   local i to count whole=0 at=$XDG_DATA_HOME/launcher/plugins/knock; mkdir -p "$at"
   printf '[Desktop Entry]\nType=Application\nName=Broken test\nExec=/nowhere/broken\n' > "$XDG_DATA_HOME/applications/broken.desktop"
@@ -102,12 +102,19 @@ enter() {
   # But Enter isn't lost for good after something that can't start.
   rm -f "$shots/started"; wtype -M ctrl a -m ctrl -k BackSpace; wtype broken; sleep 0.6; wtype -k Return; sleep 0.5; "$bin/launcher" show; sleep 0.3; shot broken
   wtype -M ctrl a -m ctrl -k BackSpace; wtype zebra; sleep 0.5; wtype -k Return; say "after a program that isn't there the next one starts" until_yes 3 test -e "$shots/started"; sleep 0.5; show
-  for ((i = 1; i <= 8; i++)); do
-    to=(top middle); ((i % 2)) || to=(middle top); rm -f "$shots/clean"
-    moves 0.0$i "${to[0]}" & wtype -d 5 -k Escape lost; wait $!; hide; "$bin/launcher" run "config window.place ${to[1]}" > /dev/null; wtype -d 5 lost; show
-    wtype "\$ touch $shots/clean" -k Return; if until_yes 2 test -e "$shots/clean"; then whole=$((whole + 1)); else shot "hidden-$i"; wtype -M ctrl a -m ctrl -k BackSpace; fi
+  end; made_for_tests || { echo "  skipped  hidden or moved while it opens: only a development build can be slow on purpose"; return 0; }
+  # The window is still opening here when all of this happens, so nothing but the times tells which letters are for it.
+  "$bin/launcher-ui" --seconds 40 --slow 600 >> "$shots/log-$part" 2>&1 & pid=$!; until_yes 10 "$bin/launcher" status; sleep 0.5
+  local hidden=0 moved=0 place=middle other
+  for i in 1 2 3 4; do
+    other=$place; [[ $place == top ]] && place=middle || place=top
+    rm -f "$shots/clean"; "$bin/launcher" show; wtype -d 5 lost; "$bin/launcher" hide; moves 0 $place; "$bin/launcher" show; wtype -d 5 "\$ touch $shots/clean" -k Return
+    if until_yes 5 test -e "$shots/clean"; then hidden=$((hidden + 1)); else shot "hidden-$i"; fi; "$bin/launcher" hide; await 5 not mapped; sleep 0.8
+    rm -f "$shots/clean"; "$bin/launcher" show; wtype -d 5 "\$ touch"; moves 0 $other $place; wtype -d 5 " $shots/clean" -k Return
+    if until_yes 5 test -e "$shots/clean"; then moved=$((moved + 1)); else shot "moved-$i"; fi; "$bin/launcher" hide; await 5 not mapped; sleep 0.8
   done
-  say "nothing typed after it was hidden is in the next window: $whole of 8" test $whole = 8; end
+  say "typed before it was hidden, it isn't in the next window: $hidden of 4" test $hidden = 4
+  say "typed before it moved, it is: $moved of 4" test $moved = 4; end
 }
 
 # Every width with every size of the letters, on a screen of this scale. What the last line has no room for has left, so its end is empty.
