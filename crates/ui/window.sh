@@ -175,7 +175,7 @@ frames_with() { frames | grep -q "$1"; }
 # A line empties the prompt before its page or its answer is there. The window mustn't be low in between.
 dip() {
   export LAUNCHER_TRACE=1
-  begin 'log = "off"'; steady off 5 settings status '12*7' '$ seq 9' help
+  begin 'log = "off"'; held_for off 5 settings status '12*7' '$ seq 9' help
   # It ends by itself, also when nothing comes.
   wtype -- '$ sleep 2'; sleep 0.4; wtype -k Return; sleep 0.4; shot runs; say "a line that says nothing yet has its own height soon" test "$(tall)" -lt 160
   end
@@ -183,10 +183,10 @@ dip() {
 # With a full log below the prompt it's the other way round.
 dip_log() {
   export LAUNCHER_TRACE=1; local n
-  for n in whole last; do begin "log = \"$n\""; line '$ seq 9'; line '$ seq 12'; hide; show; steady $n 3 settings status '12*7' help; end; done
+  for n in whole last; do begin "log = \"$n\""; line '$ seq 9'; line '$ seq 12'; hide; show; held_for $n 3 settings status '12*7' help; end; done
 }
-# steady <what the log shows> <rounds> <line>..: from its results to its page or answer the window is never lower than both, nor higher.
-steady() {
+# held_for <what the log shows> <rounds> <line>..: from its results to its page or answer the window is never lower than both, nor higher.
+held_for() {
   local log=$1 rounds=$2 text before round bad; shift 2
   for text in "$@"; do
     bad=0
