@@ -25,8 +25,14 @@ pub struct Lines {
     drawing: Mutex<Drawing>,
 }
 
+/// While the page is open, nothing on it changes its place: the mouse may be on its way to it. What is new comes below.
 #[derive(Default)]
 struct Open {
+    /// The id and the name of each row.
+    rows: Vec<(String, String)>,
+    /// The troubles that were there at first. They stand above the rows.
+    first: Option<Vec<Status>>,
+    search: bool,
     /// Why the last button did nothing.
     wrong: Option<String>,
 }
@@ -88,18 +94,38 @@ pub fn switches(all: Vec<Status>, loaded: &Loaded) -> Card {
     card(SWITCHES, title, Body::List { search: rows.len() > FEW, rows, empty: NONE.into() })
 }
 
-fn page(all: Vec<Status>, off: &[String], open: &Open, press: u64) -> Page {
+fn page(all: Vec<Status>, off: &[String], open: &mut Open, press: u64) -> Page {
     let (troubles, lines) = sorted(all);
-    let mut said: Vec<Line> = troubles.into_iter().map(|t| t.line).collect();
-    said.extend(open.wrong.iter().map(|w| Line::toned(w, Tone::Warn)));
-    // Those that were taken out stand at the end, also when they have nothing to say: here is the way back.
-    let (mut rows, mut out): (Vec<Row>, Vec<Row>) = lines.iter().map(|s| row(s, off)).partition(|r| !off.contains(&r.id));
-    let silent = off.iter().filter(|id| !lines.iter().any(|s| s.id == **id));
-    out.extend(silent.map(|id| switch(Row { id: id.clone(), title: id.clone(), subtitle: "No line now".into(), ..Row::default() }, off)));
-    rows.append(&mut out);
-    let search = rows.len() > FEW;
-    let mut cards: Vec<Card> = (!said.is_empty()).then(|| card("trouble", "", Body::Text(said))).into_iter().collect();
-    cards.push(card("lines", "", Body::List { rows, search, empty: NONE.into() }));
+    // At first those that were taken out stand at the end, also when they have nothing to say: here is the way back.
+    let (here, out): (Vec<_>, Vec<_>) = lines.iter().map(|s| (s.id.clone(), parts(s).0)).partition(|(id, _)| !off.contains(id));
+    for new in here.into_iter().chain(out).chain(off.iter().map(|id| (id.clone(), id.clone()))) {
+        if !open.rows.iter().any(|(id, _)| *id == new.0) {
+            open.rows.push(new);
+        }
+    }
+    let rows = open.rows.iter().map(|(id, name)| match lines.iter().find(|s| s.id == *id) {
+        Some(status) => row(status, off),
+        None => switch(Row { id: id.clone(), title: name.clone(), subtitle: "No line now".into(), ..Row::default() }, off),
+    });
+    let rows: Vec<Row> = rows.collect();
+
+    if open.first.is_none() {
+        (open.first, open.search) = (Some(troubles.clone()), rows.len() > FEW);
+    }
+    let first = open.first.get_or_insert_default();
+    let new = troubles.iter().filter(|t| !first.iter().any(|f| f.id == t.id)).map(|t| t.line.clone());
+    let new: Vec<Line> = new.chain(open.wrong.iter().map(|w| Line::toned(w, Tone::Warn))).collect();
+    let said = first.iter_mut().map(|f| match troubles.iter().find(|t| t.id == f.id) {
+        Some(now) => {
+            *f = now.clone();
+            f.line.clone()
+        }
+        None => Line::toned(&format!("Over: {}", f.line.text()), Tone::Dim),
+    });
+    let text = |id: &str, all: Vec<Line>| (!all.is_empty()).then(|| card(id, "", Body::Text(all)));
+    let above = text("trouble", said.collect());
+    let list = card("lines", "", Body::List { rows, search: open.search, empty: NONE.into() });
+    let cards = above.into_iter().chain([list]).chain(text("new", new)).collect();
     Page { id: ID, title: "Status".into(), columns: 1, cards, press, ..Page::default() }
 }
 
@@ -120,7 +146,7 @@ impl Own {
         out.block(Block::Text(all));
     }
 
-    fn send_lines(&self, engine: &Engine, open: &Open, press: u64) {
+    fn send_lines(&self, engine: &Engine, open: &mut Open, press: u64) {
         engine.page(PROVIDER, page(engine.lines(), &engine.config().window.lines_off, open, press));
     }
 
@@ -155,7 +181,7 @@ impl Own {
             return false;
         }
         drop(drawing);
-        if let (Ok(engine), Some(open)) = (self.engine(), &*lock(&self.lines.open)) {
+        if let (Ok(engine), Some(open)) = (self.engine(), &mut *lock(&self.lines.open)) {
             self.send_lines(&engine, open, 0);
         }
         true
@@ -240,6 +266,11 @@ mod tests {
         all.into_iter().flatten().map(Line::text).collect::<Vec<_>>().join(" / ")
     }
 
+    /// Which cards there are, from above.
+    fn cards(page: &Page) -> String {
+        page.cards.iter().map(|c| c.id.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
     fn pages(events: &async_channel::Receiver<Event>) -> impl Iterator<Item = Arc<Page>> {
         std::iter::from_fn(|| events.try_recv().ok()).filter_map(|e| if let Event::Page(p) = e { Some(p) } else { None })
     }
@@ -262,11 +293,13 @@ mod tests {
         engine.status(PLUGINS, "z", says("Rain", "dry"));
         engine.status(PLUGINS, "a", says("todo", "2 open"));
         engine.status(PLUGINS, "b", says("Cricket", "120/4"));
-        let p = newest(&|p| rows(p).len() == 3);
-        assert_eq!((shown(&p).as_str(), p.press), ("Cricket 120/4 [out], Rain dry [out], todo 2 open [out]", 0));
+        newest(&|p| rows(p).len() == 3);
+        open(4);
+        let p = newest(&|p| p.press == 4);
+        assert_eq!(shown(&p), "Cricket 120/4 [out], Rain dry [out], todo 2 open [out]");
         engine.trouble("backup", Some(Line::plain("The backup of today failed")));
         let p = newest(&|p| !said(p).is_empty());
-        assert_eq!((said(&p).as_str(), rows(&p).len()), ("The backup of today failed", 3));
+        assert_eq!((said(&p).as_str(), cards(&p).as_str()), ("The backup of today failed", "lines new"), "the rows stay where they are");
         engine.trouble("backup", None);
         newest(&|p| said(p).is_empty());
 
@@ -275,12 +308,16 @@ mod tests {
             engine.page_event(p, PageEvent::Row { card: "lines".into(), row: row.into(), button: button.map(String::from) });
         };
         press(&p, "z", Some("out"));
-        newest(&|p| shown(p).ends_with("Rain dry [back]"));
+        newest(&|p| shown(p) == "Cricket 120/4 [out], Rain dry [back], todo 2 open [out]");
         assert_eq!(engine.config().window.lines_off, ["z"]);
         engine.status(PLUGINS, "z", None);
-        let p = newest(&|p| shown(p) == "Cricket 120/4 [out], todo 2 open [out], z No line now [back]");
+        newest(&|p| shown(p) == "Cricket 120/4 [out], Rain No line now [back], todo 2 open [out]");
+        open(5);
+        newest(&|p| shown(p) == "Cricket 120/4 [out], todo 2 open [out], z No line now [back]");
         assert_eq!(run(&engine, "undo").0, State::Done);
-        newest(&|p| rows(p).len() == 2);
+        newest(&|p| shown(p).ends_with("z No line now [out]"));
+        open(6);
+        let p = newest(&|p| rows(p).len() == 2);
         press(&p, "a", Some("out"));
         let p = newest(&|p| shown(p).ends_with("todo 2 open [back]"));
         press(&p, "a", Some("back"));
@@ -299,6 +336,33 @@ mod tests {
         engine.status(PLUGINS, "b", says("Cricket", "121/4"));
         assert!(!lock(&commands.0.lines.drawing).busy);
         assert_eq!(pages(&events).count(), 0);
+    }
+
+    /// The mouse rests on a button while lines and troubles come and go.
+    #[test]
+    fn nothing_moves_while_it_is_open() {
+        let line = |id: &str, text: &str| {
+            let (line, action) = says(id, text).unwrap();
+            Status { provider: PLUGINS.into(), id: id.into(), line, action, trouble: false }
+        };
+        let trouble = |id: &str, text: &str| Status { trouble: true, line: Line::plain(text), ..line(id, "") };
+        let mut open = Open::default();
+        let all: Vec<_> = (10..20).map(|i| line(&format!("p{i}"), "0")).chain([trouble("backup", "It failed")]).collect();
+        let first = page(all.clone(), &[], &mut open, 1);
+        assert_eq!((cards(&first).as_str(), said(&first).as_str()), ("trouble lines", "It failed"));
+        let place = |p: &Page, id: &str| rows(p).iter().position(|r| r.id == id);
+        // One comes further up and one ends, one is taken out, and there is a second trouble instead of the first.
+        let mut now = all.clone();
+        now.retain(|s| !["p11", "backup"].contains(&s.id.as_str()));
+        now.extend([line("a", "new"), trouble("settings", "A mistake")]);
+        let then = page(now, &["p12".into()], &mut open, 0);
+        assert!((10..20).all(|i| place(&then, &format!("p{i}")) == Some(i - 10)) && place(&then, "a") == Some(10));
+        assert_eq!((cards(&then).as_str(), said(&then).as_str()), ("trouble lines new", "Over: It failed"));
+        assert!(then.cards.iter().all(|c| !matches!(c.body, Body::List { search: true, .. })), "a field above them would move them too");
+        // Another word of the same trouble stays in its place. Opened anew, all is as new.
+        let again = page(vec![trouble("backup", "It failed twice")], &[], &mut open, 0);
+        assert_eq!((said(&again).as_str(), rows(&again).len()), ("It failed twice", 11));
+        assert_eq!(rows(&page(vec![line("a", "new")], &[], &mut Open::default(), 2)).len(), 1);
     }
 
     /// 84 plugins, and one that counts as quickly as it can.
