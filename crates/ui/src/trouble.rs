@@ -67,9 +67,10 @@ impl Troubles {
 
     /// For a window that hides.
     pub fn seen(&mut self, short: &Short, log: &Log) {
-        match short.log() {
-            Some(own) => own.entries.iter().for_each(|e| self.removed(e.id)),
-            None => self.read(log),
+        match (short, short.log()) {
+            (_, Some(own)) => own.entries.iter().for_each(|e| self.removed(e.id)),
+            (Short::Whole(_), _) => self.read(log),
+            _ => {}
         }
     }
 

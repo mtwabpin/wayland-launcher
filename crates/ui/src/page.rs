@@ -55,8 +55,9 @@ pub struct Open {
     press: u64,
     at: Pixels,
     touched: bool,
-    /// The slider or chart that follows the pointer.
-    drag: Option<Stop>,
+    /// The slider or chart that follows the pointer, and where it was when that began. It may be the slider for the width of this window: the place where
+    /// it is now would then change with every step, and the window would tremble.
+    drag: Option<(Stop, Bounds<Pixels>)>,
     /// What the button of the mouse went down on, for the click that ends when it comes up.
     down: Option<Had>,
     /// The user did something with the mouse last. What they click is in sight, and it must stay below the mouse for the next click. So nothing scrolls
@@ -333,15 +334,20 @@ impl Panel {
         self.page = Some(open);
     }
 
-    /// The window hides. The text fields belong to it, and a password isn't for whoever shows the next one.
-    pub fn page_hidden(&mut self) {
-        self.page_left_once = false;
+    /// The window goes, and the text fields belong to it.
+    pub fn page_without_window(&mut self) {
         for open in [&mut self.page, &mut self.behind].into_iter().flatten() {
             open.not_seen_yet();
-            open.state.forget_secrets();
             open.texts.clear();
             open.tabs.1 = None; // The next window may be narrower.
             (open.layout, open.waits) = (None, None);
+        }
+    }
+    /// It hides. A password isn't for whoever shows the next one.
+    pub fn page_hidden(&mut self) {
+        self.page_left_once = false;
+        for open in [&mut self.page, &mut self.behind].into_iter().flatten() {
+            open.state.forget_secrets();
         }
     }
 

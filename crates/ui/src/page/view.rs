@@ -4,7 +4,7 @@ use super::state::{Did, LONG, PERMISSIONS, State, Stop};
 use super::{Long, Open};
 use crate::home::text;
 use crate::look::{Look, icon, mono, px, zoom};
-use crate::panel::{Panel, hints};
+use crate::panel::{Panel, all_hints, hints};
 use gpui_kit::{prelude::*, *};
 use launcher_core::Tone;
 use launcher_core::page::{Body, Button, Row};
@@ -89,7 +89,7 @@ impl Panel {
         let body = (!open.state.page.cards.is_empty()).then_some(body);
         let row = row.map(|r| if body.is_none() { r.border_t_0() } else { r });
         let foot = match open.asleep {
-            true => hints(&[("Tab", "use this page"), ("Esc", "close it")], &look),
+            true => hints(&[("Tab", "use this page"), ("Esc", "close it")], self.width(), window, &look),
             false => foot(open, !self.page_left_once, &look),
         };
         // Over everything: the click that takes the page does nothing else, whatever lies there.
@@ -582,7 +582,7 @@ fn foot(open: &Open, first: bool, look: &Look) -> Div {
         all.push(("Ctrl Tab", "next tab"));
     }
     // Far too many of them mustn't take the room from the page. Those that every page has come first.
-    hints(&all, look).flex_wrap().max_h(px(84.)).overflow_hidden()
+    all_hints(&all, look).flex_wrap().max_h(px(84.)).overflow_hidden()
 }
 
 /// "ctrl-r" as people write it.

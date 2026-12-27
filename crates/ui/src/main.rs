@@ -253,7 +253,12 @@ fn main() {
                     }
                     // Keys that this window got while it was busy may still wait behind this, although they were typed first. They would be lost with the
                     // window, or an Enter would be for a new text. One round of GPUI's loop brings them.
-                    if matches!(event, Event::Hide | Event::Show { text: Some(_), .. }) && cx.update(|cx| panel.read(cx).window_there()) {
+                    let last = match event {
+                        Event::Hide | Event::Show { text: Some(_), .. } => cx.update(|cx| panel.read(cx).window_there()),
+                        Event::Config(_) => cx.update(|cx| panel.read(cx).moves()),
+                        _ => false,
+                    };
+                    if last {
                         cx.background_executor().timer(Duration::from_millis(1)).await;
                     }
                     cx.update(|cx| panel::event(&panel, turn, event, cx));
@@ -277,13 +282,14 @@ fn on_time(
     icons: Icons,
 ) -> queue::Receiver {
     let (to, out) = queue::new(engine.unseen());
+    let mut place = engine.config().window.place;
     std::thread::spawn(move || {
         while let Ok(event) = events.recv_blocking() {
             if let Event::Ready(done) = event {
                 keys.iter().for_each(|k| k.ready(done.clone()));
                 continue;
             }
-            let (event, turn, change) = wanted::decide(event, &wanted, &engine);
+            let (event, turn, change) = wanted::decide(event, &wanted, &engine, &mut place);
             let event = match event {
                 // Among the keys, as long as they come this way. What is typed before it stays before it, and what is typed after it behind it.
                 Event::Show { token, text: Some(text) } if change || keys.as_ref().is_some_and(|k| k.hears(turn)) => {
