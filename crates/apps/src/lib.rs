@@ -28,7 +28,7 @@ pub use url::{file_address, open_url};
 use desktop::{App, Found, Session};
 use env::Env;
 use icons::Places;
-use launcher_core::config::Config;
+use launcher_core::config::{self, Config};
 use launcher_core::matching::{Search, Texts};
 use launcher_core::saved::undo::Keep;
 use launcher_core::{Action, Activation, After, Call, CommandInfo, Engine, Icon, Item, Kind, Output, Provider, Query, complain, lock};
@@ -64,6 +64,8 @@ struct Inner {
     terminal: Mutex<Vec<String>>,
     /// The address of a web search, empty when the user doesn't want any.
     web: Mutex<String>,
+    /// What to show below an empty prompt, and whether an example needs an app.
+    row: Mutex<(config::Apps, bool)>,
     /// Searches with a command of their own, by its name.
     searches: Mutex<BTreeMap<String, String>>,
     engine: OnceLock<Weak<Engine>>,
@@ -134,6 +136,7 @@ impl Apps {
             saving: Mutex::default(),
             terminal: Mutex::default(),
             web: Mutex::default(),
+            row: Mutex::default(),
             searches: Mutex::default(),
             engine: OnceLock::new(),
         }))
@@ -466,12 +469,14 @@ impl Provider for Apps {
     fn configure(&self, config: &Arc<Config>) {
         *lock(&self.0.terminal) = config.terminal.clone();
         *lock(&self.0.web) = config.web_search.clone();
+        *lock(&self.0.row) = (config.window.apps, config.window.hints);
         *lock(&self.0.searches) = config.searches.clone();
     }
 
     fn opened(&self) {
         let _ = self.0.refresh(Duration::ZERO);
     }
+
     fn finds(&self) -> &'static [&'static str] {
         &["apps", "web"]
     }
@@ -480,8 +485,16 @@ impl Provider for Apps {
         // "open fire" finds the same as "fire".
         let text = query.text.trim_start();
         let text = text.strip_prefix("open ").filter(|t| !t.trim().is_empty()).unwrap_or(text);
+        let (most, only_pinned) = match *lock(&self.0.row) {
+            _ if !text.trim().is_empty() => (MAX_RESULTS, false),
+            (config::Apps::Used, _) => (MAX_RESULTS, false),
+            (config::Apps::Pinned, _) => (MAX_RESULTS, true),
+            (config::Apps::Off, true) => (1, false),
+            (config::Apps::Off, false) => return vec![],
+        };
         let apps = self.0.apps();
-        let found = self.0.find(&apps, text, false).into_iter().take(MAX_RESULTS).map(|(score, ready, matched)| ready.item(score, matched));
+        let found = self.0.find(&apps, text, false).into_iter().filter(|(_, ready, _)| ready.pinned || !only_pinned).take(most);
+        let found = found.map(|(score, ready, matched)| ready.item(score, matched));
         let web = (!lock(&self.0.web).is_empty() && web::offers(&query.text, |word| self.0.runs(word))).then(|| web::row(&query.text));
         found.chain(web).collect()
     }
