@@ -1,0 +1,69 @@
+---
+import { Code } from 'astro:components';
+import Base from '../layouts/Base.astro';
+import { BIN, FLAKE, file, to } from '../site';
+import { block } from '../readme';
+const about = 'How to install the launcher on NixOS or with Home Manager, how to only try it, and how to give it a key.';
+---
+<Base title="Install" about={about}>
+	<article class="page">
+		<header>
+			<h1>Install</h1>
+			<p>For NixOS on x86_64. Nix on another Linux is untried, and there are no other packages yet. The compositor needs layer shell: it is tested on Umbriel, and niri, Hyprland, Sway, KDE and COSMIC should work. GNOME has no layer shell, so it doesn't.</p>
+			<nav class="tabs" aria-label="On this page"><a href="#try">Only try it</a><a href="#nixos">NixOS</a><a href="#home-manager">Home Manager</a><a href="#key">Give it a key</a><a href="#settings">Settings</a><a href="#remove">Stop using it</a></nav>
+		</header>
+		<section id="cache">
+			<h2>1. Trust the cache</h2>
+			<p>Compiling the launcher takes 20 minutes or more, so there is a cache with the finished programs. Add it to your system and rebuild once with only this:</p>
+			<Code code={block('nix.settings')} lang="nix" theme="css-variables" />
+			<p>Nix uses a cache only after the rebuild that adds it. To do both in one step:</p>
+			<Code code={block('nixos-rebuild switch')} lang="sh" theme="css-variables" />
+			<p>This page uses flakes. If Nix says that <code>nix-command</code> or <code>flakes</code> is disabled, add <code>nix.settings.experimental-features = [ "nix-command" "flakes" ];</code> to your system.</p>
+			<p>Trusting a cache means running programs from whoever holds its key. If you would rather not, leave this out and let your computer compile.</p>
+		</section>
+		<section id="try">
+			<h2>Only try it</h2>
+			<p>After the first step:</p>
+			<Code code={`nix run ${FLAKE} -- toggle`} lang="sh" theme="css-variables" />
+			<p>It keeps running in the background. This ends it:</p>
+			<Code code={`nix run ${FLAKE} -- quit`} lang="sh" theme="css-variables" />
+			<p>Without the first step Nix starts compiling, unless you are a trusted user and name the cache on the command line.</p>
+		</section>
+		<section id="nixos">
+			<h2>2. Add it to NixOS</h2>
+			<Code code={block('nixosModules.default')} lang="nix" theme="css-variables" />
+			<ul>
+				<li><strong>Don't add <code>inputs.nixpkgs.follows</code> for it.</strong> The launcher would then be built with your nixpkgs instead of ours. The cache doesn't have that one, and your computer compiles.</li>
+				<li><strong>Take the branch <code>release</code>.</strong> It moves to a new version once that is in the cache. <code>main</code> is newer, but you would compile it yourself.</li>
+			</ul>
+			<p>To see beforehand what would happen, run this. It must list everything as fetched and nothing as built:</p>
+			<Code code={`nix build --dry-run ${FLAKE}`} lang="sh" theme="css-variables" />
+			<p>The module starts the launcher with your session, as the user service <code>{BIN}</code>, and starts it again after a crash. This needs a session that starts <code>graphical-session.target</code>, as Umbriel does. If yours doesn't, let the compositor run <code>{BIN} start</code>. With <code>programs.{BIN}.autostart = false</code> there is no service, and the first press of the key starts it.</p>
+		</section>
+		<section id="home-manager">
+			<h2>Home Manager instead</h2>
+			<p>Import <code>wayland-launcher.homeModules.default</code>. It has the same options. The cache still goes into the settings of the system.</p>
+		</section>
+		<section id="key">
+			<h2>3. Give it a key</h2>
+			<p>Let a key of your compositor run <code>{BIN} toggle</code>. For Umbriel, in its <code>config.toml</code>:</p>
+			<Code code={block('[keybinds]')} lang="toml" theme="css-variables" />
+			<p>You can type at once: the launcher takes the keyboard before its window is drawn. Only in the first moment can a letter still reach the program below, usually for about 13 ms.</p>
+			<p>A key can also open a page, such as the wallpapers: <code>{BIN} run --show wallpaper</code>. A script gets the answer as text with <code>{BIN} run --wait status</code>.</p>
+			<div class="note">
+				<h3>Text from elsewhere needs quotes</h3>
+				<p>Without them, <code>{BIN} run note &lt;text&gt;</code> also runs what follows a <code>|</code> or <code>&amp;&amp;</code> in the text, as a command of its own. <a href={file('docs/examples/add-to-notes')}>This example</a> does it the safe way.</p>
+			</div>
+		</section>
+		<section id="settings">
+			<h2>Settings in your configuration</h2>
+			<p>They become its <code>config.toml</code>, and apply with the next rebuild without closing it. On NixOS a file of the user's own, <code>~/.config/{BIN}/config.toml</code>, counts more. With Home Manager they are that file.</p>
+			<Code code={block('window.apps')} lang="nix" theme="css-variables" />
+			<p><a href={to('/settings/')}>All settings</a></p>
+		</section>
+		<section id="remove">
+			<h2>Stop using it</h2>
+			<p><code>{BIN} quit</code> ends it. To remove it, take the module and the input out again and rebuild. The programs use your system's graphics driver and are only tested with the nixpkgs of the launcher itself, so a much older or newer NixOS may fail.</p>
+		</section>
+	</article>
+</Base>

@@ -1,0 +1,12 @@
+---
+/** A picture of the launcher, dark and light. Only the one that fits the theme is loaded. */
+import type { ImageMetadata } from 'astro';
+interface Props { name: string; alt: string }
+const { name, alt } = Astro.props;
+const all = import.meta.glob<{ default: ImageMetadata }>('../pictures/*.webp', { eager: true });
+const [dark, light] = ['dark', 'light'].map(t => all[`../pictures/${name}-${t}.webp`].default);
+---
+<div class="shot">
+	<img class="on-dark" src={dark.src} width={dark.width} height={dark.height} alt={alt} loading="lazy" decoding="async" />
+	<img class="on-light" src={light.src} width={light.width} height={light.height} alt={alt} loading="lazy" decoding="async" />
+</div>

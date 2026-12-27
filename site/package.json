@@ -1,0 +1,15 @@
+{
+  "name": "launcher-site",
+  "type": "module",
+  "private": true,
+  "packageManager": "pnpm@12.9.0",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build && node scripts/check-links.mjs",
+    "check": "node scripts/check-demo.mjs",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "astro": "7.4.5"
+  }
+}

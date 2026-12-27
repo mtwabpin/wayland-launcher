@@ -1,0 +1,64 @@
+---
+import Base from '../layouts/Base.astro';
+import wallpapers from '../data/wallpapers.json';
+import { BIN, commandId, file, to } from '../site';
+const small = import.meta.glob<string>('../../../crates/shader/shaders/small/*.jpg', { eager: true, query: '?url', import: 'default' });
+const shaders = wallpapers.filter(w => !w.photo).map(w => ({ ...w, picture: small[`../../../crates/shader/shaders/small/${w.id}.jpg`], source: file(`crates/shader/shaders/${w.id}.frag`) }));
+---
+<Base title="Wallpapers" about={`The ${shaders.length} shader wallpapers that come with the launcher, drawn live in your browser.`}>
+	<article class="page" style="max-width:80rem">
+		<header>
+			<h1>Wallpapers</h1>
+			<p>{shaders.length} shaders come with the launcher. <span class="js-only">Choose one: your browser draws it from the same file.</span> All of them have a light and a dark side, many take the colours of the theme, and many follow the hour.</p>
+		</header>
+		<div class="stage js-only" id="stage">
+			<div class="screen"><img alt="" id="stage-poster" /><canvas aria-label="The chosen wallpaper, drawn live" role="img"></canvas><p id="stage-problem" hidden>This browser can't draw it, so this is a picture.</p></div>
+			<div class="controls">
+				<h2 id="stage-title"></h2>
+				<p id="stage-about"></p>
+				<div id="stage-sliders"></div>
+				<div class="line-out"><code id="stage-line"></code></div>
+				<div class="go-on"><button type="button" class="button" id="stage-pause">Pause</button><a id="stage-source" class="button" href="#">Its source</a></div>
+			</div>
+		</div>
+		<ul class="walls" id="walls">
+			{shaders.map(w => (
+				<li id={`picture-${w.id}`} data-wallpaper={JSON.stringify(w)}>
+					<a href={`#picture-${w.id}`}><img src={w.picture} width="320" height="200" alt="" loading="lazy" /><b>{w.title}</b></a>
+					<p>{w.about}</p>
+				</li>
+			))}
+		</ul>
+		<section>
+			<h2>In the launcher</h2>
+			<ul>
+				<li><code>wallpaper</code> opens a page with all of them, a preview and their settings. <code>wallpaper koi speed=0.5</code> shows one right away.</li>
+				<li>On battery they stand still, and they stop when nobody has touched the keyboard or the mouse for five minutes. <a href={`${to('/settings/')}#part-wallpaper`}>Both can be changed</a>.</li>
+				<li>With Koi as the wallpaper and the plugin Todo, <code>shader follow koi todo.open</code> shows a fish for each open todo, three at most.</li>
+				<li><strong>Photo</strong> shows a picture of your own. The theme <code>wallpaper</code> takes its colours from whatever is there.</li>
+				<li><strong>Your own shaders</strong> go into <code>~/.local/share/{BIN}/shaders</code>: GLSL with a <code>mainImage</code>, as on Shadertoy, or Android's AGSL. Each is tried in a process of its own first. This is new, so take only ones you trust: a heavy one can still slow down the desktop.</li>
+			</ul>
+			<p><a href={`${to('/commands/')}#${commandId('shader')}`}>The commands <code>wallpaper</code> and <code>shader</code></a></p>
+			<p class="dim">All {shaders.length} are by Kolahal, under the MIT licence.</p>
+		</section>
+	</article>
+	<script>import '../scripts/wallpapers';</script>
+</Base>
+<style is:global>
+	.stage { display: grid; grid-template-columns: minmax(0, 7fr) minmax(16rem, 3fr); gap: 1.5rem 2rem; align-items: start; }
+	.screen { position: relative; aspect-ratio: 16 / 10; border-radius: 12px; overflow: hidden; background: var(--surface); }
+	.screen img, .screen canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+	.screen canvas { opacity: 0; transition: opacity .4s; } .screen canvas.drawn { opacity: 1; }
+	.screen p { position: absolute; left: 1rem; bottom: 1rem; padding: .3rem .8rem; border-radius: 7px; background: var(--bg); }
+	.controls { display: grid; gap: 1rem; }
+	.controls label { display: grid; grid-template-columns: 1fr auto; font-size: .9375rem; padding: .3rem 0; }
+	.controls output { font-family: var(--mono); color: var(--dim); }
+	.controls input { grid-column: 1 / -1; width: 100%; height: 1.75rem; margin: 0; accent-color: var(--accent); }
+	.line-out { padding: .7rem .9rem; border: 1px solid var(--line); border-radius: 9px; overflow-wrap: anywhere; }
+	.walls { list-style: none; padding: 2.5rem 0 0; display: grid; gap: 1.75rem 1.25rem; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); }
+	.walls a { color: inherit; text-decoration: none; display: grid; gap: .5rem; } .walls b { font-weight: 500; }
+	.walls img { width: 100%; border-radius: 9px; outline: 2px solid transparent; outline-offset: 3px; }
+	.walls a:hover img { outline-color: var(--edge); } .walls [aria-current] img { outline-color: var(--accent); }
+	.walls p { font-size: .9375rem; color: var(--dim); }
+	@media (max-width: 56rem) { .stage { grid-template-columns: minmax(0, 1fr); } .walls { grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); } }
+</style>

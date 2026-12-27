@@ -1,0 +1,61 @@
+---
+import '../styles/site.css';
+import Panel from '../components/Panel.astro';
+import { ABOUT, NAME, PAGES, REPO, TAG, VERSION, file, to } from '../site';
+import { css } from '../themes';
+
+interface Props { title?: string; about?: string; home?: boolean }
+const { title, about = ABOUT, home = false } = Astro.props;
+const here = Astro.url.pathname, full = title ? `${title} · ${NAME}` : `${NAME}: one prompt for your desktop`;
+// Before the first picture, so that no other theme flashes up. Only names of themes count.
+const early = `document.documentElement.classList.add('js');try{var t=localStorage.getItem('theme');if(/^[a-z-]{1,40}$/.test(t||''))document.documentElement.dataset.theme=t}catch(e){}`;
+---
+<!doctype html>
+<html lang="en" data-theme="gruvbox-auto">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'" />
+		<meta name="referrer" content="no-referrer" />
+		<title>{full}</title>
+		<meta name="description" content={about} />
+		<link rel="canonical" href={new URL(here, Astro.site)} />
+		<link rel="icon" href={to('/favicon.svg')} type="image/svg+xml" />
+		<meta property="og:title" content={full} /><meta property="og:description" content={about} /><meta property="og:type" content="website" />
+		<link rel="preload" href={to('/fonts/SiteSans-Regular.woff2')} as="font" type="font/woff2" crossorigin />
+		<link rel="preload" href={to('/fonts/SiteMono-Regular.woff2')} as="font" type="font/woff2" crossorigin />
+		<style is:inline set:html={`${['Sans-Regular 400', 'Sans-Medium 500', 'Sans-SemiBold 600', 'Mono-Regular 400', 'Mono-Medium 500'].map(f => { const [n, w] = f.split(' '); return `@font-face{font-family:"Site ${n.slice(0, 4)}";font-weight:${w};font-display:swap;src:url(${to(`/fonts/Site${n}.woff2`)}) format("woff2")}`; }).join('')}${css}`}></style>
+		<script is:inline set:html={early}></script>
+		<slot name="head" />
+	</head>
+	<body>
+		<a class="skip" href="#main">To the content</a>
+		<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+			<symbol id="i-command" viewBox="0 0 24 24"><path d="M13 3 5 14h6l-1 7 8-11h-6z" /></symbol>
+			<symbol id="i-sum" viewBox="0 0 24 24"><path d="M6 3h12v18H6zM9 7h6M9 12h.01M12 12h.01M15 12h.01M9 16h.01M12 16h.01M15 16h.01" /></symbol>
+			<symbol id="i-search" viewBox="0 0 24 24"><path d="M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5 20 20" /></symbol>
+			<symbol id="i-shell" viewBox="0 0 24 24"><path d="m5 7 5 5-5 5M12 17h7" /></symbol>
+			<symbol id="i-app" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 9h16" /></symbol>
+			<symbol id="i-page" viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7zM10 12h5M10 16h5" /></symbol>
+			<symbol id="i-setting" viewBox="0 0 24 24"><path d="M4 8h9M17 8h3M4 16h3M11 16h9M15 6v4M9 14v4" /></symbol>
+			<symbol id="i-picture" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4" /></symbol>
+			<symbol id="i-plugin" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3" /></symbol>
+		</svg>
+		<header class="top">
+			<a class="name" href={to('/')} aria-current={home ? 'page' : undefined}><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>{NAME}</a>
+			<nav aria-label="Pages">
+				{PAGES.map(p => <a href={to(p.path)} aria-current={here === to(p.path) ? 'page' : undefined}>{p.title}</a>)}
+				<a href={REPO}>Source</a>
+			</nav>
+			<button type="button" class="js-only finder" data-find><kbd>/</kbd> Find</button>
+		</header>
+		<main id="main" tabindex="-1"><slot /></main>
+		<footer class="end">
+			<p>{NAME} is free software under <a href={file('LICENSE')}>GPL-3.0-or-later</a>. The shaders are from Kolahal, under the MIT licence. The letters are a small version of Fira, under the <a href={to('/fonts/OFL.txt')}>Open Font License</a>.</p>
+			<p>This site is about {VERSION} (<a href={`${REPO}/tree/${TAG}`}>{TAG}</a>). It loads nothing from elsewhere and has no cookies. It remembers only the theme you choose and the switch below, in this browser.</p>
+			<button type="button" id="typing" class="js-only" aria-pressed="true">Typing opens the prompt: <b>on</b></button>
+		</footer>
+		<dialog id="find" aria-label="Find on this site"><Panel id="find-input" label="Find a page, a command, a setting or a plugin" /></dialog>
+		<script>import '../scripts/page';</script>
+	</body>
+</html>

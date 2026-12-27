@@ -1,0 +1,109 @@
+---
+import Base from '../layouts/Base.astro';
+import Panel from '../components/Panel.astro';
+import Shot from '../components/Shot.astro';
+import wallpapers from '../data/wallpapers.json';
+import plugins from '../data/plugins.json';
+import dark from '../pictures/koi-dark.webp';
+import light from '../pictures/koi-light.webp';
+import { NAME, REPO, file, to } from '../site';
+
+const shaders = wallpapers.filter(w => !w.photo), runs = plugins.kolahal.runs.length + plugins.kolahal.partly.length;
+const titles = Object.fromEntries(shaders.map(w => [w.id, w.title]));
+const params = Object.fromEntries(shaders.map(w => [w.id, Object.fromEntries(w.params.map(p => [p.id, p.value]))]));
+// [what it writes, whether it runs at once]
+const examples: [string, boolean][] = [['18 * 1.21', false], ['fire', false], ['next friday', false], ['theme nord', true], ['wallpaper jellyfish', true], ['timer 10s tea', true], ['help louder', true], ['undo', true]];
+---
+<Base home>
+	<div class="hero" data-wallpapers={JSON.stringify(titles)} data-params={JSON.stringify(params)}>
+		<div class="posters">
+			<img class="on-dark" src={dark.src} width={dark.width} height={dark.height} alt="" loading="lazy" />
+			<img class="on-light" src={light.src} width={light.width} height={light.height} alt="" loading="lazy" />
+		</div>
+		<canvas aria-hidden="true"></canvas>
+		<Panel id="prompt" label="Try the prompt: an app, a sum, a date or a command" demo>
+			<div class="intro">
+				<h1>One prompt for your Wayland desktop</h1>
+				<p class="lead">Type an app, a sum, a date or a command. The answer stays in a log, plugins ask before they do anything, and your hands stay on the keyboard.</p>
+				<div class="go-on">
+					<a class="button go" href={to('/install/')}>Install</a>
+					<a class="button" href={REPO}>Source</a>
+					<p>Early, but usable. For NixOS on x86_64.</p>
+				</div>
+				<div class="try js-only">
+					<p>This prompt works. It is a demo in your browser that answers like the launcher, with made-up apps:</p>
+					{examples.map(([line, run]) => <button type="button" data-type={line} data-run={run ? '' : undefined}>{line}</button>)}
+				</div>
+				<noscript><Shot name="log" alt="The launcher over a pond with koi. The log below its empty prompt has a running timer, a date, a length in centimetres and a sum with their answers." /></noscript>
+			</div>
+		</Panel>
+		<div class="wall js-only"><span>Wallpaper: <a href={to('/wallpapers/')} id="wall-name">Koi</a></span> <button type="button" id="wall-pause" hidden>Pause</button></div>
+	</div>
+
+	<div class="told">
+		<section>
+			<p class="line">18 * 1.21</p>
+			<div class="text">
+				<h2>The answer stays in the log</h2>
+				<p>Sums, units, dates, timers and shell commands all answer below the prompt, and what they said is still there tomorrow. <code>/parcel @yesterday</code> searches the log by words and day.</p>
+				<p>A line that begins with a space stays out of the log and the history. A reminder or a note that you make with it is still kept.</p>
+			</div>
+			<Shot name="log" alt="The log below an empty prompt: a tea timer at 25:00, “next friday” with Friday 1 January 2027, “5 ft 3 in to cm” with 160.02 cm, and “18 * 1.21” with 21.78." />
+		</section>
+		<section>
+			<p class="line">agenda page</p>
+			<div class="text">
+				<h2>Your days on one page</h2>
+				<p>Calendars come from files, folders and https addresses that you add. They are only read, never changed. Your todos and reminders stand between them.</p>
+				<p>Reminders can repeat: <code>remind every mon and thu 18:00 bins</code>.</p>
+			</div>
+			<Shot name="agenda" alt="The page “The next 14 days”: a list with a planning meeting, choir practice, lunch, a reminder and two todos on the left, and two months of a calendar on the right." />
+		</section>
+		<section>
+			<p class="line">plugin add weather</p>
+			<div class="text">
+				<h2>Plugins ask first</h2>
+				<p>Each one runs in a sandbox, in Lua or JavaScript, and gets only what you leave switched on. The weather may ask Open-Meteo for the forecast, and no other website.</p>
+				<p>Five come with it. {runs} that were made for the Android launcher Kolahal run here too. <a href={to('/plugins/')}>All plugins</a></p>
+			</div>
+			<Shot name="ask" alt="The question “Allow Weather?”: it wants the internet, only two addresses of Open-Meteo, and notifications. Each has a switch, and below are the buttons Allow and Not now." />
+		</section>
+		<section>
+			<p class="line">wallpaper</p>
+			<div class="text">
+				<h2>Wallpapers that move</h2>
+				<p>{shaders.length} shaders come with it, and one that shows your own photo. Many follow the hour of the day. On battery they stand still, unless you want it otherwise.</p>
+				<p>You can add your own, written like those on Shadertoy. <a href={to('/wallpapers/')}>See them move</a></p>
+			</div>
+			<Shot name="wallpaper" alt="The page Wallpaper over mountains in mist: small pictures of the shaders on the left, a larger preview and the settings of the chosen one on the right." />
+		</section>
+		<section>
+			<p class="line">settings window</p>
+			<div class="text">
+				<h2>An empty window stays empty</h2>
+				<p>It shows the prompt, the log and one line with keys. What else belongs there, how wide it is and which results come first is up to you.</p>
+				<p>Every setting can be changed from the prompt too, and <code>undo</code> takes it back. <a href={to('/settings/')}>All settings</a></p>
+			</div>
+			<Shot name="settings" alt="The page Settings, part Window: choices for the row of apps, the lines of plugins and the log, and switches for the line with keys and the hints." />
+		</section>
+		<section>
+			<p class="line">fetch</p>
+			<div class="text">
+				<h2>What you need</h2>
+				<p>NixOS on an x86_64 computer, and a compositor with layer shell. It is tested on Umbriel, and one automatic test runs in Sway. niri, Hyprland, KDE and COSMIC should work, but are untried. So is Nix on another Linux. GNOME doesn't work.</p>
+				<p><a class="button go" href={to('/install/')}>Install it</a></p>
+			</div>
+			<div class="text">
+				<h2>How early it is</h2>
+				<ul>
+					<li>So far it has been tried by hand on one laptop, with one compositor. Expect rough edges.</li>
+					<li>Plugins are experimental. Wallpapers from elsewhere are new: take only ones you trust.</li>
+					<li>“Launcher” is a working title.</li>
+					<li>On that laptop, in a test compositor, it opens in about 62 ms (median), and its window took about 79 MB of memory. The memory changes from day to day, and yours will differ.</li>
+				</ul>
+				<p><a href={file('docs/PLAN.md')}>The plan, and what is still open</a></p>
+			</div>
+		</section>
+	</div>
+	<script>import '../scripts/home';</script>
+</Base>

@@ -1,0 +1,79 @@
+---
+import { Code } from 'astro:components';
+import Base from '../layouts/Base.astro';
+import Shot from '../components/Shot.astro';
+import commands from '../data/commands.json';
+import plugins from '../data/plugins.json';
+import { BIN, file, pluginId } from '../site';
+const { own, kolahal, hello } = plugins;
+if (own.length !== 5) throw new Error('The page says five');
+const runs = [...kolahal.runs, ...kolahal.partly].sort((a, b) => (a.name < b.name ? -1 : 1));
+// Names that the launcher or one of its plugins has already begin with “k-” (docs/KOLAHAL.md).
+const taken = new Set([...commands.groups.flatMap(g => g.commands.map(c => c.name)), ...own.map(p => p.id)]);
+const source = `https://github.com/${kolahal.repository}`;
+---
+<Base title="Plugins" about={`Plugins for the launcher: ${own.length} that come with it, ${runs.length} of Kolahal that run here, what they may do, and how to write one.`}>
+	<article class="page">
+		<header>
+			<h1>Plugins</h1>
+			<p>They add commands, results, timers and pages. None runs before you add it and agree to what it asks for. They are still experimental.</p>
+			<nav class="tabs" aria-label="On this page"><a href="#own">Come with it</a><a href="#sandbox">What they may do</a><a href="#kolahal">From Kolahal</a><a href="#write">Write your own</a></nav>
+		</header>
+		<section id="own">
+			<h2>Five come with it</h2>
+			<p>Type <code>plugin add todo</code>, read what it wants, switch off what you don't like, and agree.</p>
+			<div>
+				{own.map(p => (
+					<div class="allowed" id={pluginId(p.id)}>
+						<div><h3>{p.name}</h3><p>{p.about}</p>{p.commands.map(([usage]) => <p class="mono dim">{usage}</p>)}</div>
+						<dl>{p.permissions.map(q => <div><dt>{q.name}</dt><dd>{q.what}.{q.why && <> Its reason: {q.why}.</>}</dd>{q.note && <dd>{q.note}</dd>}</div>)}</dl>
+					</div>
+				))}
+			</div>
+		</section>
+		<section id="sandbox">
+			<h2>What they may do</h2>
+			<p>Each run is a process of its own in a sandbox: no files, no internet and no programs, except through the launcher, and only what you agreed to.</p>
+			<Shot name="ask" alt="The question “Allow Weather?” with a switch for the internet, only two addresses of Open-Meteo, one for notifications, and the buttons Allow and Not now." />
+			<ul>
+				<li><strong>You see what it wants</strong> before you agree, with the author's reason if there is one, and can switch it off later with <code>plugin deny</code>. An update that wants more asks again.</li>
+				<li><strong>Internet</strong> means the websites it names, or all of them if it says so. Computers in your own network are never reachable.</li>
+				<li><strong>Files</strong> means only folders that you choose. Your home folder as a whole and hidden folders are refused.</li>
+				<li><strong>Keys for websites</strong> stay in your keyring. The launcher puts a key into requests to the one website you agreed to, and takes its usual forms out of the answers.</li>
+				<li><strong>Programs</strong> leave the sandbox: a program that a plugin starts has all your rights. This is off until you switch it on yourself.</li>
+				<li><strong>Limits:</strong> 5 seconds of processor time and 64 MB for a run. After 5 failures in a row on its own, a plugin is paused.</li>
+			</ul>
+			<p><a href={file('docs/PLUGINS.md#permissions')}>All rules, and what the launcher doesn't notice</a></p>
+		</section>
+		<section id="kolahal">
+			<h2>{runs.length} from Kolahal</h2>
+			<p><a href="https://github.com/mtwabpin/kolahal">Kolahal</a> is a launcher for Android phones. {runs.length} of its {runs.length + kolahal.not.length} shared plugins run here as they are, {kolahal.partly.length} of them without a part. <code>plugin get habits</code> gets one from <a href={source}>its repository</a>, checks it against a checksum that comes with the launcher, and asks for its permissions first.</p>
+			<div class="search js-only"><input type="search" id="kolahal-search" data-filter="#all-kolahal" placeholder="Find a plugin, such as “chess”" aria-label="Find a plugin of Kolahal" /><output id="kolahal-search-count" for="kolahal-search">{runs.length} plugins</output></div>
+			<ul class="rows" id="all-kolahal">
+				{runs.map(p => (
+					<li id={pluginId(p.name, true)} data-words={`${p.name} ${p.title} ${p.about} ${p.tags.join(' ')}`.toLowerCase()}>
+						<p class="usage"><b>{p.name}</b></p>
+						<div><p>{p.about}</p>{p.reason && <p class="more">Here {p.reason}.</p>}{taken.has(p.name) && <p class="more">Its name here is <code>k-{p.name}</code>.</p>}</div>
+					</li>
+				))}
+			</ul>
+			<p>Each was tried once in the whole launcher. Those that ask websites got invented answers in that trial, so whether the real ones still answer is known only for a few. <a href={file('docs/KOLAHAL.md#which-of-them-run')}>What was tried, and what is different here</a></p>
+			<details>
+				<summary>The {kolahal.not.length} that don't run here, and why</summary>
+				<ul class="rows">{kolahal.not.map(p => <li><p class="usage"><b>{p.name}</b></p><p>{p.reason![0].toUpperCase() + p.reason!.slice(1)}</p></li>)}</ul>
+			</details>
+		</section>
+		<section id="write">
+			<h2>Write your own</h2>
+			<p>A plugin is a folder with a <code>plugin.toml</code> and a file in Lua 5.4 or JavaScript. <code>plugin new hello</code> makes one to start from, and <code>plugin new hello js</code> instead makes it in JavaScript. Save the file, and the next run uses it.</p>
+			<h3>main.lua</h3>
+			<Code code={hello.lua.code} lang="lua" theme="css-variables" />
+			<h3>The same in main.js</h3>
+			<Code code={hello.js.code.replace('hello-js', 'hello')} lang="js" theme="css-variables" />
+			<h3>plugin.toml</h3>
+			<Code code={hello.lua.toml} lang="toml" theme="css-variables" />
+			<p>For JavaScript it says <code>main = "main.js"</code>. A plugin that you made this way runs at once, because it asks for nothing: <code>hello Ada</code> answers “{hello.says}” When you add a permission later, the launcher asks you first.</p>
+			<p>There are functions for the web, a database, files, timers, dates in the agenda, search results and whole pages with lists, forms and charts. <a href={file('docs/PLUGINS.md')}>The reference</a> has them all, and <a href={file('plugins/todo/main.js')}>the todo plugin</a> is a larger example. To use a folder from elsewhere: <code>plugin add ~/code/hello</code>.</p>
+		</section>
+	</article>
+</Base>

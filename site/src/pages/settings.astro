@@ -1,0 +1,46 @@
+---
+import { Code } from 'astro:components';
+import Base from '../layouts/Base.astro';
+import Shot from '../components/Shot.astro';
+import groups from '../data/settings.json';
+import { BIN, VERSION, commandId, settingId, to } from '../site';
+import { block } from '../readme';
+const all = groups.flatMap(g => g.settings), anchor = (t: string) => `part-${t.toLowerCase()}`;
+---
+<Base title="Settings" about={`All ${all.length} settings of the launcher: what each one does, what it can be, and its default.`}>
+	<article class="page">
+		<header>
+			<h1>Settings</h1>
+			<p>All {all.length}, as <code>config</code> lists them in {VERSION}, with the default of each.</p>
+			<nav class="tabs" aria-label="Parts"><a href="#change">How to change one</a>{groups.filter(g => g.settings.length).map(g => <a href={`#${anchor(g.title)}`}>{g.title}</a>)}</nav>
+		</header>
+		<section id="change">
+			<h2>How to change one</h2>
+			<ul>
+				<li><strong>In the prompt:</strong> <code>config glass 0.2</code>. It counts at once, <code>undo</code> takes it back, and <code>config reset glass</code> goes back to the value in your file, or else to the default.</li>
+				<li><strong>On a page:</strong> <code>settings</code> opens it, and <code>settings window</code> goes to that part.</li>
+				<li><strong>In a file:</strong> <code>~/.config/{BIN}/config.toml</code>. The launcher never writes it. What you change in the prompt counts until the file says something else.</li>
+				<li><strong>With Nix:</strong></li>
+			</ul>
+			<Code code={block('window.apps')} lang="nix" theme="css-variables" />
+			<p>Short names for lines you often type are no setting but a command: <a href={`${to('/commands/')}#${commandId('alias')}`}><code>alias gs = $ git status</code></a>.</p>
+			<Shot name="settings" alt="The page Settings, part Window, with the choices for the row of apps, the lines of plugins and the log, and two switches." />
+		</section>
+		<div class="search js-only"><input type="search" id="settings-search" data-filter="#all-settings" placeholder="Find a setting, such as “battery”" aria-label="Find a setting" /><output id="settings-search-count" for="settings-search">{all.length} settings</output></div>
+		<div id="all-settings">
+			{groups.filter(g => g.settings.length).map(g => (
+				<section id={anchor(g.title)} data-group>
+					<h2>{g.title}</h2>
+					<ul class="rows">
+						{g.settings.map(s => (
+							<li id={settingId(s.name)} data-words={`${s.name} ${s.label} ${s.about} ${s.more.join(' ')} ${g.title}`.toLowerCase()}>
+								<div><p class="usage"><b>{s.name}</b></p><p class="more">Default: {s.value}</p></div>
+								<div>{s.label && <p>{s.label}. {s.about}</p>}{!s.label && <p>The address that <code>{s.name.split('.')[1]}</code> opens. <code>%s</code> stands for your words. Add others under names of your own.</p>}{s.more.map(m => <p class="more">{m}</p>)}</div>
+							</li>
+						))}
+					</ul>
+				</section>
+			))}
+		</div>
+	</article>
+</Base>

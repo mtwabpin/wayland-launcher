@@ -1,0 +1,37 @@
+---
+import Base from '../layouts/Base.astro';
+import commands from '../data/commands.json';
+import { VERSION, commandId } from '../site';
+const all = commands.groups.flatMap(g => g.commands), words = commands.words as Record<string, string>;
+const anchor = (t: string) => t.toLowerCase().replace(/[^a-z]+/g, '-');
+---
+<Base title="Commands" about={`All ${all.length} commands of the launcher, as its own help lists them, with search.`}>
+	<article class="page">
+		<header>
+			<h1>Commands</h1>
+			<p>All {all.length}, as <code>help</code> lists them in {VERSION}. You don't have to know them: apps, sums, units and dates need no command, and <code>help louder</code> finds one by what it does.</p>
+			<nav class="tabs" aria-label="Groups">{commands.groups.map(g => <a href={`#${anchor(g.title)}`}>{g.title}</a>)}</nav>
+		</header>
+		<div class="search js-only"><input type="search" id="commands-search" data-filter="#all-commands" placeholder="Find a command, such as “louder”" aria-label="Find a command by its name or by what it does" /><output id="commands-search-count" for="commands-search">{all.length} commands</output></div>
+		<div id="all-commands">
+			{commands.groups.map(g => (
+				<section id={anchor(g.title)} data-group>
+					<h2>{g.title}</h2>
+					<ul class="rows">
+						{g.commands.map(c => (
+							<li id={commandId(c.name)} data-words={`${c.usage} ${c.about} ${words[c.name] ?? ''} ${c.more.join(' ')}`.toLowerCase()}>
+								<p class="usage"><b>{c.name}</b>{c.usage.slice(c.name.length)}</p>
+								<div><p>{c.about}</p>{c.more.map(m => <p class="more">{m}</p>)}</div>
+							</li>
+						))}
+					</ul>
+				</section>
+			))}
+		</div>
+		<section id="more-in-a-line">
+			<h2>More in one line</h2>
+			<p>{commands.chaining}</p>
+			<p>In the usages, <code>&lt;…&gt;</code> stands for something you fill in, <code>[…]</code> can be left out, and <code>|</code> separates what you can choose from. Plugins add commands of their own.</p>
+		</section>
+	</article>
+</Base>

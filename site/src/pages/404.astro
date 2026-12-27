@@ -1,0 +1,10 @@
+---
+import Base from '../layouts/Base.astro';
+import { PAGES, to } from '../site';
+---
+<Base title="Not here" about="There is no such page.">
+	<article class="page">
+		<header><h1>That isn't a command or a page</h1><p>Whatever the address was, nothing is there. These are:</p></header>
+		<ul class="rows">{PAGES.map(p => <li><a href={to(p.path)}>{p.title}</a><span>{p.about}</span></li>)}</ul>
+	</article>
+</Base>

@@ -1,0 +1,18 @@
+---
+/** The prompt, as the launcher draws it: a line to type in, results or the log below it, and one line with keys. */
+interface Props { id: string; label: string; demo?: boolean }
+const { id, label, demo = false } = Astro.props;
+---
+<section class="panel" aria-label={label}>
+	<form>
+		<svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
+		<input id={id} type="text" role="combobox" aria-expanded="false" aria-controls={`${id}-results`} aria-autocomplete="list" aria-label={label}
+			autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" maxlength="200" placeholder="Type here" />
+	</form>
+	<div class="body">
+		<ul id={`${id}-results`} role="listbox" aria-label="Results" hidden></ul>
+		{demo && <div class="log" role="log" aria-label="Log"></div>}
+		<slot />
+	</div>
+	<div class="keys"></div>
+</section>
