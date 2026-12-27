@@ -1,8 +1,9 @@
 //! The page `status`: what of the launcher has failed, and the lines of all plugins, wherever else the settings show them.
 use super::Own;
 use super::page::{button, card};
+use crate::config;
 use crate::page::{Body, Card, Page, PageEvent, Row};
-use crate::settings::keys;
+use crate::settings::{Loaded, keys};
 use crate::{Action, Activation, Block, Engine, Icon, Item, Kind, Line, Output, PLUGINS, Source, Status, Tone, lock};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,7 +11,8 @@ use std::time::Duration;
 pub const PROVIDER: &str = super::page::PROVIDER;
 pub const COMMAND: &str = "status";
 pub const ID: u64 = 2;
-const OFF: &str = "window.lines_off";
+pub const OFF: &str = "window.lines_off";
+pub const SWITCHES: &str = "lines";
 const NONE: &str = "No plugin shows a line now.";
 /// A plugin may change its line many times a second. The page shows the newest one this often at most.
 const PAUSE: Duration = Duration::from_millis(200);
@@ -66,6 +68,24 @@ fn switch(row: Row, off: &[String]) -> Row {
         true => Row { note: "Only here".into(), buttons: vec![button("back", "Bring back")], ..row },
         false => Row { buttons: vec![button("out", "Take out")], ..row },
     }
+}
+
+/// For the page `settings`: the same as the buttons here, as a switch for each plugin.
+pub fn switches(all: Vec<Status>, loaded: &Loaded) -> Card {
+    let window = &loaded.config.window;
+    let lines = sorted(all).1.into_iter().filter(|s| s.provider == PLUGINS);
+    let mut rows: Vec<Row> = lines.map(|s| Row { title: parts(&s).0, id: s.id, ..Row::default() }).collect();
+    for id in &window.lines_off {
+        if !rows.iter().any(|r| r.id == *id) {
+            rows.push(Row { id: id.clone(), title: id.clone(), subtitle: "No line now".into(), ..Row::default() });
+        }
+    }
+    rows.iter_mut().for_each(|r| r.on = Some(!window.lines_off.contains(&r.id)));
+    let title = match window.lines {
+        config::Lines::Page => "Whose line is in the window · Now they are only on the page “status”",
+        _ => "Whose line is in the window",
+    };
+    card(SWITCHES, title, Body::List { search: rows.len() > FEW, rows, empty: NONE.into() })
 }
 
 fn page(all: Vec<Status>, off: &[String], open: &Open, press: u64) -> Page {

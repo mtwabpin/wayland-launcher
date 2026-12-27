@@ -2,13 +2,13 @@
 //! change, and the window keeps what the user is typing meanwhile.
 mod results;
 
-use super::Own;
 use super::change::{exists, origin, shown_as};
+use super::{Own, status};
 use crate::config::ALWAYS_ON;
 use crate::page::{Body, Button, Card, Field, Input, Page, PageEvent, Row};
 use crate::settings::keys::{Group, Key, Kind};
 use crate::settings::{self, Loaded, SEARCHES, keys};
-use crate::{CommandInfo, Engine, Line, Tone, lock, paths};
+use crate::{CommandInfo, Engine, Line, Status, Tone, lock, paths};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -140,7 +140,8 @@ fn typed_path(path: &str) -> String {
 // ---------- what is on it ----------
 
 impl Open {
-    fn page(&self, loaded: &Loaded, commands: &[CommandInfo], press: u64) -> Page {
+    /// `lines`: of plugins, as they are now.
+    fn page(&self, loaded: &Loaded, commands: &[CommandInfo], lines: &[Status], press: u64) -> Page {
         let find = Field {
             id: self.id("find"),
             label: String::new(),
@@ -157,7 +158,7 @@ impl Open {
         if self.find.trim().is_empty() {
             match TABS[self.tab] {
                 (_, Some(group)) => {
-                    cards.extend(self.settings(&keys::all().filter(|k| k.group == group).collect::<Vec<_>>(), loaded));
+                    cards.extend(self.settings(&keys::all().filter(|k| k.group == group).collect::<Vec<_>>(), loaded, lines));
                     if group == Group::Search {
                         cards.extend(self.searches(loaded));
                     }
@@ -166,7 +167,7 @@ impl Open {
                 _ => cards.extend(self.aliases(loaded)),
             }
         } else {
-            cards.extend(self.found(loaded, commands));
+            cards.extend(self.found(loaded, commands, lines));
         }
         Page {
             id: ID,
@@ -180,14 +181,14 @@ impl Open {
         }
     }
 
-    fn found(&self, loaded: &Loaded, commands: &[CommandInfo]) -> Vec<Card> {
+    fn found(&self, loaded: &Loaded, commands: &[CommandInfo], lines: &[Status]) -> Vec<Card> {
         let text = self.find.to_lowercase();
         let has = |all: &str| text.split_whitespace().all(|w| all.to_lowercase().contains(w));
         let group = |key: &Key| TABS.iter().find(|t| t.1 == Some(key.group)).map_or("", |t| t.0);
         // “changed” finds those that are changed here.
         let words = |k: &Key| format!("{} {} {} {} {}", group(k), k.name, k.label, k.about, origin(loaded, k.name));
         let keys: Vec<&Key> = keys::all().filter(|k| has(&words(k))).collect();
-        let mut cards = self.settings(&keys, loaded);
+        let mut cards = self.settings(&keys, loaded, lines);
         if keys.iter().any(|k| k.name == "commands_off") {
             cards.push(off(loaded, commands));
         }
@@ -210,7 +211,7 @@ impl Open {
     }
 
     /// These settings: first those that count at once, then texts with one button to save them, then a list for each list, and what is changed.
-    fn settings(&self, keys: &[&'static Key], loaded: &Loaded) -> Vec<Card> {
+    fn settings(&self, keys: &[&'static Key], loaded: &Loaded, lines: &[Status]) -> Vec<Card> {
         let mut cards = vec![];
         for (id, submit, now) in [("now", "", true), ("texts", "Save", false)] {
             let fits = |k: &&&Key| at_once(k) == now && !matches!(k.kind, Kind::List(_));
@@ -221,10 +222,13 @@ impl Open {
         }
         let results = |k: &Key| [results::HIDE, results::ORDER].contains(&k.name);
         if keys.iter().any(|k| results(k)) {
-            cards.push(results::list(loaded));
+            cards.extend(results::cards(loaded));
         }
         for key in keys.iter().filter(|k| matches!(k.kind, Kind::List(_)) && k.name != "commands_off" && !results(k)) {
-            cards.extend(self.list(key, loaded));
+            match key.name {
+                status::OFF => cards.push(status::switches(lines.to_vec(), loaded)),
+                _ => cards.extend(self.list(key, loaded)),
+            }
         }
         cards.extend(changed(keys.iter().map(|k| (k.name.to_string(), k.label)), loaded));
         cards
@@ -246,7 +250,7 @@ impl Open {
         let row = |t: &str| Row { id: t.into(), title: key.part(t), buttons: vec![button("remove", "Remove")], ..Row::default() };
         let title = match origin(loaded, key.name) {
             "" => key.label.to_string(),
-            from => format!("{} · {from}", key.label),
+            from => format!("{} · {}", key.label, crate::sentence(from)),
         };
         let field = match key.name {
             "files.folders" => Input::Folder(String::new()),
@@ -323,8 +327,13 @@ fn changed<'a>(names: impl Iterator<Item = (String, &'a str)>, loaded: &Loaded) 
             Some(v) => format!("{} says {}", settings::FILE, shown_as(&name, v)),
             None => format!("Otherwise {}", settings::default(&name).map(|v| shown_as(&name, &v)).unwrap_or_default()),
         };
-        let buttons = vec![button("reset", "Reset")];
-        Some(Row { id: name.clone(), title: label.into(), subtitle: otherwise, note: shown_as(&name, here), buttons, ..Row::default() })
+        let (now, buttons) = (shown_as(&name, here), vec![button("reset", "Reset")]);
+        // A list can be long, and beside it nothing would be left of the title.
+        let (note, subtitle) = match here {
+            Value::Array(_) => (String::new(), format!("{now} · {otherwise}")),
+            _ => (now, otherwise),
+        };
+        Some(Row { id: name.clone(), title: label.into(), subtitle, note, buttons, ..Row::default() })
     };
     let rows: Vec<Row> = names.filter_map(row).collect();
     (!rows.is_empty()).then(|| card("changed", "Changed here", Body::List { rows, search: false, empty: String::new() }))
@@ -378,7 +387,7 @@ impl Own {
 
     fn send_page(&self, engine: &Engine, open: &Open, press: u64) {
         let loaded = self.state.lock().unwrap().loaded.clone();
-        engine.page(PROVIDER, open.page(&loaded, &engine.commands(), press));
+        engine.page(PROVIDER, open.page(&loaded, &engine.commands(), &engine.lines(), press));
     }
 
     /// The settings are different now, or something on the page is.
@@ -424,9 +433,13 @@ impl Own {
                     values.into_iter().filter_map(|(field, v)| Some((name_of(&field).to_string(), v.as_str()?.to_string()))).collect();
                 self.submit(&engine, &card, values);
             }
-            // Both settings have those in them that are off.
+            // All three settings have those in them that are off.
             PageEvent::Check { card, row, on } => {
-                let name = if card == results::CARD { results::HIDE } else { "commands_off" };
+                let name = match card.as_str() {
+                    results::CARD => results::HIDE,
+                    status::SWITCHES => status::OFF,
+                    _ => "commands_off",
+                };
                 let result = keys::find(name).ok_or_else(String::new).and_then(|key| {
                     self.set_list(&engine, key, |all| {
                         all.retain(|c| c.as_str() != Some(row.as_str()));

@@ -3,22 +3,24 @@ use super::{button, card, origin};
 use crate::config::RESULTS;
 use crate::page::{Body, Card, Row};
 use crate::settings::Loaded;
+use crate::{Line, Tone};
 use serde_json::Value;
 
 pub const CARD: &str = "results";
 pub const HIDE: &str = "window.hide";
 pub const ORDER: &str = "window.order";
+const FIRST: &str = "first";
 const UP: &str = "up";
-const NORMAL: &str = "normal";
+const NONE: &str = "none";
 
-/// Its name for people, and what it is.
+/// Its name for people, and what it is, in so few letters that they fit into a narrow window.
 fn about(kind: &str) -> (&'static str, &'static str) {
     match kind {
         "apps" => ("Apps", "Those that are installed"),
         "windows" => ("Windows", "Those that are open now"),
-        "commands" => ("Commands", "And aliases. One that you type in full always comes up"),
+        "commands" => ("Commands", "Typed in full they always come up"),
         "plugins" => ("Plugins", "What they find, and their commands"),
-        _ => ("The web", "Always the last one, and never chosen by itself"),
+        _ => ("The web", "Always last, never chosen by itself"),
     }
 }
 
@@ -28,9 +30,9 @@ fn row(kind: &str, loaded: &Loaded) -> Row {
     let place = window.order.iter().position(|k| k == kind);
     let buttons = match place {
         _ if kind == "web" => vec![],
-        None => vec![button(UP, "Up")],
-        Some(0) => vec![button(NORMAL, "Like the others")],
-        Some(_) => vec![button(UP, "Up"), button(NORMAL, "Like the others")],
+        None => vec![button(FIRST, "First")],
+        Some(0) => vec![button(NONE, "No place")],
+        Some(_) => vec![button(UP, "Up"), button(NONE, "No place")],
     };
     Row {
         id: kind.into(),
@@ -43,26 +45,28 @@ fn row(kind: &str, loaded: &Loaded) -> Row {
     }
 }
 
-/// In the order in which they come. What fits best comes first among those without a place.
-pub fn list(loaded: &Loaded) -> Card {
+/// Those with a place in their order, and then the others.
+pub fn cards(loaded: &Loaded) -> [Card; 2] {
     let order = &loaded.config.window.order;
     let others = RESULTS.into_iter().filter(|kind| !order.iter().any(|k| k == kind));
     let rows = order.iter().map(String::as_str).chain(others).map(|kind| row(kind, loaded)).collect();
-    let title = "What comes up while you type";
-    let title = match [HIDE, ORDER].into_iter().map(|name| origin(loaded, name)).find(|from| !from.is_empty()) {
-        Some(from) => format!("{title} · {from}"),
-        None => title.to_string(),
-    };
-    card(CARD, &title, Body::List { rows, search: false, empty: String::new() })
+    let mut about = "What fits best comes first. A kind with a place comes before all others.".to_string();
+    if let Some(from) = [HIDE, ORDER].into_iter().map(|name| origin(loaded, name)).find(|from| !from.is_empty()) {
+        about += &format!(" · {}", crate::sentence(from));
+    }
+    [
+        card("about results", "What comes up while you type", Body::Text(vec![Line::toned(&about, Tone::Dim)])),
+        card(CARD, "", Body::List { rows, search: false, empty: String::new() }),
+    ]
 }
 
-/// A button was pressed: up by one, or no place of its own any more.
+/// A button was pressed: before all others, up by one, or no place any more.
 pub fn moved(order: &mut Vec<Value>, kind: &str, button: &str) {
     let place = order.iter().position(|k| k.as_str() == Some(kind));
     match (button, place) {
-        (UP, None) => order.push(kind.into()),
+        (FIRST, None) => order.insert(0, kind.into()),
         (UP, Some(i)) if i > 0 => order.swap(i, i - 1),
-        (NORMAL, Some(i)) => drop(order.remove(i)),
+        (NONE, Some(i)) => drop(order.remove(i)),
         _ => {}
     }
 }
