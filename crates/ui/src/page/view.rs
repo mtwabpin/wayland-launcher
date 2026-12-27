@@ -182,7 +182,7 @@ impl Panel {
         });
         let below = ours && !tabs.is_empty();
         let tabs = div().id("tabs").flex().gap(px(4.)).overflow_x_scroll().track_scroll(&open.tabs.0).children(tabs);
-        let tabs = div().relative().flex_auto().min_w_0().child(tabs).child(sides(open.tabs.0.clone()));
+        let tabs = div().relative().flex_auto().min_w_0().child(tabs).child(sides(open.tabs.0.clone(), look.bg));
         let line = div().flex().items_center().gap(px(12.)).child(back).child(title).child(by);
         let head = div().flex_none().px(px(18.)).py(px(8.)).border_b_1().border_color(if ours { look.accent } else { look.line });
         if below { head.child(line).child(tabs.mt(px(4.))) } else { head.child(line.child(tabs)) }
@@ -513,13 +513,14 @@ fn lines(buttons: &[f32], width: f32) -> usize {
     lines
 }
 
-/// Over a row that scrolls to the side: a soft edge where it goes on.
-fn sides(scroll: ScrollHandle) -> impl IntoElement {
+/// Over a row that scrolls to the side: where it goes on, it fades into the color of the panel. A shadow would be a grey block there, because it ends
+/// before the panel does.
+fn sides(scroll: ScrollHandle, back: Hsla) -> impl IntoElement {
     let paint = move |area: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
         let (before, hidden) = (-scroll.offset().x, scroll.max_offset().x.abs());
-        let (dark, wide) = (black().opacity(0.4), px(24.));
+        let wide = px(48.);
         let edge = |left: Pixels, angle: f32| {
-            let soft = linear_gradient(angle, linear_color_stop(dark.opacity(0.), 0.), linear_color_stop(dark, 1.));
+            let soft = linear_gradient(angle, linear_color_stop(back.opacity(0.), 0.), linear_color_stop(back, 1.));
             fill(Bounds::new(point(left, area.top()), size(wide, area.size.height)), soft)
         };
         if before > px(1.) {
