@@ -15,6 +15,7 @@ mod queue;
 #[cfg(debug_assertions)]
 mod sample;
 mod search;
+mod short;
 mod status;
 mod wanted;
 mod wayland;

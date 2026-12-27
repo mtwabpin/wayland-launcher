@@ -245,6 +245,12 @@ impl Panel {
             {
                 self.pin = None
             }
+            (false, false, "down")
+                if self.text.is_empty() && self.recalled.is_none() && self.shortened() && !self.log.entries.is_empty() =>
+            {
+                self.show_all(cx);
+                self.choose_entry(0, cx)
+            }
             (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && !self.listed().entries.is_empty() => {
                 self.choose_entry(0, cx)
             }
@@ -278,7 +284,7 @@ impl Panel {
                 }
             }
             (true, false, "c") if !selection => {
-                if let Some(id) = self.fold.running(&self.log) {
+                if let Some(id) = self.stops() {
                     let engine = self.engine.clone();
                     cx.background_executor().spawn(async move { engine.stop(id) }).detach();
                 }
@@ -295,6 +301,11 @@ impl Panel {
         let Ok(at) = self.listed().find(id) else { return false };
         let entry = &self.listed().entries[at];
         match (m.control, m.shift, key) {
+            // The last one that is there, but not the last one of all.
+            (false, false, "down") if self.shortened() && at + 1 == self.listed().entries.len() => {
+                self.show_all(cx);
+                self.choose_entry(self.log.find(id).map_or_else(|next| next, |at| at + 1), cx)
+            }
             (false, false, "down") => self.choose_entry(at + 1, cx),
             (false, false, "up") if at > 0 => self.choose_entry(at - 1, cx),
             (false, false, "up") => {

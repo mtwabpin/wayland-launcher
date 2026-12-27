@@ -8,7 +8,7 @@ set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
 limit=70 # Seconds for one part.
-parts=(width empty)
+parts=(width empty log)
 # The screens of a part: size and scale. All others have the first one.
 declare -A screens=([all]="1920x1080 1")
 
@@ -22,12 +22,12 @@ width() {
 empty() {
   app Zebra; export LAUNCHER_TRACE=1
   begin 'keys = false'; local alone; alone=$(high alone)
-  is "with everything off the prompt is alone, without a line below it" 0 "$(lines alone)" 0
+  is "with everything off the prompt is alone, without a line below it" 0 "$(strokes alone)" 0
   wtype -k Tab; sleep 0.1; wtype -k Return; sleep 0.4
   say "Tab and Enter do nothing there" not test -e "$shots/started"
   steady "from the prompt alone"
   end; begin; local both; both=$(high both)
-  is "with the last line there is one line between them" 1 "$(lines both)" 0
+  is "with the last line there is one line between them" 1 "$(strokes both)" 0
   steady "from the prompt and the last line"
   # Last lines are about as high as their letters.
   say "and no space: $alone and $both high" near 37 $((both - alone)) 3
@@ -47,6 +47,45 @@ two_kinds() { [[ $(frames | sort -u | wc -l) == 2 ]] && frames | grep -q empty &
 once() { [[ $(frames | sort -u | wc -l) -le 2 ]] && not frames_with empty && not frames_with old && frames_with results; }
 frames_with() { frames | grep -q "$1"; }
 
+# Only the last entry, or none. The Down key brings the whole log. The entries have 3, 1 and 5 lines, so their heights tell them apart.
+log() {
+  export LAUNCHER_TRACE=1; local none one three five whole
+  begin 'log = "off"'; none=$(tall)
+  line '$ seq 3'; three=$(tall); say "off: what the user runs shows its answer" test "$three" -gt $((none + 60))
+  hide; show; is "until the window hides" "$none" "$(tall)" 0
+  line '$ seq 1'; one=$(tall); say "and nothing from before" test "$one" -lt "$three"
+  line '$ seq 5'; say "but the next one doesn't take its place" test "$(tall)" -gt $((three + 60)); hide; show
+  wtype -k Down; sleep 0.3; whole=$(tall); shot down
+  say "Down brings the whole log" test "$whole" -gt $((none + one + three - 2 * none + 100))
+  wtype -k Delete; sleep 0.4; say "and has chosen the newest entry, which Delete removes" test "$(tall)" -lt $((whole - 80))
+  whole=$(tall); wtype -k Escape; sleep 0.2; is "it stays whole without a chosen one" "$whole" "$(tall)" 0
+  wtype -k Escape; await 3 not mapped; show; is "until the window hides" "$none" "$(tall)" 0
+
+  # Something that runs out of sight.
+  line "\$ echo \$\$ > $shots/runs; exec sleep 40"; local runs; runs=$(< "$shots/runs")
+  hide; show; wtype -M ctrl -k c -m ctrl; sleep 0.4; say "Ctrl+C doesn't stop what nobody sees" kill -0 "$runs"
+  wtype -k Down; sleep 0.3; wtype -M ctrl -k c -m ctrl; say "but it stops what Down has brought" until_yes 3 not kill -0 "$runs"
+
+  choose log last; line '$ seq 5'; five=$(tall); line '$ seq 1'
+  is "last: what the user runs takes the place of the one before" "$one" "$(tall)" 0
+  hide; show; is "and is there again in the next window" "$one" "$(tall)" 0
+  # An entry of the launcher itself: a setting that it doesn't know.
+  sed -i 's/^glass = 0/glass = 0\nnonsense = 1/' "$XDG_CONFIG_HOME/launcher/config.toml"; sleep 1
+  is "one that comes meanwhile waits" "$one" "$(tall)" 0
+  hide; show; say "for the next window" test "$(tall)" != "$one"
+  line '$ seq 5'; is "and gives way to the user" "$five" "$(tall)" 0
+  line /seq; sleep 0.3; shot search; say "a search finds what isn't shown" test "$(tall)" -gt "$five"
+  wtype -k Escape; sleep 0.3; wtype -k Escape; sleep 0.3; is "and leaves the last entry" "$five" "$(tall)" 0
+  line settings 1; say "a page opens" test "$(now | cut -d' ' -f2)" = page; shot page
+  wtype -k Escape; sleep 0.4; shot after; say "and what is there after it is short" test "$(tall)" -le "$five"
+  line 'log all'; say "“log all” brings it all" test "$(tall)" -gt "$five"
+  line clear; is "“clear” leaves nothing" "$none" "$(tall)" 0
+  end
+}
+# What the last frame shows, and how high it is.
+now() { marked=0; frames | tail -1; }
+tall() { now | sed 's/^[0-9]*x\([0-9]*\) .*/\1/'; }
+
 # ---------- what they need ----------
 
 # Starts the launcher with these lines in [window], and shows it. Nothing else is in its log.
@@ -63,9 +102,10 @@ line() { wtype -- "$1"; sleep 0.3; wtype -k Return; sleep "${2:-0.6}"; }
 # A picture, and where the panel is in it: "<left> <top> <width> <height>" in the pixels of a screen with the scale 1. The wallpaper is white, the shadow makes it
 # half as bright at most, and the panel is dark.
 shot() { grim "$shots/$part-$1.png"; }
-box() {
-  shot "${1:-now}"
-  magick "$shots/$part-${1:-now}.png" -colorspace gray -threshold 35% -format '%@' info: | tr 'x+' '  ' |
+box() { shot "${1:-now}"; edges "${1:-now}"; }
+# The same in a picture that is there.
+edges() {
+  magick "$shots/$part-$1.png" -colorspace gray -threshold 35% -format '%@' info: | tr 'x+' '  ' |
     awk -v s="$scale" '{ r = 1 / s; printf "%.0f %.0f %.0f %.0f\n", $3 * r, $4 * r, $1 * r, $2 * r }'
 }
 left() { box "$@" | cut -d' ' -f1; }
@@ -77,8 +117,8 @@ high() { box "$@" | cut -d' ' -f4; }
 mark() { marked=$(wc -l < "$shots/log-$part"); }
 frames() { tail -n +$((marked + 1)) "$shots/log-$part" | sed -n 's/.* panel \([0-9]*x[0-9]* .*\)/\1/p'; }
 # So many lines go across the panel in this picture, between its edges. At the right side, where no text is.
-lines() {
-  local at; at=($(box "$1")); local w=$((at[2] * scale)) h=$((at[3] * scale)) x=$((at[0] * scale)) y=$((at[1] * scale))
+strokes() {
+  local at; at=($(edges "$1")); local w=$((at[2] * scale)) h=$((at[3] * scale)) x=$((at[0] * scale)) y=$((at[1] * scale))
   magick "$shots/$part-$1.png" -crop "1x$((h - 6))+$((x + w - 12))+$((y + 3))" +repage txt:- | awk 'NR > 1 { if (NR > 2 && $3 != before) n++; before = $3 } END { print int(n / 2) }'
 }
 # An app that is made up. Starting it leaves a file.

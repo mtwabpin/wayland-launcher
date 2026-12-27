@@ -100,7 +100,7 @@ impl Fold {
     }
 }
 
-fn ringing(log: &Log) -> Option<EntryId> {
+pub fn ringing(log: &Log) -> Option<EntryId> {
     log.entries.iter().find(|e| rings(e)).map(|e| e.id)
 }
 
@@ -127,6 +127,7 @@ impl Panel {
         }
         self.fold = Fold::Trying(None);
         (self.entry, self.pin) = (None, None);
+        self.short.open();
         self.log.fresh();
         self.watch_scrolling(&self.log.list, cx);
         self.load_older(cx);

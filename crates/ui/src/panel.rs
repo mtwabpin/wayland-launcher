@@ -11,6 +11,7 @@ use crate::log::Log;
 use crate::look::{self, mono, sans, zoom};
 use crate::menu::Menu;
 use crate::search::Searches;
+use crate::short::Short;
 use crate::status::Statuses;
 use crate::wanted::{Wanted, is_there};
 use crate::wayland::{Shape, Wayland};
@@ -95,6 +96,7 @@ pub struct Panel {
     pub log: Log,
     /// After a window that hung, only the prompt and one line are there until the user asks for the rest.
     pub fold: Fold,
+    pub short: Short,
     pub status: Statuses,
     pub searches: Searches,
     /// The entry of the log that the keys are about, and perhaps one of the items in it.
@@ -123,8 +125,8 @@ enum Came {
     Text(String),
 }
 
-/// What is below the prompt. After the first letter it stays as it was until there are results, or the window would be small for a moment, or show what an
-/// earlier text has found.
+/// What is below the prompt. After the first letter it stays as it was until there are results, or the window would be small for a moment, or show
+/// what an earlier text has found.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Below {
     /// Not even that yet: the window has opened with a text in its prompt.
@@ -418,6 +420,7 @@ impl Panel {
             recalled: None,
             log: Log::new(vec![], true),
             fold: Fold::at_start(),
+            short: Short::default(),
             entry: None,
             example: None,
             copied: None,
@@ -499,6 +502,7 @@ impl Panel {
         });
         self.log.fresh();
         self.fold.log_mut().into_iter().for_each(Log::fresh);
+        self.short.begin(self.engine.config().window.log, &self.log);
         self.watch_scrolling(&self.listed().list, cx);
         self.fold_try(cx);
         if let Some(apps) = self.icons.prepared(self.search) {
@@ -661,6 +665,7 @@ impl Panel {
             (self.pin, self.entry, self.example, self.copied, self.menu) = (None, None, None, None, None);
             (self.emptying, self.sent) = (None, false);
             self.status.fresh();
+            self.short = Short::default();
             self.search_end();
             self.page_hidden();
             if self.dialog.tell_hidden() {
@@ -680,6 +685,7 @@ impl Panel {
                 self.sent = false;
                 self.search_entry(&entry);
                 self.fold.entry(&entry, &self.log);
+                self.short.entry(&entry);
                 self.log.entry(Arc::unwrap_or_clone(entry))
             }
             Event::Lines { id, block, lines, dropped, replaced } => {
@@ -688,6 +694,7 @@ impl Panel {
             Event::Removed(id) => {
                 let next = self.entry.filter(|e| e.0 == id).and_then(|_| self.listed().find(id).ok());
                 self.logs().for_each(|l| l.remove(id));
+                self.short.read(&self.log);
                 if let Some(next) = next {
                     self.entry = None;
                     self.choose_entry(next.min(self.listed().entries.len().saturating_sub(1)), cx);
@@ -721,6 +728,11 @@ impl Panel {
     /// The settings may say something else now about what an empty prompt shows.
     fn reshow(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         (self.pin, self.example) = (None, None);
+        if self.short.change(self.engine.config().window.log, &self.log) {
+            self.entry = None;
+            self.log.fresh();
+            self.watch_scrolling(&self.listed().list, cx);
+        }
         if let (Some(open), Some(window)) = (&self.window, window) {
             let (input, text) = (open.input.clone(), self.placeholder());
             input.update(cx, |input, cx| input.set_placeholder(text, window, cx));
@@ -955,7 +967,8 @@ impl Panel {
     }
 
     pub fn load_older(&mut self, cx: &mut Context<Self>) {
-        if self.search_on(cx) || self.folded() || self.loading || !self.log.more {
+        let enough = self.folded() || self.short.log().is_some() && !self.log.entries.is_empty();
+        if self.search_on(cx) || enough || self.loading || !self.log.more {
             return;
         }
         self.loading = true;
@@ -967,6 +980,7 @@ impl Panel {
                 this.loading = false;
                 let more = older.len() == PAGE;
                 this.log.older(older, more);
+                this.short.read(&this.log);
                 cx.notify();
             });
         })

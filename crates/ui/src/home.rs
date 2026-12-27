@@ -19,7 +19,12 @@ impl Panel {
 
     /// Nothing is between the prompt and the last line, not even space.
     pub fn home_empty(&self) -> bool {
-        self.begins_with_log() && self.listed().entries.is_empty() && !self.engine.config().window.hints
+        self.begins_with_log() && self.listed().entries.is_empty() && !self.says_empty()
+    }
+
+    /// The log is empty, and somebody who is new shall hear what it is for.
+    fn says_empty(&self) -> bool {
+        self.engine.config().window.hints && self.log.entries.is_empty()
     }
 
     pub fn home(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -60,7 +65,7 @@ impl Panel {
             Row::Pins => self.pinned(&look, window, cx),
             Row::Empty => match self.search_silence() {
                 Some(text) => div().px(px(18.)).pb(px(18.)).text_color(look.dim).child(text).into_any_element(),
-                None if self.engine.config().window.hints => self.empty(&look, cx),
+                None if self.says_empty() => self.empty(&look, cx),
                 None => div().into_any_element(),
             },
             Row::Head(e) => self.head(e, &look, cx),

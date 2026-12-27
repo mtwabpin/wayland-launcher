@@ -408,7 +408,8 @@ impl Render for Panel {
     }
 }
 
-/// For the tests: what each frame shows, and how large it is in the pixels of a screen with the scale 1. "old": the results are those of the text before.
+/// For the tests: what each frame shows, and how large it is in the pixels of a screen with the scale 1. "old": the results are those of the text
+/// before.
 fn trace_panel(panel: Bounds<Pixels>, what: &str, results: usize, old: bool) {
     let (width, height) = (f32::from(panel.size.width).round(), f32::from(panel.size.height).round());
     match what {
