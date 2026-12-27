@@ -88,7 +88,7 @@ fn name_of(field: &str) -> &str {
     field.split('#').next().unwrap_or(field)
 }
 
-fn card(id: &str, title: &str, body: Body) -> Card {
+pub fn card(id: &str, title: &str, body: Body) -> Card {
     Card { id: id.into(), title: title.into(), column: 0, body }
 }
 
@@ -305,7 +305,7 @@ impl Open {
     }
 }
 
-fn button(id: &str, label: &str) -> Button {
+pub fn button(id: &str, label: &str) -> Button {
     Button { id: id.into(), label: label.into(), tone: Tone::Normal }
 }
 

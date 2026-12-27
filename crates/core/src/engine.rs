@@ -65,7 +65,8 @@ pub enum Event {
     ClosePage { provider: String, page: u64 },
     /// Show only these entries of the log, or all of them again. Comes from `log only plugins` and `log all`.
     Filter(Option<Arc<crate::find::Filter>>),
-    /// All lines that stay until they are taken back, in their order.
+    /// All lines that stay until they are taken back, in their order. While the settings show a line only on the page `status`, a new text of it
+    /// doesn't come here, or a plugin that counts seconds would keep the window busy for nothing.
     Status(Arc<Vec<Status>>),
     /// A desktop notification, and an http(s) address for the browser. The window hands both to `launcher_assembly::outside`.
     /// `buttons` are what is written on each, and the line that it runs: ("In 10 minutes", "remind 10m tea").
@@ -116,6 +117,7 @@ pub struct Engine {
     on_forgotten: Mutex<Option<Arc<Forgotten>>>,
     at_end: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     status: Mutex<Vec<Status>>,
+    on_lines: Mutex<Option<Arc<Lines>>>,
     values: Mutex<BTreeMap<String, f32>>,
     around: Mutex<crate::theme::Around>,
 }
@@ -123,6 +125,7 @@ pub struct Engine {
 type Reload = dyn Fn() -> Result<(), String> + Send + Sync;
 type Setting = dyn Fn(&str, serde_json::Value) -> Result<(), String> + Send + Sync;
 type Restored = dyn Fn() + Send + Sync;
+type Lines = dyn Fn() + Send + Sync;
 type Forgotten = dyn Fn(&str, &str) + Send + Sync;
 
 /// All commands, and who runs them. (`crate::Commands` is a provider: the launcher's own ones.)
@@ -256,6 +259,7 @@ impl Engine {
             on_forgotten: Mutex::default(),
             at_end: Mutex::default(),
             status: Mutex::default(),
+            on_lines: Mutex::default(),
             values: Mutex::default(),
             around: Mutex::default(),
             providers,
@@ -510,6 +514,14 @@ impl Engine {
         if results(&old) != results(&config) {
             self.search_again();
         }
+        if (old.window.lines, &old.window.lines_off) != (config.window.lines, &config.window.lines_off) {
+            let all = self.status.lock().unwrap();
+            if !all.is_empty() {
+                self.send(Event::Status(Arc::new(all.clone())));
+            }
+            drop(all);
+            self.lines_changed();
+        }
     }
     /// Read the settings again. The text says what is wrong with them; everything else applies.
     pub fn reload(&self) -> Result<(), String> {
@@ -596,7 +608,11 @@ impl Engine {
 
     fn line(&self, provider: &str, id: &str, line: Option<(Line, Option<Action>)>, trouble: bool) {
         let mut all = self.status.lock().unwrap();
+        // Only now: whoever changes the settings sends all lines after that, and waits for the lock.
+        let config = self.config();
+        let seen = trouble || (config.window.lines != crate::config::Lines::Page && !config.window.lines_off.iter().any(|off| off == id));
         let at = all.iter().position(|s| s.provider == provider && s.id == id);
+        let new = at.is_none() || line.is_none();
         match (at, line) {
             (None, None) => return,
             (Some(at), None) => drop(all.remove(at)),
@@ -609,7 +625,24 @@ impl Engine {
                 }
             }
         }
-        self.send(Event::Status(Arc::new(all.clone())));
+        if new || seen {
+            self.send(Event::Status(Arc::new(all.clone())));
+        }
+        drop(all);
+        self.lines_changed();
+    }
+    /// All of them as they are now.
+    pub(crate) fn lines(&self) -> Vec<Status> {
+        self.status.lock().unwrap().clone()
+    }
+    pub(crate) fn on_lines(&self, action: impl Fn() + Send + Sync + 'static) {
+        *self.on_lines.lock().unwrap() = Some(Arc::new(action));
+    }
+    fn lines_changed(&self) {
+        let hears = self.on_lines.lock().unwrap().clone();
+        if let Some(action) = hears {
+            action();
+        }
     }
 
     /// Ask the other parts for something that only one of them has, see `Provider::answer`.

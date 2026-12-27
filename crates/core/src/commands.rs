@@ -3,6 +3,7 @@ mod change;
 mod font;
 mod help;
 mod page;
+mod status;
 
 use crate::engine::only_the_user;
 use crate::provider::{Call, CommandInfo, Found, Output, Provider, Query};
@@ -33,6 +34,7 @@ struct Own {
     /// What “undo” takes back, the newest last. Only as long as the launcher runs.
     before: Mutex<Vec<change::Before>>,
     page: page::Settings,
+    lines: status::Lines,
 }
 
 struct State {
@@ -50,7 +52,14 @@ impl Default for Commands {
 impl Commands {
     pub fn new(settings: Settings) -> Commands {
         let state = Mutex::new(State { loaded: settings.read(&Around::default()), reported: None });
-        Commands(Arc::new(Own { engine: OnceLock::new(), settings, state, before: Mutex::default(), page: Default::default() }))
+        Commands(Arc::new(Own {
+            engine: OnceLock::new(),
+            settings,
+            state,
+            before: Mutex::default(),
+            page: Default::default(),
+            lines: Default::default(),
+        }))
     }
     /// What to start the engine with.
     pub fn config(&self) -> Config {
@@ -215,6 +224,8 @@ impl Provider for Commands {
         });
         let own = self.0.clone();
         e.on_restored(move || own.restored());
+        let own = self.0.clone();
+        e.on_lines(move || own.lines_changed());
         let (own, asked) = (self.0.clone(), self.0.clone());
         let changed = move || own.engine().map(|e| own.apply(&e, false)).is_ok();
         if let Err(e) = watch::folders("settings", move || asked.settings.watched(), changed) {
@@ -232,6 +243,7 @@ impl Provider for Commands {
             ("config", "[<setting> [<value>] | reset <setting> | reload]", "See and change the settings: config glass 0.2"),
             ("settings", "[<words>]", "All settings on a page"),
             ("font", "[<name> | sans <name> | size <0.8 to 1.5> | reset]", "Which fonts there are, and which one to use"),
+            (status::COMMAND, "", "The lines of all plugins, and what has failed"),
             ("undo", "", "Take back the last change of a setting or an alias"),
             ("echo", "<text>", "Show this text, or give it to the command after a |: echo hello | speak"),
         ]
@@ -266,7 +278,8 @@ impl Provider for Commands {
     }
 
     fn private(&self, command: &str) -> bool {
-        change::secret(command)
+        // A plugin may show what came from a private line, and the window keeps that off the disk too.
+        change::secret(command) || parse::first_word(command).0 == status::COMMAND
     }
 
     /// For a command that is switched off.
@@ -275,8 +288,11 @@ impl Provider for Commands {
         config.commands_off.iter().any(|c| c == word).then(|| help::off(word))
     }
 
-    fn page_event(&self, page: u64, event: PageEvent, _: &Activation) {
-        self.0.page_event(page, event);
+    fn page_event(&self, page: u64, event: PageEvent, activation: &Activation) {
+        match self.0.engine() {
+            Ok(engine) if page == status::ID => self.0.lines_event(&engine, event, activation),
+            _ => self.0.page_event(page, event),
+        }
     }
 
     fn run(&self, call: &Call, out: &Output) -> Result<(), String> {
@@ -298,6 +314,10 @@ impl Provider for Commands {
                 Ok(())
             }
             "font" => self.0.font(&engine, rest, out),
+            status::COMMAND => {
+                self.0.status(&engine, call.activation.press, out);
+                Ok(())
+            }
             "undo" => self.0.undo(&engine, out),
             "echo" => {
                 // As in a shell: the quotes aren't part of the text. But an apostrophe is.
@@ -386,7 +406,12 @@ fn search(text: &str, engine: &Engine) -> Vec<Item> {
         } else {
             continue;
         };
-        let (matched, choice) = if score == ABOUT { (vec![], Choice::ByHand) } else { (letters(word), Choice::Free) };
+        let (score, matched, choice) = match score {
+            ABOUT => (ABOUT, vec![], Choice::ByHand),
+            // It came later than the others, and Enter after “st” still does what it did before.
+            START if !alias && c.name == status::COMMAND => (START - 1, letters(word), Choice::ByHand),
+            score => (score, letters(word), Choice::Free),
+        };
         out.push(Item { matched, choice, ..item(id, c.name.clone(), &c.about, Kind::Command, score, enter(c)) });
     }
     out.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
@@ -416,7 +441,7 @@ fn history(engine: &Engine, what: &str, out: &Output) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::testing::Folder;
     use crate::{EntryId, Event, State, store::Memory};
@@ -456,7 +481,7 @@ mod tests {
     }
 
     /// A launcher with its settings in a folder of its own.
-    fn start() -> (Folder, Arc<Engine>, async_channel::Receiver<Event>, Commands) {
+    pub fn start() -> (Folder, Arc<Engine>, async_channel::Receiver<Event>, Commands) {
         let dir = Folder::new();
         fs::create_dir(dir.0.join("config")).unwrap();
         write(&dir, "[aliases]\nw = 'weather oslo'\nhelp2 = 'help'\ntick = 'timer 1m'\n");
@@ -473,12 +498,12 @@ mod tests {
         fs::write(dir.0.join("new.toml"), text).unwrap();
         fs::rename(dir.0.join("new.toml"), dir.0.join("config/config.toml")).unwrap();
     }
-    fn run(engine: &Arc<Engine>, line: &str) -> (State, String) {
+    pub fn run(engine: &Arc<Engine>, line: &str) -> (State, String) {
         let out = engine.launch(line, crate::Source::User, Default::default()).unwrap();
         let e = out.0.wait(Duration::from_secs(5)).unwrap();
         (e.state.clone(), e.text())
     }
-    fn until(what: &str, mut done: impl FnMut() -> bool) {
+    pub fn until(what: &str, mut done: impl FnMut() -> bool) {
         let start = Instant::now();
         while !done() {
             assert!(start.elapsed() < Duration::from_secs(10), "{what}");
@@ -505,6 +530,7 @@ mod tests {
         assert_eq!(find("feed now")[0].2, run("feed now"), "a plugin may not have said what its command takes");
         let choice = |text: &str| search(text, &engine)[0].choice;
         assert_eq!([choice("rain"), choice("weat")], [Choice::ByHand, Choice::Free], "a word of the description is no reason to run it");
+        assert_eq!([choice("st"), choice("statu"), choice("status")], [Choice::ByHand, Choice::ByHand, Choice::Free]);
         for nothing in ["", " ", "$ help", "firefox", "helpx y", "ra"] {
             assert_eq!(find(nothing), [], "{nothing}");
         }
