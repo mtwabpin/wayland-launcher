@@ -19,9 +19,14 @@ pub struct Troubles {
     parts: Vec<Status>,
     before: Vec<Status>,
     /// Lines of the user, each once, the newest first.
-    failed: Vec<(EntryId, String)>,
-    /// Lines that the launcher keeps nowhere, without the space that such a line may begin with: the log doesn't have it either.
-    private: Vec<String>,
+    failed: Vec<Failed>,
+}
+
+struct Failed {
+    id: EntryId,
+    line: String,
+    /// Never on the disk: `Engine::failed_privately`.
+    private: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,33 +50,23 @@ impl Troubles {
         self.parts = all.iter().filter(|s| s.trouble && !self.before.contains(s)).cloned().collect();
     }
 
-    /// This line runs, or has failed.
-    pub fn private(&mut self, line: &str, private: bool) {
-        let line = bare(line);
-        self.private.retain(|l| *l != line);
-        if private {
-            self.private.insert(0, line);
-            self.private.truncate(MOST);
-        }
-    }
-
     /// Also one that is on the screen: only a frame can say that the user has seen it.
-    pub fn entry(&mut self, entry: &Entry) {
+    pub fn entry(&mut self, entry: &Entry, private: bool) {
         if entry.source != Source::User || matches!(entry.state, State::Running | State::Stopped) {
             return;
         }
         // Run again since then, the line has a new end. An older run may also end later.
-        if self.failed.iter().any(|(id, line)| *line == entry.input && *id > entry.id) {
+        if self.failed.iter().any(|f| f.line == entry.input && f.id > entry.id) {
             return;
         }
-        self.failed.retain(|(_, line)| *line != entry.input);
+        self.failed.retain(|f| f.line != entry.input);
         if matches!(entry.state, State::Failed(_)) {
-            self.failed.insert(0, (entry.id, entry.input.clone()));
+            self.failed.insert(0, Failed { id: entry.id, line: entry.input.clone(), private });
             self.failed.truncate(MOST);
         }
     }
     pub fn removed(&mut self, id: EntryId) {
-        self.failed.retain(|f| f.0 != id);
+        self.failed.retain(|f| f.id != id);
     }
     pub fn cleared(&mut self) {
         self.failed.clear();
@@ -79,17 +74,17 @@ impl Troubles {
 
     /// A frame has the log in it, or this part of it.
     pub fn drawn(&mut self, short: &Short, log: &Log) {
-        match (short, short.log()) {
-            _ if self.failed.is_empty() && self.parts.is_empty() => {}
-            (_, Some(own)) => self.failed.retain(|f| own.find(f.0).is_err()),
-            (Short::Whole(_), _) => self.read(log),
-            _ => {}
+        if !matches!(short, Short::Closed) {
+            self.read(short.log().unwrap_or(log));
         }
     }
 
-    /// The whole log is there.
+    /// What these entries say needs no other word.
     fn read(&mut self, log: &Log) {
-        self.failed.retain(|f| log.find(f.0).is_err());
+        if self.failed.is_empty() && self.parts.is_empty() {
+            return;
+        }
+        self.failed.retain(|f| log.find(f.id).is_err());
         let (seen, parts) = std::mem::take(&mut self.parts).into_iter().partition(|s| about(s, log).is_some());
         self.parts = parts;
         self.before.extend::<Vec<_>>(seen);
@@ -113,12 +108,11 @@ impl Troubles {
         let rings = ringing(log).map(|id| Told { text: RINGS.into(), about: About::Alarm, entry: Some(id) });
         let parts = self.parts.iter().filter(|s| about(s, own).is_none());
         let parts = parts.map(|s| Told { text: s.line.text(), about: About::Part(s.clone()), entry: about(s, log) });
-        let failed = self.failed.iter().filter(|(id, _)| own.find(*id).is_err());
-        let failed = failed.map(|(id, line)| Told {
-            // Whoever leaves the log out may do it because others see the screen.
-            text: if self.private.contains(&bare(line)) { "A private line failed".into() } else { format!("“{}” failed", short(line)) },
-            about: About::Line(*id),
-            entry: log.find(*id).ok().map(|_| *id),
+        let failed = self.failed.iter().filter(|f| own.find(f.id).is_err()).map(|f| Told {
+            // It may be a password that was meant for another window. And whoever leaves the log out may do it because others see the screen.
+            text: if f.private { "A line failed that isn't saved".into() } else { format!("“{}” failed", short(&f.line)) },
+            about: About::Line(f.id),
+            entry: log.find(f.id).ok().map(|_| f.id),
         });
         rings.into_iter().chain(parts).chain(failed).collect()
     }
@@ -128,11 +122,6 @@ impl Troubles {
 fn about(status: &Status, log: &Log) -> Option<EntryId> {
     let ours = |e: &&Entry| e.input == status.id && matches!(&e.source, Source::Plugin { id, .. } if id == NAME);
     log.entries.iter().find(ours).map(|e| e.id)
-}
-
-/// The engine takes signs away that nobody sees, and spaces around the line.
-fn bare(line: &str) -> String {
-    line.chars().filter(|c| !c.is_control()).collect::<String>().trim().into()
 }
 
 fn short(line: &str) -> String {
@@ -211,20 +200,20 @@ mod tests {
     #[test]
     fn a_line_that_failed_is_told_until_it_works_or_is_gone() {
         let (mut troubles, log) = (Troubles::default(), Log::new(vec![], false));
-        troubles.entry(&entry(2, "$ make", failed()));
-        troubles.entry(&entry(3, "$ other", failed()));
-        troubles.entry(&entry(4, "$ make", State::Running));
+        troubles.entry(&entry(2, "$ make", failed()), false);
+        troubles.entry(&entry(3, "$ other", failed()), false);
+        troubles.entry(&entry(4, "$ make", State::Running), false);
         let other = Source::Plugin { id: "rain".into(), why: String::new() };
-        troubles.entry(&Entry { source: other, ..entry(5, "words of a plugin", failed()) });
+        troubles.entry(&Entry { source: other, ..entry(5, "words of a plugin", failed()) }, false);
         assert_eq!(texts(&troubles, &log), ["“$ other” failed", "“$ make” failed"]);
-        troubles.entry(&entry(4, "$ make", State::Done));
-        troubles.entry(&entry(2, "$ other", State::Done));
+        troubles.entry(&entry(4, "$ make", State::Done), false);
+        troubles.entry(&entry(2, "$ other", State::Done), false);
         assert_eq!(texts(&troubles, &log), ["“$ other” failed"], "an older run has ended, not a newer one");
         troubles.removed(3);
         assert!(texts(&troubles, &log).is_empty());
 
         let long = format!("$ {}", "word ".repeat(40));
-        troubles.entry(&entry(6, &long, failed()));
+        troubles.entry(&entry(6, &long, failed()), false);
         let text = &texts(&troubles, &log)[0];
         assert!(text.chars().count() < 75 && text.ends_with("…” failed"), "{text}");
         troubles.cleared();
@@ -259,7 +248,7 @@ mod tests {
         assert_eq!(texts(&troubles, &all).len(), 1, "it was over in between");
 
         // What a short log shows needs no word.
-        troubles.entry(&entry(9, "$ make", failed()));
+        troubles.entry(&entry(9, "$ make", failed()), false);
         all.entry(entry(9, "$ make", failed()));
         assert_eq!(troubles.all(&all, &nothing).len(), 2);
         assert_eq!(troubles.all(&all, &Log::new(vec![entry(9, "$ make", failed())], false)).len(), 1);
@@ -273,7 +262,7 @@ mod tests {
             let entry = entry(id, "$ make", failed());
             short.entry(&entry);
             all.entry(entry.clone());
-            troubles.entry(&entry);
+            troubles.entry(&entry, false);
             texts(troubles, &all).len()
         };
         // A page is open, or something is typed: there is no such frame before the window hides.
@@ -293,12 +282,28 @@ mod tests {
     }
 
     #[test]
-    fn a_private_line_isnt_repeated() {
+    fn what_isnt_saved_isnt_repeated() {
         let (mut troubles, log) = (Troubles::default(), Log::new(vec![], false));
-        troubles.private(" $ open\u{7} diary", true);
-        troubles.entry(&entry(1, "$ open diary", failed()));
-        assert_eq!(texts(&troubles, &log), ["A private line failed"]);
-        troubles.private("$ open diary", false);
-        assert_eq!(texts(&troubles, &log), ["“$ open diary” failed"], "typed without the space since then");
+        troubles.entry(&entry(1, "hunter2", failed()), true);
+        assert_eq!(texts(&troubles, &log), ["A line failed that isn't saved"]);
+        troubles.entry(&entry(2, "$ make", failed()), false);
+        assert_eq!(texts(&troubles, &log), ["“$ make” failed", "A line failed that isn't saved"]);
+    }
+
+    #[test]
+    fn a_trouble_whose_entry_was_on_the_screen_isnt_told_again() {
+        let (mut troubles, settings) = (Troubles::default(), status("settings", "Something is wrong in config.toml", true));
+        let launcher = Source::Plugin { id: NAME.into(), why: String::new() };
+        let all = Log::new(vec![Entry { source: launcher, ..entry(7, "settings", State::Done) }], false);
+        let mut short = Short::default();
+        short.begin(Shown::Last, &Log::new(vec![], false));
+        troubles.set(std::slice::from_ref(&settings));
+        troubles.drawn(&short, &all);
+        assert_eq!(texts(&troubles, &all).len(), 1, "it came while the window was there, so the short log leaves it out");
+        short = Short::default();
+        short.begin(Shown::Last, &all);
+        troubles.drawn(&short, &all);
+        troubles.set(&[settings]);
+        assert!(texts(&troubles, &all).is_empty(), "the next window has begun with it");
     }
 }

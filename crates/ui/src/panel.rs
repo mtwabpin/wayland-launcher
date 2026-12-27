@@ -743,11 +743,7 @@ impl Panel {
                 self.short.entry(&entry);
                 // One that is brought back from a backup has failed long ago.
                 if self.log.find(entry.id).is_ok_and(|at| self.log.entries[at].state == State::Running) {
-                    // Not every line comes from this prompt.
-                    if matches!(entry.state, State::Failed(_)) && !self.engine.keeps(&entry.input) {
-                        self.troubles.private(&entry.input, true);
-                    }
-                    self.troubles.entry(&entry);
+                    self.troubles.entry(&entry, self.engine.failed_privately(entry.id));
                 }
                 self.log.entry(Arc::unwrap_or_clone(entry))
             }
@@ -946,9 +942,7 @@ impl Panel {
 
     /// A line was run: the prompt is empty again and the log shows what comes of it.
     fn ran(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
-        let keeps = self.engine.keeps(&line);
-        self.troubles.private(&line, !keeps);
-        if keeps {
+        if self.engine.keeps(&line) {
             self.history.retain(|l| *l != line);
             self.history.insert(0, line);
         }

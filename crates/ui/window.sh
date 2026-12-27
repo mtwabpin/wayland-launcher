@@ -153,8 +153,8 @@ log() {
   hide; show; is "and is there again in the next window" "$one" "$(tall)" 0
   # An entry of the launcher itself: a setting that it doesn't know.
   sed -i 's/^glass = 0/glass = 0\nnonsense = 1/' "$XDG_CONFIG_HOME/launcher/config.toml"; sleep 1
-  is "one that comes meanwhile waits" "$one" "$(tall)" 0
-  hide; show; say "for the next window" test "$(tall)" != "$one"
+  is "one that comes meanwhile waits, and as something is wrong, a line tells of it" $((one + 41)) "$(tall)" 0
+  hide; show; shot settings; say "for the next window" test "$(tall)" != $((one + 41))
   line '$ seq 5'; is "and gives way to the user" "$five" "$(tall)" 0
   line /seq; sleep 0.3; shot search; say "a search finds what isn't shown" test "$(tall)" -gt "$five"
   wtype -k Escape; sleep 0.3; wtype -k Escape; sleep 0.3; is "and leaves the last entry" "$five" "$(tall)" 0
@@ -200,11 +200,12 @@ seen() {
   wtype -k Down; sleep 0.3; hide; show; is "until Down" "$none" "$(tall)" 0
   line '$ sleep 1.5; exit 7' 0.3; wtype help; sleep 1.8; hide; show; is "one that failed behind results is told as well" "$told" "$(tall)" 0
   wtype -k Down; sleep 0.3; hide
-  local code; for code in 81 82; do
-    show; line " \$ sleep 0.6; exit $code" 0.1; hide; sleep 1; show; shot "private$code"; is "a private one is told" "$told" "$(tall)" 0
-    [[ $code == 81 ]] || say "but not which" same private81 private82-again
-    wtype -k Down; sleep 0.3; hide
-  done
+  # A line that begins with a space, and one that may be a password for another window. The first one fails at once, without a time in between.
+  "$bin/launcher" run ' $ exit 81' > /dev/null || true; sleep 0.6; show; shot private; is "a private one is told" "$told" "$(tall)" 0
+  wtype -k Down; sleep 0.3; hide
+  "$bin/launcher" run hunter2 > /dev/null || true; sleep 0.6; show; is "one with a command that nobody knows too" "$told" "$(tall)" 0
+  say "but not which they were" same private unknown; wtype -k Down; sleep 0.3; hide
+  "$bin/launcher" run '$ exit 83' > /dev/null || true; sleep 0.6; show; is "any other one is told" "$told" "$(tall)" 0; say "with its text" not same private other
   end
 
   # What is wrong here lasts, and `clear` takes the entry about it away.

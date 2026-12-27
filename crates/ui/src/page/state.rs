@@ -545,13 +545,14 @@ impl State {
         self.shown.get(c)?.first().copied()
     }
 
-    /// Work out again what is where, after any change. The focus stays on the same thing. If that is gone, it goes to what is in its place now, if the
-    /// user has done that (`own`). After news nobody has chosen what is there, so the focus goes to the row there, but never to a button.
+    /// Work out again what is where, after any change. The focus stays on the same thing, or on the row whose button is gone, wherever that row stands now.
+    /// If that is gone too, it goes to what is in its place now, if the user has done that (`own`). After news nobody has chosen what is there, so the focus goes to the row there, but never to a button.
     fn settle(&mut self, before: Option<Had>, own: bool) {
         self.lay_out();
         let Some(had) = before else { return };
         let same = self.again(&had);
-        self.focus = same.or_else(|| self.near(&had));
+        let row = || self.row_again(&had).filter(|_| matches!(had.stop, RowButton(..))).map(|(c, r)| Row(c, r));
+        self.focus = same.or_else(row).or_else(|| self.near(&had));
         if own {
             // Nor does the user's own press lead to something that destroys, unless it is the same button of the next row.
             self.focus =
@@ -599,7 +600,7 @@ impl State {
     }
     /// Without an id of its own a row is called what it says, and several may say the same. Then it is the one in the same place, as long as there are as
     /// many rows as before, and else the same one of them from the top, or the last.
-    fn find_row(&self, had: &Had) -> Option<Stop> {
+    fn row_again(&self, had: &Had) -> Option<(usize, usize)> {
         let was = had.row.as_ref()?;
         let c = self.page.cards.iter().position(|c| Some(&c.id) == had.names.first())?;
         let rows = self.list_rows(c);
@@ -607,13 +608,16 @@ impl State {
         let called = |r: &usize| rows.get(*r).is_some_and(|row| row.id == was.id);
         let all: Vec<usize> = self.shown[c].iter().copied().filter(called).collect();
         let nth = was.ids.iter().take(was.r).filter(|id| **id == was.id).count();
-        let r = match rows.len() == was.ids.len() && all.contains(&was.r) {
-            true => was.r,
-            false => *all.get(nth).or(all.last())?,
-        };
+        let same = rows.len() == was.ids.len() && all.contains(&was.r);
+        Some((c, if same { was.r } else { *all.get(nth).or(all.last())? }))
+    }
+    /// That row, or its button if it still has it.
+    fn find_row(&self, had: &Had) -> Option<Stop> {
+        let (c, r) = self.row_again(had)?;
         let RowButton(_, _, b) = had.stop else { return Some(Row(c, r)) };
-        let button = |b: &usize| rows[r].buttons.get(*b).map(|b| &b.id) == had.names.last();
-        Some(b).filter(button).or_else(|| (0..rows[r].buttons.len()).find(button)).map(|b| RowButton(c, r, b))
+        let all = &self.list_rows(c)[r].buttons;
+        let button = |b: &usize| all.get(*b).map(|b| &b.id) == had.names.last();
+        Some(b).filter(button).or_else(|| (0..all.len()).find(button)).map(|b| RowButton(c, r, b))
     }
     /// The row in the same place, if it is the same one though its id has changed.
     fn ticked(&self, had: &Had) -> Option<Stop> {
@@ -1922,6 +1926,36 @@ mod tests {
             s.focus = Some(stop);
             s.card(all(new), false);
             assert_eq!((s.focus, s.taken), (Some(to), None), "{stop:?} {new:?}");
+        }
+    }
+
+    /// "Up" takes a row to the top, where it has no such button any more. The next key is for this row, not for the one that stands in its place now.
+    #[test]
+    fn a_row_that_moves_and_loses_the_button() {
+        let rows = |all: &[(&str, &str)]| {
+            let row = |(id, press): &(&str, &str)| ListRow {
+                id: (*id).into(),
+                title: (*id).into(),
+                buttons: vec![button(press)],
+                ..ListRow::default()
+            };
+            card("order", 0, Body::List { rows: all.iter().map(row).collect(), search: false, empty: String::new() })
+        };
+        for own in [true, false] {
+            let mut s = open(page(vec![rows(&[("a", "up"), ("b", "up"), ("c", "up")])]));
+            s.focus = Some(RowButton(0, 2, 0));
+            if own {
+                s.leaving(0.);
+            }
+            s.card(rows(&[("c", "normal"), ("a", "up"), ("b", "up")]), own);
+            assert_eq!(s.focus, Some(Row(0, 0)));
+            // One that is gone altogether leaves its place, as before.
+            s.focus = Some(RowButton(0, 1, 0));
+            if own {
+                s.leaving(0.);
+            }
+            s.card(rows(&[("c", "normal"), ("b", "up")]), own);
+            assert_eq!(s.focus, Some(if own { RowButton(0, 1, 0) } else { Row(0, 1) }));
         }
     }
 
