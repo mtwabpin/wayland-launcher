@@ -31,6 +31,10 @@ impl Statuses {
         (self.chosen, self.whole) = (None, false);
     }
 
+    pub fn any(&self) -> bool {
+        !self.all.is_empty()
+    }
+
     fn shown(&self) -> &[Status] {
         &self.all[..if self.whole { self.all.len() } else { self.all.len().min(MOST) }]
     }

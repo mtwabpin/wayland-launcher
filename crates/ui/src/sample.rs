@@ -8,6 +8,7 @@ use launcher_core::{
     config::{Apps, Config, Lines, Window},
     page::Body,
     secrets::{Secret, Secrets},
+    settings::keys,
     store::Memory,
     theme::Theme,
 };
@@ -25,7 +26,9 @@ pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
     let glass = std::env::var("SAMPLE_GLASS").ok().and_then(|g| g.parse().ok()).unwrap_or(Config::default().glass);
     // Everything that the window can show, as it was before there were settings for it.
     let window = Window { apps: Apps::Used, lines: Lines::Log, hints: true, ..Config::default().window };
-    let started = Engine::new(Config { theme, glass, window, ..Config::default() }, Arc::new(Memory::default()), providers);
+    let mut config = Config { theme, glass, window, ..Config::default() };
+    set_window(&mut config, &std::env::var("SAMPLE_WINDOW").unwrap_or_default());
+    let started = Engine::new(config, Arc::new(Memory::default()), providers);
     // There is no socket. Whoever makes this file presses the launcher's key.
     let engine = Arc::downgrade(&started.0);
     std::thread::spawn(move || {
@@ -38,6 +41,14 @@ pub fn start(icons: PathBuf) -> (Arc<Engine>, async_channel::Receiver<Event>) {
         }
     });
     started
+}
+
+/// Settings of the window, as in config.toml but in one line: "apps=off log=last".
+fn set_window(config: &mut Config, line: &str) {
+    for (name, value) in line.split_whitespace().filter_map(|word| word.split_once('=')) {
+        let key = keys::find(&format!("window.{name}")).expect("no such setting");
+        assert!(key.put(config, &[], &key.typed(value)), "{value} doesn't fit {name}");
+    }
 }
 
 /// A keyring that asks before it does anything, and has nothing.
@@ -242,6 +253,13 @@ impl Provider for Sample {
                     let action = does.then(|| Action::Run(format!("$ {id}")));
                     engine.status("sample", id, (i < shown).then(|| (Line::plain(text), action)));
                 }
+            }
+            // "$ window apps=off log=last"
+            line if line.starts_with("$ window ") => {
+                let engine = self.1.get().and_then(Weak::upgrade).ok_or("too late")?;
+                let mut config = (*engine.config()).clone();
+                set_window(&mut config, &line["$ window ".len()..]);
+                engine.set_config(config);
             }
             // Other letters: "$ letters 1.5", "$ letters 1 FreeSerif".
             line if line.starts_with("$ letters ") => {

@@ -101,11 +101,11 @@ impl Icons {
     }
 
     /// Making the first window keeps its thread busy for some hundred milliseconds, and nothing it is sent arrives until then. So the thread that
-    /// passes the results on also gets their pictures ready.
-    pub fn prepare(&self, search: u64, items: &[Item]) {
+    /// passes the results on also gets their pictures ready, if they are `shown`.
+    pub fn prepare(&self, search: u64, items: &[Item], shown: bool) {
         if let Some(first) = &mut *lock(&self.0.first) {
             let apps: Vec<Item> = items.iter().filter(|i| i.kind == Kind::App).take(APPS).cloned().collect();
-            for app in &apps {
+            for app in apps.iter().filter(|_| shown) {
                 if let Icon::File(path) = &app.icon {
                     self.get(path, FIRST);
                 }
@@ -217,8 +217,8 @@ mod tests {
             item("c", Kind::App, Icon::Builtin(String::new())),
         ];
         let (icons, news) = Icons::new();
-        icons.prepare(1, &[]);
-        icons.prepare(2, &items);
+        icons.prepare(1, &[], true);
+        icons.prepare(2, &items, true);
         news.recv_blocking().unwrap();
         news.recv_blocking().unwrap();
         // In the size of the screen it isn't there yet, but in another one.
@@ -230,11 +230,15 @@ mod tests {
         assert!(matches!(icons.get(&bad, FIRST), Picture::None) && matches!(icons.get(&bad, Room::Square(53)), Picture::Reading));
         let ids = |apps: Option<Vec<Item>>| apps.map(|a| a.into_iter().map(|i| i.id).collect::<Vec<_>>());
         assert_eq!(ids(icons.prepared(2)).unwrap(), ["a", "b", "c"]);
-        icons.prepare(3, &items);
+        icons.prepare(3, &items, true);
         assert_eq!(ids(icons.prepared(3)), None, "only once");
         let (icons, _news) = Icons::new();
-        icons.prepare(1, &items);
+        icons.prepare(1, &items, true);
         assert_eq!(ids(icons.prepared(2)), None, "of an older search");
+        let (icons, _news) = Icons::new();
+        icons.prepare(1, &items, false);
+        assert!(lock(&icons.0.kept).is_empty(), "nobody sees them, so no file is read");
+        assert_eq!(ids(icons.prepared(1)).unwrap().len(), 3, "but an example can name one");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

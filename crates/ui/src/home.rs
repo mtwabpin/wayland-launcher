@@ -1,4 +1,4 @@
-//! What is below an empty prompt: the most used apps, then the log.
+//! What is below an empty prompt, as far as the settings want it: apps, then the log.
 use crate::icons::Room;
 use crate::log::{Part, Row};
 use crate::look::{Look, icon, mono, px, zoom};
@@ -12,6 +12,16 @@ use std::time::SystemTime;
 const MAX_LINE: usize = 20_000;
 
 impl Panel {
+    /// Nothing is between the prompt and the first entry of the log.
+    fn begins_with_log(&self) -> bool {
+        self.found().is_none() && !self.folded() && self.apps().is_empty() && !self.status.any()
+    }
+
+    /// Nothing is between the prompt and the last line, not even space.
+    pub fn home_empty(&self) -> bool {
+        self.begins_with_log() && self.listed().entries.is_empty() && !self.engine.config().window.hints
+    }
+
     pub fn home(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // Rows with a width of their own: the list also measures them without one, and wrapped text would count as one line.
         let width = self.width() - gpui_kit::px(2.);
@@ -46,10 +56,12 @@ impl Panel {
             Row::Pins if self.found().is_some() => div().h(px(8.)).into_any_element(),
             Row::Pins if self.folded() => self.fold_line(&look, cx).into_any_element(),
             Row::Empty if self.folded() && self.found().is_none() => div().into_any_element(),
+            Row::Pins if self.begins_with_log() => div().into_any_element(),
             Row::Pins => self.pinned(&look, window, cx),
             Row::Empty => match self.search_silence() {
                 Some(text) => div().px(px(18.)).pb(px(18.)).text_color(look.dim).child(text).into_any_element(),
-                None => self.empty(&look, cx),
+                None if self.engine.config().window.hints => self.empty(&look, cx),
+                None => div().into_any_element(),
             },
             Row::Head(e) => self.head(e, &look, cx),
             Row::Body(e, part) => self.body(e, part, &look, window, cx),
@@ -57,7 +69,7 @@ impl Panel {
     }
 
     fn pinned(&mut self, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let pins = self.pins.clone();
+        let pins = self.apps().to_vec();
         let button = |(i, item): (usize, &Item)| {
             let (own, other) = (item.clone(), item.clone());
             div()
@@ -161,8 +173,13 @@ impl Panel {
             .children(author(&e.source).filter(|_| typed))
             .children(note)
             .child(time(e.at));
-        // The line keeps its place, whether it is chosen or not.
-        let line = div().border_t_1().border_color(look.hover).pt(px(8.)).when(e.blocks.iter().all(empty), |l| l.pb(px(8.))).child(line);
+        // The line keeps its place, whether it is chosen or not. The first one has that of the prompt above it.
+        let first = at == 0 && self.begins_with_log();
+        let line = div()
+            .when(!first, |l| l.border_t_1().border_color(look.hover))
+            .pt(px(8.))
+            .when(e.blocks.iter().all(empty), |l| l.pb(px(8.)))
+            .child(line);
         self.end(at, e.blocks.iter().all(empty), div().px(px(18.)).child(line))
     }
 

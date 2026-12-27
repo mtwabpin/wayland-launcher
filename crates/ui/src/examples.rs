@@ -1,4 +1,4 @@
-//! What an empty log shows instead: a few lines to begin with. A click or Enter puts one into the prompt, where its results say what it does.
+//! What an empty log shows instead, if the user wants hints: a few lines to begin with. A click or Enter puts one into the prompt, where its results say what it does.
 use crate::log::Log;
 use crate::look::{Look, mono, px};
 use crate::panel::Panel;
@@ -10,11 +10,11 @@ use launcher_core::{CommandInfo, Item};
 pub struct Example(pub String, pub &'static str);
 
 /// None before the log has been read, or when there is something in it.
-pub fn examples(log: &Log, pins: &[Item], commands: &[CommandInfo]) -> Vec<Example> {
+pub fn examples(log: &Log, app: Option<&Item>, commands: &[CommandInfo]) -> Vec<Example> {
     if log.more || !log.entries.is_empty() {
         return vec![];
     }
-    let app = pins.first().map(|app| Example(app.title.clone(), "opens an app, a few letters are enough"));
+    let app = app.map(|app| Example(app.title.clone(), "opens an app, a few letters are enough"));
     let known = |(name, what): &(&str, &'static str)| commands.iter().any(|c| c.name == *name).then(|| Example(name.to_string(), *what));
     let some = [("wallpaper", "changes the picture behind your windows"), ("help", "shows everything you can type")];
     app.into_iter().chain([Example("12 * 7.5".into(), "works something out")]).chain(some.iter().filter_map(known)).collect()
@@ -44,10 +44,10 @@ pub fn key(at: usize, of: usize, key: &str) -> Did {
 
 impl Panel {
     pub fn examples(&self) -> Vec<Example> {
-        if self.folded() {
+        if self.folded() || !self.engine.config().window.hints {
             return vec![];
         }
-        examples(&self.log, &self.pins, &self.engine.commands())
+        examples(&self.log, self.example_app(), &self.engine.commands())
     }
 
     pub fn empty(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
@@ -109,7 +109,7 @@ mod tests {
 
     fn texts(log: &Log, pins: &[Item], commands: &[&str]) -> Vec<String> {
         let info = |name: &&str| CommandInfo { name: name.to_string(), usage: String::new(), about: String::new() };
-        examples(log, pins, &commands.iter().map(info).collect::<Vec<_>>()).into_iter().map(|e| e.0).collect()
+        examples(log, pins.first(), &commands.iter().map(info).collect::<Vec<_>>()).into_iter().map(|e| e.0).collect()
     }
 
     #[test]

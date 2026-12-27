@@ -17,7 +17,7 @@ use crate::wayland::{Shape, Wayland};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::{prelude::*, *};
-use launcher_core::config::Config;
+use launcher_core::config::{Apps, Config};
 use launcher_core::{Action, Activation, Choice, Engine, EntryId, Event, Item, Kind, NAME, Source};
 use std::{
     cell::RefCell,
@@ -68,6 +68,7 @@ pub struct Panel {
     /// All quick providers have answered, or have had their time. Until then the first result may still change.
     whole: bool,
     pub items: Vec<Item>,
+    below: Below,
     /// The highlighted result. None when there is only a search of the web, which nobody asked for yet.
     selected: Option<usize>,
     /// The user has chosen it, so it stays when more results come.
@@ -85,8 +86,8 @@ pub struct Panel {
     pub sent: bool,
     /// Empties the prompt after that, if the window is still there and nothing new is in it.
     emptying: Option<Task<()>>,
-    /// Most used apps, shown while the prompt is empty, and the one chosen with Tab.
-    pub pins: Vec<Item>,
+    /// What an empty prompt has found: the apps below it, or only one for the examples. And the one of those below it that Tab has chosen.
+    pins: Vec<Item>,
     pub pin: Option<usize>,
     /// Typed lines, newest first, and the one the Up key has brought back.
     history: Vec<String>,
@@ -120,6 +121,28 @@ enum Came {
     Key(Keystroke),
     /// From `launcher show <text>`.
     Text(String),
+}
+
+/// What is below the prompt. After the first letter it stays as it was until there are results, or the window would be small for a moment, or show what an
+/// earlier text has found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Below {
+    /// Not even that yet: the window has opened with a text in its prompt.
+    Nothing,
+    /// What belongs to an empty prompt, and the log when a search in it is typed.
+    Home,
+    Results,
+}
+
+impl Below {
+    /// `home`: nothing is typed, or something that only the log answers. `found`: there are results, or there will be none.
+    fn next(self, home: bool, found: bool) -> Below {
+        match self {
+            _ if home => Below::Home,
+            _ if found => Below::Results,
+            before => before,
+        }
+    }
 }
 
 struct Open {
@@ -377,6 +400,7 @@ impl Panel {
             answered: 0,
             whole: false,
             items: vec![],
+            below: Below::Nothing,
             selected: None,
             picked: false,
             blind: false,
@@ -421,7 +445,7 @@ impl Panel {
         }
         window.set_rem_size(look::px(16.));
         let shape = self.wayland.as_ref().and_then(|w| Shape::new(w, window)).map(|s| Rc::new(RefCell::new(s)));
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("App, command or sum"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(self.placeholder()));
         input.update(cx, |input, cx| input.focus(window, cx));
         let subscriptions = vec![
             cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
@@ -494,6 +518,9 @@ impl Panel {
             self.heard(found, Some(window), cx);
         }
         self.take_found(window, cx);
+        if !self.text.trim().is_empty() && self.below == Below::Home && !self.searching() {
+            self.below = Below::Nothing; // Nobody has seen the empty prompt.
+        }
         if let (Some(wayland), Some(open)) = (&self.wayland, &self.window)
             && let Some(shape) = &open.shape
         {
@@ -629,6 +656,7 @@ impl Panel {
             window.remove_window();
             self.text.clear();
             self.items.clear();
+            self.below = Below::Nothing;
             self.waiting.clear();
             (self.pin, self.entry, self.example, self.copied, self.menu) = (None, None, None, None, None);
             (self.emptying, self.sent) = (None, false);
@@ -645,7 +673,7 @@ impl Panel {
         }
     }
 
-    fn event(&mut self, event: Event, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    fn event(&mut self, event: Event, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
         match event {
             Event::Results { search, items, whole } => self.results(search, items, whole, window, cx),
             Event::Entry(entry) => {
@@ -681,10 +709,38 @@ impl Panel {
             Event::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Event::Page(_) | Event::Card { .. } | Event::ClosePage { .. } => self.page_changed(event, window, cx),
             Event::Status(all) => self.status.set(all),
-            Event::Config(config) => self.restyle(&config, window, cx),
+            Event::Config(config) => {
+                self.reshow(window.as_deref_mut(), cx);
+                self.restyle(&config, window, cx)
+            }
             _ => return, // The others don't get here: `event` above or main.rs has dealt with them.
         }
         cx.notify();
+    }
+
+    /// The settings may say something else now about what an empty prompt shows.
+    fn reshow(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        (self.pin, self.example) = (None, None);
+        if let (Some(open), Some(window)) = (&self.window, window) {
+            let (input, text) = (open.input.clone(), self.placeholder());
+            input.update(cx, |input, cx| input.set_placeholder(text, window, cx));
+        }
+        if self.text.trim().is_empty() {
+            self.ask("");
+        }
+    }
+
+    /// The grey text in an empty prompt.
+    fn placeholder(&self) -> &'static str {
+        if self.engine.config().window.hints { "App, command or sum" } else { "" }
+    }
+
+    /// Those in the row below the empty prompt.
+    pub fn apps(&self) -> &[Item] {
+        if self.engine.config().window.apps == Apps::Off { &[] } else { &self.pins }
+    }
+    pub fn example_app(&self) -> Option<&Item> {
+        self.pins.first()
     }
 
     /// New settings. Other letters also need another window, and the rows of the log have another height.
@@ -717,6 +773,10 @@ impl Panel {
         }
         self.ask(&text);
         self.text = text;
+        if self.text.trim().is_empty() {
+            self.items.clear(); // Or the next letter would bring them back until it has some of its own.
+        }
+        self.below = self.below.next(self.text.trim().is_empty() || self.searching(), false);
         self.search_typed(cx);
         self.picked = false;
         self.selected = first(&self.items);
@@ -787,6 +847,7 @@ impl Panel {
         }
         self.answered = search;
         self.whole |= whole;
+        self.below = self.below.next(self.searching(), self.whole || !self.items.is_empty());
         if let Some(window) = window {
             self.go_on(window, cx);
         }
@@ -949,7 +1010,7 @@ pub fn author(source: &Source) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::first; // Not everything: the toolkit has a `test` of its own.
+    use super::{Below, first}; // Not everything: the toolkit has a `test` of its own.
     use launcher_core::{Action, Choice, Icon, Item, Kind};
 
     fn item(kind: Kind, choice: Choice) -> Item {
@@ -966,6 +1027,20 @@ mod tests {
             choice,
             provider: String::new(),
         }
+    }
+
+    #[test]
+    fn what_is_below_the_prompt_stays_until_there_are_results() {
+        let typed = Below::Home.next(false, false);
+        assert_eq!(typed, Below::Home, "after the first letter");
+        assert_eq!(typed.next(false, true), Below::Results);
+        assert_eq!(Below::Results.next(false, false), Below::Results, "the next letter keeps those of the one before");
+        assert_eq!(Below::Results.next(true, false), Below::Home, "but the empty prompt doesn't wait");
+        assert_eq!(
+            [Below::Nothing.next(false, false), Below::Nothing.next(false, true)],
+            [Below::Nothing, Below::Results],
+            "opened with a text"
+        );
     }
 
     /// What was typed may be a password, so it goes to a search engine only when the user has chosen that row.

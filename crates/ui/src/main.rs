@@ -22,7 +22,7 @@ mod wayland;
 use gpui_kit::{Application, QuitMode, layer_shell::KeyboardInteractivity, prelude::*};
 use icons::Icons;
 use keys::{Found, Keys};
-use launcher_core::{Engine, Event, NAME};
+use launcher_core::{Engine, Event, NAME, config::Apps};
 use panel::Panel;
 use std::io::Write;
 use std::sync::{Arc, LazyLock, OnceLock};
@@ -307,7 +307,7 @@ fn on_time(
                 }
             }
             if let Event::Results { search, items, .. } = &event {
-                icons.prepare(*search, items);
+                icons.prepare(*search, items, engine.config().window.apps != Apps::Off);
             }
             if !to.send(turn, event) {
                 return;

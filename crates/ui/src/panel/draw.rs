@@ -1,6 +1,6 @@
 //! How the panel looks: the prompt, the results, the last line with its keys, and the frame and shadow around it all.
 //! What an empty prompt shows is in `home.rs`, a plugin's page in `page/view.rs`.
-use super::{EDGE, HEIGHT, Panel, RADIUS, ROW, WIDTH, careful};
+use super::{Below, EDGE, HEIGHT, Panel, RADIUS, ROW, WIDTH, careful};
 use crate::icons::{Picture, Room};
 use crate::log::items;
 use crate::look::{Look, icon, mono, px, sans, zoom};
@@ -23,7 +23,8 @@ impl Panel {
         self.engine.config().results.clamp(1, room.max(1))
     }
 
-    fn bar(&self, input: &Entity<InputState>, look: &Look) -> impl IntoElement + use<> {
+    /// `line`: there is one below it. What comes next may bring its own.
+    fn bar(&self, input: &Entity<InputState>, line: bool, look: &Look) -> impl IntoElement + use<> {
         div()
             .flex()
             .flex_none()
@@ -31,8 +32,7 @@ impl Panel {
             .gap(px(12.))
             .px(px(18.))
             .py(px(8.))
-            .border_b_1()
-            .border_color(look.line)
+            .when(line, |b| b.border_b_1().border_color(look.line))
             .font_family(mono())
             .child(div().text_size(px(24.)).font_weight(FontWeight::MEDIUM).text_color(look.accent).child("›"))
             .child(div().flex_1().min_w_0().child(Input::new(input).appearance(false).px_0().h(px(48.)).text_size(px(21.))))
@@ -206,7 +206,12 @@ impl Panel {
         self.items.is_empty() && self.answered == self.search && self.whole
     }
 
-    fn foot(&self, look: &Look) -> impl IntoElement + use<> {
+    /// The last line, if the user wants it.
+    fn foot(&self, look: &Look) -> Option<Div> {
+        self.engine.config().window.keys.then(|| self.foot_keys(look))
+    }
+
+    fn foot_keys(&self, look: &Look) -> Div {
         if self.menu.is_some() {
             return hints(&[("↑ ↓", "choose"), ("Enter", "do it"), ("←", "back")], look);
         }
@@ -239,21 +244,20 @@ impl Panel {
         if self.pin.is_some() {
             return hints(&[("← →", "choose"), ("Enter", "open"), ("Esc", "back")], look);
         }
-        let filtered = self.found().is_some();
-        if self.searching() || (filtered && self.text.trim().is_empty()) {
+        let (filtered, home) = (self.found().is_some(), self.below != Below::Results);
+        if self.searching() || (filtered && home) {
             let found = (filtered && !self.listed().entries.is_empty()).then_some(("↓", "what was found"));
             let back = ("Esc", if self.searching() { "clear" } else { "the whole log" });
             return hints(&found.into_iter().chain([back]).collect::<Vec<_>>(), look);
         }
-        if self.text.trim().is_empty() {
+        if home {
             let last = (!self.history.is_empty()).then_some(("↑", "last command"));
-            let help = Some(("help", "everything you can type"));
-            let (down, help) = match self.log.entries.is_empty() {
-                _ if self.folded() => (Some(("↓", "show it all")), help),
-                false => (Some(("↓", "the log")), help),
-                true if !self.examples().is_empty() => (Some(("↓", "the examples")), None), // "help" is one of them.
-                true => (None, help),
+            let down = match self.log.entries.is_empty() {
+                _ if self.folded() => Some(("↓", "show it all")),
+                false => Some(("↓", "the log")),
+                true => (!self.examples().is_empty()).then_some(("↓", "the examples")),
             };
+            let help = Some(("help", "everything you can type"));
             let some: Vec<_> = [last, down, help, Some(("Esc", "close"))].into_iter().flatten().collect();
             return hints(&some, look);
         }
@@ -334,21 +338,35 @@ impl Render for Panel {
             .border_color(look.border)
             .bg(if asks { look.solid } else { look.glass });
         let late = self.page_late(cx);
-        let content = match (self.awake(), self.text.trim().is_empty() || self.searching()) {
-            (true, _) => content.child(self.page_view(window, cx)),
-            _ if self.page_below() => content.child(self.bar(&input, &look)).child(self.page_view(window, cx)),
+        let (old, count) = (self.answered != self.search, self.items.len());
+        let what = match self.below {
+            _ if self.awake() || self.page_below() => "page",
+            _ if self.menu.is_some() => "menu",
+            Below::Nothing => "prompt",
+            Below::Home => "empty",
+            Below::Results => "results",
+        };
+        let content = match self.below {
+            _ if self.awake() => content.child(self.page_view(window, cx)),
+            _ if self.page_below() => content.child(self.bar(&input, true, &look)).child(self.page_view(window, cx)),
             _ if let Some(menu) = self.menu.take() => {
                 let view = self.menu_view(&menu, self.shown(), window, cx);
                 self.menu = Some(menu);
-                content.child(self.bar(&input, &look)).child(view).children(late).child(self.foot(&look))
+                content.child(self.bar(&input, true, &look)).child(view).children(late).children(self.foot(&look))
             }
-            (_, true) => content
-                .child(self.bar(&input, &look))
+            Below::Results => {
+                content.child(self.bar(&input, true, &look)).child(self.list(&results, cx)).children(late).children(self.foot(&look))
+            }
+            // The last line has one above it, so there is only that one when nothing is in between, and none when the prompt is alone.
+            _ if self.below == Below::Nothing || self.home_empty() => {
+                content.child(self.bar(&input, false, &look)).children(late).children(self.foot(&look))
+            }
+            _ => content
+                .child(self.bar(&input, true, &look))
                 .children(self.search_title(&look))
                 .child(self.home(cx))
                 .children(late)
-                .child(self.foot(&look)),
-            (_, false) => content.child(self.bar(&input, &look)).child(self.list(&results, cx)).children(late).child(self.foot(&look)),
+                .children(self.foot(&look)),
         };
         div()
             .capture_key_down(cx.listener(|this, event, window, cx| {
@@ -375,6 +393,7 @@ impl Render for Panel {
                     .child(
                         canvas(
                             move |panel, _, _| {
+                                trace_panel(panel, what, count, old);
                                 if let Some(shape) = &shape {
                                     shape.borrow_mut().set(panel, RADIUS * zoom());
                                 }
@@ -386,6 +405,15 @@ impl Render for Panel {
                     )
                     .child(content),
             )
+    }
+}
+
+/// For the tests: what each frame shows, and how large it is in the pixels of a screen with the scale 1. "old": the results are those of the text before.
+fn trace_panel(panel: Bounds<Pixels>, what: &str, results: usize, old: bool) {
+    let (width, height) = (f32::from(panel.size.width).round(), f32::from(panel.size.height).round());
+    match what {
+        "results" => crate::trace(&format!("panel {width}x{height} results {results}{}", if old { " old" } else { "" })),
+        _ => crate::trace(&format!("panel {width}x{height} {what}")),
     }
 }
 

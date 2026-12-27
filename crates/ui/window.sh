@@ -8,7 +8,7 @@ set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
 limit=70 # Seconds for one part.
-parts=(width)
+parts=(width empty)
 # The screens of a part: size and scale. All others have the first one.
 declare -A screens=([all]="1920x1080 1")
 
@@ -17,6 +17,35 @@ declare -A screens=([all]="1920x1080 1")
 width() {
   begin; is "840 as before" 840 "$(wide)"
 }
+
+# What is off takes no space, and nothing flickers when the first letter comes and goes.
+empty() {
+  app Zebra; export LAUNCHER_TRACE=1
+  begin 'keys = false'; local alone; alone=$(high alone)
+  is "with everything off the prompt is alone, without a line below it" 0 "$(lines alone)" 0
+  wtype -k Tab; sleep 0.1; wtype -k Return; sleep 0.4
+  say "Tab and Enter do nothing there" not test -e "$shots/started"
+  steady "from the prompt alone"
+  end; begin; local both; both=$(high both)
+  is "with the last line there is one line between them" 1 "$(lines both)" 0
+  steady "from the prompt and the last line"
+  # Last lines are about as high as their letters.
+  say "and no space: $alone and $both high" near 37 $((both - alone)) 3
+  line '12 * 7.5'; steady "with a log that has something in it"
+  hide; mark; show zebr
+  say "opened with a text, it grows once: $(frames | cut -d' ' -f3 | uniq | xargs)" once
+  end
+}
+# The first letter and back, five times: only the empty prompt and results of the text that is there.
+steady() {
+  sleep 0.3; mark
+  for _ in 1 2 3 4 5; do wtype z; sleep 0.25; wtype -k BackSpace; sleep 0.25; done
+  local seen; seen=$(frames | sort | uniq -c | sed 's/^ *//' | paste -sd,)
+  say "$1 to the first letter and back: $seen" two_kinds
+}
+two_kinds() { [[ $(frames | sort -u | wc -l) == 2 ]] && frames | grep -q empty && frames | grep -q 'results [1-9]' && not frames_with old; }
+once() { [[ $(frames | sort -u | wc -l) -le 2 ]] && not frames_with empty && not frames_with old && frames_with results; }
+frames_with() { frames | grep -q "$1"; }
 
 # ---------- what they need ----------
 
@@ -43,6 +72,17 @@ left() { box "$@" | cut -d' ' -f1; }
 top() { box "$@" | cut -d' ' -f2; }
 wide() { box "$@" | cut -d' ' -f3; }
 high() { box "$@" | cut -d' ' -f4; }
+
+# What the window has drawn since `mark`: "840x103 empty", "840x300 results 5".
+mark() { marked=$(wc -l < "$shots/log-$part"); }
+frames() { tail -n +$((marked + 1)) "$shots/log-$part" | sed -n 's/.* panel \([0-9]*x[0-9]* .*\)/\1/p'; }
+# So many lines go across the panel in this picture, between its edges. At the right side, where no text is.
+lines() {
+  local at; at=($(box "$1")); local w=$((at[2] * scale)) h=$((at[3] * scale)) x=$((at[0] * scale)) y=$((at[1] * scale))
+  magick "$shots/$part-$1.png" -crop "1x$((h - 6))+$((x + w - 12))+$((y + 3))" +repage txt:- | awk 'NR > 1 { if (NR > 2 && $3 != before) n++; before = $3 } END { print int(n / 2) }'
+}
+# An app that is made up. Starting it leaves a file.
+app() { printf '[Desktop Entry]\nType=Application\nName=%s\nExec=touch %s/started\n' "$1" "$shots" > "$XDG_DATA_HOME/applications/${1,,}.desktop"; }
 
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
 not() { ! "$@"; }

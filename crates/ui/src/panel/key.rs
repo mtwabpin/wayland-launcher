@@ -406,7 +406,7 @@ impl Panel {
 
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.text.trim().is_empty() {
-            if let Some(item) = self.pin.and_then(|i| self.pins.get(i)).cloned() {
+            if let Some(item) = self.pin.and_then(|i| self.apps().get(i)).cloned() {
                 self.activate(item, 0, window, cx);
             }
             return;
@@ -501,7 +501,7 @@ impl Panel {
     }
 
     fn next_pin(&mut self, right: bool) {
-        let n = if self.folded() { 0 } else { self.pins.len() };
+        let n = if self.folded() { 0 } else { self.apps().len() };
         self.pin = match self.pin {
             _ if n == 0 => None,
             None => Some(if right { 0 } else { n - 1 }),
