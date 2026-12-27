@@ -557,7 +557,7 @@ impl Shared {
         let mut child = command.spawn().map_err(fail)?;
         let start = Instant::now();
         while !client::running() {
-            if let Some(status) = child.try_wait().map_err(fail)? {
+            if let Some(status) = child.try_wait().map_err(fail)?.filter(|_| !client::running()) {
                 return Err(format!("The wallpaper ended right away ({status}). “{} run” in a terminal says why", program.display()));
             }
             if start.elapsed() > Duration::from_secs(5) {
@@ -572,7 +572,8 @@ impl Shared {
         let shared = self.clone();
         let _ = std::thread::Builder::new().name("wallpaper-end".into()).spawn(move || match child.wait() {
             Ok(status) if crashed(&status) => shared.start_again(status),
-            Ok(status) if never_began(&status, start.elapsed()) => shared.trouble(Some(NOT_STARTED)),
+            // Ours also ends when somebody else has started one at the same moment.
+            Ok(status) if never_began(&status, start.elapsed()) && !client::running() => shared.trouble(Some(NOT_STARTED)),
             _ => {}
         });
         self.greet(config);
