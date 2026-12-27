@@ -169,15 +169,13 @@ impl Panel {
             let (press, holder) = (to.clone(), me.clone());
             window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && hitbox.is_hovered(window) {
-                    let _ = holder.update(cx, |this, _| this.page.iter_mut().for_each(|o| o.drag = Some(stop)));
+                    let _ = holder.update(cx, |this, _| this.page.iter_mut().for_each(|o| o.drag = Some((stop, bounds))));
                     press(e.position.x, bounds, window, cx);
                 }
             });
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
-                let dragged = me.upgrade().is_some_and(|p| p.read(cx).page.as_ref().is_some_and(|o| o.drag == Some(stop)));
-                if phase != DispatchPhase::Bubble || !dragged {
-                    return;
-                }
+                let drag = me.upgrade().and_then(|p| p.read(cx).page.as_ref()?.drag).filter(|(what, _)| *what == stop);
+                let Some((_, bounds)) = drag.filter(|_| phase == DispatchPhase::Bubble) else { return };
                 if e.pressed_button == Some(MouseButton::Left) {
                     to(e.position.x, bounds, window, cx);
                 } else {

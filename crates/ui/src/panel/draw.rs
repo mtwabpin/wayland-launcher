@@ -1,6 +1,6 @@
 //! How the panel looks: the prompt, the results, the last line with its keys, and the frame and shadow around it all.
 //! What an empty prompt shows is in `home.rs`, a plugin's page in `page/view.rs`.
-use super::{EDGE, HEIGHT, Panel, RADIUS, ROW, WIDTH, careful};
+use super::{EDGE, HEIGHT, Panel, RADIUS, ROW, careful};
 use crate::icons::{Picture, Room};
 use crate::log::items;
 use crate::look::{Look, icon, mono, px, sans, zoom};
@@ -12,7 +12,7 @@ use std::time::Instant;
 
 impl Panel {
     pub fn width(&self) -> Pixels {
-        self.window.as_ref().map_or(px(WIDTH), |w| w.size.width)
+        self.room().width
     }
 
     /// How many results fit.

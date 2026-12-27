@@ -15,7 +15,18 @@ declare -A screens=([all]="1920x1080 1")
 # ---------- the parts ----------
 
 width() {
-  begin; is "840 as before" 840 "$(wide)"
+  begin; is "840 as before" 840 "$(wide)"; is "in the middle" 540 "$(left)"; local top; top=$(top); is "with the top where it was" 230 "$top"
+  local w
+  for w in 480 600 1600 1000; do
+    choose width $w; is "$w, at once" $w "$(wide $w)"; is "  in the middle" $(((1920 - w) / 2)) "$(left $w)"; is "  and as high up" "$top" "$(top $w)"
+  done
+  wtype e; sleep 0.4; is "the results have the width" 1000 "$(wide results)"; choose width 480; is "and follow it" 480 "$(wide results-480)"; wtype -k Escape
+  # The page with its slider: the keys change it, and the window follows while the page is open.
+  line "settings window.width" 1; is "a page too" 480 "$(wide page)"
+  choose width 600; wtype -k Tab; sleep 0.2; shot slider; wtype -k Right; sleep 0.6; is "one step of the slider on the page" 620 "$(wide slider-1)"
+  wtype -k Right -k Right; sleep 0.6; is "two more" 660 "$(wide slider-3)"
+  hide; show; is "hidden and shown again" 660 "$(wide again)"
+  end
 }
 
 # ---------- what they need ----------
@@ -61,7 +72,8 @@ inside() {
   wtype -s $((limit * 1000)) & sleep 0.2
   swaybg -c '#ffffff' >/dev/null 2>&1 & sleep 0.3
   # No app and no plugin of this computer.
-  mkdir -p "$XDG_DATA_HOME/applications"; export XDG_DATA_DIRS="$shots/none"
+  mkdir -p "$XDG_DATA_HOME/applications"; export XDG_DATA_DIRS="$shots/none"; rm -f "${shots:?}"/{started,typed}
+  printf '[Desktop Entry]\nType=Application\nName=Zebra test\nExec=touch %s/started\n' "$shots" > "$XDG_DATA_HOME/applications/zebra.desktop"
   "$part"; echo "the end"
 }
 export part scale shots

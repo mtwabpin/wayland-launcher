@@ -17,7 +17,7 @@ use crate::wayland::{Shape, Wayland};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::{prelude::*, *};
-use launcher_core::config::Config;
+use launcher_core::config::{self, Config};
 use launcher_core::{Action, Activation, Choice, Engine, EntryId, Event, Item, Kind, NAME, Source};
 use std::{
     cell::RefCell,
@@ -28,7 +28,6 @@ use std::{
 
 pub(crate) use draw::hints;
 
-const WIDTH: f32 = 840.;
 const HEIGHT: f32 = 620.;
 pub(crate) const RADIUS: f32 = 16.;
 /// Room around the panel for its shadow.
@@ -193,9 +192,9 @@ fn hide(panel: &Entity<Panel>, turn: u32, cx: &mut App) {
     }
 }
 
-/// The most that the panel can fill: what the mockup has, but no more than fits on the smallest monitor, because the compositor decides where
-/// the window goes.
-fn room(keys: Option<&Keys>, cx: &App) -> Size<Pixels> {
+/// The most that the panel can fill: the width in the settings and the height of the mockup, but no more than fits on the smallest monitor, because
+/// the compositor decides where the window goes. Both grow with the letters, so that as much fits into a line.
+fn room(keys: Option<&Keys>, wanted: &config::Window, cx: &App) -> Size<Pixels> {
     let mut screens: Vec<_> = keys.iter().flat_map(|k| k.screens()).map(|(w, h)| size(px(w as f32), px(h as f32))).collect();
     if screens.is_empty() {
         // Too small when the scale isn't a whole number, because GPUI rounds it up.
@@ -205,7 +204,7 @@ fn room(keys: Option<&Keys>, cx: &App) -> Size<Pixels> {
         let least = screens.iter().map(|s| f32::from(side(s)) - 2. * MARGIN).fold(most * zoom(), f32::min);
         px(least.max(200.).floor())
     };
-    size(fit(WIDTH, |s| s.width), fit(HEIGHT, |s| s.height))
+    size(fit(wanted.width as f32, |s| s.width), fit(HEIGHT, |s| s.height))
 }
 
 fn with_edge(panel: Size<Pixels>) -> Size<Pixels> {
@@ -250,7 +249,7 @@ pub fn show(panel: &Entity<Panel>, turn: u32, text: Option<String>, cx: &mut App
     if opening {
         return;
     }
-    let panel_size = room(panel.read(cx).keys.as_ref(), cx);
+    let panel_size = room(panel.read(cx).keys.as_ref(), &panel.read(cx).engine.config().window, cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: with_edge(panel_size) })),
         titlebar: None,
@@ -687,13 +686,14 @@ impl Panel {
         cx.notify();
     }
 
-    /// New settings. Other letters also need another window, and the rows of the log have another height.
+    /// New settings. With other letters or another width the window has another size, and the rows of the log have another height.
     fn restyle(&mut self, config: &Config, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        if !look::apply(config, cx) {
+        let letters = look::apply(config, cx);
+        let most = room(self.keys.as_ref(), &config.window, cx);
+        if !letters && self.window.as_ref().is_none_or(|w| w.size == most) {
             return;
         }
         self.logs().for_each(|l| l.list.remeasure());
-        let most = room(self.keys.as_ref(), cx);
         if let (Some(open), Some(window)) = (&mut self.window, window) {
             open.size = most;
             window.set_rem_size(look::px(16.));

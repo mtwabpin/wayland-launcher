@@ -55,8 +55,9 @@ pub struct Open {
     press: u64,
     at: Pixels,
     touched: bool,
-    /// The slider or chart that follows the pointer.
-    drag: Option<Stop>,
+    /// The slider or chart that follows the pointer, and where it was when that began. It may be the slider for the width of this window: the place where
+    /// it is now would then change with every step, and the window would tremble.
+    drag: Option<(Stop, Bounds<Pixels>)>,
     /// What the button of the mouse went down on, for the click that ends when it comes up.
     down: Option<Had>,
     /// The user did something with the mouse last. What they click is in sight, and it must stay below the mouse for the next click. So nothing scrolls
