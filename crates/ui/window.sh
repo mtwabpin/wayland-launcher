@@ -8,9 +8,9 @@ set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
 limit=70 # Seconds for one part.
-parts=(width place moving)
+parts=(width place moving scale1 scale125 scale15 scale2 small)
 # The screens of a part: size and scale. All others have the first one.
-declare -A screens=([all]="1920x1080 1")
+declare -A screens=([all]="1920x1080 1" [scale125]="1920x1080 1.25" [scale15]="2560x1440 1.5" [scale2]="2560x1440 2" [small]="1024x600 1")
 
 # ---------- the parts ----------
 
@@ -74,6 +74,32 @@ moving() {
   say "nothing went to the program below: $(tr -d '\0' < "$shots/below")" test "$(tr -d '\0\n' < "$shots/below")" = end
 }
 
+# Every width with every size of the letters, on a screen of this scale. What the last line has no room for has left, so its end is empty.
+sizes() {
+  begin; line help 1 # A chosen entry with rows in it has the longest last line of all.
+  local w z most high top
+  for z in 0.8 1.0 1.5; do
+    "$bin/launcher" run --wait "config font.size $z" > /dev/null
+    for w in 480 840 1600; do
+      choose width $w 0.6
+      read -r most high top <<< "$(awk -v w=$w -v z=$z -v W=$screen_wide -v H=$screen_high 'BEGIN { m = w * z; if (m > W - 40) m = W - 40; h = 620 * z; if (h > H - 40) h = H - 40; print int(m), int(h), int((H - h) / 2) }')"
+      is "letters $z, width $w" $most "$(wide $z-$w)" 2; is "  its top" $top "$(top $z-$w)" 2; say "  the last line ends in time" ends $z-$w $z
+      wtype e; sleep 0.4; say "  with results too" ends $z-$w-results $z; wtype -k Escape; sleep 0.2
+      wtype -k Down; sleep 0.3; say "  with an entry of the log too" ends $z-$w-entry $z; wtype -k Escape; sleep 0.2
+    done
+  done
+  end
+}
+scale1() { sizes; }
+scale125() { sizes; }
+scale15() { sizes; }
+scale2() { sizes; }
+small() {
+  sizes; begin 'width = 1600' 'place = "top"'
+  is "1600 at the top" 984 "$(wide top)"; is "below the bar" 52 "$(top top)"; line help 1; say "and the bottom is on the screen: $(($(top log) + $(high log)))" test $(($(top log) + $(high log))) -le 580
+  end
+}
+
 # ---------- what they need ----------
 
 # Starts the launcher with these lines in [window], and shows it. Nothing else is in its log.
@@ -100,6 +126,12 @@ top() { box "$@" | cut -d' ' -f2; }
 wide() { box "$@" | cut -d' ' -f3; }
 high() { box "$@" | cut -d' ' -f4; }
 
+# ends <picture> <letters>: at the right end of the last line is only the background. Letters that are cut off would reach it.
+ends() {
+  local l t w h z=$2; read -r l t w h <<< "$(box "$1")"
+  local crop; crop=$(awk -v l="$l" -v t="$t" -v w="$w" -v h="$h" -v z="$z" -v s="$scale" 'BEGIN { printf "%dx%d+%d+%d", 13 * z * s, 16 * z * s, (l + w - 3 - 13 * z) * s, (t + h - 27 * z) * s }')
+  [[ $(magick "$shots/$part-$1.png" -crop "$crop" +repage -format '%k' info:) == 1 ]]
+}
 # Does it look as in that picture, but for a caret that blinks? Takes the second one now. Without a number from `compare` it is a no.
 same() { shot "$2"; (($(magick compare -metric AE "$shots/$part-$1.png" "$shots/$part-$2.png" null: 2>&1 | grep -o '^[0-9]*' || echo 99999) < 60)); }
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
@@ -123,13 +155,14 @@ inside() {
   printf '[Desktop Entry]\nType=Application\nName=Zebra test\nExec=touch %s/started\n' "$shots" > "$XDG_DATA_HOME/applications/zebra.desktop"
   "$part"; echo "the end"
 }
-export part scale shots
+export part scale shots screen_wide screen_high
 if [[ ${1:-} == inside ]]; then inside; exit; fi
 
 shots=$(realpath -m "${1:-$TMPDIR/ui-window}"); mkdir -p "$shots"; read -ra some <<< "${ONLY:-${parts[*]}}"; failed=0
 for part in "${some[@]}"; do [[ " ${parts[*]} " == *" $part "* ]] || { echo "no part “$part”, only: ${parts[*]}"; exit 2; }; done
 for part in "${some[@]}"; do
   start=$SECONDS; read -r mode scale <<< "${screens[$part]:-${screens[all]}}"
+  screen_wide=$(awk -v a="${mode%x*}" -v s="$scale" 'BEGIN { print int(a / s) }') screen_high=$(awk -v a="${mode#*x}" -v s="$scale" 'BEGIN { print int(a / s) }')
   printf '[general]\nxwayland = false\nautostart = []\n[output.HEADLESS-1]\nmode = "%s@120"\nscale = %s\n' "$mode" "$scale" > "$shots/nested-$part.toml"
   "$root/tools/nested" -t $limit -c "$shots/nested-$part.toml" -- bash "$self" inside > "$shots/said-$part" 2>&1 || true
   echo "$part, $mode with scale $scale, $((SECONDS - start)) s"

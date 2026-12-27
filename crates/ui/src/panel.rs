@@ -26,7 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) use draw::hints;
+pub(crate) use draw::{all_hints, hints};
 
 const HEIGHT: f32 = 620.;
 pub(crate) const RADIUS: f32 = 16.;
