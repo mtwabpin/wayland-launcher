@@ -401,12 +401,7 @@ impl Render for Panel {
             Below::Home => "empty",
             Below::Results => "results",
         };
-        let trouble = if what == "empty" {
-            self.trouble_drawn();
-            self.trouble_line(&look, cx)
-        } else {
-            None
-        };
+        let trouble = if what == "empty" { self.trouble_line(&look, cx) } else { None };
         let content = match self.below {
             _ if self.awake() => content.child(self.page_view(window, cx)),
             _ if self.page_below() => content.child(self.bar(&input, true, &look)).child(self.page_view(window, cx)),

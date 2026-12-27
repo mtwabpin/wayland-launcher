@@ -128,9 +128,6 @@ impl Part {
 impl Panel {
     /// The whole log, as far as the user can have it. False: it was there already.
     pub fn show_all(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some(own) = self.short.log().filter(|_| self.shortened()) {
-            self.troubles.answered(&self.log, own);
-        }
         let new = self.short.open();
         if new {
             self.log.fresh();

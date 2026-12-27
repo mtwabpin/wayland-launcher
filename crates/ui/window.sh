@@ -8,7 +8,7 @@ set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
 limit=90 # Seconds for one part.
-parts=(width place moving enter empty log trouble seen lines status order scale1 scale125 scale15 scale2 small)
+parts=(width place moving enter empty log trouble seen far lines status order scale1 scale125 scale15 scale2 small)
 # The screens of a part: size and scale. All others have the first one.
 declare -A screens=([all]="1920x1080 1" [scale125]="1920x1080 1.25" [scale15]="2560x1440 1.5" [scale2]="2560x1440 2" [small]="1024x600 1")
 
@@ -189,8 +189,8 @@ log() {
   hide; show; is "and is there again in the next window" "$one" "$(tall)" 0
   # An entry of the launcher itself: a setting that it doesn't know.
   sed -i 's/^glass = 0/glass = 0\nnonsense = 1/' "$XDG_CONFIG_HOME/launcher/config.toml"; sleep 1
-  is "one that comes meanwhile waits, and as something is wrong, a line tells of it" $((one + 41)) "$(tall)" 0
-  hide; show; shot settings; say "for the next window" test "$(tall)" != $((one + 41))
+  is "one that comes meanwhile waits, and as something is wrong, a line tells of it" $((one + 40)) "$(tall)" 0
+  hide; show; shot settings; say "for the next window" test "$(tall)" != $((one + 40))
   line '$ seq 5'; is "and gives way to the user" "$five" "$(tall)" 0
   line /seq; sleep 0.3; shot search; say "a search finds what isn't shown" test "$(tall)" -gt "$five"
   wtype -k Escape; sleep 0.3; wtype -k Escape; sleep 0.3; is "and leaves the last entry" "$five" "$(tall)" 0
@@ -251,6 +251,38 @@ seen() {
   end
 }
 
+# What is far down in the log was on no screen, and what nobody has seen is told after a restart too.
+far() {
+  export LAUNCHER_TRACE=1; local none told l t w h at=$XDG_STATE_HOME/launcher/untold; rm -f "$shots/ran"
+  begin 'log = "off"'; none=$(tall); hide; run "\$ echo one >> $shots/ran; exit 3"; many; run "\$ echo two >> $shots/ran; exit 3"; many; show; told=$(tall); shot told
+  say "two that failed long ago are told in one line" near $((none + 38)) "$told" 6
+  wtype -k Down; sleep 0.5; shot down; wtype -k Return; sleep 0.6; wtype -k Return; sleep 0.8
+  say "Down has chosen the one that the line was about" test "$(tr '\n' ' ' < "$shots/ran")" = "one two two "
+  hide; show; is "the other one is told in the next window" "$told" "$(tall)" 0; shot other
+  hide; end; say "its number is kept, and nothing else" test "$(tr -d '0-9' < "$at" | wc -c)" = 1
+  begin 'log = "off"'; is "it is told after a restart" "$told" "$(tall)" 0; shot restart
+  wtype -k Down; sleep 0.5; shot restart-down; read -r l t w h <<< "$(edges restart-down)"
+  say "Down shows it at the end of the log, with its red line" less G restart-down $((w - 40))x$((h - 100))+$((l + 20))+$((t + 54)); wtype -k Return; sleep 0.6; wtype -k Return; sleep 0.8
+  say "and Down chooses it" test "$(tail -n 1 "$shots/ran")" = one; say "then the file is gone" test ! -e "$at"
+  end; begin 'log = "off"'; is "and nothing is told any more" "$none" "$(tall)" 0
+  hide; run hunter2; say "a line that isn't saved leaves no number" test ! -e "$at"; run '$ exit 3'; say "another one does" test -s "$at"
+  choose log whole; say "with the whole log nobody needs it" test ! -e "$at"
+
+  # In a narrow window the line gives way, and not the word behind it. Before the 74 pixels of “↓ shows it” there are the 50 of “failed”, in yellow.
+  choose log off; choose width 480; run "\$ exit 3 # $(printf 'word %.0s' {1..30})"; show; shot narrow; read -r l t w h <<< "$(edges narrow)"
+  is "in a narrow window it is one line as well" "$told" "$h" 0
+  say "and says that it failed" less B narrow 40x24+$((l + w - 18 - 74 - 10 - 42))+$((t + 60)); say "after the line itself, which isn't yellow" not less B narrow 60x24+$((l + 60))+$((t + 60))
+  end
+}
+# less <G or B> <picture> <where>: something there has much less of it than of red. Without blue it is yellow or red, without green red.
+less() {
+  awk '{ exit !($1 > 0.4) }' <<< "$(magick "$shots/$part-$2.png" -crop "$3" +repage \( -clone 0 -channel R -separate +channel \) \( -clone 0 -channel "$1" -separate +channel \) \
+    -delete 0 -compose MinusSrc -composite -format '%[fx:maxima]' info:)"
+}
+# From outside, while the window is hidden.
+run() { "$bin/launcher" run "$1" > /dev/null || true; sleep 0.5; }
+many() { local i; for i in {1..15}; do "$bin/launcher" run "\$ seq $i $((i + 3))" > /dev/null; done; sleep 0.5; }
+
 # Where the lines of plugins are. The made-up program has five of them.
 lines() {
   made_for_tests || { echo "  skipped  lines that are made up: only a development build has them"; return; }
@@ -282,6 +314,16 @@ status() {
   local at; at=($(edges long)); say "and leaves room for the keys" test "$(last_line long left)" = "$(last_line bottom left)"
   wlrctl pointer move -9999 -9999; wlrctl pointer move $((at[0] + at[2] - 60)) $((at[1] + at[3] - 18)); wlrctl pointer click left; sleep 1; shot clicked
   say "a click on it opens the page" test "$(now | cut -d' ' -f2)" = page; wtype -k Escape; sleep 0.4; say "which closes again" test "$(now | cut -d' ' -f2)" = empty
+
+  # A line that does something is above the log and below the line of trouble, which promises that Down shows what has failed.
+  local at=$XDG_DATA_HOME/launcher/plugins/rain; printf '[[command]]\nname = "wet"\nabout = "Made up"\n' >> "$at/plugin.toml"; rm -f "$shots/ran"
+  printf 'command("wet", function() return "It rains" end)\non("start", function() status("Dry until 18:00", { run = { "wet" } }) end)\n' > "$at/main.lua"
+  "$bin/launcher" run --wait "plugin allow rain" > /dev/null; "$bin/launcher" run --wait "config reset window.lines_off" > /dev/null; choose lines log; end
+  begin 'log = "off"'; sleep 2; hide; run "\$ echo ran >> $shots/ran; exit 3"; show; shot both
+  wtype -k Down; sleep 0.4; shot down; wtype -k Return; sleep 0.6; wtype -k Return; sleep 0.8
+  say "Down and Enter are about the line that failed, not about that of a plugin" test "$(grep -c ran "$shots/ran")" = 2
+  hide; show; local before; before=$(tall); wtype -k Down; sleep 0.3; shot plugin; wtype -k Return; sleep 0.8; shot wet
+  say "without such a line they are about that of a plugin, as before" test "$(tall)" -gt $((before + 40)); say "and nothing else ran" test "$(grep -c ran "$shots/ran")" = 2
   end
 }
 # A slow plugin finds something that comes in above the result that is marked.

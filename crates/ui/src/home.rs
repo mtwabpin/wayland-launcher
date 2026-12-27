@@ -35,6 +35,7 @@ impl Panel {
         let after = canvas(
             move |_, _, cx| {
                 let _ = me.update(cx, |this, cx| {
+                    this.trouble_drawn(cx);
                     if this.listed_mut().keep_up() {
                         let me = cx.weak_entity();
                         cx.defer(move |cx| drop(me.update(cx, |_, cx| cx.notify())));

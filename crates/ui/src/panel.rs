@@ -14,12 +14,13 @@ use crate::search::Searches;
 use crate::short::Short;
 use crate::status::Statuses;
 use crate::trouble::Troubles;
+use crate::untold::Untold;
 use crate::wanted::{Wanted, is_there};
 use crate::wayland::{Shape, Wayland};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::{prelude::*, *};
-use launcher_core::config::{self, Apps, Config, Place};
+use launcher_core::config::{self, Apps, Config, Place, Shown};
 use launcher_core::{Action, Activation, Choice, Engine, EntryId, Event, Item, Kind, NAME, Source, State};
 use std::{
     cell::RefCell,
@@ -104,6 +105,7 @@ pub struct Panel {
     pub fold: Fold,
     pub short: Short,
     pub troubles: Troubles,
+    pub untold: Untold,
     pub status: Statuses,
     pub searches: Searches,
     /// The entry of the log that the keys are about, and perhaps one of the items in it.
@@ -446,6 +448,7 @@ impl Panel {
             fold: Fold::at_start(),
             short: Short::default(),
             troubles: Troubles::default(),
+            untold: Untold::default(),
             entry: None,
             example: None,
             copied: None,
@@ -460,6 +463,7 @@ impl Panel {
         };
         panel.load_older(cx);
         panel.load_history(cx);
+        panel.untold_read(cx);
         panel.ask("");
         panel
     }
@@ -760,7 +764,9 @@ impl Panel {
                 self.fold.entry(&entry, &self.log);
                 self.short.entry(&entry);
                 // One that is brought back from a backup has failed long ago.
-                if self.log.find(entry.id).is_ok_and(|at| self.log.entries[at].state == State::Running) {
+                let ran = self.log.find(entry.id).is_ok_and(|at| self.log.entries[at].state == State::Running);
+                // Whoever has the whole log is told by that.
+                if ran && self.engine.config().window.log != Shown::Whole {
                     self.troubles.entry(&entry, self.engine.failed_privately(entry.id));
                 }
                 self.log.entry(Arc::unwrap_or_clone(entry))
@@ -804,13 +810,18 @@ impl Panel {
             }
             _ => return, // The others don't get here: `event` above or main.rs has dealt with them.
         }
+        self.untold_keep(cx);
         cx.notify();
     }
 
     /// The settings may say something else now about what an empty prompt shows.
     fn reshow(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         (self.pin, self.example) = (None, None);
-        if self.short.change(self.engine.config().window.log, &self.log) {
+        let shown = self.engine.config().window.log;
+        if shown == Shown::Whole {
+            self.troubles.cleared();
+        }
+        if self.short.change(shown, &self.log) {
             self.entry = None;
             self.log.fresh();
             self.watch_scrolling(&self.listed().list, cx);

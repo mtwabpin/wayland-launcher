@@ -240,16 +240,15 @@ impl Panel {
             (false, false, "up") | (true, false, "p") if list => self.step(false, !m.control, cx),
             (false, false, "down") | (true, false, "n") if list => self.step(true, !m.control, cx),
             (false, false, "down") if self.text.trim().is_empty() && self.found().is_none() && self.folded() => self.unfold(cx),
+            // Right below the prompt.
+            (false, false, "down") if self.text.is_empty() && self.recalled.is_none() && self.show_told(cx) => {}
             (false, false, "down")
                 if self.text.is_empty() && self.recalled.is_none() && !above && self.found().is_none() && self.status.step(true) =>
             {
                 self.pin = None
             }
             (false, false, "down")
-                if self.text.is_empty()
-                    && self.recalled.is_none()
-                    && self.shortened()
-                    && (!self.log.entries.is_empty() || self.troubled()) =>
+                if self.text.is_empty() && self.recalled.is_none() && self.shortened() && !self.log.entries.is_empty() =>
             {
                 self.show_all(cx);
                 self.choose_entry(0, cx)
@@ -306,8 +305,10 @@ impl Panel {
         match (m.control, m.shift, key) {
             // The last one that is there, but not the last one of all.
             (false, false, "down") if self.shortened() && at + 1 == self.listed().entries.len() => {
-                self.show_all(cx);
-                self.choose_entry(self.log.find(id).map_or_else(|next| next, |at| at + 1), cx)
+                if !self.show_told(cx) {
+                    self.show_all(cx);
+                    self.choose_entry(self.log.find(id).map_or_else(|next| next, |at| at + 1), cx)
+                }
             }
             (false, false, "down") => self.choose_entry(at + 1, cx),
             (false, false, "up") if at > 0 => self.choose_entry(at - 1, cx),

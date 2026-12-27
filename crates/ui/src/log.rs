@@ -33,6 +33,8 @@ pub struct Log {
     following: bool,
     /// Where the list was when it last tried to follow, so that it doesn't try forever.
     kept: Option<(usize, Pixels, Pixels)>,
+    /// The list has been scrolled to this entry, and hasn't been laid out since.
+    revealed: Option<EntryId>,
     /// There may be older ones in the store.
     pub more: bool,
 }
@@ -44,7 +46,7 @@ const ABOVE: usize = 1;
 
 impl Log {
     pub fn new(entries: Vec<Entry>, more: bool) -> Log {
-        let mut log = Log { entries, starts: vec![], list: new_list(0), follow: None, following: false, kept: None, more };
+        let mut log = Log { entries, starts: vec![], list: new_list(0), follow: None, following: false, kept: None, revealed: None, more };
         log.count();
         log.fresh();
         log
@@ -104,6 +106,9 @@ impl Log {
     /// After every layout: scrolls to the end of the entry that is followed. True when another frame is needed for it, because
     /// rows have no height before they are drawn once.
     pub fn keep_up(&mut self) -> bool {
+        if self.settle() {
+            return true;
+        }
         let Some((id, since)) = self.follow else { return false };
         let Ok(entry) = self.find(id) else { return false };
         self.following |= self.entries[entry].state == State::Running && since.elapsed() > QUICK;
@@ -125,6 +130,28 @@ impl Log {
         true
     }
 
+    /// A new list doesn't know its height before it is laid out once, and takes itself for higher. Then the end of the log lies below its edge.
+    fn settle(&mut self) -> bool {
+        let Some(entry) = self.revealed.take().and_then(|id| self.find(id).ok()) else { return false };
+        let (view, last) = (self.list.viewport_bounds(), self.list.bounds_for_item(self.starts[entry + 1] - 1));
+        let Some(head) = self.list.bounds_for_item(self.starts[entry]) else { return false };
+        // All of the entry, or as much of it as there is room for.
+        let below = (last.unwrap_or(head).bottom() - view.bottom()).min(head.top() - view.top());
+        if below > px(0.5) {
+            self.list.scroll_by(below);
+        }
+        below > px(0.5)
+    }
+
+    /// Whether this entry begins in sight, after the last layout. The list also draws what is beyond its edges.
+    pub fn in_sight(&self, id: EntryId) -> bool {
+        self.find(id).is_ok_and(|entry| self.row_in_sight(self.starts[entry]))
+    }
+    fn row_in_sight(&self, row: usize) -> bool {
+        let view = self.list.viewport_bounds();
+        self.list.bounds_for_item(row).is_some_and(|r| r.top() >= view.top() && r.bottom() <= view.bottom())
+    }
+
     /// Scrolls no further than needed to show the start of an entry, or one of its items.
     pub fn reveal(&mut self, entry: usize, item: Option<usize>) {
         self.follow = None;
@@ -134,11 +161,10 @@ impl Log {
                 |row: &usize| matches!(self.row(*row), Row::Body(e, part) if matches!(self.entries[e].blocks[part.block], Block::List(_)));
             row = (row..self.starts[entry + 1]).filter(is_item).nth(n).unwrap_or(row);
         }
-        let view = self.list.viewport_bounds();
-        let seen = self.list.bounds_for_item(row).is_some_and(|r| r.top() >= view.top() && r.bottom() <= view.bottom());
         if (entry, item) == (0, None) {
             self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
-        } else if !seen {
+        } else if !self.row_in_sight(row) {
+            self.revealed = item.is_none().then(|| self.entries[entry].id);
             self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
         }
     }

@@ -4,9 +4,8 @@ use crate::folded::{RINGS, ringing};
 use crate::log::Log;
 use crate::look::{Look, px};
 use crate::panel::Panel;
-use crate::short::Short;
 use gpui_kit::{prelude::*, *};
-use launcher_core::{Entry, EntryId, NAME, Source, State, Status};
+use launcher_core::{Entry, EntryId, Line, NAME, Source, State, Status, Tone};
 
 /// So much of a line that failed is told, so that there is room for what happened to it.
 const LINE: usize = 60;
@@ -15,7 +14,7 @@ const MOST: usize = 50;
 
 #[derive(Default)]
 pub struct Troubles {
-    /// From `Engine::trouble`, without those that the log has shown, and those.
+    /// From `Engine::trouble`, without those that the user has seen, and those.
     parts: Vec<Status>,
     before: Vec<Status>,
     /// Lines of the user, each once, the newest first.
@@ -25,12 +24,16 @@ pub struct Troubles {
 struct Failed {
     id: EntryId,
     line: String,
+    /// As much of it as is told.
+    quote: String,
     /// Never on the disk: `Engine::failed_privately`.
     private: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Told {
+    /// A line of the user, which stands in front of our words. It gives way when there is no room, and they don't.
+    quote: Option<String>,
     text: String,
     about: About,
     /// The entry of the log that has more about it.
@@ -50,7 +53,7 @@ impl Troubles {
         self.parts = all.iter().filter(|s| s.trouble && !self.before.contains(s)).cloned().collect();
     }
 
-    /// Also one that is on the screen: only a frame can say that the user has seen it.
+    /// Also one that is in the log on the screen: only a layout can say whether the user has seen it.
     pub fn entry(&mut self, entry: &Entry, private: bool) {
         if entry.source != Source::User || matches!(entry.state, State::Running | State::Stopped) {
             return;
@@ -61,7 +64,7 @@ impl Troubles {
         }
         self.failed.retain(|f| f.line != entry.input);
         if matches!(entry.state, State::Failed(_)) {
-            self.failed.insert(0, Failed { id: entry.id, line: entry.input.clone(), private });
+            self.failed.insert(0, Failed { id: entry.id, line: entry.input.clone(), quote: short(&entry.input), private });
             self.failed.truncate(MOST);
         }
     }
@@ -72,45 +75,51 @@ impl Troubles {
         self.failed.clear();
     }
 
-    /// A frame has the log in it, or this part of it.
-    pub fn drawn(&mut self, short: &Short, log: &Log) {
-        if !matches!(short, Short::Closed) {
-            self.read(short.log().unwrap_or(log));
-        }
-    }
-
-    /// What these entries say needs no other word.
-    fn read(&mut self, log: &Log) {
+    /// `log` is on the screen, with these entries in sight. What they say needs no other word.
+    fn drawn(&mut self, log: &Log, in_sight: impl Fn(EntryId) -> bool) {
         if self.failed.is_empty() && self.parts.is_empty() {
             return;
         }
-        self.failed.retain(|f| log.find(f.id).is_err());
-        let (seen, parts) = std::mem::take(&mut self.parts).into_iter().partition(|s| about(s, log).is_some());
+        self.failed.retain(|f| !in_sight(f.id));
+        let (seen, parts) = std::mem::take(&mut self.parts).into_iter().partition(|s| about(s, log).is_some_and(&in_sight));
         self.parts = parts;
         self.before.extend::<Vec<_>>(seen);
     }
 
-    /// The user has asked for the whole log. The one that was on the screen is answered with that, also when the log has nothing about it.
-    pub fn answered(&mut self, log: &Log, own: &Log) {
-        match self.all(log, own).into_iter().next().map(|told| told.about) {
-            Some(About::Part(status)) => {
-                self.parts.retain(|s| *s != status);
-                self.before.push(status);
+    /// The user has read this one below the prompt and pressed the key for it, also when the log has nothing about it.
+    fn answered(&mut self, about: &About) {
+        match about {
+            About::Part(status) => {
+                self.parts.retain(|s| s != status);
+                self.before.push(status.clone());
             }
-            Some(About::Line(id)) => self.removed(id),
-            Some(About::Alarm) | None => {}
+            About::Line(id) => self.removed(*id),
+            About::Alarm => {}
         }
-        self.read(log);
+    }
+
+    /// For the next start, see `untold.rs`.
+    pub fn untold(&self) -> Vec<EntryId> {
+        self.failed.iter().filter(|f| !f.private).map(|f| f.id).collect()
+    }
+    /// From the start before this one, the newest first.
+    pub fn again(&mut self, entries: Vec<Entry>) {
+        for e in entries.into_iter().filter(|e| e.source == Source::User && matches!(e.state, State::Failed(_))) {
+            if !self.failed.iter().any(|f| f.line == e.input) && self.failed.len() < MOST {
+                self.failed.push(Failed { id: e.id, quote: short(&e.input), line: e.input, private: false });
+            }
+        }
     }
 
     fn all(&self, log: &Log, own: &Log) -> Vec<Told> {
         // It makes a noise, and a key ends it.
-        let rings = ringing(log).map(|id| Told { text: RINGS.into(), about: About::Alarm, entry: Some(id) });
+        let rings = ringing(log).map(|id| Told { quote: None, text: RINGS.into(), about: About::Alarm, entry: Some(id) });
         let parts = self.parts.iter().filter(|s| about(s, own).is_none());
-        let parts = parts.map(|s| Told { text: s.line.text(), about: About::Part(s.clone()), entry: about(s, log) });
+        let parts = parts.map(|s| Told { quote: None, text: s.line.text(), about: About::Part(s.clone()), entry: about(s, log) });
         let failed = self.failed.iter().filter(|f| own.find(f.id).is_err()).map(|f| Told {
             // It may be a password that was meant for another window. And whoever leaves the log out may do it because others see the screen.
-            text: if f.private { "A line failed that isn't saved".into() } else { format!("“{}” failed", short(&f.line)) },
+            quote: (!f.private).then(|| f.quote.clone()),
+            text: if f.private { "A line failed that isn't saved" } else { "failed" }.into(),
             about: About::Line(f.id),
             entry: log.find(f.id).ok().map(|_| f.id),
         });
@@ -124,33 +133,63 @@ fn about(status: &Status, log: &Log) -> Option<EntryId> {
     log.entries.iter().find(ours).map(|e| e.id)
 }
 
+/// Its beginning. Without signs that nobody sees, as in all of the log: one of them could turn the direction of what stands behind it.
 fn short(line: &str) -> String {
-    let line = line.lines().next().unwrap_or_default();
-    if line.chars().count() <= LINE { line.into() } else { format!("{}…", line.chars().take(LINE).collect::<String>().trim_end()) }
+    let line: String = line.lines().next().unwrap_or_default().chars().take(LINE * 4).collect();
+    let line = Line::plain(&line).text();
+    if line.chars().count() <= LINE { line } else { format!("{}…", line.chars().take(LINE).collect::<String>().trim_end()) }
+}
+
+impl Told {
+    fn whole(&self) -> String {
+        self.quote.as_ref().map_or_else(|| self.text.clone(), |quote| format!("“{quote}” {}", self.text))
+    }
 }
 
 impl Panel {
-    /// There is such a line, if the prompt is empty.
-    pub fn troubled(&self) -> bool {
-        self.short.log().filter(|_| self.shortened()).is_some_and(|own| !self.troubles.all(&self.log, own).is_empty())
+    /// What the line says, and how many more there are.
+    fn trouble_told(&self) -> Option<(Told, usize)> {
+        let own = self.short.log().filter(|_| self.shortened())?;
+        let mut all = self.troubles.all(&self.log, own).into_iter();
+        Some((all.next()?, all.len()))
     }
 
-    /// This frame shows what belongs to an empty prompt.
-    pub fn trouble_drawn(&mut self) {
+    /// The Down key or a click, with this line on the screen: the whole log, with the entry chosen that the line is about. False: there is no such
+    /// entry, or no line. Then the line is gone all the same.
+    pub fn show_told(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((told, _)) = self.trouble_told() else { return false };
+        self.troubles.answered(&told.about);
+        self.untold_keep(cx);
+        self.show_all(cx);
+        let entry = told.entry.and_then(|id| self.log.find(id).ok());
+        entry.inspect(|at| self.choose_entry(*at, cx)).is_some()
+    }
+
+    /// After a layout with the log in it.
+    pub fn trouble_drawn(&mut self, cx: &mut Context<Self>) {
         if self.found().is_none() && !self.folded() {
-            self.troubles.drawn(&self.short, &self.log);
+            let log = self.short.log().unwrap_or(&self.log);
+            self.troubles.drawn(log, |id| log.in_sight(id));
+            self.untold_keep(cx);
         }
     }
 
     pub fn trouble_line(&self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let own = self.short.log().filter(|_| self.shortened())?;
-        let all = self.troubles.all(&self.log, own);
-        let (Told { text, entry, .. }, more) = (all.first()?.clone(), all.len() - 1);
+        let (told, more) = self.trouble_told()?;
         let part = |text: String| div().flex_none().text_color(look.dim).child(text);
+        // Each in a row of letters of its own: neither the length of the line nor what is in it changes our words.
+        let says = div().min_w_0().flex().text_color(look.tone(Tone::Warn));
+        let says = match &told.quote {
+            None => says.child(div().min_w_0().truncate().child(told.text.clone())),
+            Some(quote) => says
+                .child(div().flex_none().child("“"))
+                .child(div().min_w_0().truncate().text_color(look.fg).child(quote.clone()))
+                .child(div().flex_none().child(format!("” {}", told.text))),
+        };
         let line = div()
             .id("trouble")
             .role(Role::Button)
-            .aria_label(text.clone())
+            .aria_label(told.whole())
             .flex()
             .flex_none()
             .items_baseline()
@@ -163,15 +202,12 @@ impl Panel {
             .text_size(px(14.))
             .cursor_pointer()
             .when(self.pointing(), |l| l.hover(|l| l.bg(look.hover)))
-            .child(div().min_w_0().truncate().text_color(look.tone(launcher_core::Tone::Warn)).child(text))
+            .child(says)
             .children((more > 0).then(|| part(format!("and {more} more"))))
-            // The key does so in any case, see `answered`.
-            .child(part(if entry.is_some() { "↓ shows it" } else { "↓ puts it away" }.into()))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.show_all(cx);
-                if let Some(at) = entry.and_then(|id| this.log.find(id).ok()) {
-                    this.choose_entry(at, cx);
-                }
+            // The key does so in any case, see `show_told`. What isn't loaded yet counts as not there: a promise must be true.
+            .child(part(if told.entry.is_some() { "↓ shows it" } else { "↓ puts it away" }.into()))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_told(cx);
                 cx.notify();
             }));
         Some(line.into_any_element())
@@ -180,8 +216,7 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, EntryId, Log, NAME, Short, Source, State, Status, Troubles}; // Not everything: the toolkit has a `test` of its own.
-    use launcher_core::{Line, config::Shown};
+    use super::{Entry, EntryId, Line, Log, NAME, Source, State, Status, Troubles}; // Not everything: the toolkit has a `test` of its own.
 
     fn entry(id: EntryId, input: &str, state: State) -> Entry {
         Entry { id, at: 0, input: input.into(), source: Source::User, state, blocks: vec![] }
@@ -194,7 +229,12 @@ mod tests {
         Status { provider: provider.into(), id: id.into(), line: Line::plain(text), action: None, trouble }
     }
     fn texts(t: &Troubles, log: &Log) -> Vec<String> {
-        t.all(log, &Log::new(vec![], false)).into_iter().map(|t| t.text).collect()
+        t.all(log, &Log::new(vec![], false)).iter().map(|t| t.whole()).collect()
+    }
+    /// The Down key.
+    fn answer(t: &mut Troubles, log: &Log) {
+        let first = t.all(log, &Log::new(vec![], false)).remove(0);
+        t.answered(&first.about);
     }
 
     #[test]
@@ -216,6 +256,8 @@ mod tests {
         troubles.entry(&entry(6, &long, failed()), false);
         let text = &texts(&troubles, &log)[0];
         assert!(text.chars().count() < 75 && text.ends_with("…” failed"), "{text}");
+        troubles.entry(&entry(7, "$ exit 3 # a\u{202e}b\u{200b}c\nand more", failed()), false);
+        assert_eq!(texts(&troubles, &log)[0], "“$ exit 3 # abc” failed", "nothing in it turns the words behind it around");
         troubles.cleared();
         assert!(texts(&troubles, &log).is_empty());
     }
@@ -229,12 +271,12 @@ mod tests {
         let mut all = Log::new(vec![Entry { source: launcher, ..entry(7, "backup", failed()) }], false);
         let nothing = Log::new(vec![], false);
         let told = [("The backup of today failed", Some(7)), ("The log can't be saved", None)];
-        let now: Vec<_> = troubles.all(&all, &nothing).into_iter().map(|t| (t.text, t.entry)).collect();
+        let now: Vec<_> = troubles.all(&all, &nothing).into_iter().map(|t| (t.whole(), t.entry)).collect();
         assert_eq!(now, told.map(|(text, entry)| (text.to_string(), entry)));
 
-        troubles.answered(&all, &nothing);
-        assert_eq!(texts(&troubles, &all), ["The log can't be saved"], "it was behind “and 1 more”, and the log says nothing about it");
-        troubles.answered(&all, &nothing);
+        answer(&mut troubles, &all);
+        assert_eq!(texts(&troubles, &all), ["The log can't be saved"], "it was behind “and 1 more”");
+        answer(&mut troubles, &all);
         assert!(texts(&troubles, &all).is_empty(), "now the user has read it");
         troubles.set(&[backup.clone(), log.clone()]);
         assert!(texts(&troubles, &all).is_empty(), "both are as they were");
@@ -242,7 +284,7 @@ mod tests {
         assert!(texts(&troubles, &all).is_empty());
         troubles.set(&[status("backup", "There was no backup for 3 days", true)]);
         assert_eq!(texts(&troubles, &all).len(), 1);
-        troubles.answered(&all, &nothing);
+        answer(&mut troubles, &all);
         troubles.set(&[]);
         troubles.set(&[backup]);
         assert_eq!(texts(&troubles, &all).len(), 1, "it was over in between");
@@ -255,30 +297,34 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_is_seen_only_in_a_frame_with_the_log() {
-        let (mut troubles, mut all, mut short) = (Troubles::default(), Log::new(vec![], false), Short::default());
-        short.begin(Shown::Off, &all);
-        let mut fails = |troubles: &mut Troubles, short: &mut Short, id| {
-            let entry = entry(id, "$ make", failed());
-            short.entry(&entry);
-            all.entry(entry.clone());
-            troubles.entry(&entry, false);
-            texts(troubles, &all).len()
-        };
-        // A page is open, or something is typed: there is no such frame before the window hides.
-        assert_eq!(fails(&mut troubles, &mut short, 1), 1);
-        troubles.drawn(&Short::default(), &Log::new(vec![], false));
-        assert_eq!(fails(&mut troubles, &mut short, 2), 1);
-        troubles.drawn(&short, &Log::new(vec![], false));
-        assert!(troubles.failed.is_empty(), "the short log has it");
+    fn only_what_was_in_sight_was_seen() {
+        let mut troubles = Troubles::default();
+        let launcher = Source::Plugin { id: NAME.into(), why: String::new() };
+        let settings = Entry { source: launcher, ..entry(3, "settings", State::Done) };
+        let log = Log::new(vec![settings, entry(2, "$ make", failed()), entry(1, "$ other", failed())], false);
+        troubles.set(&[status("settings", "Something is wrong in config.toml", true), status("disk", "The disk is full", true)]);
+        troubles.entry(&entry(1, "$ other", failed()), false);
+        troubles.entry(&entry(2, "$ make", failed()), false);
+        troubles.drawn(&log, |_| false);
+        assert_eq!(texts(&troubles, &log).len(), 4);
+        troubles.drawn(&log, |id| id > 1);
+        assert_eq!(texts(&troubles, &log), ["The disk is full", "“$ other” failed"]);
+        answer(&mut troubles, &log);
+        assert_eq!(texts(&troubles, &log), ["“$ other” failed"], "the rest is told one after the other");
+        assert!(!log.in_sight(1), "without a layout nothing is");
+    }
 
-        let mut whole = Short::default();
-        whole.begin(Shown::Whole, &Log::new(vec![], false));
-        fails(&mut troubles, &mut whole, 3);
-        troubles.drawn(&whole, &Log::new(vec![], false));
-        assert_eq!(troubles.failed.len(), 1, "the log hasn't come that far");
-        troubles.drawn(&whole, &Log::new(vec![entry(3, "$ make", failed())], false));
-        assert!(troubles.failed.is_empty());
+    #[test]
+    fn the_next_start_tells_of_them_again() {
+        let mut troubles = Troubles::default();
+        troubles.entry(&entry(7, "$ make", failed()), false);
+        troubles.entry(&entry(8, "hunter2", failed()), true);
+        assert_eq!(troubles.untold(), [7], "the other one is in no log then");
+        troubles.entry(&entry(9, "$ make", failed()), false);
+        let other = Source::Timer;
+        let before = vec![entry(6, "$ make", failed()), entry(5, "$ other", failed()), entry(4, "$ good", State::Done)];
+        troubles.again(before.into_iter().chain([Entry { source: other, ..entry(3, "x", failed()) }]).collect());
+        assert_eq!(troubles.untold(), [9, 5]);
     }
 
     #[test]
@@ -288,22 +334,5 @@ mod tests {
         assert_eq!(texts(&troubles, &log), ["A line failed that isn't saved"]);
         troubles.entry(&entry(2, "$ make", failed()), false);
         assert_eq!(texts(&troubles, &log), ["“$ make” failed", "A line failed that isn't saved"]);
-    }
-
-    #[test]
-    fn a_trouble_whose_entry_was_on_the_screen_isnt_told_again() {
-        let (mut troubles, settings) = (Troubles::default(), status("settings", "Something is wrong in config.toml", true));
-        let launcher = Source::Plugin { id: NAME.into(), why: String::new() };
-        let all = Log::new(vec![Entry { source: launcher, ..entry(7, "settings", State::Done) }], false);
-        let mut short = Short::default();
-        short.begin(Shown::Last, &Log::new(vec![], false));
-        troubles.set(std::slice::from_ref(&settings));
-        troubles.drawn(&short, &all);
-        assert_eq!(texts(&troubles, &all).len(), 1, "it came while the window was there, so the short log leaves it out");
-        short = Short::default();
-        short.begin(Shown::Last, &all);
-        troubles.drawn(&short, &all);
-        troubles.set(&[settings]);
-        assert!(texts(&troubles, &all).is_empty(), "the next window has begun with it");
     }
 }
