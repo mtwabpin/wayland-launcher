@@ -430,7 +430,9 @@ impl Key {
     /// For the field where one more goes: the first one that `expected` names.
     pub fn example(&self) -> &'static str {
         match &self.kind {
-            List(rule) => rule.expected.split('"').nth(1).unwrap_or_default(),
+            List(rule) => {
+                rule.expected.split('"').nth(1).or(rule.expected.split([':', ',']).nth_back(0).map(str::trim)).unwrap_or_default()
+            }
             _ => "",
         }
     }

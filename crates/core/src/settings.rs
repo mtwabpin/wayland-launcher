@@ -924,6 +924,14 @@ mod tests {
         assert_eq!(keys::all().count(), tested, "a setting is missing in this test");
     }
 
+    /// “config window.order + …” shows one, and it has to be one that can be typed.
+    #[test]
+    fn the_example_of_a_list_fits() {
+        for key in keys::all().filter(|k| matches!(k.kind, keys::Kind::List(_))) {
+            key.check(Value::from(vec![key.example()]), &[], key.name, key.example()).unwrap();
+        }
+    }
+
     #[test]
     fn off_until_switched_on() {
         let p = Place::new();
