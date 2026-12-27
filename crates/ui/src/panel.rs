@@ -13,13 +13,14 @@ use crate::menu::Menu;
 use crate::search::Searches;
 use crate::short::Short;
 use crate::status::Statuses;
+use crate::trouble::Troubles;
 use crate::wanted::{Wanted, is_there};
 use crate::wayland::{Shape, Wayland};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::{prelude::*, *};
 use launcher_core::config::{Apps, Config};
-use launcher_core::{Action, Activation, Choice, Engine, EntryId, Event, Item, Kind, NAME, Source};
+use launcher_core::{Action, Activation, Choice, Engine, EntryId, Event, Item, Kind, NAME, Source, State};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -97,6 +98,7 @@ pub struct Panel {
     /// After a window that hung, only the prompt and one line are there until the user asks for the rest.
     pub fold: Fold,
     pub short: Short,
+    pub troubles: Troubles,
     pub status: Statuses,
     pub searches: Searches,
     /// The entry of the log that the keys are about, and perhaps one of the items in it.
@@ -421,6 +423,7 @@ impl Panel {
             log: Log::new(vec![], true),
             fold: Fold::at_start(),
             short: Short::default(),
+            troubles: Troubles::default(),
             entry: None,
             example: None,
             copied: None,
@@ -665,6 +668,9 @@ impl Panel {
             (self.pin, self.entry, self.example, self.copied, self.menu) = (None, None, None, None, None);
             (self.emptying, self.sent) = (None, false);
             self.status.fresh();
+            if !self.folded() {
+                self.troubles.seen(&self.short, &self.log);
+            }
             self.short = Short::default();
             self.search_end();
             self.page_hidden();
@@ -686,6 +692,11 @@ impl Panel {
                 self.search_entry(&entry);
                 self.fold.entry(&entry, &self.log);
                 self.short.entry(&entry);
+                // One that is brought back from a backup has failed long ago.
+                if self.log.find(entry.id).is_ok_and(|at| self.log.entries[at].state == State::Running) {
+                    let shown = self.window.is_some() && self.short.log().is_none_or(|own| own.find(entry.id).is_ok());
+                    self.troubles.entry(&entry, shown);
+                }
                 self.log.entry(Arc::unwrap_or_clone(entry))
             }
             Event::Lines { id, block, lines, dropped, replaced } => {
@@ -695,6 +706,7 @@ impl Panel {
                 let next = self.entry.filter(|e| e.0 == id).and_then(|_| self.listed().find(id).ok());
                 self.logs().for_each(|l| l.remove(id));
                 self.short.read(&self.log);
+                self.troubles.removed(id);
                 if let Some(next) = next {
                     self.entry = None;
                     self.choose_entry(next.min(self.listed().entries.len().saturating_sub(1)), cx);
@@ -703,6 +715,7 @@ impl Panel {
             Event::Cleared => {
                 self.entry = None;
                 self.logs().for_each(Log::clear);
+                self.troubles.cleared();
                 self.unfold(cx); // The user has emptied it, or brought another one back, and wants to see that.
             }
             Event::Filter(filter) => self.search_kept(filter, cx),
@@ -715,7 +728,10 @@ impl Panel {
             }
             Event::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Event::Page(_) | Event::Card { .. } | Event::ClosePage { .. } => self.page_changed(event, window, cx),
-            Event::Status(all) => self.status.set(all),
+            Event::Status(all) => {
+                self.troubles.set(&all);
+                self.status.set(&all)
+            }
             Event::Config(config) => {
                 self.reshow(window.as_deref_mut(), cx);
                 self.restyle(&config, window, cx)
@@ -941,7 +957,7 @@ impl Panel {
 
     // ---------- the log ----------
 
-    fn choose_entry(&mut self, at: usize, cx: &mut Context<Self>) {
+    pub fn choose_entry(&mut self, at: usize, cx: &mut Context<Self>) {
         if let Some(e) = self.listed().entries.get(at) {
             self.entry = Some((e.id, None));
             (self.pin, self.copied) = (None, None);

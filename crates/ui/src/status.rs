@@ -4,14 +4,13 @@ use crate::look::{Look, mono, px};
 use crate::panel::Panel;
 use gpui_kit::{prelude::*, *};
 use launcher_core::{Action, Icon, Item, Kind, Status};
-use std::sync::Arc;
 
 /// More of them would push the log away. The last line says how many are missing, and a click on it shows them.
 const MOST: usize = 3;
 
 #[derive(Default)]
 pub struct Statuses {
-    all: Arc<Vec<Status>>,
+    all: Vec<Status>,
     /// Whose line the keys are about.
     chosen: Option<(String, String)>,
     /// The user wants to see all of them, until the window hides.
@@ -19,8 +18,9 @@ pub struct Statuses {
 }
 
 impl Statuses {
-    pub fn set(&mut self, all: Arc<Vec<Status>>) {
-        self.all = all;
+    /// What the launcher itself has to say is in `trouble.rs`.
+    pub fn set(&mut self, all: &[Status]) {
+        self.all = all.iter().filter(|s| !s.trouble).cloned().collect();
         if self.at().is_none() {
             self.chosen = None;
         }
@@ -163,10 +163,9 @@ fn quiet(id: &str, look: &Look) -> Stateful<Div> {
 mod tests {
     use super::Statuses; // Not everything: the toolkit has a `test` of its own.
     use launcher_core::{Action, Line, Status};
-    use std::sync::Arc;
 
     /// "a" does nothing, "A" does something.
-    fn some(ids: &str) -> Arc<Vec<Status>> {
+    fn some(ids: &str) -> Vec<Status> {
         let one = |c: char| Status {
             provider: "plugins".into(),
             id: c.to_string(),
@@ -174,25 +173,34 @@ mod tests {
             action: c.is_uppercase().then(|| Action::Run("x".into())),
             trouble: false,
         };
-        Arc::new(ids.chars().map(one).collect())
+        ids.chars().map(one).collect()
+    }
+
+    #[test]
+    fn what_the_launcher_says_is_no_line_of_a_plugin() {
+        let mut lines = Statuses::default();
+        let mut all = some("ab");
+        all[0].trouble = true;
+        lines.set(&all);
+        assert_eq!(lines.shown().iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["b"]);
     }
 
     #[test]
     fn keys_choose_only_what_does_something() {
         let mut lines = Statuses::default();
         assert!(!lines.step(true) && !lines.step(false));
-        lines.set(some("aBCdE"));
+        lines.set(&some("aBCdE"));
         let chosen = |l: &Statuses| l.at().map(|i| l.shown()[i].id.clone()).unwrap_or_default();
         assert!(lines.step(true) && chosen(&lines) == "B");
         assert!(lines.step(true) && chosen(&lines) == "C");
         assert!(!lines.step(true) && !lines.is_chosen(), "E isn't shown");
         assert!(lines.step(false) && chosen(&lines) == "C", "from below");
         // Others come and go, and the same one stays chosen.
-        lines.set(some("C"));
+        lines.set(&some("C"));
         assert_eq!(chosen(&lines), "C");
-        lines.set(some("Bc"));
+        lines.set(&some("Bc"));
         assert!(!lines.is_chosen(), "it does nothing any more");
-        lines.set(some("aBCdE"));
+        lines.set(&some("aBCdE"));
         lines.whole = true;
         assert!(lines.step(false) && chosen(&lines) == "E");
         lines.fresh();

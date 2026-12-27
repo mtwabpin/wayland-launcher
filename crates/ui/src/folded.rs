@@ -19,7 +19,7 @@ const MARK: &str = "unanswered";
 /// Somebody will do exactly what it says. The log has nothing that `clear` would leave there, except what still runs.
 const LINE: &str = "The window hung, so log, apps and pages are folded away, not deleted: ↓ brings them back, “clear” empties the log.";
 /// What the user has asked to be told, perhaps where nobody shows notifications. In our words only: the names are folded away too.
-const RINGS: &str = "An alarm rings: Ctrl+C stops it";
+pub const RINGS: &str = "An alarm rings: Ctrl+C stops it";
 const WENT_OFF: &str = "A timer or a reminder went off: ↓ shows it";
 /// The disk may be as slow as the window. The keyboard mustn't wait for it any longer.
 const PATIENCE: Duration = Duration::from_millis(500);

@@ -338,6 +338,7 @@ impl Render for Panel {
             .border_color(look.border)
             .bg(if asks { look.solid } else { look.glass });
         let late = self.page_late(cx);
+        let trouble = if self.below == Below::Home { self.trouble_line(&look, cx) } else { None };
         let (old, count) = (self.answered != self.search, self.items.len());
         let what = match self.below {
             _ if self.awake() || self.page_below() => "page",
@@ -359,10 +360,11 @@ impl Render for Panel {
             }
             // The last line has one above it, so there is only that one when nothing is in between, and none when the prompt is alone.
             _ if self.below == Below::Nothing || self.home_empty() => {
-                content.child(self.bar(&input, false, &look)).children(late).children(self.foot(&look))
+                content.child(self.bar(&input, trouble.is_some(), &look)).children(trouble).children(late).children(self.foot(&look))
             }
             _ => content
                 .child(self.bar(&input, true, &look))
+                .children(trouble)
                 .children(self.search_title(&look))
                 .child(self.home(cx))
                 .children(late)

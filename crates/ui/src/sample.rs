@@ -254,6 +254,12 @@ impl Provider for Sample {
                     engine.status("sample", id, (i < shown).then(|| (Line::plain(text), action)));
                 }
             }
+            // Something that has failed: "$ trouble backup The backup of today failed". Without words it is over.
+            line if line.starts_with("$ trouble ") => {
+                let engine = self.1.get().and_then(Weak::upgrade).ok_or("too late")?;
+                let (id, text) = line["$ trouble ".len()..].split_once(' ').unwrap_or((&line["$ trouble ".len()..], ""));
+                engine.trouble(id, (!text.is_empty()).then(|| Line::plain(text)));
+            }
             // "$ window apps=off log=last"
             line if line.starts_with("$ window ") => {
                 let engine = self.1.get().and_then(Weak::upgrade).ok_or("too late")?;

@@ -130,6 +130,7 @@ impl Panel {
     pub fn show_all(&mut self, cx: &mut Context<Self>) -> bool {
         let new = self.short.open();
         if new {
+            self.troubles.read(&self.log);
             self.log.fresh();
             self.watch_scrolling(&self.log.list, cx);
             cx.notify();

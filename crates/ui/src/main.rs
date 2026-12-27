@@ -17,6 +17,7 @@ mod sample;
 mod search;
 mod short;
 mod status;
+mod trouble;
 mod wanted;
 mod wayland;
 

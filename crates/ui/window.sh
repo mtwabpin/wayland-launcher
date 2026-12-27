@@ -8,7 +8,7 @@ set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
 limit=70 # Seconds for one part.
-parts=(width empty log)
+parts=(width empty log trouble)
 # The screens of a part: size and scale. All others have the first one.
 declare -A screens=([all]="1920x1080 1")
 
@@ -82,6 +82,31 @@ log() {
   line clear; is "“clear” leaves nothing" "$none" "$(tall)" 0
   end
 }
+# What has failed out of sight is told in one line below the prompt, while the log isn't there as a whole.
+trouble() {
+  export LAUNCHER_TRACE=1; local none told; touch "$shots/bad"
+  begin 'log = "off"'; none=$(tall); hide
+  "$bin/launcher" run "\$ sleep 0.5; test ! -e $shots/bad" > /dev/null || true; sleep 1.2; show; shot one; told=$(tall)
+  say "a line that failed while the window was hidden is told in one line" near $((none + 38)) "$told" 6
+  wtype z; sleep 0.3; wtype -k BackSpace; sleep 0.3; is "also after something was typed" "$told" "$(tall)" 0
+  hide; show; is "and in the next window" "$told" "$(tall)" 0
+  wtype -k Down; sleep 0.3; shot down; say "Down brings the log" test "$(tall)" -gt "$((told + 20))"
+  hide; show; is "and then it is told no more" "$none" "$(tall)" 0; hide
+  local again="\$ sleep 0.5; test ! -e $shots/bad"
+  "$bin/launcher" run "$again" > /dev/null || true; "$bin/launcher" run '$ sleep 0.5; exit 3' > /dev/null || true; sleep 1.2; show; shot two
+  is "two of them take one line too" "$told" "$(tall)" 0; hide
+  rm "$shots/bad"; "$bin/launcher" run "$again" > /dev/null; sleep 1; show; shot better
+  is "the other one is still told when one of them works" "$told" "$(tall)" 0
+  wlrctl pointer move -9999 -9999; wlrctl pointer move $((540 + 60)) $(($(top) + 70)); wlrctl pointer click left; sleep 0.4; shot clicked
+  say "a click on it brings the log" test "$(tall)" -gt "$((told + 20))"; hide
+  "$bin/launcher" run '$ sleep 0.5; exit 4' > /dev/null || true; sleep 1.2; show; is "a new one is told" "$told" "$(tall)" 0
+  line clear; is "“clear” takes it away" "$none" "$(tall)" 0; hide
+
+  "$bin/launcher" run 'alarm in 2s up' > /dev/null; sleep 3.5; show; shot rings; say "an alarm that rings is told" test "$(tall)" = "$told"
+  wtype -M ctrl -k c -m ctrl; sleep 0.6; is "and Ctrl+C stops it" "$none" "$(tall)" 0
+  end
+}
+
 # What the last frame shows, and how high it is.
 now() { marked=0; frames | tail -1; }
 tall() { now | sed 's/^[0-9]*x\([0-9]*\) .*/\1/'; }
