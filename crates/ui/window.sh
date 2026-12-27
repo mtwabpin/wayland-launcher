@@ -8,7 +8,7 @@ set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
 limit=70 # Seconds for one part.
-parts=(width)
+parts=(width place moving)
 # The screens of a part: size and scale. All others have the first one.
 declare -A screens=([all]="1920x1080 1")
 
@@ -27,6 +27,51 @@ width() {
   wtype -k Right -k Right; sleep 0.6; is "two more" 660 "$(wide slider-3)"
   hide; show; is "hidden and shown again" 660 "$(wide again)"
   end
+}
+
+# Drop 10 has the top edge there: the window is as high as it can get, and the compositor centers it.
+place() {
+  begin 'place = "top"'; is "at the top, below a bar" 52 "$(top top)"; is "in the middle from left to right" 540 "$(left top)"
+  choose place middle; say "the window is there" mapped; is "and in the middle at once" 230 "$(top middle)"
+  wtype zeb; sleep 0.4; shot text; choose place top 0.8; is "with a text in the prompt" 52 "$(top text-top)"
+  choose place middle 0.8; say "it is the same as before, with the results" same text text-back
+  wtype r; sleep 0.4; wtype -k Return; say "and Enter starts what was typed" until_yes 3 test -e "$shots/started"; await 3 not mapped
+  show; is "hidden and shown again" 230 "$(top again)"
+  # With a page: what has the focus, what was typed there, and where it is.
+  line "settings" 1; wtype glas; sleep 0.8; wtype -k Tab; sleep 0.4; shot page; choose place top 0.8; is "with a page" 52 "$(top page-top)"
+  choose place middle 0.8; say "it is the same as before, with the focus" same page page-back
+  wtype -k Right; sleep 0.6; say "which has the keyboard" not same page page-back
+  wtype -k Escape; sleep 0.3; choose place top 0; choose place middle 0; choose place top 0.8; is "three times at once" 52 "$(top thrice)"
+  say "one window" test "$(umbriel layers | cut -f2,4 | grep -cx $'launcher\tyes')" = 1; wtype "\$ touch $shots/typed" -k Return; say "with the keyboard" until_yes 3 test -e "$shots/typed"
+  "$bin/launcher" run "config window.place middle" > /dev/null; "$bin/launcher" hide; sleep 0.6; say "hidden while it moves, it stays hidden" not mapped
+  show; is "until it is shown" 230 "$(top hidden)"
+  wtype zeb; sleep 0.3; "$bin/launcher" run "config window.place top" > /dev/null; "$bin/launcher" hide; show; shot fresh
+  rm -f "${shots:?}/typed"; wtype "\$ touch $shots/typed" -k Return; say "and has no text from before then" until_yes 3 test -e "$shots/typed"
+  end
+}
+
+# What is typed while the window moves reaches it, in the right order, and nothing goes to the program below.
+moving() {
+  foot -c /dev/null sh -c "cat > $shots/below" 2>/dev/null & until_yes 10 eval 'umbriel windows | grep -q foot'; sleep 0.3
+  begin; : > "$shots/arrived"
+  local i to all=abcdefghijklmnopqrstuvwxyz whole=0 rounds=12
+  for ((i = 1; i <= rounds; i++)); do
+    to=top; ((i % 2)) || to=middle
+    (sleep 0.0$((i % 7)); exec "$bin/launcher" run "config window.place $to" > /dev/null) & wtype -d 8 "\$ echo $i-$all >> $shots/arrived" -k Return; wait $!
+    if until_yes 3 grep -qx -- "$i-$all" "$shots/arrived"; then whole=$((whole + 1)); else echo "  round $i: $(tail -1 "$shots/arrived")"; shot "round-$i"; wtype -M ctrl a -m ctrl -k BackSpace; fi
+  done
+  say "typed into the prompt while the window moves: $whole of $rounds lines arrive whole" test $whole = $rounds
+  # The field on the page `settings`, which shows what was typed so far.
+  line "settings" 1; choose place middle; whole=0
+  for i in 1 2 3 4 5 6; do
+    wtype -M ctrl a -m ctrl -k BackSpace; sleep 0.5; wtype "never found $i"; sleep 0.8; shot field
+    wtype -M ctrl a -m ctrl -k BackSpace; sleep 0.5
+    ("$bin/launcher" run "config window.place top" > /dev/null) & wtype -d 15 "never found $i"; wait $!; choose place middle 0.8
+    if same field "field-$i"; then whole=$((whole + 1)); fi
+  done
+  say "typed into a field of a page: $whole of 6 texts are whole" test $whole = 6
+  end; sleep 0.2; wtype end -k Return; sleep 0.3
+  say "nothing went to the program below: $(tr -d '\0' < "$shots/below")" test "$(tr -d '\0\n' < "$shots/below")" = end
 }
 
 # ---------- what they need ----------
@@ -55,6 +100,8 @@ top() { box "$@" | cut -d' ' -f2; }
 wide() { box "$@" | cut -d' ' -f3; }
 high() { box "$@" | cut -d' ' -f4; }
 
+# Does it look as in that picture, but for a caret that blinks? Takes the second one now. Without a number from `compare` it is a no.
+same() { shot "$2"; (($(magick compare -metric AE "$shots/$part-$1.png" "$shots/$part-$2.png" null: 2>&1 | grep -o '^[0-9]*' || echo 99999) < 60)); }
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
 not() { ! "$@"; }
 until_yes() { local i; for ((i = 0; i < $1 * 20; i++)); do "${@:2}" > /dev/null 2>&1 && return; sleep 0.05; done; return 1; }

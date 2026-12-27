@@ -1,31 +1,61 @@
 //! Whether the window shall be there, and which time this is. Decided where the events come in, and not by the window itself, which can lag
 //! behind: while one is still opening, the user may have hidden the launcher and shown it again.
+use launcher_core::config::Place;
 use launcher_core::{Engine, Event};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::Mutex;
 
 /// Grows with every change, and is odd while the window shall be there. The surface that takes the keyboard early, the keys it hears and the
 /// window all belong to one such number. What one of an older time still does must not reach those of a newer one: a window that is about to be
 /// replaced once let go of the keyboard for its successor, which wasn't there yet, and what was typed then was lost.
 #[derive(Default)]
-pub struct Wanted(AtomicU32);
+pub struct Wanted(Mutex<Time>);
+
+#[derive(Default)]
+struct Time {
+    now: u32,
+    /// The first window of this time. It has moved since then if `now` is later, and what was in it is in the one of now.
+    first: u32,
+}
 
 impl Wanted {
     pub fn new(there: bool) -> Wanted {
-        Wanted(AtomicU32::new(there as u32))
+        Wanted(Mutex::new(Time { now: there as u32, first: there as u32 }))
+    }
+    fn time(&self) -> std::sync::MutexGuard<'_, Time> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub fn now(&self) -> u32 {
-        self.0.load(Relaxed)
+        self.time().now
     }
     /// The number from now on, and whether this has changed anything.
     fn set(&self, there: bool) -> (u32, bool) {
-        match self.0.try_update(Relaxed, Relaxed, |n| (is_there(n) != there).then_some(n + 1)) {
-            Ok(before) => (before + 1, true),
-            Err(now) => (now, false),
+        let mut time = self.time();
+        let change = is_there(time.now) != there;
+        if change {
+            time.now += 1;
+            time.first = time.now;
         }
+        (time.now, change)
     }
     /// The window of this time goes. Nothing happens when that time is over already.
     pub fn end(&self, turn: u32) {
-        let _ = self.0.compare_exchange(turn, turn + 1, Relaxed, Relaxed);
+        let mut time = self.time();
+        if time.now == turn {
+            *time = Time { now: turn + 1, first: turn + 1 };
+        }
+    }
+    /// An open window can't go to another place. So another one takes its place, with a number of its own like every window, or None if there is none.
+    fn again(&self) -> Option<u32> {
+        let mut time = self.time();
+        is_there(time.now).then(|| {
+            time.now += 2;
+            time.now
+        })
+    }
+    /// The window of this time has moved, or is about to: what is in it goes on in the next one.
+    pub fn moved(&self, turn: u32) -> bool {
+        let time = self.time();
+        is_there(time.now) && time.first <= turn && turn < time.now
     }
 }
 
@@ -33,8 +63,13 @@ pub fn is_there(turn: u32) -> bool {
     turn % 2 == 1
 }
 
-/// What the event means for the window, the number it belongs to, and whether it shows or hides it now.
-pub fn decide(event: Event, wanted: &Wanted, engine: &Engine) -> (Event, u32, bool) {
+/// What the event means for the window, the number it belongs to, and whether it shows or hides it now, or moves it. `place` is where it was so far.
+pub fn decide(event: Event, wanted: &Wanted, engine: &Engine, place: &mut Place) -> (Event, u32, bool) {
+    if let Event::Config(config) = &event {
+        let other = std::mem::replace(place, config.window.place) != config.window.place;
+        let next = other.then(|| wanted.again()).flatten();
+        return (event, next.unwrap_or_else(|| wanted.now()), next.is_some());
+    }
     let there = is_there(wanted.now());
     let event = match event {
         Event::Toggle { .. } if there => Event::Hide,
@@ -60,6 +95,7 @@ pub fn decide(event: Event, wanted: &Wanted, engine: &Engine) -> (Event, u32, bo
 #[cfg(test)]
 mod tests {
     use super::Wanted;
+    use launcher_core::config::{Config, Place, Window};
     use launcher_core::{Engine, Event, store::Memory};
     use std::sync::{Arc, mpsc::sync_channel};
 
@@ -67,7 +103,7 @@ mod tests {
     fn a_line_from_outside_is_a_press_only_while_the_window_is_hidden() {
         let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
         let wanted = Wanted::default();
-        let decide = |event| match super::decide(event, &wanted, &engine) {
+        let decide = |event| match super::decide(event, &wanted, &engine, &mut Default::default()) {
             (_, turn, true) => Some(super::is_there(turn)),
             _ => None,
         };
@@ -94,13 +130,37 @@ mod tests {
     fn a_window_of_an_older_time_decides_nothing() {
         let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
         let wanted = Wanted::default();
-        let toggle = || super::decide(Event::Toggle { token: None }, &wanted, &engine).1;
+        let toggle = || super::decide(Event::Toggle { token: None }, &wanted, &engine, &mut Default::default()).1;
         let (first, hidden, second) = (toggle(), toggle(), toggle());
         assert!(first < hidden && hidden < second);
         wanted.end(first);
         assert_eq!(wanted.now(), second, "the first one has lost the focus to the second");
         wanted.end(second);
         assert!(!super::is_there(wanted.now()));
-        assert_eq!(super::decide(Event::Hide, &wanted, &engine).2, false, "it is hidden already");
+        assert_eq!(super::decide(Event::Hide, &wanted, &engine, &mut Default::default()).2, false, "it is hidden already");
+    }
+
+    #[test]
+    fn a_window_that_moves_is_followed_by_another_with_the_same_things() {
+        let (engine, _events) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![]);
+        let (wanted, mut place) = (Wanted::default(), Place::Middle);
+        let mut decide = |event| {
+            let (_, turn, change) = super::decide(event, &wanted, &engine, &mut place);
+            (turn, change)
+        };
+        let to = |place| Event::Config(Arc::new(Config { window: Window { place, ..Config::default().window }, ..Config::default() }));
+        assert_eq!(decide(to(Place::Top)), (0, false), "there is no window");
+        let (first, _) = decide(Event::Toggle { token: None });
+        assert_eq!(decide(to(Place::Top)), (first, false), "it opened there");
+        assert!(!wanted.moved(first));
+        let (second, moves) = decide(to(Place::Middle));
+        assert!(moves && super::is_there(second) && second > first && wanted.moved(first) && !wanted.moved(second));
+        // The one before has lost the keyboard to it.
+        wanted.end(first);
+        let (third, _) = decide(to(Place::Top));
+        assert!(wanted.moved(first) && wanted.moved(second) && wanted.now() == third);
+        // Hidden, and shown again: that one begins anew.
+        assert!(decide(Event::Hide).1 && !wanted.moved(first) && !wanted.moved(third));
+        assert!(decide(Event::Toggle { token: None }).1 && !wanted.moved(first) && !wanted.moved(third));
     }
 }

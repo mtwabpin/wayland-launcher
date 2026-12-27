@@ -1,6 +1,6 @@
 //! How the panel looks: the prompt, the results, the last line with its keys, and the frame and shadow around it all.
 //! What an empty prompt shows is in `home.rs`, a plugin's page in `page/view.rs`.
-use super::{EDGE, HEIGHT, Panel, RADIUS, ROW, careful};
+use super::{EDGE, HEIGHT, Panel, RADIUS, ROW, above, careful};
 use crate::icons::{Picture, Room};
 use crate::log::items;
 use crate::look::{Look, icon, mono, px, sans, zoom};
@@ -315,7 +315,8 @@ impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(open) = &self.window else { return div() };
         crate::trace("draw");
-        let (input, results, shape, most) = (open.input.clone(), open.results.clone(), open.shape.clone(), open.size);
+        let (input, results, shape) = (open.input.clone(), open.results.clone(), open.shape.clone());
+        let (most, above) = (open.size, above(open.place));
         let look = Look::of(cx);
         // What the launcher asks can be read whatever is behind the window.
         let asks = self.page.as_ref().is_some_and(|p| p.asks()) && (self.awake() || self.page_below());
@@ -360,6 +361,7 @@ impl Render for Panel {
             .flex_col()
             .items_center()
             .p(px(EDGE))
+            .pt(above)
             .font_family(sans())
             .text_size(px(15.))
             .line_height(relative(1.45))

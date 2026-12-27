@@ -334,15 +334,20 @@ impl Panel {
         self.page = Some(open);
     }
 
-    /// The window hides. The text fields belong to it, and a password isn't for whoever shows the next one.
-    pub fn page_hidden(&mut self) {
-        self.page_left_once = false;
+    /// The window goes, and the text fields belong to it.
+    pub fn page_without_window(&mut self) {
         for open in [&mut self.page, &mut self.behind].into_iter().flatten() {
             open.not_seen_yet();
-            open.state.forget_secrets();
             open.texts.clear();
             open.tabs.1 = None; // The next window may be narrower.
             (open.layout, open.waits) = (None, None);
+        }
+    }
+    /// It hides. A password isn't for whoever shows the next one.
+    pub fn page_hidden(&mut self) {
+        self.page_left_once = false;
+        for open in [&mut self.page, &mut self.behind].into_iter().flatten() {
+            open.state.forget_secrets();
         }
     }
 

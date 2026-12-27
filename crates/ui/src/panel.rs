@@ -15,9 +15,9 @@ use crate::status::Statuses;
 use crate::wanted::{Wanted, is_there};
 use crate::wayland::{Shape, Wayland};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions};
+use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::{prelude::*, *};
-use launcher_core::config::{self, Config};
+use launcher_core::config::{self, Config, Place};
 use launcher_core::{Action, Activation, Choice, Engine, EntryId, Event, Item, Kind, NAME, Source};
 use std::{
     cell::RefCell,
@@ -34,6 +34,8 @@ pub(crate) const RADIUS: f32 = 16.;
 const EDGE: f32 = 64.;
 /// The least distance to the edge of the screen.
 const MARGIN: f32 = 20.;
+/// At the top of the screen there may be a bar, about 40 pixels high whatever the size of our letters. The panel begins a little below it.
+const BAR: f32 = 52.;
 pub(crate) const ROW: f32 = 46.;
 /// Nobody reads a new row in less time. A key or a click that comes sooner was meant for something else.
 const READ: Duration = Duration::from_millis(250);
@@ -59,6 +61,8 @@ pub struct Panel {
     /// The newest time it was asked for while it was opening.
     next: Option<u32>,
     window: Option<Open>,
+    /// The window of this time is gone, but only because it moves (`Wanted::moved`). What was in it waits for the next one.
+    moving: Option<u32>,
 
     pub text: String,
     /// The newest search, and the one the results belong to.
@@ -129,6 +133,7 @@ struct Open {
     shape: Option<Rc<RefCell<Shape>>>,
     results: UniformListScrollHandle,
     size: Size<Pixels>,
+    place: Place,
     had_focus: bool,
     /// The window has the keyboard, and all keys from before.
     settled: bool,
@@ -159,12 +164,17 @@ pub fn event(panel: &Entity<Panel>, turn: u32, event: Event, cx: &mut App) {
         }
         _ => {}
     }
+    // With the settings the window may have got another place (`wanted::decide`), and that takes another window.
+    let moves = matches!(event, Event::Config(_)) && is_there(turn) && panel.read(cx).window.as_ref().is_none_or(|w| w.turn < turn);
     let handle = panel.read(cx).window.as_ref().map(|w| w.handle);
     match handle {
         Some(handle) => {
             let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.event(event, Some(window), cx)));
         }
         None => panel.update(cx, |p, cx| p.event(event, None, cx)),
+    }
+    if moves {
+        show(panel, turn, None, cx);
     }
 }
 
@@ -190,6 +200,7 @@ fn hide(panel: &Entity<Panel>, turn: u32, cx: &mut App) {
     if let Some(handle) = old {
         let _ = handle.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.close(window, cx)));
     }
+    panel.update(cx, |p, _| p.moves_no_more());
 }
 
 /// The most that the panel can fill: the width in the settings and the height of the mockup, but no more than fits on the smallest monitor, because
@@ -200,15 +211,21 @@ fn room(keys: Option<&Keys>, wanted: &config::Window, cx: &App) -> Size<Pixels> 
         // Too small when the scale isn't a whole number, because GPUI rounds it up.
         screens = cx.displays().iter().map(|d| d.bounds().size).filter(|s| s.height > px(0.)).collect();
     }
-    let fit = |most: f32, side: fn(&Size<Pixels>) -> Pixels| {
-        let least = screens.iter().map(|s| f32::from(side(s)) - 2. * MARGIN).fold(most * zoom(), f32::min);
+    let fit = |most: f32, side: fn(&Size<Pixels>) -> Pixels, around: f32| {
+        let least = screens.iter().map(|s| f32::from(side(s)) - around).fold(most * zoom(), f32::min);
         px(least.max(200.).floor())
     };
-    size(fit(wanted.width as f32, |s| s.width), fit(HEIGHT, |s| s.height))
+    let above = if wanted.place == Place::Top { BAR } else { MARGIN };
+    size(fit(wanted.width as f32, |s| s.width, 2. * MARGIN), fit(HEIGHT, |s| s.height, above + MARGIN))
 }
 
-fn with_edge(panel: Size<Pixels>) -> Size<Pixels> {
-    panel.map(|side| side + look::px(2. * EDGE))
+/// What is above the panel in its window: room for the shadow, or at the top of the screen for a bar, where the shadow has enough of that.
+fn above(place: Place) -> Pixels {
+    if place == Place::Top { px(BAR) } else { look::px(EDGE) }
+}
+
+fn with_edge(panel: Size<Pixels>, place: Place) -> Size<Pixels> {
+    size(panel.width + look::px(2. * EDGE), panel.height + above(place) + look::px(EDGE))
 }
 
 /// Opens the window, or puts the text into the one that is there. What a window that opens shall have in its prompt comes with the first keys.
@@ -249,18 +266,20 @@ pub fn show(panel: &Entity<Panel>, turn: u32, text: Option<String>, cx: &mut App
     if opening {
         return;
     }
-    let panel_size = room(panel.read(cx).keys.as_ref(), &panel.read(cx).engine.config().window, cx);
+    let config = panel.read(cx).engine.config();
+    let (panel_size, place) = (room(panel.read(cx).keys.as_ref(), &config.window, cx), config.window.place);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: with_edge(panel_size) })),
+        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: with_edge(panel_size, place) })),
         titlebar: None,
         is_resizable: false,
         inactive_frame_interval: None,
         window_background: WindowBackgroundAppearance::Transparent,
         // The window always has the largest size the panel may get, and no edge, so that the compositor centers it. The panel grows
-        // inside without a word to the compositor, and its top stays where it is.
+        // inside without a word to the compositor, and its top stays where it is. At the top of the screen it has that edge.
         kind: WindowKind::LayerShell(LayerShellOptions {
             namespace: NAME.into(),
             layer: Layer::Overlay,
+            anchor: if place == Place::Top { Anchor::TOP } else { Anchor::empty() },
             exclusive_zone: Some(px(-1.)),
             keyboard_interactivity: keyboard,
             ..Default::default()
@@ -270,7 +289,7 @@ pub fn show(panel: &Entity<Panel>, turn: u32, text: Option<String>, cx: &mut App
     let view = panel.clone();
     crate::trace(&format!("opening {turn}"));
     let task = cx.open_window(options, move |window, cx| {
-        view.update(cx, |p, cx| p.opened(turn, panel_size, window, cx));
+        view.update(cx, |p, cx| p.opened(turn, (panel_size, place), window, cx));
         view
     });
     let panel = panel.clone();
@@ -371,6 +390,7 @@ impl Panel {
             opening: false,
             next: None,
             window: None,
+            moving: None,
             text: String::new(),
             search: 0,
             answered: 0,
@@ -413,8 +433,9 @@ impl Panel {
 
     // ---------- the window ----------
 
-    fn opened(&mut self, turn: u32, size: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn opened(&mut self, turn: u32, (size, place): (Size<Pixels>, Place), window: &mut Window, cx: &mut Context<Self>) {
         crate::trace(&format!("opened {turn}"));
+        let moved = self.moving.take().is_some();
         if self.wayland.is_none() {
             self.wayland = Wayland::new(window);
         }
@@ -466,24 +487,31 @@ impl Panel {
             shape,
             results: UniformListScrollHandle::new(),
             size,
+            place,
             had_focus: false,
             settled: false,
             pointer: None,
             pointing: false,
             _subscriptions: subscriptions,
         });
-        self.log.fresh();
-        self.fold.log_mut().into_iter().for_each(Log::fresh);
+        if !moved {
+            self.log.fresh();
+            self.fold.log_mut().into_iter().for_each(Log::fresh);
+        }
         self.watch_scrolling(&self.listed().list, cx);
         self.fold_try(cx);
         if let Some(apps) = self.icons.prepared(self.search) {
             self.pins = apps; // The first window has them in its first picture.
         }
-        if self.dialog.tell_shown() {
+        if self.dialog.tell_shown() && !moved {
             self.engine.opened();
         }
-        self.fill(text.as_deref().unwrap_or_default(), window, cx);
-        self.filled = text.map(|_| Instant::now());
+        if moved && text.is_none() {
+            self.put_back(window, cx);
+        } else {
+            self.fill(text.as_deref().unwrap_or_default(), window, cx);
+            self.filled = text.map(|_| Instant::now());
+        }
         self.page_focus(window, cx);
         for (of, what) in std::mem::take(&mut self.earlier).into_iter().chain(first) {
             let found = match what {
@@ -614,6 +642,7 @@ impl Panel {
         if let Some(keys) = &self.keys {
             keys.release(turn);
         }
+        self.moves_no_more();
     }
 
     fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -624,23 +653,45 @@ impl Panel {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.window.take().is_some() {
+        if let Some(open) = self.window.take() {
             window.remove_window();
-            self.text.clear();
-            self.items.clear();
-            self.waiting.clear();
-            (self.pin, self.entry, self.example, self.copied, self.menu) = (None, None, None, None, None);
             (self.emptying, self.sent) = (None, false);
-            self.status.fresh();
-            self.search_end();
-            self.page_hidden();
-            if self.dialog.tell_hidden() {
-                self.engine.closed();
+            self.page_without_window();
+            if self.wanted.moved(open.turn) {
+                self.moving = Some(open.turn);
+            } else {
+                self.forget();
             }
             if let Some(w) = &self.wayland {
                 w.drain();
             }
             cx.notify();
+        }
+    }
+
+    /// The window is hidden. The next one begins anew.
+    fn forget(&mut self) {
+        self.moving = None;
+        self.text.clear();
+        self.items.clear();
+        self.waiting.clear();
+        (self.pin, self.entry, self.example, self.copied, self.menu) = (None, None, None, None, None);
+        self.status.fresh();
+        self.search_end();
+        self.page_hidden();
+        if self.dialog.tell_hidden() {
+            self.engine.closed();
+        }
+    }
+
+    /// The window has lost the keyboard to the one that takes its place, or will.
+    pub fn moves(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| self.wanted.moved(w.turn))
+    }
+    /// The launcher was hidden while its window moved, and perhaps shown again since.
+    fn moves_no_more(&mut self) {
+        if self.moving.is_some_and(|turn| !self.wanted.moved(turn)) {
+            self.forget();
         }
     }
 
@@ -690,15 +741,17 @@ impl Panel {
     fn restyle(&mut self, config: &Config, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let letters = look::apply(config, cx);
         let most = room(self.keys.as_ref(), &config.window, cx);
-        if !letters && self.window.as_ref().is_none_or(|w| w.size == most) {
+        // One that moves is about to go.
+        let there = self.window.as_mut().filter(|w| !self.wanted.moved(w.turn));
+        if !letters && there.as_ref().is_none_or(|w| w.size == most) {
             return;
         }
-        self.logs().for_each(|l| l.list.remeasure());
-        if let (Some(open), Some(window)) = (&mut self.window, window) {
+        if let (Some(open), Some(window)) = (there, window) {
             open.size = most;
             window.set_rem_size(look::px(16.));
-            window.resize(with_edge(most));
+            window.resize(with_edge(most, open.place));
         }
+        self.logs().for_each(|l| l.list.remeasure());
     }
 
     // ---------- the prompt ----------
@@ -761,6 +814,14 @@ impl Panel {
             }
         });
         self.changed(text.to_string(), cx);
+    }
+
+    /// After the window has moved: its prompt is new, and what was in it isn't.
+    fn put_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.window.as_ref().filter(|_| !self.text.is_empty()) {
+            let text = self.text.clone(); // For `changed` nothing has.
+            open.input.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
     }
 
     fn results(&mut self, search: u64, items: Vec<Item>, whole: bool, window: Option<&mut Window>, cx: &mut Context<Self>) {
