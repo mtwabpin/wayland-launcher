@@ -8,7 +8,7 @@ set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
 limit=70 # Seconds for one part.
-parts=(width empty log trouble)
+parts=(width empty log trouble lines)
 # The screens of a part: size and scale. All others have the first one.
 declare -A screens=([all]="1920x1080 1")
 
@@ -107,6 +107,36 @@ trouble() {
   end
 }
 
+# Where the lines of plugins are. The made-up program has five of them.
+lines() {
+  made_for_tests || { echo "  skipped  lines that are made up: only a development build has them"; return; }
+  export LAUNCHER_TRACE=1 SAMPLE_GLASS=0 SAMPLE_WINDOW="apps=off hints=false log=off lines=page"; local none alone; mkdir -p "$shots/files"
+  "$bin/launcher-ui" --seconds $((limit - 5)) --show --sample "$shots/files" >> "$shots/log-$part" 2>&1 & pid=$!; await 10 mapped; sleep 0.5
+  none=$(tall); again none; local before; before=$(last_line none)
+  line '$ status 5'; again page
+  is "page: they take no space" "$none" "$(tall)" 0; say "but the last line has one more key" test "$(last_line page)" != "$before"
+  line '$ window lines_off=backup'; again some; say "also when one of them is off" test "$(last_line some)" = "$(last_line page)"
+  line '$ window lines=bottom'; line '$ status 5'; again bottom
+  is "bottom: no space either" "$none" "$(tall)" 0; say "the first one that isn't off is at the right" test "$(colors right bottom)" -gt 1
+  say "and the keys at the left" test "$(last_line bottom left)" = "$(last_line none left)"
+  wtype z; sleep 0.4; shot typed; say "also below results" test "$(colors right typed)" -gt 1; wtype -k BackSpace; sleep 0.3
+  line '$ status 0'; again gone; is "without one there are only the keys" 1 "$(colors right gone)" 0
+  line '$ window keys=false'; again alone; alone=$(tall)
+  line '$ status 5'; again only; is "without keys the last line is there for one of them" "$none" "$(tall)" 0
+  line '$ status 0'; again alone; is "and only for that" "$alone" "$(tall)" 0
+  line '$ window lines=log'; line '$ status 5'; again log; say "log: they are above the log" test "$(tall)" -gt $((alone + 80))
+}
+# Without the answer of the last line that was run.
+again() { touch "$shots/files/toggle"; await 3 not mapped; touch "$shots/files/toggle"; await 3 mapped; sleep 0.4; shot "$1"; }
+# The last line in a picture, or its left or right part: whether two are the same, and how many colors are in it.
+last_line() { cut_last "${2:-all}" "$1" | magick - -format '%#' info:; }
+colors() { cut_last "$1" "$2" | magick - -format '%k' info:; }
+cut_last() {
+  local at; at=($(edges "$2")); local w=$((at[2] - 40)) x=$((at[0] + 20)) y=$((at[1] + at[3] - 32))
+  case $1 in left) w=280;; right) x=$((x + w - 160)) w=160;; esac
+  magick "$shots/$part-$2.png" -crop "${w}x26+$x+$y" +repage png:-
+}
+
 # What the last frame shows, and how high it is.
 now() { marked=0; frames | tail -1; }
 tall() { now | sed 's/^[0-9]*x\([0-9]*\) .*/\1/'; }
@@ -149,6 +179,7 @@ strokes() {
 # An app that is made up. Starting it leaves a file.
 app() { printf '[Desktop Entry]\nType=Application\nName=%s\nExec=touch %s/started\n' "$1" "$shots" > "$XDG_DATA_HOME/applications/${1,,}.desktop"; }
 
+made_for_tests() { ("$bin/launcher-ui" --sample 2>&1 || true) | grep -q 'needs a value'; }
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
 not() { ! "$@"; }
 until_yes() { local i; for ((i = 0; i < $1 * 20; i++)); do "${@:2}" > /dev/null 2>&1 && return; sleep 0.05; done; return 1; }

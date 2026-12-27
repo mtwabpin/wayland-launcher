@@ -206,9 +206,14 @@ impl Panel {
         self.items.is_empty() && self.answered == self.search && self.whole
     }
 
-    /// The last line, if the user wants it.
-    fn foot(&self, look: &Look) -> Option<Div> {
-        self.engine.config().window.keys.then(|| self.foot_keys(look))
+    /// The last line, if the user wants it: the keys, and at its right perhaps the line of a plugin.
+    fn foot(&self, look: &Look, cx: &mut Context<Self>) -> Option<Div> {
+        let keys = self.engine.config().window.keys;
+        if !keys && !self.status.in_last_line() {
+            return None;
+        }
+        let foot = if keys { self.foot_keys(look) } else { hints(&[], look) };
+        Some(foot.children(self.status_last(look, cx)))
     }
 
     fn foot_keys(&self, look: &Look) -> Div {
@@ -258,7 +263,8 @@ impl Panel {
                 true => (!self.examples().is_empty()).then_some(("↓", "the examples")),
             };
             let help = Some(("help", "everything you can type"));
-            let some: Vec<_> = [last, down, help, Some(("Esc", "close"))].into_iter().flatten().collect();
+            let status = self.status.waiting().then_some(("status", "lines of plugins"));
+            let some: Vec<_> = [last, down, status, help, Some(("Esc", "close"))].into_iter().flatten().collect();
             return hints(&some, look);
         }
         let chosen = self.selected.and_then(|i| self.items.get(i));
@@ -353,14 +359,14 @@ impl Render for Panel {
             _ if let Some(menu) = self.menu.take() => {
                 let view = self.menu_view(&menu, self.shown(), window, cx);
                 self.menu = Some(menu);
-                content.child(self.bar(&input, true, &look)).child(view).children(late).children(self.foot(&look))
+                content.child(self.bar(&input, true, &look)).child(view).children(late).children(self.foot(&look, cx))
             }
             Below::Results => {
-                content.child(self.bar(&input, true, &look)).child(self.list(&results, cx)).children(late).children(self.foot(&look))
+                content.child(self.bar(&input, true, &look)).child(self.list(&results, cx)).children(late).children(self.foot(&look, cx))
             }
             // The last line has one above it, so there is only that one when nothing is in between, and none when the prompt is alone.
             _ if self.below == Below::Nothing || self.home_empty() => {
-                content.child(self.bar(&input, trouble.is_some(), &look)).children(trouble).children(late).children(self.foot(&look))
+                content.child(self.bar(&input, trouble.is_some(), &look)).children(trouble).children(late).children(self.foot(&look, cx))
             }
             _ => content
                 .child(self.bar(&input, true, &look))
@@ -368,7 +374,7 @@ impl Render for Panel {
                 .children(self.search_title(&look))
                 .child(self.home(cx))
                 .children(late)
-                .children(self.foot(&look)),
+                .children(self.foot(&look, cx)),
         };
         div()
             .capture_key_down(cx.listener(|this, event, window, cx| {

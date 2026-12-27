@@ -730,7 +730,7 @@ impl Panel {
             Event::Page(_) | Event::Card { .. } | Event::ClosePage { .. } => self.page_changed(event, window, cx),
             Event::Status(all) => {
                 self.troubles.set(&all);
-                self.status.set(&all)
+                self.status.set(&all, &self.engine.config().window)
             }
             Event::Config(config) => {
                 self.reshow(window.as_deref_mut(), cx);
