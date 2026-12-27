@@ -16,6 +16,8 @@ const BATCH: Duration = Duration::from_millis(16);
 const BUSY: usize = 64;
 /// How often the output of a long command is saved while it runs.
 const SAVE: Duration = Duration::from_secs(10);
+/// So many private entries that failed are remembered.
+const FAILED: usize = 100;
 
 /// `Output` is its public face.
 pub struct Running {
@@ -204,6 +206,13 @@ impl Running {
                 State::Failed(clean(&error))
             }
         };
+        if inner.private && matches!(inner.entry.state, State::Failed(_)) {
+            let mut private = self.shared.private.lock().unwrap();
+            private.insert(self.id);
+            if private.len() > FAILED {
+                private.pop_first();
+            }
+        }
         if !inner.hidden {
             self.save(inner);
             self.shared.send(Event::Entry(Arc::new(inner.entry.clone())));

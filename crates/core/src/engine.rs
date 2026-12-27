@@ -16,7 +16,7 @@ use crate::saved::undo::Keep;
 use crate::store::Store;
 use crate::turn::Turn;
 use crate::{Action, Item};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -150,6 +150,8 @@ pub(crate) struct Shared {
     searching: Condvar,
     /// Never lock an entry while holding this.
     pub running: Mutex<BTreeMap<EntryId, Arc<Running>>>,
+    /// Those of the last entries that failed which are kept off the disk, see `Engine::failed_privately`.
+    pub private: Mutex<BTreeSet<EntryId>>,
     pub last_id: AtomicI64,
 }
 
@@ -220,6 +222,7 @@ impl Engine {
             results: Mutex::default(),
             searching: Condvar::new(),
             running: Mutex::default(),
+            private: Mutex::default(),
             last_id: AtomicI64::new(last),
         });
         let boxes: Vec<Arc<Mailbox>> = providers.iter().map(|_| Arc::default()).collect();
@@ -394,6 +397,11 @@ impl Engine {
 
     pub fn finish(&self, out: &Output, result: Result<(), String>) {
         out.0.finish(result);
+    }
+    /// Whether this entry has failed and never reaches the disk: a private line, or one with a command that nobody knows, which may be a password.
+    /// Whoever tells of a failure outside the log mustn't repeat what was typed then.
+    pub fn failed_privately(&self, id: EntryId) -> bool {
+        self.shared.private.lock().unwrap().contains(&id)
     }
 
     /// An entry that is complete from the start, such as a notification. With `instead` it takes the place of that one, which must be complete too.
