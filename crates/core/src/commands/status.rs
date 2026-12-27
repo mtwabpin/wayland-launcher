@@ -97,6 +97,13 @@ pub fn switches(all: Vec<Status>, loaded: &Loaded) -> Vec<Card> {
     }
 }
 
+/// Never longer than it was, or the rows below would move down: without the part that says what to type, which is of no use any more.
+fn over(line: &Line) -> Line {
+    let text = line.text();
+    let what = text.split_once(". ").map_or(text.as_str(), |(what, _)| what);
+    Line::toned(&format!("Over: {what}"), Tone::Dim)
+}
+
 fn page(all: Vec<Status>, off: &[String], open: &mut Open, press: u64) -> Page {
     let (troubles, lines) = sorted(all);
     // At first those that were taken out stand at the end, also when they have nothing to say: here is the way back.
@@ -123,7 +130,7 @@ fn page(all: Vec<Status>, off: &[String], open: &mut Open, press: u64) -> Page {
             *f = now.clone();
             f.line.clone()
         }
-        None => Line::toned(&format!("Over: {}", f.line.text()), Tone::Dim),
+        None => over(&f.line),
     });
     let text = |id: &str, all: Vec<Line>| (!all.is_empty()).then(|| card(id, "", Body::Text(all)));
     let above = text("trouble", said.collect());
@@ -361,6 +368,8 @@ mod tests {
         let then = page(now, &["p12".into()], &mut open, 0);
         assert!((10..20).all(|i| place(&then, &format!("p{i}")) == Some(i - 10)) && place(&then, "a") == Some(10));
         assert_eq!((cards(&then).as_str(), said(&then).as_str()), ("trouble lines new", "Over: It failed"));
+        let long = "There is a mistake in the settings. “config” shows it";
+        assert_eq!(over(&Line::plain(long)).text(), "Over: There is a mistake in the settings");
         assert!(then.cards.iter().all(|c| !matches!(c.body, Body::List { search: true, .. })), "a field above them would move them too");
         // Another word of the same trouble stays in its place. Opened anew, all is as new.
         let again = page(vec![trouble("backup", "It failed twice")], &[], &mut open, 0);
