@@ -174,20 +174,28 @@ frames_with() { frames | grep -q "$1"; }
 
 # A line empties the prompt before its page or its answer is there. The window mustn't be low in between.
 dip() {
-  export LAUNCHER_TRACE=1; local text before round low; begin 'log = "off"'
-  for text in settings status '12*7' '$ seq 9' help; do
-    low=0
-    for round in 1 2 3 4 5; do
-      wtype -- "$text"; sleep 0.4; before=$(tall); mark; wtype -k Return; sleep 0.7
-      frames | awk -v before="$before" '{ split($1, size, "x"); all[NR] = size[2] } END { end = all[NR]; for (i = 1; i < NR; i++) if (all[i] < before && all[i] < end) exit 1 }' ||
-        { low=$((low + 1)); [[ $low -gt 1 ]] || echo "        $before, then $(frames | cut -d' ' -f1,2 | uniq | tr '\n' ',')"; }
-      wtype -k Escape; sleep 0.2; hide; show; [[ $(now | cut -d' ' -f2) != page ]] || { wtype -k Escape; sleep 0.3; }
-    done
-    say "“$text”: never lower than both before and after, in 5 rounds" test $low = 0
-  done
+  export LAUNCHER_TRACE=1; local n
+  begin 'log = "off"'; steady off 5 settings status '12*7' '$ seq 9' help
   # It ends by itself, also when nothing comes.
   wtype -- '$ sleep 2'; sleep 0.4; wtype -k Return; sleep 0.4; shot runs; say "a line that says nothing yet has its own height soon" test "$(tall)" -lt 160
   end
+  # With a full log below the prompt it's the other way round.
+  for n in whole last; do begin "log = \"$n\""; line '$ seq 9'; line '$ seq 12'; hide; show; steady $n 3 settings status '12*7' help; end; done
+}
+# steady <what the log shows> <rounds> <line>..: from its results to its page or answer the window is never lower than both, nor higher.
+steady() {
+  local log=$1 rounds=$2 text before round bad; shift 2
+  for text in "$@"; do
+    bad=0
+    for ((round = 0; round < rounds; round++)); do
+      wtype -- "$text"; sleep 0.4; before=$(tall); mark; wtype -k Return; sleep 0.7
+      frames | awk -v before="$before" '{ split($1, size, "x"); all[NR] = size[2] + 0 }
+        END { end = all[NR]; for (i = 1; i < NR; i++) if ((all[i] < before && all[i] < end) || (all[i] > before && all[i] > end)) exit 1 }' ||
+        { bad=$((bad + 1)); [[ $bad -gt 1 ]] || echo "        $before, then $(frames | cut -d' ' -f1,2 | uniq | tr '\n' ',')"; }
+      wtype -k Escape; sleep 0.2; hide; show; [[ $(now | cut -d' ' -f2) != page ]] || { wtype -k Escape; sleep 0.3; }
+    done
+    say "log $log, “$text”: never lower or higher than both before and after, in $rounds rounds" test $bad = 0
+  done
 }
 
 # Only the last entry, or none. The Down key brings the whole log. The entries have 3, 1 and 5 lines, so their heights tell them apart.

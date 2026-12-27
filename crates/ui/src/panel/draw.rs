@@ -406,7 +406,7 @@ impl Render for Panel {
         if what == "page" {
             self.steady = None;
         }
-        let (least, high) = (self.least(), self.high.clone());
+        let (held, high) = (self.held(), self.high.clone());
         let trouble = if what == "empty" { self.trouble_line(&look, cx) } else { None };
         let content = match self.below {
             _ if self.awake() => content.child(self.page_view(window, cx)),
@@ -457,7 +457,7 @@ impl Render for Panel {
                     .flex_col()
                     .w(most.width)
                     .max_h(most.height)
-                    .min_h(least)
+                    .when_some(held, |d, held| d.h(held))
                     .when(self.page_fills(), |d| d.h(most.height))
                     .child(
                         canvas(

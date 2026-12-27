@@ -1,5 +1,5 @@
 //! A line that is run empties the prompt at once, and its page or its answer comes a moment later. In between there is next to nothing below the
-//! prompt, so the window would be low for a frame or two and then high again. It stays as high as it was instead.
+//! prompt, or the whole log, so the window would be low or high for a frame or two. It stays as high as it was instead.
 use crate::panel::Panel;
 use gpui_kit::{Context, Pixels, Task, px};
 use launcher_core::{Block, Entry, EntryId, State};
@@ -53,9 +53,9 @@ impl Panel {
         self.steady.take_if(|s| s.waits_for(id));
     }
 
-    /// The panel is at least so high.
-    pub fn least(&self) -> Pixels {
-        self.steady.as_ref().map_or(px(0.), |s| s.high)
+    /// The panel is as high as this, whatever is in it. None: as high as what is in it.
+    pub fn held(&self) -> Option<Pixels> {
+        self.steady.as_ref().map(|s| s.high).filter(|high| *high > px(0.))
     }
 }
 
