@@ -32,7 +32,7 @@ impl Engine {
     /// window, so it never reaches the disk. The same goes for one that can't be read to its end. `keeps` doesn't count it: until the program
     /// ends the window has it, so that a typo can be corrected.
     fn unknown(&self, text: &str, aliases: &Aliases, left: &mut usize) -> bool {
-        let named = |word: &str| self.commands.lock().unwrap().by_name.contains_key(word);
+        let named = |word: &str| self.shared.commands.lock().unwrap().by_name.contains_key(word);
         let accepted = |text: &str| self.providers.iter().any(|p| p.accepts(text));
         let word = parse::first_word(text).0;
         let whole = is_raw(text) || (!aliases.contains_key(word) && !named(word) && accepted(text));
@@ -142,7 +142,7 @@ impl Engine {
     /// Run all commands of a text. `aliases` are those that may still be used, so that none contains itself.
     fn run_text(&self, text: &str, mut input: Option<String>, out: &Output, aliases: &Aliases, run: &mut LineRun) -> Result<(), String> {
         let word = parse::first_word(text).0;
-        let known = aliases.contains_key(word) || self.commands.lock().unwrap().by_name.contains_key(word);
+        let known = aliases.contains_key(word) || self.shared.commands.lock().unwrap().by_name.contains_key(word);
         // Shell lines and sums belong to their provider as they are: a "|" in them isn't ours. The same goes for what an alias stands for.
         if is_raw(text) || (!known && self.providers.iter().any(|p| p.accepts(text))) {
             return self.run_command(text, input, out, run);
@@ -176,7 +176,7 @@ impl Engine {
         let (word, rest) = parse::first_word(text);
         let activation = run.activation.clone();
         let mut call = Call { line: text.into(), rest: rest.into(), input, activation, ..Call::default() };
-        let provider = self.commands.lock().unwrap().by_name.get(word).copied();
+        let provider = self.shared.commands.lock().unwrap().by_name.get(word).copied();
         if let Some(i) = provider.filter(|_| !text.starts_with('$')) {
             call.name = word.into();
             call.args = if is_raw(text) { vec![] } else { parse::words(rest)? };

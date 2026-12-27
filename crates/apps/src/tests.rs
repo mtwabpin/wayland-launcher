@@ -17,7 +17,15 @@ fn apps(t: &Folder) -> Apps {
         ("XDG_CURRENT_DESKTOP", "umbriel".into()),
     ];
     std::fs::create_dir_all(t.path("home")).unwrap();
-    Apps::with(Env(env.map(|(n, v)| (n.into(), v)).into()), t.path("state/apps.json"), t.path("cache/icons.json"))
+    let apps = Apps::with(Env(env.map(|(n, v)| (n.into(), v)).into()), t.path("state/apps.json"), t.path("cache/icons.json"));
+    apps.configure(&Arc::new(with_row(config::Apps::Used)));
+    apps
+}
+
+fn with_row(row: config::Apps) -> Config {
+    let mut config = Config::default();
+    config.window.apps = row;
+    config
 }
 
 fn entry(t: &Folder, path: &str, name: &str, rest: &str) {
@@ -154,7 +162,7 @@ fn a_panic_somewhere_is_not_the_end() {
     });
     assert!(crash.is_err() && apps.0.found.is_poisoned() && apps.0.memory.is_poisoned());
     entry(&t, "one/applications/b.desktop", "Two", "Exec=a");
-    apps.configure(&Arc::new(Config::default()));
+    apps.configure(&Arc::new(with_row(config::Apps::Used)));
     apps.opened();
     assert_eq!(titles(&apps, ""), ["One", "Two"]);
 }
@@ -355,7 +363,8 @@ fn icons_are_there_from_the_start() {
     let start = |ready: &[Icon]| {
         let apps = Arc::new(apps(&t));
         let loading = lock(&apps.0.found);
-        let (engine, events) = Engine::new(Config::default(), Arc::new(launcher_core::store::Memory::default()), vec![apps.clone()]);
+        let store = Arc::new(launcher_core::store::Memory::default());
+        let (engine, events) = Engine::new(with_row(config::Apps::Used), store, vec![apps.clone()]);
         engine.search("");
         drop(loading);
         let mut lists: Vec<Vec<Icon>> = vec![];
@@ -405,6 +414,29 @@ fn icons_are_there_from_the_start() {
 }
 
 #[test]
+fn below_an_empty_prompt() {
+    let t = Folder::new("row");
+    ["A", "B", "C", "D"].iter().for_each(|n| entry(&t, &format!("one/applications/{n}.desktop"), n, "Exec=a"));
+    let apps = apps(&t);
+    apps.opened();
+    apps.0.change(|m| (m.pinned = vec!["D.desktop".into(), "B.desktop".into()], m.opened("C.desktop", memory::now())).0).unwrap();
+    let row = |row, hints| {
+        let mut config = with_row(row);
+        config.window.hints = hints;
+        apps.configure(&Arc::new(config));
+        assert_eq!(titles(&apps, "c"), ["C"], "what is typed finds everything");
+        assert_eq!(titles(&apps, " "), titles(&apps, ""));
+        titles(&apps, "").concat()
+    };
+    use config::Apps::*;
+    assert_eq!((row(Used, false), row(Pinned, false), row(Off, false)), ("DBCA".into(), "DB".into(), String::new()));
+    // One for the example, and only there.
+    assert_eq!((row(Used, true), row(Pinned, true), row(Off, true)), ("DBCA".into(), "DB".into(), "D".into()));
+    apps.0.change(|m| m.pinned.clear()).unwrap();
+    assert_eq!((row(Used, false), row(Pinned, false), row(Off, true)), ("CABD".into(), String::new(), "C".into()));
+}
+
+#[test]
 fn two_apps_with_one_name_can_be_told_apart() {
     let t = Folder::new("twins");
     entry(&t, "one/applications/org.mozilla.firefox.desktop", "Firefox", "Exec=a\nGenericName=Web Browser");
@@ -451,6 +483,7 @@ fn changes_from_another_session_stay() {
     }
     // A folder that can't be written: it works here, and says that it isn't kept.
     let broken = Apps::with(apps(&t).0.env.clone(), t.path("one/applications/a.desktop/apps.json"), t.path("cache/icons.json"));
+    broken.configure(&Arc::new(with_row(config::Apps::Used)));
     broken.opened();
     assert!(broken.0.change(|m| m.pinned.push("b.desktop".into())).unwrap_err().contains("couldn't be saved"));
     assert_eq!(titles(&broken, "")[0], "b");
@@ -680,7 +713,7 @@ fn commands_change_what_is_shown() {
     entry(&t, "one/applications/odd && \"id\".desktop", "Web Two", "Exec=a");
     entry(&t, "one/applications/mail.desktop", "Mail", "Exec=a");
     let apps = Arc::new(apps(&t));
-    let (engine, events) = Engine::new(Config::default(), Arc::new(launcher_core::store::Memory::default()), vec![apps.clone()]);
+    let (engine, events) = Engine::new(with_row(config::Apps::Used), Arc::new(launcher_core::store::Memory::default()), vec![apps.clone()]);
     let say = |line: &str| {
         let id = engine.submit(line).unwrap();
         loop {

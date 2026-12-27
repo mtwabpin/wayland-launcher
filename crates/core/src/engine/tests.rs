@@ -726,7 +726,9 @@ impl Provider for Dated {
 #[test]
 fn what_all_providers_share() {
     let (a, b) = (Arc::new(Dated("a", Mutex::default())), Arc::new(Dated("b", Mutex::default())));
-    let (engine, rx) = Engine::new(Default::default(), Arc::new(Memory::default()), vec![a.clone(), b]);
+    let mut config = crate::config::Config::default();
+    config.window.lines = crate::config::Lines::Log; // Where the window shows them. The page `status` has a test of its own.
+    let (engine, rx) = Engine::new(config, Arc::new(Memory::default()), vec![a.clone(), b]);
     let due: Vec<_> = engine.due(100, 200).into_iter().map(|d| format!("{} of {}", d.title, d.provider)).collect();
     assert_eq!(due, ["all day of b", "early of a", "late of a"]);
 

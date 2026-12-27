@@ -222,6 +222,9 @@ impl Provider for Files {
     fn id(&self) -> &str {
         "files"
     }
+    fn finds(&self) -> &'static [&'static str] {
+        &["files"]
+    }
     fn start(&self, engine: Weak<Engine>) {
         let _ = self.0.engine.set(engine);
     }
