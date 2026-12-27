@@ -1060,6 +1060,17 @@ pub mod tests {
         press(&p2, "changed", "window.order");
         press(&p2, "changed", "window.hide");
         newest(&|p| said(p) == "apps:f windows:f commands:f plugins:f web:" && rows(p, "changed").is_empty());
+        // Whoever looks for one of the two finds the list for both, and with it the way back for both.
+        for (changed, other) in [("window.hide", "window.order"), ("window.order", "window.hide")] {
+            run(&engine, &format!("config {changed} windows"));
+            run(&engine, &format!("settings {other}"));
+            let p = newest(&|p| matches!(&field(p, "find").unwrap().input, Input::Text { value, .. } if value == other));
+            assert_eq!(rows(&p, "results").len(), 5);
+            assert_eq!(rows(&p, "changed").iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [changed], "looking for {other}");
+            press(&p, "changed", changed);
+            newest(&|p| rows(p, "changed").is_empty());
+            assert!(engine.config().window.hide.is_empty() && engine.config().window.order.is_empty());
+        }
         run(&engine, "settings come first");
         newest(&|p| rows(p, "results").len() == 5 && p.cards.iter().all(|c| c.id != "lines"));
 

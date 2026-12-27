@@ -221,16 +221,19 @@ impl Open {
             }
         }
         let results = |k: &Key| [results::HIDE, results::ORDER].contains(&k.name);
-        if keys.iter().any(|k| results(k)) {
+        let both = keys.iter().any(|k| results(k));
+        if both {
             cards.extend(results::cards(loaded));
         }
         for key in keys.iter().filter(|k| matches!(k.kind, Kind::List(_)) && k.name != "commands_off" && !results(k)) {
             match key.name {
-                status::OFF => cards.push(status::switches(lines.to_vec(), loaded)),
+                status::OFF => cards.extend(status::switches(lines.to_vec(), loaded)),
                 _ => cards.extend(self.list(key, loaded)),
             }
         }
-        cards.extend(changed(keys.iter().map(|k| (k.name.to_string(), k.label)), loaded));
+        // That list is about both of its settings, also when only one of them was looked for.
+        let shown = keys::all().filter(|k| keys.iter().any(|one| one.name == k.name) || (both && results(k)));
+        cards.extend(changed(shown.map(|k| (k.name.to_string(), k.label)), loaded));
         cards
     }
 

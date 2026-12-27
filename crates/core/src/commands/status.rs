@@ -77,7 +77,7 @@ fn switch(row: Row, off: &[String]) -> Row {
 }
 
 /// For the page `settings`: the same as the buttons here, as a switch for each plugin.
-pub fn switches(all: Vec<Status>, loaded: &Loaded) -> Card {
+pub fn switches(all: Vec<Status>, loaded: &Loaded) -> Vec<Card> {
     let window = &loaded.config.window;
     let lines = sorted(all).1.into_iter().filter(|s| s.provider == PLUGINS);
     let mut rows: Vec<Row> = lines.map(|s| Row { title: parts(&s).0, id: s.id, ..Row::default() }).collect();
@@ -87,11 +87,14 @@ pub fn switches(all: Vec<Status>, loaded: &Loaded) -> Card {
         }
     }
     rows.iter_mut().for_each(|r| r.on = Some(!window.lines_off.contains(&r.id)));
-    let title = match window.lines {
-        config::Lines::Page => "Whose line is in the window · Now they are only on the page “status”",
-        _ => "Whose line is in the window",
-    };
-    card(SWITCHES, title, Body::List { search: rows.len() > FEW, rows, empty: NONE.into() })
+    let (title, list) = ("Whose line is in the window", Body::List { search: rows.len() > FEW, rows, empty: NONE.into() });
+    match window.lines {
+        config::Lines::Page => {
+            let about = Line::toned("Now all of them are only on the page “status”.", Tone::Dim);
+            vec![card("about lines", title, Body::Text(vec![about])), card(SWITCHES, "", list)]
+        }
+        _ => vec![card(SWITCHES, title, list)],
+    }
 }
 
 fn page(all: Vec<Status>, off: &[String], open: &mut Open, press: u64) -> Page {
