@@ -6,6 +6,7 @@
 //! What happens to a typed line, from `submit` to its last command, is in `engine/lines.rs`.
 mod aside;
 mod lines;
+mod results;
 
 use crate::config::ALWAYS_ON;
 use crate::entry::{Block, Entry, EntryId, Line, Source, State};
@@ -97,7 +98,6 @@ pub enum By<'a> {
 
 pub struct Engine {
     providers: Vec<Arc<dyn Provider>>,
-    commands: Mutex<CommandTable>,
     visible: AtomicBool,
     /// How many providers are still busy with `closed`.
     closing: Arc<AtomicUsize>,
@@ -135,6 +135,9 @@ struct CommandTable {
 
 pub(crate) struct Shared {
     pub events: async_channel::Sender<Event>,
+    commands: Mutex<CommandTable>,
+    /// `Provider::finds` and whether it is the plugins, for each provider.
+    finds: Vec<(&'static [&'static str], bool)>,
     /// See `Engine::unseen`.
     pub unseen: Arc<AtomicUsize>,
     pub store: Arc<dyn Store>,
@@ -206,6 +209,8 @@ impl Engine {
         let last = store.last_id();
         let shared = Arc::new(Shared {
             events,
+            commands: Mutex::default(),
+            finds: providers.iter().map(|p| (p.finds(), p.id() == crate::PLUGINS)).collect(),
             unseen: Arc::default(),
             store,
             config: Mutex::new(Arc::new(config)),
@@ -235,7 +240,6 @@ impl Engine {
         let s = shared.clone();
         std::thread::Builder::new().name("patience".into()).spawn(move || s.patience()).expect("a thread");
         let engine = Arc::new(Engine {
-            commands: Mutex::default(),
             visible: AtomicBool::new(false),
             closing: Arc::default(),
             boxes,
@@ -290,7 +294,7 @@ impl Engine {
                 }
             }
         }
-        *self.commands.lock().unwrap() = commands;
+        *self.shared.commands.lock().unwrap() = commands;
     }
 
     // ---------- the prompt ----------
@@ -316,12 +320,15 @@ impl Engine {
     fn ask(&self, r: &mut Results, search: u64, text: String, round: u64) {
         // What is typed to search the log is nobody else's business: a plugin could write it to the disk.
         let only = crate::find::is_search(&text).then_some(crate::find::ID);
-        let asked = |p: &Arc<dyn Provider>| only.is_none_or(|id| p.id() == id);
-        for (b, _) in self.boxes.iter().zip(&self.providers).filter(|(_, p)| asked(p)) {
+        let shown = self.shared.shown(&text);
+        let asked: Vec<usize> =
+            (0..self.providers.len()).filter(|&i| shown.asks(i) && only.is_none_or(|id| self.providers[i].id() == id)).collect();
+        for &i in &asked {
+            let b = &self.boxes[i];
             b.0.lock().unwrap().query = Some(Query { text: text.clone(), number: search, round, latest: self.latest.clone() });
             b.1.notify_one();
         }
-        let fast = self.providers.iter().filter(|p| !p.slow() && asked(p)).count();
+        let fast = asked.iter().filter(|&&i| !self.providers[i].slow()).count();
         // Asked again, what each of them said before counts until it has something new.
         let by_provider = if round > 0 { std::mem::take(&mut r.by_provider) } else { vec![vec![]; self.providers.len()] };
         *r = Results { search, text, round, waiting: fast, late: false, by_provider, closed: false };
@@ -480,11 +487,11 @@ impl Engine {
         self.shared.unseen.clone()
     }
     pub fn commands(&self) -> Vec<CommandInfo> {
-        self.commands.lock().unwrap().all.clone()
+        self.shared.commands.lock().unwrap().all.clone()
     }
     /// The id of the provider that runs a command.
     pub fn runs(&self, command: &str) -> Option<&str> {
-        let at = self.commands.lock().unwrap().by_name.get(command).copied()?;
+        let at = self.shared.commands.lock().unwrap().by_name.get(command).copied()?;
         Some(self.providers[at].id())
     }
     pub fn config(&self) -> Arc<crate::config::Config> {
@@ -498,7 +505,11 @@ impl Engine {
         if (&old.commands_off, &old.searches) != (&config.commands_off, &config.searches) {
             self.refresh_commands();
         }
-        self.shared.send(Event::Config(config));
+        self.shared.send(Event::Config(config.clone()));
+        let results = |c: &crate::config::Config| (c.window.apps, c.window.hints, c.window.hide.clone(), c.window.order.clone());
+        if results(&old) != results(&config) {
+            self.search_again();
+        }
     }
     /// Read the settings again. The text says what is wrong with them; everything else applies.
     pub fn reload(&self) -> Result<(), String> {
@@ -861,8 +872,7 @@ impl Shared {
     }
 
     fn show(&self, r: &Results) {
-        let mut items: Vec<Item> = r.by_provider.iter().flatten().cloned().collect();
-        items.sort_by_key(|item| std::cmp::Reverse(item.score)); // Stable: equal scores keep the order of the providers.
+        let mut items = self.shown(&r.text).arrange(&r.by_provider);
         // Below zero is what always belongs at the end, however much there is above it.
         let end = items.partition_point(|item| item.score >= 0);
         items.drain(end.min(200)..end);

@@ -24,6 +24,10 @@ pub trait Provider: Send + Sync + 'static {
     fn search(&self, _query: &Query) -> Vec<Item> {
         vec![]
     }
+    /// Which of `config::RESULTS` its searches return, if they never return anything else. While the settings hide all of these, it isn't asked.
+    fn finds(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// True when a search may take longer than 10 ms. The window shows the others first.
     fn slow(&self) -> bool {
         false

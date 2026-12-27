@@ -472,6 +472,9 @@ impl Provider for Apps {
     fn opened(&self) {
         let _ = self.0.refresh(Duration::ZERO);
     }
+    fn finds(&self) -> &'static [&'static str] {
+        &["apps", "web"]
+    }
 
     fn search(&self, query: &Query) -> Vec<Item> {
         // "open fire" finds the same as "fire".

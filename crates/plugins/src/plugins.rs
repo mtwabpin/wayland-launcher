@@ -326,6 +326,9 @@ impl Provider for Plugins {
     fn slow(&self) -> bool {
         true
     }
+    fn finds(&self) -> &'static [&'static str] {
+        &["plugins"]
+    }
 
     fn private(&self, command: &str) -> bool {
         keys::typed(&self.host, command)
