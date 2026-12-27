@@ -57,6 +57,10 @@ impl Wanted {
         let time = self.time();
         is_there(time.now) && time.first <= turn && turn < time.now
     }
+    /// The time that keys from this one are for now. The window may have moved since they were typed, also more than once.
+    pub fn goes_on(&self, turn: u32) -> u32 {
+        if self.moved(turn) { self.now() } else { turn }
+    }
 }
 
 pub fn is_there(turn: u32) -> bool {
@@ -159,8 +163,18 @@ mod tests {
         wanted.end(first);
         let (third, _) = decide(to(Place::Top));
         assert!(wanted.moved(first) && wanted.moved(second) && wanted.now() == third);
+        assert_eq!([first, second, third].map(|t| wanted.goes_on(t)), [third; 3], "what was typed on the way arrives");
         // Hidden, and shown again: that one begins anew.
         assert!(decide(Event::Hide).1 && !wanted.moved(first) && !wanted.moved(third));
         assert!(decide(Event::Toggle { token: None }).1 && !wanted.moved(first) && !wanted.moved(third));
+        assert_eq!([first, second, third].map(|t| wanted.goes_on(t)), [first, second, third], "and nothing from before then");
+        // The same with another place while it is hidden: that is no move, and what was typed before it was hidden stays with that time.
+        let (fifth, _) = decide(to(Place::Middle));
+        assert!(decide(Event::Hide).1 && !decide(to(Place::Top)).1);
+        assert_eq!(wanted.goes_on(fifth), fifth, "hidden");
+        let (shown, _) = decide(Event::Toggle { token: None });
+        let (moved, _) = decide(to(Place::Middle));
+        assert!(shown > fifth && moved > shown);
+        assert_eq!([first, third, fifth, shown].map(|t| wanted.goes_on(t)), [first, third, fifth, moved]);
     }
 }

@@ -77,8 +77,8 @@ pub enum Found {
 }
 
 enum Order {
-    /// With who waits for it, and whether somebody was first: this thread, or the window that opens without it.
-    Grab(u32, mpsc::Sender<()>, Arc<AtomicBool>),
+    /// With whether the window only moves, who waits for it, and whether somebody was first: this thread, or the window that opens without it.
+    Grab(u32, bool, mpsc::Sender<()>, Arc<AtomicBool>),
     Settle(u32, mpsc::Sender<()>),
     Release(u32),
     Hears(u32, mpsc::Sender<bool>),
@@ -121,10 +121,11 @@ impl Keys {
     }
 
     /// When this returns, the compositor shows our surface, and only then may a window open: of two surfaces the later one lies above, and ours
-    /// would get every click that is meant for the window. If it takes too long, the window has to do without.
-    pub fn grab(&self, turn: u32) {
+    /// would get every click that is meant for the window. If it takes too long, the window has to do without. `moved`: the window is there or on its
+    /// way, and comes in another place.
+    pub fn grab(&self, turn: u32, moved: bool) {
         let ((done, wait), taken) = (mpsc::channel(), Arc::<AtomicBool>::default());
-        self.order(Order::Grab(turn, done, taken.clone()));
+        self.order(Order::Grab(turn, moved, done, taken.clone()));
         let late = |time| wait.recv_timeout(time).is_err();
         // A surface that comes after the window would also take the keyboard from it. So once it is on its way, it is worth a longer wait.
         if late(FIRST) && (!taken.swap(true, Relaxed) || late(4 * FIRST)) {
@@ -291,9 +292,12 @@ impl State {
             queue.dispatch_pending(self).ok()?;
             while let Ok(order) = todo.try_recv() {
                 match order {
-                    Order::Grab(turn, done, taken) => {
+                    Order::Grab(turn, moved, done, taken) => {
                         if !taken.swap(true, Relaxed) {
-                            self.grab(turn);
+                            if moved {
+                                queue.roundtrip(self).ok()?; // Whether we still have the keyboard.
+                            }
+                            self.grab(turn, moved);
                             let began = Instant::now();
                             while self.covers.iter().any(|c| !c.there) && began.elapsed() < 3 * FIRST {
                                 queue.roundtrip(self).ok()?;
@@ -386,15 +390,21 @@ impl State {
         self.asked = Some(Instant::now());
     }
 
-    fn grab(&mut self, turn: u32) {
-        self.release(); // Those of an older time, if nobody has said so yet.
+    fn grab(&mut self, turn: u32, moved: bool) {
+        // Between our surface and a new one the program below would hear the keys. After hiding that is right, on the way to another place it isn't.
+        let keep = moved && self.since.is_some() && self.hears.load(Relaxed) && !self.covers.is_empty();
+        if !keep {
+            self.release(); // Those of an older time, if nobody has said so yet.
+        }
         self.turn = turn;
         crate::trace(&format!("grab {turn}"));
         let now = Instant::now();
-        self.since = Some(now);
+        (self.since, self.shown) = (Some(now), Some(now + ASK));
+        if keep {
+            return;
+        }
         self.got = false;
         self.hears.store(true, Relaxed);
-        self.shown = Some(now + ASK);
         let outputs: Vec<_> = self.outputs.iter().map(|o| (Some(o.name), Some(o.output.clone()))).collect();
         let outputs = if outputs.is_empty() || self.viewporter.is_none() { vec![(None, None)] } else { outputs };
         for (i, (name, output)) in outputs.into_iter().enumerate() {

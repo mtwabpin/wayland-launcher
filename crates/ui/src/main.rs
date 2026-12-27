@@ -163,7 +163,7 @@ fn main() {
     if args.show
         && let Some(keys) = &keys
     {
-        keys.grab(first);
+        keys.grab(first, false);
         // Whoever started us types as soon as we listen.
         let (ready, wait) = std::sync::mpsc::sync_channel(1);
         keys.ready(ready);
@@ -309,7 +309,7 @@ fn on_time(
                 let show = wanted::is_there(turn);
                 trace(&format!("{} {turn}", if show { "show" } else { "hide" }));
                 match &keys {
-                    Some(keys) if show => keys.grab(turn),
+                    Some(keys) if show => keys.grab(turn, matches!(event, Event::Config(_))),
                     Some(keys) => keys.release(turn),
                     None => {}
                 }

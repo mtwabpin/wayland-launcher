@@ -88,10 +88,11 @@ pub struct Panel {
     filled: Option<Instant>,
     /// Enter, or another key that needs the results, was pressed before they were there. It waits, and so does what came after it.
     waiting: Vec<Came>,
-    /// Something was activated, and neither has the window hidden nor an answer come. A second Enter must not start it twice.
+    /// Something was activated, and since then the window hasn't hidden and the prompt is as it was. A second Enter must not start it twice, whatever
+    /// comes into the log meanwhile.
     pub sent: bool,
-    /// Empties the prompt after that, if the window is still there and nothing new is in it.
-    emptying: Option<Task<()>>,
+    /// Empties the prompt after that, if the window is still there and this text still in it.
+    emptying: Option<(String, Task<()>)>,
     /// What an empty prompt has found: the apps below it, or only one for the examples. And the one of those below it that Tab has chosen.
     pins: Vec<Item>,
     pub pin: Option<usize>,
@@ -222,7 +223,7 @@ pub fn found(panel: &Entity<Panel>, found: Found, cx: &mut App) {
 /// Closes a window from before this time.
 fn hide(panel: &Entity<Panel>, turn: u32, cx: &mut App) {
     let old = panel.update(cx, |p, _| {
-        [&mut p.earlier, &mut p.early].into_iter().for_each(|keys| keys.retain(|(t, _)| *t >= turn));
+        p.keep_keys(turn);
         p.window.as_ref().filter(|w| w.turn < turn).map(|w| w.handle)
     });
     if let Some(handle) = old {
@@ -546,6 +547,13 @@ impl Panel {
             self.filled = text.map(|_| Instant::now());
         }
         self.page_focus(window, cx);
+        if moved {
+            // Their timers have ended with the window before. An Enter whose results came in between goes on now.
+            if let Some((text, _)) = self.emptying.take() {
+                self.empty_soon(text, window, cx);
+            }
+            self.go_on(window, cx);
+        }
         for (of, what) in std::mem::take(&mut self.earlier).into_iter().chain(first) {
             let found = match what {
                 Came::Key(key) => Found::Key(of, key),
@@ -638,6 +646,11 @@ impl Panel {
 
     fn heard(&mut self, found: Found, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let own = self.window.as_ref().map(|w| w.turn);
+        let found = match found {
+            Found::Key(turn, key) => Found::Key(self.wanted.goes_on(turn), key),
+            Found::Text(turn, text) => Found::Text(self.wanted.goes_on(turn), text),
+            other => other,
+        };
         match (found, window) {
             (Found::StillThere, _) => self.keys.iter().for_each(Keys::answer),
             (Found::Key(turn, key), Some(window)) if own == Some(turn) => self.caught(&key, window, cx),
@@ -672,9 +685,15 @@ impl Panel {
         }
     }
 
+    /// Forgets the keys for windows from before this time.
+    fn keep_keys(&mut self, turn: u32) {
+        let wanted = &self.wanted;
+        [&mut self.earlier, &mut self.early].into_iter().for_each(|keys| keys.retain(|(t, _)| wanted.goes_on(*t) >= turn));
+    }
+
     fn unwanted(&mut self, turn: u32) {
         self.wanted.end(turn);
-        [&mut self.earlier, &mut self.early].into_iter().for_each(|keys| keys.retain(|(t, _)| *t > turn));
+        self.keep_keys(turn + 1);
         if let Some(keys) = &self.keys {
             keys.release(turn);
         }
@@ -691,7 +710,6 @@ impl Panel {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = self.window.take() {
             window.remove_window();
-            (self.emptying, self.sent) = (None, false);
             self.page_without_window();
             if self.wanted.moved(open.turn) {
                 self.moving = Some(open.turn);
@@ -708,6 +726,7 @@ impl Panel {
     /// The window is hidden. The next one begins anew.
     fn forget(&mut self) {
         self.moving = None;
+        (self.emptying, self.sent) = (None, false);
         self.text.clear();
         self.items.clear();
         self.below = Below::Nothing;
@@ -737,7 +756,6 @@ impl Panel {
         match event {
             Event::Results { search, items, whole } => self.results(search, items, whole, window, cx),
             Event::Entry(entry) => {
-                self.sent = false;
                 self.search_entry(&entry);
                 self.fold.entry(&entry, &self.log);
                 self.short.entry(&entry);
@@ -980,22 +998,26 @@ impl Panel {
             Action::Run(line) => self.ran(line, window, cx),
             Action::Activate(_) if answer => {}
             // The window usually hides now. If not, the prompt is ready for the next line.
-            Action::Activate(_) => {
-                let text = self.text.clone();
-                self.emptying = Some(cx.spawn_in(window, async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_millis(400)).await;
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        if this.text.is_empty() {
-                            this.sent = false;
-                        }
-                        if this.text == text && !text.is_empty() {
-                            this.fill("", window, cx);
-                        }
-                    });
-                }));
-            }
+            Action::Activate(_) => self.empty_soon(self.text.clone(), window, cx),
             Action::Fill(_) | Action::Copy(_) => {}
         }
+    }
+
+    fn empty_soon(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let sent = text.clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.emptying = None;
+                if this.text.is_empty() {
+                    this.sent = false;
+                }
+                if this.text == sent && !sent.is_empty() {
+                    this.fill("", window, cx);
+                }
+            });
+        });
+        self.emptying = Some((text, task));
     }
 
     /// Since when this row has been on the screen.

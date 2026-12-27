@@ -7,8 +7,8 @@
 set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}") root=$(cd "$(dirname "$self")/../.." && pwd)
 : "${TMPDIR:=/tmp}"; export bin=${UI_BIN:-$root/drops/build}; [[ -d $bin/bin ]] && bin=$bin/bin
-limit=70 # Seconds for one part.
-parts=(width place moving empty log trouble seen lines status order scale1 scale125 scale15 scale2 small)
+limit=90 # Seconds for one part.
+parts=(width place moving enter empty log trouble seen lines status order scale1 scale125 scale15 scale2 small)
 # The screens of a part: size and scale. All others have the first one.
 declare -A screens=([all]="1920x1080 1" [scale125]="1920x1080 1.25" [scale15]="2560x1440 1.5" [scale2]="2560x1440 2" [small]="1024x600 1")
 
@@ -56,22 +56,58 @@ moving() {
   begin; : > "$shots/arrived"
   local i to all=abcdefghijklmnopqrstuvwxyz whole=0 rounds=12
   for ((i = 1; i <= rounds; i++)); do
-    to=top; ((i % 2)) || to=middle
-    (sleep 0.0$((i % 7)); exec "$bin/launcher" run "config window.place $to" > /dev/null) & wtype -d 8 "\$ echo $i-$all >> $shots/arrived" -k Return; wait $!
+    # Every second time it moves again before the window in the new place is there.
+    to=(top); ((i % 2)) || to=(middle top middle top middle)
+    moves 0.0$((i % 7)) "${to[@]}" & wtype -d 8 "\$ echo $i-$all >> $shots/arrived" -k Return; wait $!
     if until_yes 3 grep -qx -- "$i-$all" "$shots/arrived"; then whole=$((whole + 1)); else echo "  round $i: $(tail -1 "$shots/arrived")"; shot "round-$i"; wtype -M ctrl a -m ctrl -k BackSpace; fi
   done
   say "typed into the prompt while the window moves: $whole of $rounds lines arrive whole" test $whole = $rounds
   # The field on the page `settings`, which shows what was typed so far.
   line "settings" 1; choose place middle; whole=0
   for i in 1 2 3 4 5 6; do
+    to=(top); ((i % 2)) || to=(top middle top middle top)
     wtype -M ctrl a -m ctrl -k BackSpace; sleep 0.5; wtype "never found $i"; sleep 0.8; shot field
     wtype -M ctrl a -m ctrl -k BackSpace; sleep 0.5
-    ("$bin/launcher" run "config window.place top" > /dev/null) & wtype -d 15 "never found $i"; wait $!; choose place middle 0.8
+    moves 0 "${to[@]}" & wtype -d 15 "never found $i"; wait $!; choose place middle 0.8
     if same field "field-$i"; then whole=$((whole + 1)); fi
   done
   say "typed into a field of a page: $whole of 6 texts are whole" test $whole = 6
   end; sleep 0.2; wtype end -k Return; sleep 0.3
   say "nothing went to the program below: $(tr -d '\0' < "$shots/below")" test "$(tr -d '\0\n' < "$shots/below")" = end
+}
+
+# Moved is not hidden. Enter starts what was typed before it, and once: also when it is pressed twice, before the results are there, and while the window
+# moves again and again. And what is typed after it was hidden never reaches the next window, wherever that one opens.
+enter() {
+  local i to count whole=0 at=$XDG_DATA_HOME/launcher/plugins/knock; mkdir -p "$at"
+  printf '[Desktop Entry]\nType=Application\nName=Broken test\nExec=/nowhere/broken\n' > "$XDG_DATA_HOME/applications/broken.desktop"
+  printf '%s\n' 'id = "knock"' 'name = "Knock"' 'version = "1.0.0"' 'api = 1' 'main = "main.lua"' 'about = "Made up"' '[search]' 'why = "Made up"' \
+    '[[command]]' 'name = "knocks"' 'about = "How often, and begins anew"' > "$at/plugin.toml"
+  printf '%s\n' 'search(function(text) if text == "knock" then return { { title = "Knock once", data = "x", score = 900 } } end end)' \
+    'on("activate", function() store.set("n", (store.get("n") or 0) + 1) end)' 'command("knocks", function() print("knocked " .. (store.get("n") or 0)) store.set("n", 0) end)' > "$at/main.lua"
+  begin
+  for ((i = 1; i <= 12; i++)); do
+    to=(top middle); ((i % 2)) || to=(middle top middle top); rm -f "$shots/started"
+    moves 0.0$((i % 9)) "${to[@]}" & wtype -d 5 zebra -s $((i % 4 * 30 + 1)) -k Return -k Return; wait $!; until_yes 3 not mapped || true; sleep 0.6
+    count=$(grep -c started "$shots/started" 2>/dev/null || true); if [[ $count == 1 ]]; then whole=$((whole + 1)); else echo "  round $i: ${count:-0} starts"; shot "enter-$i"; fi; show
+  done
+  say "Enter twice while it moves starts the program once: $whole of 12" test $whole = 12; whole=0
+  # That one hides the window soon. A row that leaves it there gives the second Enter all the time it needs, in the new place.
+  "$bin/launcher" run --wait "plugin allow knock" > /dev/null
+  for to in top middle top middle; do
+    wtype -M ctrl a -m ctrl -k BackSpace; wtype knock; sleep 0.6; wtype -k Return; choose place $to 0.12; wtype -k Return; sleep 0.8; shot "knock-$to"
+    count=$("$bin/launcher" run --wait knocks | grep -o 'knocked [0-9]*' || true); if [[ $count == "knocked 1" ]]; then whole=$((whole + 1)); else echo "  to $to: ${count:-no answer}"; fi
+  done
+  say "a second Enter in the new place doesn't start it again: $whole of 4" test $whole = 4; whole=0
+  # But Enter isn't lost for good after something that can't start.
+  rm -f "$shots/started"; wtype -M ctrl a -m ctrl -k BackSpace; wtype broken; sleep 0.6; wtype -k Return; sleep 0.5; "$bin/launcher" show; sleep 0.3; shot broken
+  wtype -M ctrl a -m ctrl -k BackSpace; wtype zebra; sleep 0.5; wtype -k Return; say "after a program that isn't there the next one starts" until_yes 3 test -e "$shots/started"; sleep 0.5; show
+  for ((i = 1; i <= 8; i++)); do
+    to=(top middle); ((i % 2)) || to=(middle top); rm -f "$shots/clean"
+    moves 0.0$i "${to[0]}" & wtype -d 5 -k Escape lost; wait $!; hide; "$bin/launcher" run "config window.place ${to[1]}" > /dev/null; wtype -d 5 lost; show
+    wtype "\$ touch $shots/clean" -k Return; if until_yes 2 test -e "$shots/clean"; then whole=$((whole + 1)); else shot "hidden-$i"; wtype -M ctrl a -m ctrl -k BackSpace; fi
+  done
+  say "nothing typed after it was hidden is in the next window: $whole of 8" test $whole = 8; end
 }
 
 # Every width with every size of the letters, on a screen of this scale. What the last line has no room for has left, so its end is empty.
@@ -293,6 +329,8 @@ hide() { "$bin/launcher" hide; await 3 not mapped; }
 settings() { mkdir -p "$XDG_CONFIG_HOME/launcher"; printf '%s\n' "glass = 0" "${more:-}" "[window]" "$@" > "$XDG_CONFIG_HOME/launcher/config.toml"; }
 # One setting while it runs, as the user does it: choose width 1000
 choose() { "$bin/launcher" run --wait "config window.$1 $2" > /dev/null; sleep "${3:-0.5}"; }
+# Another place, and at once the next one: moves <seconds before the first> top middle
+moves() { sleep "$1"; for to in "${@:2}"; do "$bin/launcher" run "config window.place $to" > /dev/null; done; }
 line() { wtype -- "$1"; sleep 0.3; wtype -k Return; sleep "${2:-0.6}"; }
 
 # A picture, and where the panel is in it: "<left> <top> <width> <height>" in the pixels of a screen with the scale 1. The wallpaper is white, the shadow makes it
@@ -324,7 +362,7 @@ ends() {
   [[ $(magick "$shots/$part-$1.png" -crop "$crop" +repage -format '%k' info:) == 1 ]]
 }
 # Does it look as in that picture, but for a caret that blinks? Takes the second one now. Without a number from `compare` it is a no.
-same() { shot "$2"; (($(magick compare -metric AE "$shots/$part-$1.png" "$shots/$part-$2.png" null: 2>&1 | grep -o '^[0-9]*' || echo 99999) < 60)); }
+same() { shot "$2"; (($({ magick compare -metric AE "$shots/$part-$1.png" "$shots/$part-$2.png" null: 2>&1 || true; } | grep -o '^[0-9]*' || echo 99999) < 60)); }
 
 made_for_tests() { ("$bin/launcher-ui" --sample 2>&1 || true) | grep -q 'needs a value'; }
 mapped() { umbriel layers 2>/dev/null | cut -f2,4 | grep -qx $'launcher\tyes'; }
@@ -345,7 +383,7 @@ inside() {
   swaybg -c '#ffffff' >/dev/null 2>&1 & sleep 0.3
   # No app and no plugin of this computer.
   mkdir -p "$XDG_DATA_HOME/applications"; export XDG_DATA_DIRS="$shots/none"; rm -f "${shots:?}"/{started,typed}
-  printf '[Desktop Entry]\nType=Application\nName=Zebra test\nExec=touch %s/started\n' "$shots" > "$XDG_DATA_HOME/applications/zebra.desktop"
+  printf '[Desktop Entry]\nType=Application\nName=Zebra test\nExec=sh -c "echo started >> %s/started"\n' "$shots" > "$XDG_DATA_HOME/applications/zebra.desktop"
   "$part"; echo "the end"
 }
 export part scale shots screen_wide screen_high
