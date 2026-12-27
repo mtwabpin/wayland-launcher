@@ -19,7 +19,9 @@ inside() {
   wtype -s 470000 & sleep 0.2
   swaybg -c '#5a7a6a' >/dev/null 2>&1 & sleep 0.3
   cpu=$(taskset -cp $$ | sed 's/.*[-,: ]//')
-  for _ in 1 2 3; do taskset -c "$cpu" timeout 470 bash -c 'while :; do :; done' & done
+  local busy=(); for _ in 1 2 3; do taskset -c "$cpu" timeout 470 bash -c 'while :; do :; done' & busy+=($!); done
+  # `timeout` has a group of its own, so they would outlive the compositor.
+  trap "kill ${busy[*]} 2> /dev/null || true" EXIT
 
   # The program below, which must not get what is typed here.
   foot -c /dev/null sh -c "cat > $shots/below" 2>/dev/null & until_yes 10 eval 'umbriel windows | grep -q foot'
