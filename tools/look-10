@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# For the checks that are older than the settings for the window, inside tools/nested: brings the look of version 10 back in the home of a test, so that
+# they prove that it is still there. Programs that don't know these settings yet have that look anyway, and get nothing.
+#   tools/look-10 <folder with the programs>
+set -euo pipefail
+[[ ${XDG_CONFIG_HOME:-} == */nested.*/* || ${XDG_CONFIG_HOME:-} == "${TMPDIR:-/tmp}"/* ]] || { echo "look-10: only for the home of a test" >&2; exit 2; }
+grep -qa 'window\.lines_off' "$1/launcher-ui" || exit 0
+mkdir -p "$XDG_CONFIG_HOME/launcher"
+printf '\n[window]\napps = "used"\nlines = "log"\nhints = true\n' >> "$XDG_CONFIG_HOME/launcher/config.toml"

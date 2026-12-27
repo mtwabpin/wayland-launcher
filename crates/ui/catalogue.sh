@@ -10,6 +10,7 @@ limit=100
 
 inside() {
   umbriel msg cheatsheet-close >/dev/null 2>&1 || true
+  "$root/tools/look-10" "$bin"
   # The seat needs a keyboard that stays: without one the window loses the focus after every wtype, and hides.
   wtype -s $((limit * 1000)) & sleep 0.2
   swaybg -c '#5a7a6a' >/dev/null 2>&1 & sleep 0.3
