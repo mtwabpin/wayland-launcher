@@ -137,12 +137,13 @@ Keep the code open beside this. Where a step names only a type, its file is in t
 ### … a letter is typed
 1. GPUI gives the letter to the input field, which reports `InputEvent::Change`. `Panel::changed` calls `Engine::search` and remembers the number
    that it returns.
-2. `Engine::ask` puts the query into a mailbox (`Mailbox`) for each provider. A query that nobody has started on is replaced, so quick typing never makes a
+2. `Engine::ask` puts the query into a mailbox (`Mailbox`) for each provider, but not for one whose results are all hidden by the settings
+   (`Provider::finds`). A query that nobody has started on is replaced, so quick typing never makes a
    queue.
 3. Each provider has a thread `search-0`, `search-1`, … that takes the query and calls `Provider::search`. A provider that is at work can ask
    `query.cancelled()`, whether another letter has come.
 4. `Shared::answer` collects the results. As soon as all quick providers are there, `Shared::show` (also in
-   `core/engine.rs`) sorts them by `score` and sends `Event::Results`. The thread
+   `core/engine.rs`) sorts them by `score`, after what the settings say (`engine/results.rs`), and sends `Event::Results`. The thread
    `patience` does the same after 50 ms without those that are late. A slow provider (`Provider::slow`, only the plugins) updates the list when it is ready.
 5. Late answers are dropped twice: `Shared::answer` doesn't take results of an older search, and `Panel::results` drops everything that doesn't carry the
    newest number.
@@ -261,6 +262,7 @@ thread, and the sandbox refuses to start with more.
 | Entries that are running | `Running` (`core/running.rs`), one for each | `Output` writes, `Event::Entry` and `Event::Lines` tell the window |
 | The log and the history on disk | the thread `log` | messages (`Op`) with a channel for the answer |
 | Settings | `Shared::config`, an `Arc<Config>` that is exchanged as a whole | `Engine::config`, `Provider::configure`, `Event::Config` |
+| Lines of plugins, and what has failed | `Engine::status`, behind a `Mutex` | `Engine::status` and `Engine::trouble` change it, `Event::Status` tells the window, and the page `status` hears of it only while it is open |
 | The list of apps | `Inner` in `apps/lib.rs`, an `Arc<Vec<…>>` that is exchanged as a whole | a search takes a copy of the `Arc` and needs no lock while it reads |
 | Permissions and data of plugins | `plugins/db.rs`, a SQLite file | `Host` in `plugins/host.rs` |
 | Which wallpaper is on | the wallpaper process, saved in `wallpaper.json` | Changes: messages (`Wallpaper` in `core/ipc.rs`). For its page the launcher reads the file itself (`Shared::saved` in `shader/provider.rs`). Before it starts the first wallpaper, it puts a damaged file aside (`open_saved`) |
