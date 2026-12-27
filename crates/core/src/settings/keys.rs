@@ -152,7 +152,7 @@ static KEYS: &[Key] = &[
     key("window.order", Window, "Results that come first", "In this order, of apps, windows, commands and plugins. Empty: what fits best comes first",
         List(rule("a list of these, the first one first: apps, windows, commands, plugins", |t| t != "web" && RESULTS.contains(&t))),
         Free, |c| &mut c.window.order),
-    key("window.lines_off", Window, "Plugins without a line", "Their ids. The line is only on the page “status” then",
+    key("window.lines_off", Window, "Plugins without a line", "Their ids, as “plugin” lists them. The line is only on the page “status” then",
         List(rule("a list of ids of plugins such as [\"cricket\"]", |t| plain(t, 100))), Free, |c| &mut c.window.lines_off),
 
     key("results", Search, "Results", "How many are shown at most", whole(1., 50.).slider(3., 20., 1.), Free, |c| &mut c.results),
@@ -274,6 +274,16 @@ pub fn web(address: &str) -> bool {
     address.is_empty() || (https(address, 2000) && address.matches("%s").count() == 1 && address.chars().all(fits))
 }
 
+/// The words of a line as entries of a list. The launcher itself shows lists with commas, “apps, windows”, so they can be typed like that too. In a path
+/// or an address a comma can be a part of the name, so there it stays.
+pub fn list(text: &str) -> Result<Vec<String>, String> {
+    let entries = |word: String| match word.contains(',') && !word.contains('/') {
+        true => word.split(',').filter(|part| !part.is_empty()).map(String::from).collect(),
+        false => vec![word],
+    };
+    Ok(parse::words(text)?.into_iter().flat_map(entries).collect())
+}
+
 // ---------- values ----------
 
 /// Settings written by hand have a few of them.
@@ -373,7 +383,7 @@ impl Key {
             Choice(_) => text.to_lowercase().into(),
             Kind::Theme => text.to_lowercase().split_whitespace().collect::<Vec<_>>().join("-").into(),
             Font | Text(_) | Folder(_) | Words(_) => whole().into(),
-            List(_) => parse::words(text).map(Value::from).unwrap_or(text.into()),
+            List(_) => list(text).ok().filter(|all| !all.is_empty()).map_or(text.into(), Value::from),
         }
     }
 

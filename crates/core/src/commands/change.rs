@@ -271,7 +271,7 @@ impl Own {
         let sign = value.split_once(char::is_whitespace).filter(|(sign, _)| ["+", "-"].contains(sign));
         match (keys::find(name), sign) {
             (Some(key), Some((sign, words))) if matches!(key.kind, Fits::List(_)) => {
-                let words = parse::words(words)?;
+                let words = keys::list(words)?;
                 self.set_list(engine, key, |all| add_or_remove(key, all, sign == "+", words))?;
             }
             (Some(key), _) => self.set(engine, name, key.typed(value), value, false)?,

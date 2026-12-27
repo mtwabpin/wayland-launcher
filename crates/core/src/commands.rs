@@ -758,6 +758,18 @@ pub mod tests {
             run(&format!("config window.{name} {value}"));
         }
         assert_eq!(engine.config().window.order, ["plugins", "apps"]);
+        // As the launcher shows a list it can be typed as well. In a path a comma may be a part of the name.
+        for typed in ["commands, apps", "commands,apps", "commands , apps,", "none + commands, apps", "windows, commands, apps - windows,"]
+        {
+            let (first, sign) = typed.split_once(" + ").or(typed.split_once(" - ")).unwrap_or((typed, ""));
+            run(&format!("config window.order {first}"));
+            if !sign.is_empty() {
+                run(&format!("config window.order {} {sign}", if typed.contains('+') { '+' } else { '-' }));
+            }
+            assert_eq!(engine.config().window.order, ["commands", "apps"], "{typed}");
+        }
+        assert!(fails("config window.order ,").contains("a list of these"));
+        run("config window.order plugins apps");
         // They are still there after a restart.
         let again = Commands::new(Settings::new(vec![dir.0.join("config")], dir.0.join("state")));
         assert_eq!(again.config().window, engine.config().window);
@@ -944,7 +956,8 @@ pub mod tests {
             assert!(p.cards.len() > 1, "{tab}");
             if tab == 1 {
                 assert_eq!(rows(&p, "results").len(), 5);
-                seen.extend(["window.hide", "window.order"]);
+                assert!(p.cards.iter().any(|c| c.id == "lines"));
+                seen.extend(["window.hide", "window.order", "window.lines_off"]);
             }
         }
         seen.insert("commands_off");
@@ -1018,33 +1031,52 @@ pub mod tests {
             };
             rows(p, "results").iter().map(one).collect::<Vec<_>>().join(" ")
         };
-        assert_eq!(said(&p), "apps:u windows:u commands:u plugins:u web:");
+        assert_eq!(said(&p), "apps:f windows:f commands:f plugins:f web:");
         let button = |row: &str, button: &str| {
             engine.page_event(&p, PageEvent::Row { card: "results".into(), row: row.into(), button: Some(button.into()) });
         };
         let check = |row: &str, on| engine.page_event(&p, PageEvent::Check { card: "results".into(), row: row.into(), on });
         check("web", false);
         check("commands", false);
-        newest(&|p| said(p) == "apps:u windows:u !commands:u plugins:u !web:");
+        newest(&|p| said(p) == "apps:f windows:f !commands:f plugins:f !web:");
         check("web", true);
-        button("plugins", "up");
-        button("windows", "up");
-        newest(&|p| said(p) == "plugins:n windows:un apps:u !commands:u web:");
+        button("windows", "first");
+        button("plugins", "first");
+        newest(&|p| said(p) == "plugins:n windows:un apps:f !commands:f web:");
         button("windows", "up");
         button("windows", "up"); // Further up than the first there is nothing.
-        let p2 = newest(&|p| said(p) == "windows:n plugins:un apps:u !commands:u web:");
+        let p2 = newest(&|p| said(p) == "windows:n plugins:un apps:f !commands:f web:");
+        let changed: Vec<_> = rows(&p2, "changed").into_iter().map(|r| (r.note, r.subtitle)).collect();
+        assert_eq!(changed[1], (String::new(), "windows, plugins · Otherwise none".into()), "the title needs the room");
         assert_eq!(rows(&p2, "changed").iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["window.hide", "window.order"]);
-        button("plugins", "normal");
-        button("web", "up"); // The window has no such button, and nothing comes of it.
+        button("plugins", "none");
+        button("web", "first"); // The window has no such button, and nothing comes of it.
         let p2 = newest(&|p| p.cards.iter().any(|c| c.id == "said"));
-        assert_eq!(said(&p2), "windows:n apps:u !commands:u plugins:u web:");
+        assert_eq!(said(&p2), "windows:n apps:f !commands:f plugins:f web:");
         let window = engine.config().window.clone();
         assert_eq!((window.hide, window.order), (vec!["commands".to_string()], vec!["windows".to_string()]));
         press(&p2, "changed", "window.order");
         press(&p2, "changed", "window.hide");
-        newest(&|p| said(p) == "apps:u windows:u commands:u plugins:u web:" && rows(p, "changed").is_empty());
+        newest(&|p| said(p) == "apps:f windows:f commands:f plugins:f web:" && rows(p, "changed").is_empty());
         run(&engine, "settings come first");
-        newest(&|p| rows(p, "results").len() == 5 && field(p, "window.lines_off").is_none());
+        newest(&|p| rows(p, "results").len() == 5 && p.cards.iter().all(|c| c.id != "lines"));
+
+        // A switch for each plugin that has a line, and for those that were taken out.
+        let line =
+            |name: &str| Some((Line(vec![crate::Span { text: format!("{name}: "), ..Default::default() }, Default::default()]), None));
+        engine.status(crate::PLUGINS, "rain", line("Rain"));
+        engine.status(crate::PLUGINS, "z", line("Cricket"));
+        run(&engine, "config window.lines_off old, rain");
+        run(&engine, "settings window");
+        let switches =
+            |p: &Page| rows(p, "lines").iter().map(|r| format!("{} {} {:?}", r.id, r.title, r.on.unwrap())).collect::<Vec<_>>().join(", ");
+        let p = newest(&|p| switches(p) == "z Cricket true, rain Rain false, old old false");
+        for (row, on) in [("rain", true), ("old", true), ("z", false)] {
+            engine.page_event(&p, PageEvent::Check { card: "lines".into(), row: row.into(), on });
+        }
+        newest(&|p| switches(p) == "z Cricket false, rain Rain true");
+        assert_eq!(engine.config().window.lines_off, ["z"]);
+        run(&engine, "config reset window.lines_off");
 
         // Searches, commands and aliases.
         run(&engine, "settings search");
