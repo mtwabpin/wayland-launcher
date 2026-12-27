@@ -168,8 +168,8 @@ struct Open {
     had_focus: bool,
     /// The window has the keyboard, and all keys from before.
     settled: bool,
-    /// Where the pointer was last seen.
-    pointer: Option<Point<Pixels>>,
+    /// Where in the window the pointer was last seen, and how large the window was then: in another size, one that rests has another place.
+    pointer: Option<(Point<Pixels>, Size<Pixels>)>,
     /// It has moved since the last key. One that only lies there marks nothing, whatever comes to lie below it.
     pointing: bool,
     _subscriptions: Vec<Subscription>,

@@ -125,9 +125,9 @@ impl Panel {
             .child(div().flex_none().text_size(px(13.)).text_color(look.dim).child(kind))
             // Only when the pointer really moves. One that rests where the window or the list appears also reports itself, and Enter would
             // then open what happens to be there.
-            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
                 // The pointer may lie there by chance, which is no reason to send something to the web. A click is.
-                if this.pointer_moved(event, cx) && !web && this.selected != Some(i) {
+                if this.pointer_moved(event, window, cx) && !web && this.selected != Some(i) {
                     (this.selected, this.picked) = (Some(i), true);
                     cx.notify();
                 }
@@ -152,9 +152,10 @@ impl Panel {
         Some(row.into_any_element())
     }
 
-    pub fn pointer_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+    pub fn pointer_moved(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) -> bool {
         let Some(open) = &mut self.window else { return false };
-        let moved = open.pointer.replace(event.position).is_some_and(|p| p != event.position);
+        let size = window.viewport_size();
+        let moved = open.pointer.replace((event.position, size)).is_some_and(|(p, before)| p != event.position && before == size);
         if moved && !std::mem::replace(&mut open.pointing, true) {
             cx.notify();
         }
@@ -380,8 +381,8 @@ impl Render for Panel {
         let asks = self.page.as_ref().is_some_and(|p| p.asks()) && (self.awake() || self.page_below());
         let content = div()
             .id("panel")
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                this.pointer_moved(event, cx);
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.pointer_moved(event, window, cx);
             }))
             .flex_1()
             .min_h_0()

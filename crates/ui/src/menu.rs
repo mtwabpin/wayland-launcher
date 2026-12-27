@@ -77,8 +77,8 @@ impl Panel {
                 .cursor_pointer()
                 .when(menu.at == i, |r| r.bg(look.surface))
                 .child(div().min_w_0().truncate().child(name))
-                .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                    if this.pointer_moved(event, cx)
+                .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                    if this.pointer_moved(event, window, cx)
                         && let Some(menu) = &mut this.menu
                         && menu.at != i
                     {
