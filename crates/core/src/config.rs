@@ -107,7 +107,7 @@ pub enum Place {
 }
 
 /// What can show up while something is typed. "plugins" are their results and their commands. Sums, dates and reminders always show up.
-pub const RESULTS: [&str; 6] = ["apps", "windows", "commands", "plugins", "files", "web"];
+pub const RESULTS: [&str; 5] = ["apps", "windows", "commands", "plugins", "web"];
 
 /// Empty names: the fonts that come with the launcher.
 #[derive(Clone, Debug, PartialEq)]

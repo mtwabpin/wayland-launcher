@@ -14,7 +14,7 @@ pub(super) struct Shown<'a> {
     config: Arc<Config>,
     /// Nothing is hidden and nothing comes first, or nothing is typed.
     plain: bool,
-    /// Runs the command that was typed, with something behind it: “find holiday”. What it finds is wanted, whatever is hidden.
+    /// Runs the command that was typed, with something behind it: “focus mail”. What it finds is wanted, whatever is hidden.
     asked_for: Option<usize>,
 }
 
@@ -48,15 +48,14 @@ impl Shown<'_> {
         self.plain || self.asked_for == Some(i) || finds.is_empty() || !finds.iter().all(|kind| self.hides(kind))
     }
 
-    /// Which of `RESULTS` this is, from provider number `i`. None: a sum, a date, a wallpaper, which nothing hides.
+    /// Which of `RESULTS` this is, from provider number `i`. None: nothing hides it, such as a sum, a date, or a file, which only comes up with “find”.
     fn kind(&self, i: usize, item: &Item) -> Option<&'static str> {
         let kind = match (item.kind, self.shared.finds[i].0) {
             (Kind::App, _) => "apps",
             (Kind::Window, _) => "windows",
-            (Kind::File, _) => "files",
             (Kind::Web, _) => "web",
             (Kind::Plugin, _) => "plugins",
-            // “No file has this in its name” goes with the files.
+            // “No window has this in its title” goes with the windows.
             (Kind::Command, [only]) => only,
             (Kind::Command, _) if self.shared.of_plugins(item) => "plugins",
             (Kind::Command, _) => "commands",
