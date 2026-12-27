@@ -870,7 +870,8 @@ fn make(name: Name, text: String, hint: String, (many, secret): (bool, bool), wi
         });
         Text { input: Field::Many(input), secret, _events: events }
     } else {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint).masked(secret).default_value(text));
+        // `page_text` writes what is in it while it is empty: the field itself would cut that off anywhere.
+        let input = cx.new(|cx| InputState::new(window, cx).masked(secret).default_value(text));
         input.update(cx, |i, cx| i.set_selected_range(end..end, cx));
         let events = cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
             let text = input.read(cx).value();
