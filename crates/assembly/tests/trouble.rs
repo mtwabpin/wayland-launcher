@@ -1,6 +1,6 @@
 //! What has failed is still said after a restart, as long as its cause is there, and `launcher run --wait status` says it to a script. The whole
 //! launcher runs here as a program of its own, in a home folder of its own and without any bus.
-use launcher_core::{Activation, Source};
+use launcher_core::ipc::{Connection, Request, Response};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -17,9 +17,11 @@ fn launcher(lines: usize) {
     });
     let (engine, _events) = launcher_assembly::start().unwrap_or_else(|e| panic!("{e}"));
     drop(std::panic::take_hook()); // Its own hides the messages below.
+    // As `launcher run --wait` does it.
     let run = |line: &str| {
-        let out = engine.launch(line, Source::User, Activation::default()).unwrap();
-        out.0.wait(Duration::from_secs(10)).unwrap_or_else(|| panic!("{line} doesn't end")).text()
+        let request = Request::Run { line: line.into(), wait: true, token: None };
+        let mut launcher = Connection::open("").unwrap_or_else(|e| panic!("{e:?}"));
+        launcher.ask::<_, Response>(&request, Some(Duration::from_secs(10))).unwrap_or_else(|e| panic!("{line}: {e:?}")).text
     };
     run("plugin allow hello");
     let end = Instant::now() + Duration::from_secs(10);
