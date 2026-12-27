@@ -1,12 +1,14 @@
 //! What has failed is still said after a restart, as long as its cause is there, and `launcher run --wait status` says it to a script. The whole
 //! launcher runs here as a program of its own, in a home folder of its own and without any bus.
 use launcher_core::ipc::{Connection, Request, Response};
+use launcher_core::server::claim;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 const PLUGIN: &str = "id = 'hello'\nname = 'Good Morning'\nversion = '1.0.0'\napi = 1\nmain = 'main.lua'\n[[command]]\nname = 'hello'\n";
 const NONE: &str = "No plugin shows a line now.";
+const WALLPAPER: &str = "launcher-wallpaper";
 
 /// What `status` prints once it has this many lines. The wallpaper needs a moment to find out.
 fn launcher(lines: usize) {
@@ -46,7 +48,7 @@ impl Home {
     fn start(&self, lines: usize) -> Vec<String> {
         let mut command = Command::new(self.0.join("bin/launcher-ui"));
         command.args(["said_again_after_a_restart", "--exact", "--nocapture"]).env_clear();
-        command.env("TROUBLE_LINES", lines.to_string()).env("WAYLAND_DISPLAY", "trouble");
+        command.env("TROUBLE_LINES", lines.to_string()).env("WAYLAND_DISPLAY", "trouble").env("PATH", self.0.join("bin"));
         for (name, dir) in [
             ("HOME", ""),
             ("TMPDIR", ""),
@@ -75,6 +77,17 @@ impl Drop for Home {
     }
 }
 
+/// `launcher-wallpaper run` here: the tests with "run" in their name. It answers at once and ends a moment later, as the real one without a screen.
+#[test]
+fn run_and_find_no_screen() {
+    if std::env::current_exe().unwrap().file_name().unwrap() == WALLPAPER {
+        let yes = |_: serde_json::Value, _: &mut _| Response { ok: true, text: String::new(), visible: false };
+        let _answers = claim("wallpaper").ok().and_then(|claim| claim.serve(yes).ok()).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        std::process::exit(1);
+    }
+}
+
 #[test]
 fn said_again_after_a_restart() {
     if let Some(lines) = std::env::var("TROUBLE_LINES").ok().and_then(|n| n.parse().ok()) {
@@ -91,7 +104,7 @@ fn said_again_after_a_restart() {
     home.write("data/launcher/plugins/hello/main.lua", "command('hello', function() end)");
     assert_eq!(home.start(1), [NONE]);
 
-    // Everything breaks. There is no program for the wallpaper here.
+    // Everything breaks. There is no program for the wallpaper here, and none of the computer is found.
     home.write("config/launcher/config.toml", &format!("glas = 1\n{backup}"));
     home.write("data/launcher/plugins/hello/plugin.toml", &PLUGIN.replace("api = 1", "api = 99"));
     home.write(
@@ -108,7 +121,8 @@ fn said_again_after_a_restart() {
         "There is a mistake in the settings. “config” shows it",
     ];
     assert_eq!(home.start(5), all);
-    // The damaged log was put aside, so that is over. The others aren't.
+    // The damaged log was put aside, so that is over. The others aren't. Now there is a wallpaper, but it finds no screen.
+    std::fs::copy(std::env::current_exe().unwrap(), home.0.join("bin").join(WALLPAPER)).unwrap();
     let still: Vec<&str> = all.into_iter().filter(|line| !line.contains("log")).collect();
     assert_eq!(home.start(4), still);
 

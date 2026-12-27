@@ -117,6 +117,8 @@ const BETWEEN: Duration = Duration::from_millis(100);
 /// wallpaper with three boats for three todos doesn't lose them for a moment at each login.
 const EARLY: Duration = Duration::from_secs(10);
 
+const NOT_STARTED: &str = "The wallpaper couldn't be started. The page “wallpaper” tries again";
+
 /// Puts off the job for the numbers until its time has come. The others don't wait for it.
 #[derive(Default)]
 struct Pace {
@@ -503,7 +505,7 @@ impl Shared {
             }
         }
         if self.open_saved().any() && self.ensure(config).is_err() {
-            self.trouble(Some("The wallpaper couldn't be started. The page “wallpaper” tries again"));
+            self.trouble(Some(NOT_STARTED));
         }
     }
 
@@ -541,14 +543,9 @@ impl Shared {
 
     /// Starts the wallpaper process if there is none. It stays when the launcher ends.
     fn ensure(self: &Arc<Shared>, config: &Config) -> Result<(), String> {
-        self.start_process(config)?;
-        self.trouble(None);
-        Ok(())
-    }
-
-    fn start_process(self: &Arc<Shared>, config: &Config) -> Result<(), String> {
         let _one = self.starting.lock().unwrap();
         if client::running() {
+            self.trouble(None);
             return Ok(());
         }
         let program = client::program();
@@ -570,12 +567,13 @@ impl Shared {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        self.trouble(None); // Before anybody can say that it has ended.
         // Somebody has to take note when it ends one day.
         let shared = self.clone();
-        let _ = std::thread::Builder::new().name("wallpaper-end".into()).spawn(move || {
-            if let Some(status) = child.wait().ok().filter(crashed) {
-                shared.start_again(status);
-            }
+        let _ = std::thread::Builder::new().name("wallpaper-end".into()).spawn(move || match child.wait() {
+            Ok(status) if crashed(&status) => shared.start_again(status),
+            Ok(status) if never_began(&status, start.elapsed()) => shared.trouble(Some(NOT_STARTED)),
+            _ => {}
         });
         self.greet(config);
         Ok(())
@@ -933,6 +931,11 @@ fn crashed(status: &ExitStatus) -> bool {
     status.signal().is_some() || matches!(status.code(), Some(101 | client::NOT_BACK))
 }
 
+/// Whether it had answered already, and then found no screen or no graphics card: it listens before it looks for them.
+fn never_began(status: &ExitStatus, after: Duration) -> bool {
+    status.code() == Some(1) && after < Duration::from_secs(10)
+}
+
 /// Where an image goes. Without a name into the pictures folder, and never over another file there.
 fn target(asked: Option<&Path>, shader: &str, size: &str, several: bool) -> PathBuf {
     if let Some(file) = asked {
@@ -1058,6 +1061,9 @@ mod tests {
     fn only_some_ends_are_crashes() {
         // As `wait` gives them: a signal, or the code in the second byte.
         let ends = [libc::SIGSEGV, libc::SIGKILL, 101 << 8, client::NOT_BACK << 8, 0, 1 << 8, 124 << 8].map(ExitStatus::from_raw);
+        let soon = Duration::from_millis(80);
+        assert_eq!(ends.map(|e| never_began(&e, soon)), [false, false, false, false, false, true, false]);
+        assert!(!never_began(&ends[5], Duration::from_secs(3600)), "the user logs out");
         assert_eq!(ends.each_ref().map(crashed), [true, true, true, true, false, false, false]);
     }
 
