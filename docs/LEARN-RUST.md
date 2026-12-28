@@ -31,8 +31,9 @@ The first run of a crate compiles its libraries, which can take some minutes. Af
 GPUI the first time, which takes many minutes, and so does `tools/build` without any words. No exercise here needs that.
 
 **To look things up:**
-- `nix develop -c tools/build doc -p launcher-core --no-deps --document-private-items` makes web pages from the comments and types of one crate. They
-  are in `target/doc/launcher_core/index.html` of the first checkout, so in `../../target/doc/` seen from `.worktrees/learn`.
+- `nix develop -c tools/build doc -p launcher-core --no-deps --document-private-items` makes web pages from the comments and types of one crate. It
+  also warns about a few links in comments, which does no harm. The pages are in `target/doc/launcher_core/index.html` of the first checkout, so in
+  `../../target/doc/` seen from `.worktrees/learn`.
 - `nix develop -c rustc --explain E0382` explains an error by its number. Rust's messages are long, but they are worth reading to the end.
 - rust-analyzer shows types and errors in your editor. It isn't part of the shell above. It calls cargo by itself, so set
   `rust-analyzer.cargo.targetDir` to `true`: then it uses a folder of its own. Its first start takes long.
@@ -374,9 +375,8 @@ other, because each needs room on the stack.
 
 **Exercise (30 min):** Add `fn next(&self) -> Option<&Token> { self.tokens.first() }` to the `impl` of `Parser`. In `value`, use it instead of
 `split_first`: get `first`, or return `Err(NotASum)`, and then write `self.tokens = &self.tokens[1..];`. Run
-`nix develop -c tools/build test -p launcher-tools --lib calc::`. E0506 says that `self.tokens` is borrowed, and a few more of the same kind come with
-it: without a name, the compiler ties the result to `&self`. Now say what is true: `impl<'a> Parser<'a>` and `Option<&'a Token>`. It compiles, and
-says `4 passed`.
+`nix develop -c tools/build test -p launcher-tools --lib calc::`. E0506 says that `self.tokens` is borrowed: without a name, the compiler ties the
+result to `&self`. Now say what is true: `impl<'a> Parser<'a>` and `Option<&'a Token>`. It compiles, and says `4 passed`.
 
 **Book:** "Validating References with Lifetimes"
 
@@ -401,15 +401,18 @@ let mut call = call.proceed();
 **Why like this:** A limit for each single read isn't enough. A server that sends one byte every ten seconds would keep us for ever.
 
 **Exercise (30 min):** Write `let mut sending = call.proceed();` instead of the line above, change nothing else, and run
-`nix develop -c tools/build test -p launcher-http --lib web::`. The first run compiles much, SQLite too. E0599 comes several times: `call` is still in
-the first step, which has other functions. Now write `sending` in the loop and in the `match` after it, and add the line `call.method();` before the
-loop. E0382 says that `call` was moved. Put it all back, and write a test with a server that never says anything:
+`nix develop -c tools/build test -p launcher-http --lib web::`. The first run compiles much, SQLite too. E0599 comes three times: `call` is still in
+the first step. That one has no `can_proceed` and no `write`, and its `proceed` can't fail, so there is no `Result` with a `map_err`. Now write
+`sending` in the loop and in the `match` after it, and add the line `call.method();` before the loop. E0382 says that `call` was moved. Put it all
+back, and write a test with a server that never says anything:
 ```rust
 let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
 let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
 let mut timed = Timed(tcp, Instant::now() + Duration::from_millis(50));
 ```
-What does `timed.read(&mut [0; 8]).unwrap_err().kind()` say the first time, and what the second time? One comes from Linux, the other from `left`.
+What does `timed.read(&mut [0; 8]).unwrap_err().kind()` say the first time, and what the second time? Compare both with `ErrorKind::Other` in an
+`assert_eq!`: the message shows the true one as `left`. One comes from Linux, the other from the function `left`. With the right ones it says
+`3 passed`.
 
 **Book:** "Encoding States and Behavior as Types", "Using Supertraits"
 
@@ -431,8 +434,8 @@ which says why it is right. `sandbox.rs` beside it has many, and you can see the
 
 **Exercise (20 min):** Write the three comments. A checker finds what is missing:
 `nix develop -c tools/build clippy -p launcher-worker -- -W clippy::undocumented_unsafe_blocks`. The first run also compiles Lua, QuickJS and SQLite.
-It warns about each block without a comment, three of them in `io.rs`, and yours are gone when you have written them. For `write` it could be: "`data`
-is valid for `data.len()` bytes, and the call only reads them". What is different for `read`? These comments are worth keeping.
+It warns about each block without a comment. There are three, all in `io.rs`, and no warning is left when you have written them. For `write` it could
+be: "`data` is valid for `data.len()` bytes, and the call only reads them". What is different for `read`? These comments are worth keeping.
 
 **Book:** "Unsafe Rust"
 
