@@ -8,8 +8,8 @@ Read `docs/PLAN.md` first. It holds the decisions, the milestones and what "done
 - **Work in parallel where parts don't depend on each other.** Use as many subagents as you need when it gets the work done faster: you
   decide the number. Give each its own folder or git worktree and a clear, separate task. Check their results yourself before you call
   something done.
-- **Share the machine:** 12 threads and 30 GB of memory, used by the owner and other agents. Several builds may run side by side, but none starts
-  while less than 6 GB are available: look right before each. GPUI is compiled once, in the shared target folder of the main checkout, and only
+- **Share the machine:** 12 threads and 30 GB of memory, used by the owner and other agents. Several builds may run side by side, and none
+  waits for free memory: zram and the ZFS cache give way. GPUI is compiled once, in the shared target folder of the main checkout, and only
   `tools/build` goes there. Measurements count only while nothing else of ours runs.
 - **Speed matters:** the owner wants a launcher they can use soon. Ship small working drops (docs/PLAN.md section 8), merge often, keep `main`
   working. Each track tests its own crate, and each merge gets one short end-to-end run in the nested compositor.
