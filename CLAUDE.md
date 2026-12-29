@@ -10,7 +10,7 @@ Read `docs/PLAN.md` first. It holds the decisions, the milestones and what "done
   something done.
 - **Share the machine:** 12 threads and 30 GB of memory, used by the owner and other agents. Several builds may run side by side, and none
   waits for free memory: zram and the ZFS cache give way. GPUI is compiled once, in the shared target folder of the main checkout, and only
-  `tools/build` goes there. Measurements count only while nothing else of ours runs.
+  `tools/build` goes there. Write down with a measurement what else was running.
 - **Speed matters:** the owner wants a launcher they can use soon. Ship small working drops (docs/PLAN.md section 8), merge often, keep `main`
   working. Each track tests its own crate, and each merge gets one short end-to-end run in the nested compositor.
 - **Interfaces** between crates are in `crates/core`. Only the lead changes them. The name of the launcher is only in `launcher_core::NAME`.
